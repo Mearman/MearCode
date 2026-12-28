@@ -60,6 +60,8 @@ export const environmentThreadDetails = {
 };
 export const pendingLoadFailedAtom = pendingRequestAtoms.loadFailedAtom;
 export const childLoadFailedAtom = pendingRequestAtoms.childLoadFailedAtom;
+export const answeredHereAtom = pendingRequestAtoms.answeredAtom;
+export const waitingRequestsAtom = pendingRequestAtoms.waitingRequestsAtom;
 export const retryPendingRequests = pendingRequestAtoms.retry;
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

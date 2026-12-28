@@ -6,6 +6,7 @@ import { createEnvironmentSummaryAtoms } from "@t3tools/client-runtime/state/pre
 import {
   createEnvironmentServerConfigsAtom,
   createEnvironmentShellSummaryAtom,
+  createSilentEnvironmentAtoms,
 } from "@t3tools/client-runtime/state/shell";
 import { nextSnoozeWakeAfter } from "@t3tools/client-runtime/state/thread-list";
 import { createThreadListEnvironmentsAtom } from "@t3tools/client-runtime/state/thread-list-environments";
@@ -98,6 +99,11 @@ const environmentShellSummaryAtom = createEnvironmentShellSummaryAtom({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   shellStateValueAtom: environmentShell.stateValueAtom,
   leftOutEnvironmentIdsAtom: workspaceConnections.leftOutEnvironmentIdsAtom,
+  silentEnvironmentIdsAtom: createSilentEnvironmentAtoms({
+    catalogValueAtom: environmentCatalog.catalogValueAtom,
+    connectionStateAtom: environmentCatalog.stateAtom,
+    shellStateValueAtom: environmentShell.stateValueAtom,
+  }).silentEnvironmentIdsAtom,
 });
 
 // A disconnected environment's retries also leave its shell synchronizing.

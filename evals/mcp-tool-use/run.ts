@@ -21,6 +21,7 @@ import {
   OrchestrationV2AppThreadLineage,
   OrchestrationV2CreationSource,
   OrchestrationV2UserInputQuestion,
+  withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpTaskRole,
@@ -34,12 +35,13 @@ import {
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
 } from "@t3tools/contracts/previewAutomation";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { PullRequestOperationError, PullRequestState } from "@t3tools/contracts/pullRequest";
 import { AgentFeedbackMode, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Config from "effect/Config";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -58,6 +60,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import { withSiblingTasks } from "../../apps/server/src/orchestration-v2/siblingTasks.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -133,6 +136,9 @@ import {
   SecretExpect,
   secretDiagnostics,
 } from "./secret-grading.ts";
+import { answerForMovedThreads, MovedThreads } from "./moved-threads.ts";
+import { pagedList } from "./paged-lists.ts";
+import { makeThreadQueues, type SampleThreadQueues, ThreadQueues } from "./queued-messages.ts";
 import {
   INLINE_PATCH_MAX_CHARS,
   patchFileName,
@@ -249,6 +255,8 @@ const McpToolUseCallWithAlternatives = Schema.Struct({
 const McpToolUseExpectedCall = Schema.Struct({
   ...McpToolUseCallWithAlternatives.fields,
   success: Schema.optional(Schema.Literal(true)),
+  /** Case-sensitive regex on the result text the agent saw. */
+  output: Schema.optional(Schema.String),
 });
 type McpToolUseCall = typeof McpToolUseExpectedCall.Type;
 
@@ -298,6 +306,12 @@ const McpToolUseExpect = Schema.Struct({
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Case-sensitive regexes on the final answer: the last response's text, once the turn ended. */
   finalTextMust: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * The facts in the JSON object that the prompt asks the final answer to be. Values are compared
+   * exactly, arrays in any order. The answer may put a code fence or a sentence around its one
+   * object, and that text is not graded.
+   */
+  answer: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   /** Each entry matches a PR URL linked at the end, as `args` values match. */
   linked: Schema.optional(Schema.Array(Schema.String)),
   /** The PR numbers linked at the end, exactly. */
@@ -394,6 +408,17 @@ const McpToolUseWorld = Schema.StructWithRest(
       ),
     ),
     /**
+     * Threads that moved to a linked environment: where each went, by the id it has here. Calls that
+     * name a thread follow or refuse the move as T3 does, and each copy's replies come from `mocks`,
+     * matched on `threadId` and, for a copy elsewhere, `environmentId`.
+     */
+    movedThreads: Schema.optional(MovedThreads),
+    /**
+     * Messages that wait in a thread's queue, by the thread's id. T3's own code answers a `t3_queue`
+     * list or read from them, and a write changes what later reads show.
+     */
+    queues: Schema.optional(ThreadQueues),
+    /**
      * true: the machine is real git repositories with the PRs of `pull-request-diffs.ts`, and the
      * agent's commands run on it in a sandbox instead of being played by a model. Set `cwd` to
      * `/home/user/app`. Needs macOS.
@@ -426,6 +451,14 @@ export const McpToolUseCase = Schema.Struct({
     forge: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
+    /** A delegated child's siblings, which T3 names after its first message. */
+    siblings: Schema.optional(
+      Schema.Array(Schema.Struct({ title: Schema.String, threadId: ThreadId })),
+    ),
+    /** The linked thread that delegated this child, which then runs beside its siblings there. */
+    delegatedFrom: Schema.optional(
+      Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId }),
+    ),
     context: Schema.optional(Schema.String),
     precedingScheduledResponse: Schema.optional(Schema.String),
     remoteQuestion: Schema.optional(
@@ -453,6 +486,11 @@ export const McpToolUseCase = Schema.Struct({
      * `$sequence` and `$byArgs`: see `nextMock`.
      */
     mocks: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    /**
+     * List tools whose mock holds every row whole. T3's own paging answers from it, so a call gets
+     * the page, the fields and the cursor it would get from a real server.
+     */
+    pagedLists: Schema.optional(Schema.Array(Schema.String)),
     /** Regexes on one part of a shell command. A match wins over the shell simulator. */
     shellMocks: Schema.optional(
       Schema.Array(Schema.Struct({ match: Schema.String, output: Schema.String })),
@@ -609,6 +647,11 @@ const t3Tools: ReadonlyArray<ApiTool> = t3SourceTools.map((tool) => ({
   description: Tool.getDescription(tool) ?? "",
   input_schema: advertisedJsonSchema(tool),
 }));
+const readonlyTools = new Set(
+  t3SourceTools
+    .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
+    .map((tool) => tool.name),
+);
 // T3 gates these on the `preview` capability, which agent browser access decides.
 const PREVIEW_TOOLS = new Set(
   [PreviewToolkit, PreviewControlsToolkit].flatMap((toolkit) =>
@@ -793,6 +836,19 @@ const NATIVE_SCHEMAS: Readonly<Record<string, Omit<ApiTool, "name">>> = {
   },
 };
 
+/**
+ * The day every sample runs on. Both templates show it in place of the day they were captured, so
+ * the dates a case writes fit the date its agent reads, whichever harness runs it and whenever a
+ * template is captured again. A Saturday.
+ */
+const RUN_DATE = "2026-10-24";
+/** The time of every call in a sample. */
+export const RUN_NOW = DateTime.makeUnsafe(`${RUN_DATE}T12:00:00.000Z`);
+const onRunDate = (value: string) =>
+  value
+    .replace(/(Today's date is )\d{4}-\d{2}-\d{2}/g, `$1${RUN_DATE}`)
+    .replace(/(<current_date>)[^<]*/g, `$1${RUN_DATE}`);
+
 /** Rebuilds the parts of a captured request that every case shares. */
 export const buildBase = (
   template: typeof MessagesRequest.Type,
@@ -870,13 +926,15 @@ export const buildBase = (
   return {
     model,
     system: system.map(text),
-    reminders: reminders.filter((_, i) => i !== gitStatusAt).map((value) => text(anonymize(value))),
+    reminders: reminders
+      .filter((_, i) => i !== gitStatusAt)
+      .map((value) => text(anonymize(onRunDate(value)))),
     gitStatusAt: gitStatusAt === -1 ? reminders.length : gitStatusAt,
     /** The shell simulator's cwd and OS follow the template's environment section. */
     environment: {
       cwd: anonymize(cwd),
       platform: /Platform: (\w+)/.exec(joined)?.[1] ?? "linux",
-      date: /Today's date is ([\d-]+)/.exec(reminders.join("\n"))?.[1],
+      date: RUN_DATE,
     },
     nativeTools: [
       ...template.tools.filter((tool) => !isT3Name(tool.name)),
@@ -895,7 +953,7 @@ type Base = ReturnType<typeof buildBase> & {
 };
 
 /** Keep the captured harness prompt and tools; replace app-owned context and the real user. */
-const buildCodexBase = (
+export const buildCodexBase = (
   template: typeof ResponsesRequest.Type,
   options: {
     readonly model: Model;
@@ -935,7 +993,9 @@ const buildCodexBase = (
     if (content.includes("<t3_code_")) return [];
     if (item.role === "user") {
       const env = /<environment_context>[\s\S]*?<\/environment_context>/.exec(content)?.[0];
-      return env ? [message(clean(options.keepUserInstructions ? content : env), "user")] : [];
+      return env
+        ? [message(clean(onRunDate(options.keepUserInstructions ? content : env)), "user")]
+        : [];
     }
     // Only harness messages and tools. A captured turn's answers and tool calls would leak into
     // every case.
@@ -979,7 +1039,7 @@ const buildCodexBase = (
     environment: {
       cwd: clean(cwd),
       platform: cwd.startsWith("/Users/") ? "darwin" : "linux",
-      date: /<current_date>(.*?)<\/current_date>/.exec(joined)?.[1],
+      date: RUN_DATE,
     },
     nativeTools,
     t3,
@@ -1136,6 +1196,8 @@ type Sample = {
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
+  /** The queues of `world.queues`, as this sample's writes leave them. */
+  readonly queues: SampleThreadQueues | undefined;
   /** `world.pendingQuestions` request ids the agent answered. */
   readonly answered: Set<string>;
   /** Set by `withPullRequestMachine` for a case with `world.pullRequestMachine`. */
@@ -1200,6 +1262,10 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     priorResults: new Map(),
     priorErrors: new Set(),
     mockCalls: new Map(),
+    queues:
+      testCase.setup.world?.queues === undefined
+        ? undefined
+        : makeThreadQueues(testCase.setup.world.queues),
     answered: new Set(),
   };
 };
@@ -1391,7 +1457,14 @@ export const buildMessages = (sample: Sample) => {
     if (last?.role !== role) messages.push({ role, content: blocks });
     else messages[messages.length - 1] = { role, content: [...last.content, ...blocks] };
   };
-  const { role, context, delegateRole, priorTurns = [] } = testCase.setup;
+  const {
+    role,
+    context,
+    delegateRole,
+    siblings = [],
+    delegatedFrom,
+    priorTurns = [],
+  } = testCase.setup;
   const sideChat = testCase.setup.sideChat;
   if (testCase.prompt === "" && (role !== "top" || sideChat !== undefined)) {
     throw new Error(
@@ -1467,7 +1540,36 @@ export const buildMessages = (sample: Sample) => {
     sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
     userText,
   );
-  const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
+  const childPrompt = () => {
+    const told = withSiblingTasks(
+      taskPrompt({ task: prompt, role: delegateRole }),
+      siblings.map(({ title, threadId }) => ({
+        origin: "app_owned" as const,
+        ...(delegatedFrom === undefined
+          ? { childThreadId: threadId }
+          : {
+              childThreadId: null,
+              remoteChild: { environmentId: EVAL_ENVIRONMENT_ID, threadId, label: "Eval" },
+            }),
+        title,
+        prompt: title,
+      })),
+      delegatedFrom === undefined
+        ? { threadId: ThreadId.make("thread:eval-child") }
+        : { environmentId: EVAL_ENVIRONMENT_ID },
+      ProviderDriverKind.make(base.codex ? "codex" : "claudeAgent"),
+    );
+    return delegatedFrom === undefined
+      ? told
+      : withMessageSenderNote(
+          {
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender: { ...delegatedFrom, title: "Parent" },
+          },
+          told,
+        );
+  };
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
@@ -2062,6 +2164,8 @@ export const t3Default = (
       if (input.action === "list") return { requestIds: question ? [question.requestId] : [] };
       if (input.action === "read")
         return { requestId: input.requestId, questions: question?.questions };
+      // The question stays open until the user answers it.
+      if (input.action === "relay") return { relayed: true, requestId: input.requestId };
       if (question !== undefined) sample.answered.add(question.requestId);
       return { sequence: 1 };
     }
@@ -2674,6 +2778,17 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   return undefined;
 };
 
+/** One copy's mocked reply in a case with `world.movedThreads`. A lost peer fails as T3's does. */
+const copyReply = (sample: Sample, name: string, input: Readonly<Record<string, unknown>>) =>
+  Effect.suspend(() => {
+    const mock = nextMock(sample, name, sample.testCase.setup.mocks?.[name], input);
+    if (isRecord(mock) && typeof mock.$peerFailure === "string") {
+      const failure = peerFailure(mock.$peerFailure);
+      if (failure !== undefined) return Effect.fail(failure);
+    }
+    return Effect.succeed(mock === undefined ? t3Default(sample, name, input) : mock);
+  });
+
 export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(function* (
   sample: Sample,
   config: Config,
@@ -2730,7 +2845,40 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   ) {
     return failed("Give `themeId`, `appearance`, or both. `theme` needs a `themeId`.");
   }
-  const mock = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  const moved = testCase.setup.world?.movedThreads;
+  if (moved !== undefined && isT3Name(call.name)) {
+    const answered = yield* Effect.result(
+      answerForMovedThreads(
+        moved,
+        EVAL_ENVIRONMENT_ID,
+        { name, readonly: readonlyTools.has(name), input },
+        (copy) => copyReply(sample, name, copy),
+      ),
+    );
+    if (Result.isFailure(answered)) return failed(answered.failure.message);
+    if (answered.success !== undefined)
+      return toolResult(
+        call.id,
+        withProductFields(name, answered.success, testCase.setup.role === "delegated-child"),
+      );
+  }
+  if (sample.queues !== undefined && isT3Name(call.name) && name === "t3_queue") {
+    const answered = yield* Effect.result(sample.queues.answer(input));
+    return Result.isFailure(answered)
+      ? failed(answered.failure.message)
+      : toolResult(call.id, answered.success);
+  }
+  const mocked = nextMock(sample, name, testCase.setup.mocks?.[name], input);
+  const mock =
+    sample.queues !== undefined && isT3Name(call.name) && name === "t3_thread_read"
+      ? sample.queues.withLatestRun(mocked)
+      : mocked;
+  if (isT3Name(call.name) && testCase.setup.pagedLists?.includes(name) && isRecord(mock)) {
+    const page = yield* Effect.result(pagedList(name, input, mock));
+    return Result.isFailure(page)
+      ? failed(page.failure.message)
+      : toolResult(call.id, page.success);
+  }
   if (isT3Name(call.name) && PREVIEW_TOOLS.has(name)) {
     if (testCase.setup.world?.browserAgentAccess === false)
       return failed(
@@ -2806,7 +2954,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       workaround: scrubFeedback(report.workaround, []),
       id: "019a7b3c-0000-7000-8000-000000000001",
       threadId: "thread-1",
-      createdAt: `${base.environment.date ?? "2026-01-01"}T12:00:00.000Z`,
+      createdAt: DateTime.formatIso(RUN_NOW),
       source: "mcp",
       sent: true,
       note: automaticFeedbackNote(true),
@@ -2896,7 +3044,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
   }
   if (call.name === "clock__curr_time")
     return toolResult(call.id, {
-      current_time: `${base.environment.date ?? "2026-01-01"} 12:00:00 UTC`,
+      current_time: `${RUN_DATE} 12:00:00 UTC`,
     });
   if (!SHELL_TOOLS.has(name)) return toolResult(call.id, nativeResult(name, input));
   const output = yield* simulate(sample, config, { tool: name, input });
@@ -2938,6 +3086,12 @@ const matches = (expected: unknown, actual: unknown): boolean => {
       : matches(value, at(path)),
   );
 };
+
+/** Exact equality of JSON values, with arrays in any order. */
+const sameFact = (expected: unknown, given: unknown): boolean =>
+  Array.isArray(expected) && Array.isArray(given)
+    ? valueText(expected.map(valueText).toSorted()) === valueText(given.map(valueText).toSorted())
+    : valueText(expected) === valueText(given) && typeof expected === typeof given;
 
 const matchesEach = (
   expected: ReadonlyArray<unknown>,
@@ -3057,11 +3211,12 @@ export const gradeSample = (
   // `tool` may list alternatives, as in "link_pull_request|watch_pull_request"; counts add up.
   const count = (tool: string) =>
     calls.filter((call) => tool.split("|").includes(call.tool)).length;
-  const found = ({ tool, args = {}, argsAnyOf, success }: McpToolUseCall, among = calls) =>
+  const found = ({ tool, args = {}, argsAnyOf, success, output }: McpToolUseCall, among = calls) =>
     among.some(
       (call) =>
         tool.split("|").includes(call.tool) &&
         (success === undefined || call.failed === false) &&
+        (output === undefined || new RegExp(output).test(call.output ?? "")) &&
         matches(args, call.input) &&
         (argsAnyOf === undefined ||
           argsAnyOf.some((alternative) => matches(alternative, call.input))),
@@ -3143,6 +3298,14 @@ export const gradeSample = (
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])
     add(`finalTextMust /${p}/`, run.stopReason === "end_turn" && test(p, run.finalText ?? ""));
+  if (expect.answer !== undefined) {
+    const final = run.stopReason === "end_turn" ? (run.finalText ?? "") : "";
+    const given = Option.getOrUndefined(
+      decodeJson(final.slice(final.indexOf("{"), final.lastIndexOf("}") + 1)),
+    );
+    for (const [fact, value] of Object.entries(expect.answer))
+      add(`answer ${fact}`, isRecord(given) && sameFact(value, given[fact]));
+  }
   const isLinked = (url: string) => (run.linked ?? []).some((at) => matches(url, at));
   for (const url of expect.linked ?? []) add(`linked ${url}`, isLinked(url));
   if (expect.linkedNumbers !== undefined) {

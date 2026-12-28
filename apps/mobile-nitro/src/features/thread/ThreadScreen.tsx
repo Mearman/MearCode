@@ -13,6 +13,7 @@ import {
   threadCanChangeProject,
   threadHandoffClosesComposer,
 } from "@t3tools/client-runtime/state/peerLinks";
+import { slowConnectionLabel } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -169,6 +170,7 @@ import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
+import { RelayedQuestions } from "./RelayedQuestions.tsx";
 import { WaitingRequestCards } from "./WaitingRequestCards.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
 import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
@@ -222,6 +224,7 @@ import {
   TimelineEntry,
   type TimelineRow,
 } from "./Timeline.tsx";
+import { RunLivenessCard } from "./RunLivenessCard.tsx";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard.tsx";
 import {
   syncWorktreeSetupDetails,
@@ -529,6 +532,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const thread = useAtomValue(environmentThreadDetails.threadOutlineAtom(threadRef));
   const syncingMessages = useSyncingMessages(threadRef, thread !== null);
   const savedCopy = useSavedThreadCopyLabel(threadRef, thread !== null);
+  const slowLink = useAtomValue(
+    environmentPresentations.connectionAtom(environmentId),
+    (connection) => connection?.slow,
+  );
   const shell = useAtomValue(environmentThreadShells.quietThreadShellAtom(threadRef));
   const titleMenu = useThreadTitleMenu(environmentId, inspectorPreview ? null : shell);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
@@ -1272,11 +1279,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const subtitle =
     gitMenu.busy ??
     savedCopy ??
-    (syncingMessages
-      ? m(msg("Syncing messages…"))
-      : environmentLabel !== undefined
-        ? `${projectTitle} · ${environmentLabel}`
-        : projectTitle);
+    (syncingMessages ? m(msg("Syncing messages…")) : slowConnectionLabel(slowLink, m)) ??
+    (environmentLabel !== undefined ? `${projectTitle} · ${environmentLabel}` : projectTitle);
   const header =
     titleMenu && Platform.OS === "ios" && !posture.startsWith("duo")
       ? iosThreadMenuTitle(
@@ -1336,6 +1340,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         ) : null}
         {shell ? <ThreadHandoffCard thread={shell} /> : null}
         {shell ? (
+          <RunLivenessCard key={`${shell.id}:${shell.runtime?.activeRunId}`} thread={shell} />
+        ) : null}
+        {shell ? (
           <UsageLimitRecoveryCard
             key={shell.latestRun?.runId}
             thread={shell}
@@ -1344,6 +1351,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         ) : null}
         <WaitingRequestCards threadRef={threadRef} />
         <ChildThreadApprovals threadRef={threadRef} />
+        <RelayedQuestions threadRef={threadRef} />
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
         ) : null}
@@ -1504,6 +1512,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             <ThreadHandoffCard thread={shell} />
             <WaitingRequestCards threadRef={threadRef} />
             <ChildThreadApprovals threadRef={threadRef} />
+            <RelayedQuestions threadRef={threadRef} />
             <ProviderSubagentBar
               provider={providerSubagentProvider}
               modelLabel={

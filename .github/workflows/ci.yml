@@ -35,6 +35,8 @@ jobs:
       rust: ${{ steps.detect.outputs.rust }}
       release_smoke: ${{ steps.detect.outputs.release_smoke }}
       stock_decode: ${{ steps.detect.outputs.stock_decode }}
+      stock_clients: ${{ steps.detect.outputs.stock_clients }}
+      stock_links: ${{ steps.detect.outputs.stock_links }}
       mobile_native: ${{ steps.detect.outputs.mobile_native }}
       mobile_bundle: ${{ steps.detect.outputs.mobile_bundle }}
     steps:
@@ -530,6 +532,23 @@ jobs:
           T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
           T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
         run: vp test run benchmarks/wireEfficiency.test.ts
+
+      # Not part of the cached suite: its servers read files the cache does not track.
+      - name: Measure a direct connection
+        if: >-
+          !cancelled() &&
+          (needs.changes.outputs.test_packages == '' ||
+          contains(needs.changes.outputs.test_packages, '@t3tools/client-runtime'))
+        working-directory: packages/client-runtime
+        env:
+          T3CODE_DIRECT_CONNECTION_REPORT_PATH: ${{ runner.temp }}/t3code-direct-connection.md
+        run: |
+          failed=0
+          vp test run --config vite.benchmark.config.ts || failed=$?
+          if test -f "$T3CODE_DIRECT_CONNECTION_REPORT_PATH"; then
+            cat "$T3CODE_DIRECT_CONNECTION_REPORT_PATH" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$failed"
 
       - name: Detect client wire benchmark report
         id: client_wire_benchmark
@@ -1116,6 +1135,62 @@ jobs:
       - name: Read what this build sends with the pinned upstream release
         run: vp run stock:check
 
+  # Two servers and two browser clients per state of the optional features, so each state has a
+  # runner of its own. stock-newest.yml runs the same check with upstream's newest build.
+  stock_clients:
+    name: Stock clients (features ${{ matrix.features }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.stock_clients != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["off", "on"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Drive each web client against the other server
+        uses: ./.github/actions/stock-check
+        with:
+          check: clients
+          release: pinned
+          features: ${{ matrix.features }}
+
+  stock_links:
+    name: Stock links (features ${{ matrix.features }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.stock_links != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["off", "on"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      - name: Link each server to the other
+        uses: ./.github/actions/stock-check
+        with:
+          check: links
+          release: pinned
+          features: ${{ matrix.features }}
+
   # Branch protection requires this job by its name, `Check`. It fails when any
   # other job fails, is cancelled, or is skipped without a reason, so splitting
   # or resharding jobs needs no ruleset change. Add every new job to `needs`.
@@ -1137,6 +1212,8 @@ jobs:
         mobile_bundle,
         release_smoke,
         stock_decode,
+        stock_clients,
+        stock_links,
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

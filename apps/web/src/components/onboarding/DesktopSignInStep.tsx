@@ -1,5 +1,3 @@
-import { IS_FORK_PRODUCT } from "@t3tools/shared/productName";
-import type { Clerk } from "@clerk/clerk-js";
 import { passkeys } from "@clerk/electron/passkeys";
 import { useAuth, useClerk } from "@clerk/react";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -15,13 +13,12 @@ import { useClientSettings, useClientSettingsHydrationStatus } from "../../hooks
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import { resolveClerkSignInProps } from "../clerk/authRedirect";
+import { availableMethods, likelyMethods, type SignInMethod } from "../clerk/signInMethods";
 import { GitHubIcon, GoogleIcon } from "../Icons";
 import { Button, InlineButton } from "../ui/button";
 import { SidebarInset } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-
-type SignInMethod = "github" | "google" | "email" | "passkey";
 
 const SKIPPED_STORAGE_KEY = "t3code:desktop-welcome-sign-in-skipped:v1";
 
@@ -31,41 +28,6 @@ const CANCELLED_CODES = new Set([
   "passkey_operation_aborted",
   "passkey_retrieval_cancelled",
 ]);
-
-// IsomorphicClerk forwards clerk-js's environment getter, but @clerk/react leaves it untyped.
-function hasEnvironment(clerk: object): clerk is Pick<Clerk, "__internal_environment"> {
-  return "__internal_environment" in clerk;
-}
-
-/** The methods this Clerk instance turns on and this window can finish, in display order. */
-function availableMethods(clerk: object): SignInMethod[] {
-  const settings = hasEnvironment(clerk) ? clerk.__internal_environment?.userSettings : undefined;
-  if (!settings) return [];
-  const social = settings.authenticatableSocialStrategies;
-  const firstFactor = (attribute: "email_address" | "passkey") =>
-    settings.attributes[attribute]?.enabled === true &&
-    settings.attributes[attribute].used_for_first_factor;
-  const methods: SignInMethod[] = [];
-  // A fork can finish neither a provider nor a passkey sign-in (clerkAppearance.ts says why).
-  if (IS_FORK_PRODUCT) return firstFactor("email_address") ? ["email"] : methods;
-  if (social.includes("oauth_github")) methods.push("github");
-  if (social.includes("oauth_google")) methods.push("google");
-  if (firstFactor("email_address")) methods.push("email");
-  // Linux Electron on the app's own scheme has neither renderer WebAuthn nor the native bridge.
-  if (firstFactor("passkey") && passkeys.isSupported()) methods.push("passkey");
-  return methods;
-}
-
-/**
- * What a loading page shows as disabled rows. Every available method is in this list, so rows
- * can only go away when Clerk loads and Skip never moves down onto a sign-in row.
- */
-function likelyMethods(): SignInMethod[] {
-  if (IS_FORK_PRODUCT) return ["email"];
-  return passkeys.isSupported()
-    ? ["github", "google", "email", "passkey"]
-    : ["github", "google", "email"];
-}
 
 function isCancelled(error: unknown) {
   return (
@@ -133,7 +95,7 @@ function SignedOutGate({
   // A failed Clerk load leaves nothing to sign in with; local setup goes on.
   if (clerk.status === "error" || (isLoaded && isSignedIn)) return children;
   // Undefined while Clerk loads, so no method is clickable before it is known to work.
-  const methods = isLoaded ? availableMethods(clerk) : undefined;
+  const methods = isLoaded ? availableMethods(clerk, passkeys.isSupported()) : undefined;
   if (methods?.length === 0) return children;
   return <SignInPage methods={methods} onSkip={onSkip} />;
 }
@@ -282,7 +244,7 @@ function SignInPage({
               className="mt-6 grid gap-2 [@media(max-height:30rem)]:mt-3 [@media(max-height:30rem)]:gap-1.5"
               aria-busy={methods === undefined || busy}
             >
-              {(methods ?? likelyMethods()).map((method) => {
+              {(methods ?? likelyMethods(passkeys.isSupported())).map((method) => {
                 const { label, icon: Icon } = buttons[method];
                 return (
                   <Button

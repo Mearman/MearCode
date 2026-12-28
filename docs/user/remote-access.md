@@ -45,7 +45,7 @@ Free T3 Connect accounts can link up to **3 host machines** (phones and browsers
 ## Pair over a LAN or private network
 
 - **Desktop host**: Enable **Settings → Sharing & access → Network access** (restarts desktop) and create a one-time pairing link.
-- **CLI host**: Run `mearcode up --lan` (background service) or `mearcode serve --lan` (foreground), then run `mearcode pair` to generate a QR code / pairing URL (`t3code://pair` opens directly in the desktop app).
+- **CLI host**: Run `mearcode up --lan` (background service) or `mearcode serve --lan` (foreground), then run `mearcode pair` to generate a QR code / pairing URL (a `mearcode://pair` link opens directly in the desktop app).
 - **Hosted web app (`app.t3.codes`)**: Requires an HTTPS endpoint (T3 Connect or Tailscale HTTPS). For plain HTTP on a LAN, open the direct pairing URL in a local browser or pair from the desktop/mobile app. For custom CAs on Android, install the CA certificate in Android security settings.
 - **Session lifetime**: Paired devices stay signed in while active; sessions unused for 30 days must re-pair.
 
@@ -54,6 +54,14 @@ Free T3 Connect accounts can link up to **3 host machines** (phones and browsers
 A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connect). MearCode learns LAN and Tailscale routes from any host that has T3 Connect or network access on. It reconnects over the route that worked last, then moves to a higher-priority route once that one is connected, so switching never interrupts your session. Reorder or add routes in **Settings → Environments** (**Add route**).
 
 Routes MearCode finds for a machine you added through T3 Connect still sign in through T3 Connect, so they stop working within an hour if T3 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through T3 Connect. The button appears only when the machine runs a MearCode version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of T3 Connect, or switching accounts, removes these routes from the device.
+
+### Slow connections
+
+If replies from a machine keep taking a second or more, its row in **Settings → Environments** and its open threads say **Slow connection**. If you opened the app from that machine's own address, it has no row in the list. Its threads still say it, and so do its details on the map on wide screens. You stay connected and can keep working. Short stalls, unsteady Wi-Fi and moderate packet loss do not show it.
+
+The app checks about every ten seconds, and slow replies within one check count once. The note appears when four of the last twelve checks were slow, and goes away after twelve in a row that were not, so usually after about two minutes. While an agent streams without a pause there are fewer checks, so it usually takes about 4 minutes to appear and 15 minutes to go away. Leaving the app and coming back starts this over, and so does a change of network that the app notices.
+
+A machine that is overloaded can look the same, because its replies are late too. The note never appears for a machine this app reaches at `localhost`.
 
 ### Tailscale HTTPS
 
@@ -127,6 +135,8 @@ If you choose a machine this app is connected to and it still needs a link, you 
 A **No project** thread continues in its own new folder under **No project** on the other machine. Update MearCode on both machines first. The folder can contain up to 10,000 files and folders and must fit in a 50 MiB transfer. Files excluded by `.gitignore`, `.env` files and their variants, and `node_modules` stay behind. The move stops if the folder contains links, special files, nested Git repositories, or names with colons or backslashes. If the other machine treats two names as the same file, the move also stops. In both cases the original thread stays active.
 
 A Git checkout continues in a new worktree of the project with the same repository. After either kind of move, the copy here becomes read-only with a way to open it there.
+
+[Questions from other threads](./subagents.md#questions-from-other-threads) that the thread shows and that are still open go with it. Update MearCode on both machines first: an older one leaves them out. They stay open in the threads that asked.
 
 If the thread's branch is already checked out on the other machine, that checkout is left alone and the new worktree starts without a branch, on the thread's commit. Scheduled tasks and webhooks that send to the thread wait while it is moving. They stay on this machine and turn off the next time they run after the move, so create them again on the other machine. Ignored files such as `.env` stay behind, and a move larger than 50 MB asks you to push the branch first. A long conversation arrives with its most recent messages. Submodules are checked out on the other machine from their remotes according to its worktree submodule setting (a move with uncommitted submodule or parent gitlink changes is refused if that setting is **Skip**—commit the parent gitlink change or choose another submodule setting on the other machine), so commit and push any changes inside a submodule first; run `git submodule init -- <path>` there if you later run Git submodule commands in the moved worktree.
 

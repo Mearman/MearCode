@@ -30,9 +30,11 @@ import { useRef, useState } from "react";
 
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import {
   type PendingThreadRequests,
+  type ThreadPendingUserInput,
   type ThreadUserInputQuestion,
   appendUnsentAnswers,
   displacedCustomAnswer,
@@ -47,7 +49,7 @@ import {
 import { mayDecide } from "@t3tools/client-runtime/state/threads";
 import * as Atom from "effect/reactivity/Atom";
 
-import { environmentThreadDetails, threadEnvironment } from "./threads";
+import { threadEnvironment } from "./threads";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -114,7 +116,7 @@ function pruneResolvedRequestDrafts(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   pendingRequestIds: ReadonlyArray<RuntimeRequestId>,
-  unansweredRequestIds: ReadonlyArray<RuntimeRequestId> = [],
+  unansweredRequestIds: ReadonlyArray<RuntimeRequestId>,
 ): void {
   const drafts = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
   const prunedDrafts = pruneResolvedUserInputDrafts(
@@ -126,18 +128,36 @@ function pruneResolvedRequestDrafts(
   if (prunedDrafts !== drafts) appAtomRegistry.set(userInputDraftsByRequestKeyAtom, prunedDrafts);
 
   const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
-  const attachmentDrafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
-  const counts = { ...appAtomRegistry.get(questionAttachmentPreparationAtom) };
-  let changed = false;
   const resolved = resolvedQuestionDraftKeys(
-    new Set([...Object.keys(attachmentDrafts), ...Object.keys(counts)]),
+    attachmentDraftKeys(prefix),
     prefix,
     pendingRequestIds,
   );
   const discard = new Set(resolvedQuestionDraftKeys(resolved, prefix, unansweredRequestIds));
   const threadKey = scopedThreadKey(environmentId, threadId);
-  for (const key of resolved) {
-    resolveQuestionImagePreparations(key, discard.has(key) ? null : threadKey);
+  clearAttachmentDrafts(prefix, resolved, (key) => (discard.has(key) ? null : threadKey));
+}
+
+/** Every question of a thread that holds attachments or is still preparing them. */
+function attachmentDraftKeys(prefix: string): ReadonlyArray<string> {
+  const keys = new Set([
+    ...Object.keys(appAtomRegistry.get(questionAttachmentDraftsAtom(prefix))),
+    ...Object.keys(appAtomRegistry.get(questionAttachmentPreparationAtom)),
+  ]);
+  return [...keys].filter((key) => key.startsWith(prefix));
+}
+
+/** `destination` is the draft that takes what a question is still preparing; null drops it. */
+function clearAttachmentDrafts(
+  prefix: string,
+  keys: ReadonlyArray<string>,
+  destination: (key: string) => string | null,
+): void {
+  const attachmentDrafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
+  const counts = { ...appAtomRegistry.get(questionAttachmentPreparationAtom) };
+  let changed = false;
+  for (const key of keys) {
+    resolveQuestionImagePreparations(key, destination(key));
     if (attachmentDrafts[key]) clearComposerDraft(key);
     if (key in counts) {
       delete counts[key];
@@ -192,25 +212,72 @@ onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unanswer
 
 /**
  * Drops `answeredRequestId`'s drafts as soon as the server accepts the
- * response, before the projection push that resolves it lands.
+ * response, before the projection push that resolves it lands. The pending list
+ * can lack a request that did not load, so no other request's drafts are touched.
  */
 function collectAnsweredRequestDrafts(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   answeredRequestId: RuntimeRequestId,
 ) {
-  const current = appAtomRegistry.get(
-    environmentThreadDetails.pendingRequestsAtom({ environmentId, threadId }),
+  clearUserInputDraft(userInputDraftKey(environmentId, threadId, answeredRequestId));
+  const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
+  const keys = attachmentDraftKeys(prefix);
+  const others = new Set(resolvedQuestionDraftKeys(keys, prefix, [answeredRequestId]));
+  clearAttachmentDrafts(
+    prefix,
+    keys.filter((key) => !others.has(key)),
+    () => null,
   );
-  // Missing detail is not resolution.
-  if (current === null) return;
-  pruneResolvedRequestDrafts(
-    environmentId,
-    threadId,
-    [...current.approvals, ...current.userInputs]
-      .map((request) => request.requestId)
-      .filter((requestId) => requestId !== answeredRequestId),
+}
+
+// A thread prunes its own drafts only while it is loaded.
+function clearUserInputDraft(requestKey: string) {
+  const { [requestKey]: _answered, ...others } = appAtomRegistry.get(
+    userInputDraftsByRequestKeyAtom,
   );
+  appAtomRegistry.set(userInputDraftsByRequestKeyAtom, others);
+}
+
+/** Answers another thread's question, sharing that thread's own drafts. */
+export function useRelayedQuestionAnswer(thread: ScopedThreadRef, request: ThreadPendingUserInput) {
+  const respondToUserInput = useAtomCommand(threadEnvironment.respondToUserInput, {
+    reportFailure: false,
+  });
+  const [responding, setResponding] = useState(false);
+  const requestKey = userInputDraftKey(thread.environmentId, thread.threadId, request.requestId);
+  const stored = useAtomValue(userInputDraftsByRequestKeyAtom)[requestKey];
+  const drafts = seedUserInputDraftAnswers(request.questions, stored ?? {});
+  const answers = buildPendingUserInputAnswers(request.questions, drafts);
+  return {
+    drafts,
+    answers,
+    responding,
+    selectOption: (question: ThreadUserInputQuestion, value: string) => {
+      const displaced = setUserInputDraftOption(requestKey, question, value);
+      if (!displaced) return;
+      const threadKey = scopedThreadKey(thread.environmentId, thread.threadId);
+      setComposerDraftText(
+        threadKey,
+        appendUnsentAnswers(getComposerDraftSnapshot(threadKey).text, [displaced]),
+      );
+    },
+    changeCustomAnswer: (question: ThreadUserInputQuestion, text: string) =>
+      setUserInputDraftCustomAnswer(requestKey, question, text),
+    submit: async () => {
+      if (answers === null || responding) return undefined;
+      setResponding(true);
+      const result = await respondToUserInput({
+        environmentId: thread.environmentId,
+        input: { threadId: thread.threadId, requestId: request.requestId, answers },
+      });
+      setResponding(false);
+      if (result._tag === "Success") {
+        clearUserInputDraft(requestKey);
+      }
+      return result;
+    },
+  };
 }
 
 export function useSelectedThreadRequests() {

@@ -182,6 +182,7 @@ import {
   threadLinkFor,
 } from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
+import { queuedSendDetails } from "./threadQueue.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import {
@@ -1226,6 +1227,7 @@ function listItemFromShell(
     pinned: shell.pinnedAt != null,
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...threadBackgroundWork(shell),
+    ...(shell.runLiveness === undefined ? {} : { liveness: shell.runLiveness }),
     waitingForInput: shell.pendingRuntimeRequest !== null,
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
@@ -1348,6 +1350,7 @@ function threadDetail(
     latestRunId: shell.latestRunId,
     ...(shell.lastErrorClass == null ? {} : { lastErrorClass: shell.lastErrorClass }),
     ...(shell.usageLimitResetAt == null ? {} : { usageLimitResetAt: shell.usageLimitResetAt }),
+    ...(shell.runLiveness === undefined ? {} : { liveness: shell.runLiveness }),
     activeRunId: detailActiveRunId(shell, projection),
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
@@ -2590,6 +2593,12 @@ const make = Effect.gen(function* () {
         ? terminalTransfers.find((transfer) => transfer.sourcePoint.runId === undefined)
         : undefined);
     const terminalStatus = terminalRun === undefined ? null : taskStatusForRun(terminalRun);
+    const liveness = isTerminalTaskStatus(status)
+      ? undefined
+      : child.runs.findLast(
+          (run) =>
+            run.status === "preparing" || run.status === "starting" || run.status === "running",
+        )?.liveness;
     const resultContextTransferId = resultTransfer?.id ?? null;
     const latestTerminalResultContextTransferId = terminalTransfer?.id ?? null;
     const modelSelection = executionRun?.modelSelection ??
@@ -2637,6 +2646,7 @@ const make = Effect.gen(function* () {
           ? null
           : pendingTaskApproval(child, task.id, childRun),
       waitTimedOut,
+      ...(liveness === undefined ? {} : { liveness }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -4664,6 +4674,11 @@ const make = Effect.gen(function* () {
         status: result.run.status,
         delivery: result.delivery,
         ...(result.read === undefined ? {} : { read: result.read }),
+        ...(yield* queuedSendDetails(
+          threadManagement,
+          { projectId: target.thread.projectId, threadId: input.threadId },
+          result,
+        ).pipe(Effect.provideService(ServerSettings.ServerSettingsService, serverSettings))),
         // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
         ...(input.mode === "queue" &&
         !input.freshContext &&

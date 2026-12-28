@@ -10,6 +10,20 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   transport retries. Endpoint resolution and opening an RPC session are single attempts. Transient
   failures use jittered, capped exponential backoff that resets only after a connection stays up;
   offline and auth failures wait for an explicit wakeup.
+- One attempt gives every saved route its turn. All are asked for the public description at once,
+  which sends no credential, and a few at a time of those that answer are signed in to. Silence
+  only costs a route its place in the order, because a busy machine is silent too: patience grows
+  while attempts end in silence. Do not add a short limit for one kind of address. Once the machine
+  has answered on one route, the first attempt soon gives up the silent ones. Later attempts give
+  each its whole limit, because the route that answers may never connect. A route
+  that failed is asked again while another is silent, so that a long attempt does not miss a server
+  that restarts. A refusal ends the retries only once the silent routes had the longest wait.
+- Only a reply from its own server shows that the machine is awake. A refused connection, a timeout,
+  another web server's answer and the relay's reports about the tunnel do not, though their failures
+  name the server as the hop too.
+- The route that worked last leads every attempt, with two exceptions. A T3 Connect or SSH route
+  saved above it stays first: nothing checks those beside a live session, so they would never be
+  moved back to. A route cooling down after it connected and soon dropped goes behind all others.
 - A better route connects beside the live session, which ends only once the new one is ready. That
   is what makes it safe to reconnect over the last working route first, whatever the saved order:
   otherwise a LAN address the device has left delays every reconnect.
@@ -48,6 +62,17 @@ active connections stay manageable without extending the credential's lifetime.
 - An open socket does not mean the environment is usable. The RPC session waits for initial server
   configuration, and shell and thread subscriptions maintain their own sync state. Never label a
   failed subscription "reconnecting" when the transport is healthy.
+- A slow link is a flag on a connected environment, not a phase of its own: code that gates sends
+  and uploads on `connected` must keep working, and slowness never reconnects.
+  [`linkQuality.ts`](../../packages/client-runtime/src/connection/linkQuality.ts) judges it from
+  round trips that happen anyway, so nothing may be sent to measure it. Pings stop while frames
+  arrive, so a link busy with one long stream is judged only by its few timed requests. Time only a
+  request whose handler does no work, or slow work on the host reads as a slow link.
+  A wrong label on a healthy link is worse than a missing one. So the limit stays above what a
+  radio wake-up, unsteady Wi-Fi or one resent packet adds, which means that loss shows only when it
+  is heavy. Comparing replies with the link's usual delay would catch milder loss, but labels some
+  healthy link at any setting. A server reached at a loopback address is not judged, because it has
+  no link.
 - Cached projections stay readable offline, but must never imply a live connection or overwrite
   newer live data on reconnect.
 - When a saved copy was last in step is stored beside it, not in it, so that a server with no
