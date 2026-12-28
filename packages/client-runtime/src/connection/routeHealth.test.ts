@@ -4,11 +4,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { BearerConnectionProfile, type ConnectionRoute } from "./catalog.ts";
 import {
+  AVAILABLE_CONNECTION_STATE,
   BearerConnectionTarget,
   ConnectionBlockedError,
   type ConnectionFailureCause,
   ConnectionTransientError,
 } from "./model.ts";
+import { presentConnectionState } from "./presentation.ts";
 import { explainingFailure, routeHealthText, routeOrigin } from "./routeHealth.ts";
 import { mergeLearnedRoutes } from "./routes.ts";
 
@@ -106,7 +108,9 @@ describe("explainingFailure", () => {
       answered = false,
     ) => ({ error: new ConnectionTransientError({ ...fields, detail: "x" }), answered });
     const own = [
-      failed({ reason: "session-pending", hop: "device", failureCause: "sign_in_missing" }),
+      // The sign-in is still loading, which it says without a place or a cause.
+      failed({ reason: "session-pending" }),
+      failed({ reason: "session-pending" }, true),
       failed({ reason: "relay-unavailable", hop: "relay", failureCause: "relay_error" }),
       failed({
         reason: "relay-unavailable",
@@ -118,7 +122,6 @@ describe("explainingFailure", () => {
       failed({ reason: "timeout", hop: "relay" }),
       // The address answered its check, and then the token for it could not be had.
       failed({ reason: "relay-unavailable", hop: "relay", failureCause: "relay_error" }, true),
-      failed({ reason: "session-pending", hop: "device", failureCause: "sign_in_missing" }, true),
     ];
     const direct = [
       failed({ reason: "network", hop: "device", failureCause: "local_network_ios" }),
@@ -133,6 +136,49 @@ describe("explainingFailure", () => {
       }
       // Neither says more than the other, so what the attempt ended in stays.
       expect(explainingFailure([relay], silence)).toBe(silence);
+    }
+  });
+
+  it("shows a missing sign-in over a guess, but not over what the system or T3 Connect named", () => {
+    const failed = (
+      fields: Omit<ConstructorParameters<typeof ConnectionTransientError>[0], "detail">,
+      answered = false,
+    ) => ({ error: new ConnectionTransientError({ ...fields, detail: "x" }), answered });
+    const offersReload = (
+      signIn: ReturnType<typeof failed>,
+      other: ReturnType<typeof failed>,
+      returned: ConnectionTransientError,
+    ) =>
+      presentConnectionState({
+        ...AVAILABLE_CONNECTION_STATE,
+        phase: "backoff",
+        lastFailure: returned,
+        shownFailure: explainingFailure([signIn, other], returned),
+      }).signInMissing === true;
+    // The second comes from an address that answered its check before the sign-in was needed.
+    for (const answered of [false, true]) {
+      const signIn = failed(
+        { reason: "session-pending", hop: "device", failureCause: "sign_in_missing" },
+        answered,
+      );
+      for (const weaker of [
+        failed({ reason: "network", hop: "server", failureCause: "certificate_possible" }),
+        failed({ reason: "network", hop: "server", failureCause: "local_network_macos" }),
+        failed({ reason: "network", hop: "server", failureCause: "local_network_browser" }),
+        failed({ reason: "timeout", hop: "server" }),
+        { error: silence, answered: false },
+      ]) {
+        expect(offersReload(signIn, weaker, weaker.error)).toBe(true);
+        expect(offersReload(signIn, weaker, signIn.error)).toBe(true);
+      }
+      for (const definite of [
+        failed({ reason: "network", hop: "device", failureCause: "local_network_ios" }),
+        failed({ reason: "network", hop: "server", failureCause: "certificate_untrusted" }),
+        failed({ reason: "endpoint-unavailable", hop: "tunnel", failureCause: "tunnel_down" }),
+      ]) {
+        expect(offersReload(signIn, definite, definite.error)).toBe(false);
+        expect(offersReload(signIn, definite, signIn.error)).toBe(false);
+      }
     }
   });
 
