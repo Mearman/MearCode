@@ -42,6 +42,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     processLossCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     /** Set when the provider process exited under a live server; absent means a server restart. */
     cause: Schema.optional(Schema.Literal("provider_exit")),
+    /** Set with the stored result, until the thread's queue has been settled on it. */
+    unsettled: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
@@ -367,6 +369,10 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly error: string;
   }) => Effect.Effect<boolean, EffectOutboxError>;
+  /** Records that the thread's queue was settled on a continuation's stored result. */
+  readonly markRestartContinuationSettled: (
+    effectId: string,
+  ) => Effect.Effect<void, EffectOutboxError>;
   readonly pruneSettled: Effect.Effect<number, EffectOutboxError>;
 }
 
@@ -582,6 +588,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       Effect.forEach(rows, rowToEffect).pipe(
         Effect.mapError((cause) => new EffectOutboxError({ operation, cause })),
       );
+
+    const unsettledPayload = sql`CASE WHEN effect_type = 'provider-runtime.continue'
+      THEN json_set(payload_json, '$.unsettled', json('true')) ELSE payload_json END`;
 
     const service: EffectOutboxV2Shape = {
       enqueue: Effect.fn("EffectOutbox.enqueue")(
@@ -975,6 +984,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'succeeded',
               lease_owner = NULL,
+              payload_json = ${unsettledPayload},
               completed_at = ${now},
               updated_at = ${now},
               last_error = NULL
@@ -1039,6 +1049,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'failed',
               lease_owner = NULL,
+              payload_json = ${unsettledPayload},
               completed_at = ${now},
               updated_at = ${now},
               last_error = ${error}
@@ -1059,6 +1070,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "fail", effectId, cause }),
+            ),
+          ),
+      ),
+      markRestartContinuationSettled: Effect.fn("EffectOutbox.markRestartContinuationSettled")(
+        (effectId) =>
+          sql`
+            UPDATE orchestration_v2_effect_outbox
+            SET payload_json = json_remove(payload_json, '$.unsettled')
+            WHERE effect_id = ${effectId}
+              AND status NOT IN ('pending', 'running')
+              AND json_extract(payload_json, '$.unsettled') IS 1
+          `.pipe(
+            Effect.asVoid,
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "mark-continuation-settled", effectId, cause }),
             ),
           ),
       ),
