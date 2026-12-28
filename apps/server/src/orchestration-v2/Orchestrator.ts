@@ -9538,13 +9538,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           continuationFailedBeforePrompt(source, projection.providerTurns)
         ) ||
         projection.thread.providerInstanceId !== source.providerInstanceId ||
-        projection.runs.some(
-          (run) =>
-            run.id !== source.id &&
-            run.status !== "queued" &&
-            !cancelledBeforeStart(run) &&
-            runRanAfter(run, source),
-        ) ||
+        newerRunRan(projection.runs, source) ||
         restartContinuationBlockReason(
           {
             ...projection,
