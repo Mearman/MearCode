@@ -1155,16 +1155,18 @@ describe("settle and snooze while the environment is offline", () => {
       const changes = yield* Queue.unbounded<void>();
       const storing = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
+      let isConnected = false;
       const h = yield* makeHarness({
         connected: false,
         storedCommands: false,
         changes: Stream.fromQueue(changes),
         written: () =>
-          h.registry.get(h.statusAtom(ENVIRONMENT_ID)) === "live"
+          isConnected
             ? Deferred.succeed(storing, undefined).pipe(Effect.andThen(Deferred.await(release)))
             : Effect.void,
       });
       yield* Effect.exit(h.commands.settle.run(h.registry, target));
+      isConnected = true;
       yield* h.reconnect();
       yield* Deferred.await(storing);
       // The connection drops and is back at once, on the same session.
