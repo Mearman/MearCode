@@ -847,6 +847,31 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect("closes an agent that never took the stopped prompt, then starts its queue", () => {
+    const t = Thread.ref("stored-force-stop-unanswered-start");
+    const opens = [
+      Story.call(Provider.openSession, { threadId: t }),
+      Story.succeed(Provider.openSession),
+    ];
+    return Story.make({
+      name: "stored-force-stop-unanswered-start",
+      providers: { codex: { ...codex, scriptOpenSession: true } },
+    })(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first")),
+      ...opens,
+      // Never answered, so there is no turn that a Force stop could interrupt.
+      Story.call(Provider.startTurn, { threadId: t, text: "first" }),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.when(Thread.forceStop(t)),
+      // The old session may still run the first prompt, so the queued message gets a new one.
+      ...opens,
+      Story.turnStarts(t, /waiting$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["interrupted", "completed"]),
+    );
+  });
+
   it.effect("stops work left on a shared agent before its next turn, after killing another", () => {
     const t = Thread.ref("stored-force-stop-two-agents");
     const other = Thread.ref("stored-force-stop-two-agents-other");

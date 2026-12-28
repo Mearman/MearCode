@@ -2238,6 +2238,7 @@ const make = Effect.gen(function* () {
       sessionIds,
       throughRunOrdinal,
       stoppedTurns,
+      startingSessionId,
       endedByKill,
       ending,
     }: {
@@ -2249,7 +2250,12 @@ const make = Effect.gen(function* () {
       readonly stoppedTurns: ReadonlyArray<
         Pick<ProviderAdapter.ProviderAdapterInterruptInput, "providerThread" | "providerTurnId">
       >;
-      /** Whether the kill ended every agent that could work on `stoppedTurns`. */
+      /**
+       * The session of a stopped run that had no provider turn yet. Its agent may have the prompt,
+       * or still get to it, and there is no turn to interrupt.
+       */
+      readonly startingSessionId: ProviderSessionId | undefined;
+      /** Whether the kill ended every agent that could work on what was stopped. */
       readonly endedByKill: boolean;
       /** Collects what is ending the sessions, which can outlast this effect. */
       readonly ending: Array<Fiber.Fiber<unknown, unknown>>;
@@ -2287,8 +2293,8 @@ const make = Effect.gen(function* () {
           Effect.forkIn(layerScope),
           Effect.tap((fiber) => Effect.sync(() => ending.push(fiber))),
         );
-      // The stored turns have ended, so a session that stays open is told here to stop them.
-      // Succeeds with whether its agent confirmed that in time.
+      // The turns are stored as ended already, which tells the agent nothing. This interrupts them.
+      // Succeeds with whether nothing of what was stopped can still run in the session.
       const interruptStoppedTurns = Effect.fn("ThreadManagementService.interruptStoppedTurns")(
         function* (providerSessionId: ProviderSessionId) {
           const session = yield* sessions.get(providerSessionId);
@@ -2312,7 +2318,7 @@ const make = Effect.gen(function* () {
               ),
             { concurrency: "unbounded" },
           );
-          return !stopped.includes(false);
+          return providerSessionId !== startingSessionId && !stopped.includes(false);
         },
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", {
@@ -2331,7 +2337,7 @@ const make = Effect.gen(function* () {
           reason: "manual_shutdown",
           detail: FORCE_STOP_REASON,
         });
-      // Closes a session whose agent did not confirm the interrupt, as it may still work. A later run
+      // Closes a session whose agent is not known to have stopped, as it may still work. A later run
       // of the thread waits for this before it starts its turn, and can open a new session. An agent
       // that another thread works on by then is left running, as closing it would end that work too.
       const stopOrClose = Effect.fnUntraced(function* (providerSessionId: ProviderSessionId) {
@@ -2483,7 +2489,13 @@ const make = Effect.gen(function* () {
               turnItemStatuses: ["pending", "running", "waiting"],
             },
           );
-          const backgroundItems = pendingBackgroundTurnItems({ turnItems, runs: records.runs });
+          // `records` has only the runs that a Stop acts on, and older ones can own these items.
+          const { runs: itemRuns } = yield* orchestrator.getThreadRecords(
+            input.threadId,
+            ["runs"],
+            { runIds: turnItems.flatMap((item) => (item.runId === null ? [] : [item.runId])) },
+          );
+          const backgroundItems = pendingBackgroundTurnItems({ turnItems, runs: itemRuns });
           const { providerTurns: backgroundTurns } = yield* orchestrator.getThreadRecords(
             input.threadId,
             ["providerTurns"],
@@ -2498,7 +2510,7 @@ const make = Effect.gen(function* () {
             ...latestBackgroundTurns({
               items: backgroundItems,
               turns: backgroundTurns,
-              runs: records.runs,
+              runs: itemRuns,
               exceptProviderThreadId: providerTurn?.providerThreadId,
             }),
           ].flatMap((turn) => {
@@ -2509,6 +2521,11 @@ const make = Effect.gen(function* () {
               ? []
               : [{ providerThread, providerTurnId: turn.id }];
           });
+          const startingSessionId =
+            target !== undefined && isActiveRun(target) && providerTurn === undefined
+              ? (records.providerThreads.find(({ id }) => id === target.providerThreadId)
+                  ?.providerSessionId ?? undefined)
+              : undefined;
           const command = {
             commandId: CommandId.make(
               `server:force-stop:${input.threadId}:${yield* Clock.currentTimeMillis}`,
@@ -2569,6 +2586,7 @@ const make = Effect.gen(function* () {
               sessionIds,
               throughRunOrdinal: target?.ordinal ?? 0,
               stoppedTurns,
+              startingSessionId,
               endedByKill,
               ending,
             }).pipe(Effect.forkIn(layerScope));
