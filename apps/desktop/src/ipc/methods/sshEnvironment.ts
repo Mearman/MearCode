@@ -18,6 +18,7 @@ import {
   DesktopDiscoveredSshHostSchema,
   DesktopSshBearerBootstrapInputSchema,
   DesktopSshBearerRequestInputSchema,
+  DesktopSshEnvironmentDisconnectInputSchema,
   DesktopSshEnvironmentEnsureInputSchema,
   DesktopSshEnvironmentEnsureResultSchema,
   DesktopSshEnvironmentTargetSchema,
@@ -176,11 +177,14 @@ export const releaseSshTunnelClaim = DesktopIpc.makeIpcMethod({
 
 export const disconnectSshEnvironment = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.DISCONNECT_SSH_ENVIRONMENT_CHANNEL,
-  payload: DesktopSshEnvironmentTargetSchema,
+  payload: DesktopSshEnvironmentDisconnectInputSchema,
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.sshEnvironment.disconnectEnvironment")(function* (target) {
+  handler: Effect.fn("desktop.ipc.sshEnvironment.disconnectEnvironment")(function* ({
+    target,
+    options,
+  }) {
     const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
-    yield* sshEnvironment.disconnectEnvironment(target);
+    yield* sshEnvironment.disconnectEnvironment(target, options);
   }),
 });
 

@@ -2,6 +2,7 @@ import type { AuthClientPresentationMetadata } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   DesktopSshEnvironmentBootstrap,
+  DesktopSshEnvironmentDisconnectOptions,
   DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts/ipc";
 import * as Context from "effect/Context";
@@ -113,8 +114,10 @@ export class SshEnvironmentGateway extends Context.Service<
       readonly target: DesktopSshEnvironmentTarget;
       readonly bearerToken?: string;
     }) => Effect.Effect<PreparedSshEnvironment, ConnectionAttemptError>;
+    /** Closes the tunnel and stops the server this desktop launched, unless `keepServer`. */
     readonly disconnect: (
       target: DesktopSshEnvironmentTarget,
+      options?: DesktopSshEnvironmentDisconnectOptions,
     ) => Effect.Effect<void, ConnectionAttemptError>;
   }
 >()("@t3tools/client-runtime/platform/capabilities/SshEnvironmentGateway") {}

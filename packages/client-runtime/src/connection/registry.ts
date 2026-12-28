@@ -2,6 +2,7 @@ import { routineSpan } from "@t3tools/shared/routineSpan";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopSshEnvironmentDisconnectOptions } from "@t3tools/contracts/ipc";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -831,7 +832,8 @@ export const make = Effect.gen(function* () {
         for (const route of refused) {
           const profile = Option.getOrNull(route.profile);
           if (profile !== null && isSshConnectionProfile(profile)) {
-            yield* disconnectSsh(environmentId, profile);
+            // The new route may reach the same server, so only this route's tunnel closes.
+            yield* disconnectSsh(environmentId, profile, { keepServer: true });
           }
         }
         return true;
@@ -1164,8 +1166,12 @@ export const make = Effect.gen(function* () {
     return yield* withLeaseLock(environmentId, removeLocked(environmentId));
   });
 
-  const disconnectSsh = (environmentId: EnvironmentId, profile: SshConnectionProfile) =>
-    ssh.disconnect(profile.target).pipe(
+  const disconnectSsh = (
+    environmentId: EnvironmentId,
+    profile: SshConnectionProfile,
+    options?: DesktopSshEnvironmentDisconnectOptions,
+  ) =>
+    ssh.disconnect(profile.target, options).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Could not disconnect the managed SSH environment.", {
           environmentId,

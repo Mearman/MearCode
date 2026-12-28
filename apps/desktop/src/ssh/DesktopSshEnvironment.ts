@@ -2,6 +2,7 @@ import type {
   DesktopDiscoveredSshHost,
   DesktopSshEnvironmentBootstrap,
   DesktopSshEnvironmentTarget,
+  DesktopSshEnvironmentDisconnectOptions,
   DesktopSshEnvironmentEnsureOptions,
 } from "@t3tools/contracts/ipc";
 import { CLI_RELEASE_BASE_URL_ENV } from "@t3tools/shared/cliRelease";
@@ -74,6 +75,7 @@ export class DesktopSshEnvironment extends Context.Service<
     readonly finishTunnelClaim: (claim: string, retain: boolean) => Effect.Effect<void>;
     readonly disconnectEnvironment: (
       target: DesktopSshEnvironmentTarget,
+      options?: DesktopSshEnvironmentDisconnectOptions,
     ) => Effect.Effect<void, DesktopSshEnvironmentOperationError>;
     readonly closeAllTunnels: Effect.Effect<void>;
   }
@@ -208,8 +210,8 @@ export const make = Effect.gen(function* () {
     ),
     finishTunnelClaim: manager.finishTunnelClaim,
     disconnectEnvironment: Effect.fn("desktop.ssh.disconnectEnvironment")(
-      function* (target) {
-        return yield* manager.disconnectEnvironment(target);
+      function* (target, disconnectOptions) {
+        return yield* manager.disconnectEnvironment(target, disconnectOptions);
       },
       Effect.provideService(SshAuth.SshPasswordPrompt, passwordPrompt),
       Effect.provide(runtimeContext),

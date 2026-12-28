@@ -4,6 +4,7 @@ import {
 } from "@t3tools/contracts/desktopBootstrap";
 import type {
   DesktopSshEnvironmentBootstrap,
+  DesktopSshEnvironmentDisconnectOptions,
   DesktopSshEnvironmentEnsureOptions,
   DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts/ipc";
@@ -201,8 +202,10 @@ export interface SshEnvironmentManagerShape {
     SshEnvironmentEffectContext
   >;
   readonly finishTunnelClaim: (claim: string, retain: boolean) => Effect.Effect<void>;
+  /** Closes the tunnel and stops the server this desktop launched, unless `keepServer`. */
   readonly disconnectEnvironment: (
     target: DesktopSshEnvironmentTarget,
+    options?: DesktopSshEnvironmentDisconnectOptions,
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
   /** Closes every tunnel, as the manager's scope finalizer does. */
   readonly closeAllTunnels: Effect.Effect<void>;
@@ -2604,6 +2607,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
 
   const disconnectEnvironment = Effect.fn("ssh/tunnel.disconnectEnvironment")(function* (
     target: DesktopSshEnvironmentTarget,
+    disconnectOptions?: DesktopSshEnvironmentDisconnectOptions,
   ): Effect.fn.Return<void, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
     yield* Effect.logInfo("ssh.environment.disconnect.start", sshTargetLogFields(target));
     const baseResolved = yield* resolveSshTarget(target.alias || target.hostname);
@@ -2630,12 +2634,14 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           }).pipe(Effect.uninterruptible);
         }
         preferredPorts.delete(key);
-        const launcherId = yield* resolveLauncherId;
-        yield* runWithSshAuth({
-          key,
-          target: resolvedTarget,
-          operation: (authOptions) => stopRemoteServer(resolvedTarget, authOptions, launcherId),
-        });
+        if (disconnectOptions?.keepServer !== true) {
+          const launcherId = yield* resolveLauncherId;
+          yield* runWithSshAuth({
+            key,
+            target: resolvedTarget,
+            operation: (authOptions) => stopRemoteServer(resolvedTarget, authOptions, launcherId),
+          });
+        }
         yield* Effect.logInfo("ssh.environment.disconnect.succeeded", {
           ...sshTargetLogFields(resolvedTarget),
           key,
