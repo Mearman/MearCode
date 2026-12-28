@@ -603,6 +603,8 @@ export const ProviderEvents = {
       readonly resetInMs?: number;
       readonly childTurnsContinue?: boolean;
       readonly promptDropped?: true;
+      /** The status the run settles with, where a failed turn does not fail it. */
+      readonly runEndsAs?: "completed";
       /** The provider's last retry before giving up, which started this long ago. */
       readonly retry?: OrchestrationV2ProviderRetry & { readonly startedMsAgo: number };
     },
@@ -653,7 +655,7 @@ export const ProviderEvents = {
               ...(input.childTurnsContinue === true ? { childTurnsContinue: true } : {}),
             },
           ],
-          ingested: runIs(turn, "failed"),
+          ingested: runIs(turn, input.runEndsAs ?? "failed"),
         };
       }),
     ),

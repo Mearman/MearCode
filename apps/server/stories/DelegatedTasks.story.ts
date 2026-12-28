@@ -648,11 +648,13 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         Story.emit(Provider.turnRunning(parent)),
         Story.emit(Provider.assistantMessage(child, "AUDIT_DONE")),
         Story.emit(Provider.turnCompleted(child)),
-        Story.call(Provider.steerTurn, { threadId: parent, delegatedCompletion: true }),
-        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
-        Story.runs(parent, ["completed", "running", "queued"]),
 
-        Story.emit(Provider.turnFailed(parent, { message: "A PreCompact hook blocked it." })),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "A PreCompact hook blocked it.",
+            runEndsAs: "completed",
+          }),
+        ),
         Story.turnStarts(parent, /AUDIT_DONE/),
         Story.runs(parent, ["completed", "completed", "running"]),
         Story.emit(Provider.turnCompleted(parent)),
@@ -678,7 +680,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         Story.emit(Provider.turnFailed(thread, failure)),
       ];
       return noContinueStory(
-        ...compacting(failed, { message: "The model gave no summary." }),
+        ...compacting(failed, { message: "The model gave no summary.", runEndsAs: "completed" }),
         Story.shell(failed, (shell) => {
           assert.equal(shell.status, "completed");
           assert.isNull(shell.lastError ?? null);

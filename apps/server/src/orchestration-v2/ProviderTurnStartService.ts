@@ -3964,7 +3964,9 @@ export const layer: Layer.Layer<
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
         resume: manualResume && unsentResumeMessage === undefined,
-        ...(idleCompactionOf(providerMessage) === undefined ? {} : { idleCompaction: true as const }),
+        ...(idleCompactionOf(providerMessage) === undefined
+          ? {}
+          : { idleCompaction: true as const }),
         nativeThreadHasTurns:
           acceptedAttempts.some(
             (source) =>

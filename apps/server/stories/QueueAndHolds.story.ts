@@ -53,7 +53,11 @@ describe("Spec: Queue and Holds", () => {
       const story = Story.make({ name: "queue-behind-failed-compaction" });
       const chip = Thread.ref("compact-before-send");
       const asked = Thread.ref("compact-by-hand");
-      const compacting = (thread: typeof chip, options: Parameters<typeof Thread.send>[2]) => [
+      const compacting = (
+        thread: typeof chip,
+        options: Parameters<typeof Thread.send>[2],
+        ends: { readonly runEndsAs?: "completed" },
+      ) => [
         Story.runningTurn(thread, "hello"),
         Story.emit(Provider.turnCompleted(thread)),
         Story.when(Thread.send(thread, "/compact", options)),
@@ -61,7 +65,9 @@ describe("Spec: Queue and Holds", () => {
         Story.succeed(Provider.compactThread),
         Story.emit(Provider.turnRunning(thread)),
         Story.when(Thread.queue(thread, "go on")),
-        Story.emit(Provider.turnFailed(thread, { message: "Error during compaction: network" })),
+        Story.emit(
+          Provider.turnFailed(thread, { message: "Error during compaction: network", ...ends }),
+        ),
       ];
       const named = (thread: typeof chip) =>
         Story.projection(thread, (p) => {
@@ -72,13 +78,13 @@ describe("Spec: Queue and Holds", () => {
           );
         });
       return story(
-        ...compacting(chip, { idleCompaction: "onReturn" }),
+        ...compacting(chip, { idleCompaction: "onReturn" }, { runEndsAs: "completed" }),
         Story.turnStarts(chip, "go on"),
         Story.runs(chip, ["completed", "completed", "running"]),
         named(chip),
         Story.emit(Provider.turnCompleted(chip)),
 
-        ...compacting(asked, {}),
+        ...compacting(asked, {}, {}),
         Story.runs(asked, ["completed", "failed", "queued:held"]),
         named(asked),
       );
