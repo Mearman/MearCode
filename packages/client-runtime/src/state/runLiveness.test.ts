@@ -1,14 +1,26 @@
-import { EnvironmentId, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type { ModelListSource } from "@t3tools/shared/listedModels";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { presentRunLiveness } from "./runLiveness.ts";
-import { makeRunRecovery, runRecoveryChoices, selectRunRecovery } from "./runRecovery.ts";
+import {
+  makeRunRecovery,
+  runRecoveryChoices,
+  type RunRecoveryResult,
+  selectRunRecovery,
+  stopAndMove,
+} from "./runRecovery.ts";
+import type { AtomCommandResult } from "./runtime.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 
@@ -64,6 +76,25 @@ describe("run liveness", () => {
     expect(present(hung("prompt"))?.description).toContain("repeat work");
   });
 
+  it("names the earlier step a start waits for, and warns of no repeat it cannot know of", () => {
+    const behind = (type: string) =>
+      present(
+        thread(
+          { state: "not_started", since, phase: "earlier_step", lastSeen: { type, running: true } },
+          "starting",
+        ),
+      )?.description;
+    expect(behind("provider-turn.interrupt")).toContain("Stopping earlier work");
+    expect(behind("from-a-newer-server")).toContain("An earlier step");
+    for (const phase of [undefined, "from-a-newer-server"]) {
+      const unknown = thread(
+        { state: "not_started", since, ...(phase === undefined ? {} : { phase }) },
+        "starting",
+      );
+      expect(present(unknown)?.description).not.toContain("repeat work");
+    }
+  });
+
   it("shows a start held by a limit as waiting, with the reset time", () => {
     const held = thread({ state: "usage_limit", since, resetAt: since }, "starting");
     expect(resolveThreadListStatus(held)).toBe("waiting");
@@ -103,7 +134,7 @@ describe("run recovery", () => {
   const ref = { environmentId, threadId };
   const base = v2Projection;
   const withRun = (
-    status: "running" | "interrupted" | "completed",
+    status: "preparing" | "running" | "interrupted" | "completed",
   ): OrchestrationV2ThreadProjection => ({
     ...base,
     runs: [
@@ -120,17 +151,56 @@ describe("run recovery", () => {
         status,
         requestedAt: base.thread.createdAt,
         startedAt: null,
-        completedAt: status === "running" ? null : base.thread.createdAt,
+        completedAt: status === "running" || status === "preparing" ? null : base.thread.createdAt,
         checkpointId: null,
         contextHandoffId: null,
       },
     ],
   });
 
-  const recover = (endsAs: "interrupted" | "completed" | null) => {
+  /** A run whose worktree was never made, before and after its Stop. */
+  const withPreparation = (
+    status: "preparing" | "interrupted",
+  ): OrchestrationV2ThreadProjection => {
+    const projection = withRun(status);
+    return {
+      ...projection,
+      thread: { ...base.thread, worktreePath: null },
+      runs: projection.runs.map((run) => ({
+        ...run,
+        workspacePreparation: { type: "worktree" as const, baseRef: "main" },
+      })),
+      turnItems: [
+        {
+          id: TurnItemId.make("item-preparation"),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: status === "preparing" ? "running" : "interrupted",
+          title: null,
+          startedAt: null,
+          completedAt: null,
+          updatedAt: base.thread.createdAt,
+          type: "command_execution",
+          input: "Preparing workspace",
+        },
+      ],
+    };
+  };
+
+  const recover = (
+    endsAs: "interrupted" | "completed" | null,
+    before = withRun("running"),
+    after = endsAs === null ? before : withRun(endsAs),
+  ) => {
     const registry = AtomRegistry.make();
     const projection = Atom.make<{ readonly projection: OrchestrationV2ThreadProjection } | null>({
-      projection: withRun("running"),
+      projection: before,
     }).pipe(Atom.keepAlive);
     const calls: Array<string> = [];
     const accept = (name: string) => async (request: { readonly input: object }) => {
@@ -147,7 +217,7 @@ describe("run recovery", () => {
       queueAtom: () => Atom.make({ isHeld: true }),
       interruptTurn: async (request) => {
         const result = await accept("stop")(request);
-        if (endsAs !== null) registry.set(projection, { projection: withRun(endsAs) });
+        if (endsAs !== null) registry.set(projection, { projection: after });
         return result;
       },
       setRuntimeMode: accept("runtime-mode"),
@@ -184,47 +254,152 @@ describe("run recovery", () => {
     expect(calls).toEqual(["stop"]);
   });
 
-  it("offers only what the client may do, and no provider switch while the worktree is missing", () => {
-    const row = {
-      projectId: base.thread.projectId,
-      providerInstanceId: base.thread.providerInstanceId,
-      runtime: null,
-      archivedAt: null,
-      handoff: null,
-      pendingBackgroundTasks: [],
-      source: v2ThreadShell,
-    };
-    const choices = (
-      projection: OrchestrationV2ThreadProjection,
-      canOperate = true,
-      kind: "not_started" | "usage_limit" | "waiting_slot" = "not_started",
-    ) =>
-      runRecoveryChoices({
-        kind,
-        thread: row,
-        recovery: selectRunRecovery(projection),
-        config: null,
-        canOperate,
-        canMoveThreads: true,
-      });
+  it("prepares the workspace again when the run stopped while preparing it", async () => {
+    const { calls, recovery } = recover(
+      "interrupted",
+      withPreparation("preparing"),
+      withPreparation("interrupted"),
+    );
+    expect(await recovery.continueRun(ref, runId, null)).toEqual({ status: "done" });
+    expect(calls).toEqual(["stop", "prepare"]);
+  });
+
+  const provider = (instance: string): ServerProvider => ({
+    instanceId: ProviderInstanceId.make(instance),
+    driver: ProviderDriverKind.make(instance),
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: since,
+    slashCommands: [],
+    skills: [],
+    models: [{ slug: `${instance}-model`, name: instance, isCustom: false, capabilities: null }],
+  });
+  const other = "claudeAgent";
+  const config: ModelListSource = {
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: [
+      { ...provider("codex"), instanceId: base.thread.providerInstanceId },
+      provider(other),
+    ],
+  };
+  const choices = (
+    projection: OrchestrationV2ThreadProjection,
+    options: Partial<Pick<Parameters<typeof runRecoveryChoices>[0], "kind" | "canOperate">> = {},
+  ) =>
+    runRecoveryChoices({
+      kind: "not_started",
+      thread: {
+        projectId: base.thread.projectId,
+        providerInstanceId: base.thread.providerInstanceId,
+        runtime: thread(undefined).runtime,
+        archivedAt: null,
+        handoff: null,
+        pendingBackgroundTasks: [],
+        source: v2ThreadShell,
+      },
+      recovery: selectRunRecovery(projection),
+      config,
+      canOperate: true,
+      canMoveThreads: true,
+      ...options,
+    });
+  const offered = (result: ReturnType<typeof choices>) => ({
+    ...result,
+    providers: result.providers.map(({ modelSelection }) => modelSelection.model),
+  });
+
+  it("offers a retry, the other providers and a move, and none of them to a read-only client", () => {
     const running = withRun("running");
-    expect(choices(running)).toMatchObject({ canRetry: true, canMove: true });
-    expect(choices(running, false)).toEqual({ canRetry: false, providers: [], canMove: false });
+    expect(offered(choices(running))).toEqual({
+      canRetry: true,
+      providers: [`${other}-model`],
+      canMove: true,
+    });
+    expect(choices(running, { canOperate: false })).toEqual({
+      canRetry: false,
+      providers: [],
+      canMove: false,
+    });
+  });
 
-    // A retry would be a person's own turn, which skips what holds the task back.
+  it("offers no retry where a person's own turn would skip what holds the task back", () => {
     for (const kind of ["usage_limit", "waiting_slot"] as const) {
-      expect(choices(running, true, kind)).toMatchObject({ canRetry: false, canMove: true });
+      expect(offered(choices(withRun("running"), { kind }))).toEqual({
+        canRetry: false,
+        providers: [`${other}-model`],
+        canMove: true,
+      });
     }
+  });
 
-    const preparing: OrchestrationV2ThreadProjection = {
-      ...running,
-      thread: { ...base.thread, worktreePath: null },
-      runs: running.runs.map((run) => ({
-        ...run,
-        status: "preparing" as const,
-        workspacePreparation: { type: "worktree" as const, baseRef: "main" },
-      })),
+  it("offers only a retry of the setup while the worktree is missing", () => {
+    expect(choices(withPreparation("preparing"))).toMatchObject({ canRetry: true, providers: [] });
+  });
+
+  it("offers no move while messages are queued, since a Stop holds them", () => {
+    const running = withRun("running");
+    const queued = running.runs.map((run) => ({
+      ...run,
+      id: RunId.make("run-2"),
+      ordinal: 2,
+      status: "queued" as const,
+    }));
+    expect(choices({ ...running, runs: [...running.runs, ...queued] })).toMatchObject({
+      canRetry: true,
+      canMove: false,
+    });
+  });
+
+  describe("a move that has to stop the run first", () => {
+    const failure = AsyncResult.failure(Cause.fail(new Error("The machine is offline.")));
+    const move = async (
+      ends: {
+        readonly stopped?: RunRecoveryResult;
+        readonly moved?: AtomCommandResult<unknown, unknown>;
+      },
+      dismissed: boolean,
+    ) => {
+      let open = true;
+      const seen: Array<string> = [];
+      await stopAndMove({
+        stop: async () => {
+          seen.push("stop");
+          if (dismissed) open = false;
+          return ends.stopped ?? { status: "done" };
+        },
+        start: async () => {
+          seen.push("start");
+          return ends.moved ?? AsyncResult.success(undefined);
+        },
+        isOpen: () => open,
+        close: () => seen.push("close"),
+        showInScreen: (reason) => seen.push(`screen: ${reason}`),
+        showInApp: (reason) => seen.push(`app: ${reason}`),
+        resolve: mSource,
+      });
+      return seen;
     };
-    expect(selectRunRecovery(preparing)).toMatchObject({ canContinue: true, needsWorktree: true });
+    const notStopped = "The provider has not ended the turn yet. Try again once it has stopped.";
+
+    it("shows its failure where the person is, in the screen or once that is gone", async () => {
+      const stuck = { stopped: { status: "not_stopped" } } as const;
+      expect(await move(stuck, false)).toEqual(["stop", `screen: ${notStopped}`]);
+      expect(await move(stuck, true)).toEqual(["stop", `app: ${notStopped}`]);
+      const offline = "The machine is offline.";
+      expect(await move({ moved: failure }, false)).toEqual([
+        "stop",
+        "start",
+        `screen: ${offline}`,
+      ]);
+      expect(await move({ moved: failure }, true)).toEqual(["stop", "start", `app: ${offline}`]);
+    });
+
+    it("closes only a screen that is still open", async () => {
+      expect(await move({}, false)).toEqual(["stop", "start", "close"]);
+      expect(await move({}, true)).toEqual(["stop", "start"]);
+    });
   });
 });

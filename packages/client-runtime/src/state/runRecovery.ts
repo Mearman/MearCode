@@ -18,7 +18,11 @@ import type { M } from "gt-i18n";
 
 import { errorDisplayMessage } from "../errors/index.ts";
 import { resumeThread } from "./resumeThread.ts";
-import { type AtomCommandResult, squashAtomCommandFailure } from "./runtime.ts";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "./runtime.ts";
 import type { EnvironmentThreadShell, ThreadStructure } from "./models.ts";
 import { threadCanMoveNow, threadCanMoveOnceStopped } from "./peerLinks.ts";
 import {
@@ -137,6 +141,37 @@ export const runRecoveryFailure = (
   result.status === "not_stopped"
     ? resolve(msg("The provider has not ended the turn yet. Try again once it has stopped."))
     : (errorDisplayMessage(result.error, resolve) ?? resolve(msg("An error occurred.")));
+
+/**
+ * Starts a move once the run it has to stop, if any, has ended. The screen that asked can be gone by
+ * then, so whether it is open is only read at the end.
+ */
+export async function stopAndMove(input: {
+  readonly stop: (() => Promise<RunRecoveryResult>) | null;
+  readonly start: () => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly isOpen: () => boolean;
+  readonly close: () => void;
+  /** `reason` is null when the failure says none. */
+  readonly showInScreen: (reason: string | null) => void;
+  readonly showInApp: (reason: string | null) => void;
+  readonly resolve: M;
+}): Promise<void> {
+  const fail = (reason: string | null) =>
+    input.isOpen() ? input.showInScreen(reason) : input.showInApp(reason);
+  const stopped = await input.stop?.();
+  if (stopped !== undefined && stopped.status !== "done") {
+    fail(runRecoveryFailure(stopped, input.resolve));
+    return;
+  }
+  const moved = await input.start();
+  if (moved._tag === "Success") {
+    if (input.isOpen()) input.close();
+    return;
+  }
+  if (isAtomCommandInterrupted(moved)) return;
+  const error = squashAtomCommandFailure(moved);
+  fail(error instanceof Error ? error.message : null);
+}
 
 const isActive = (projection: OrchestrationV2ThreadProjection, runId: RunId) => {
   const status = projection.runs.find((run) => run.id === runId)?.status;

@@ -1,10 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { defaultHandoffTarget } from "@t3tools/client-runtime/state/peerLinks";
-import { runRecoveryFailure } from "@t3tools/client-runtime/state/run-recovery";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { stopAndMove } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link } from "@tanstack/react-router";
@@ -85,36 +81,30 @@ function ThreadHandoffDialog({
   const move = async (projectId?: ProjectId) => {
     if (chosen === undefined) return;
     onClose();
-    if (stopRunId !== undefined) {
-      const stopped = await runRecovery.stop(threadRef, stopRunId);
-      if (stopped.status !== "done") {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not move the thread to ${{ machine: chosen.label }}`,
-            description: runRecoveryFailure(stopped, m),
-          }),
-        );
-        return;
-      }
-    }
-    void start({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        environmentId: chosen.environmentId,
-        ...(projectId === undefined ? {} : { projectId }),
-      },
-    }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      const error = squashAtomCommandFailure(result);
+    const showError = (reason: string | null) =>
       toastManager.add(
         stackedThreadToast({
           type: "error",
           title: gt`Could not move the thread to ${{ machine: chosen.label }}`,
-          ...(error instanceof Error ? { description: error.message } : {}),
+          ...(reason === null ? {} : { description: reason }),
         }),
       );
+    await stopAndMove({
+      stop: stopRunId === undefined ? null : () => runRecovery.stop(threadRef, stopRunId),
+      start: () =>
+        start({
+          environmentId: threadRef.environmentId,
+          input: {
+            threadId: threadRef.threadId,
+            environmentId: chosen.environmentId,
+            ...(projectId === undefined ? {} : { projectId }),
+          },
+        }),
+      isOpen: () => false,
+      close: onClose,
+      showInScreen: showError,
+      showInApp: showError,
+      resolve: m,
     });
   };
 

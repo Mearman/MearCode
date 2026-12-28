@@ -1,10 +1,6 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { runRecoveryFailure } from "@t3tools/client-runtime/state/run-recovery";
+import { stopAndMove } from "@t3tools/client-runtime/state/run-recovery";
 import * as Haptics from "expo-haptics";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -14,6 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button } from "../../components/ui/Button";
 import { useHandoffProject } from "./useHandoffProject";
 import { AppBar } from "../../components/ui/AppBar";
+import * as Dialog from "../../components/ui/Dialog";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
@@ -59,27 +56,29 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
     void Haptics.selectionAsync();
     setStarting(target);
     setError(null);
-    if (stopRunId !== undefined) {
-      const stopped = await runRecovery.stop({ environmentId, threadId }, stopRunId);
-      if (stopped.status !== "done") {
-        setStarting(null);
-        setError(runRecoveryFailure(stopped, m));
-        return;
-      }
-    }
-    const result = await start({
-      environmentId,
-      input: { threadId, environmentId: target, ...(projectId === undefined ? {} : { projectId }) },
+    const failed = gt`Could not move the thread.`;
+    await stopAndMove({
+      stop:
+        stopRunId === undefined
+          ? null
+          : () => runRecovery.stop({ environmentId, threadId }, stopRunId),
+      start: () =>
+        start({
+          environmentId,
+          input: {
+            threadId,
+            environmentId: target,
+            ...(projectId === undefined ? {} : { projectId }),
+          },
+        }),
+      // Dismissed meanwhile, a plain goBack would pop the screen underneath instead.
+      isOpen: () => navigation.isFocused(),
+      close,
+      showInScreen: (reason) => setError(reason ?? failed),
+      showInApp: (reason) => Dialog.alert(failed, reason ?? undefined),
+      resolve: m,
     });
     setStarting(null);
-    if (result._tag === "Success") {
-      // Dismissed meanwhile, a plain goBack would pop the screen underneath instead.
-      if (navigation.isFocused()) close();
-      return;
-    }
-    if (isAtomCommandInterrupted(result)) return;
-    const failure = squashAtomCommandFailure(result);
-    setError(failure instanceof Error ? failure.message : gt`Could not move the thread.`);
   };
 
   const options = targets.data?.options ?? [];

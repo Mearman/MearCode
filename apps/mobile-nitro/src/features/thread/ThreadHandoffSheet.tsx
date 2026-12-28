@@ -1,11 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  runAtomCommand,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import { runRecoveryFailure } from "@t3tools/client-runtime/state/run-recovery";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { stopAndMove } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -15,7 +11,6 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -27,7 +22,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { impactHaptic } from "../../ui/uikit.ts";
+import { impactHaptic, showAlert } from "../../ui/uikit.ts";
 import { useHandoffProject } from "./useHandoffProject.tsx";
 
 /**
@@ -38,7 +33,6 @@ export function ThreadHandoffSheet() {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const focused = useIsFocused();
   const params = useRoute().params as DetailRoutes["ThreadHandoff"];
   const { environmentId, threadId, stopRunId } = params;
   const targets = useAtomValue(
@@ -61,35 +55,33 @@ export function ThreadHandoffSheet() {
     impactHaptic();
     setStarting(target);
     setError(null);
-    if (stopRunId !== undefined) {
-      const stopped = await runRecovery.stop({ environmentId, threadId }, stopRunId);
-      if (stopped.status !== "done") {
-        setStarting(null);
-        setError(runRecoveryFailure(stopped, mNow));
-        return;
-      }
-    }
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      threadHandoffEnvironment.start,
-      {
-        environmentId,
-        input: {
-          threadId,
-          environmentId: target,
-          ...(projectId === undefined ? {} : { projectId }),
-        },
-      },
-      { reportFailure: false },
-    );
+    const failed = mNow(msg("Could not move the thread."));
+    await stopAndMove({
+      stop:
+        stopRunId === undefined
+          ? null
+          : () => runRecovery.stop({ environmentId, threadId }, stopRunId),
+      start: () =>
+        runAtomCommand(
+          appAtomRegistry,
+          threadHandoffEnvironment.start,
+          {
+            environmentId,
+            input: {
+              threadId,
+              environmentId: target,
+              ...(projectId === undefined ? {} : { projectId }),
+            },
+          },
+          { reportFailure: false },
+        ),
+      isOpen: () => navigation.isFocused(),
+      close: () => navigation.goBack(),
+      showInScreen: (reason) => setError(reason ?? failed),
+      showInApp: (reason) => void showAlert(failed, reason ?? ""),
+      resolve: mNow,
+    });
     setStarting(null);
-    if (result._tag === "Success") {
-      if (focused) navigation.goBack();
-      return;
-    }
-    if (isAtomCommandInterrupted(result)) return;
-    const failure = squashAtomCommandFailure(result);
-    setError(failure instanceof Error ? failure.message : mNow(msg("Could not move the thread.")));
   };
 
   const options = targetsData?.options ?? [];
