@@ -2150,18 +2150,6 @@ const storeResults = Effect.fnUntraced(function* (settle: "succeed" | "fail" = "
   return stored;
 });
 
-/** What settling leaves of a thread that `seedCutTurn` made. */
-const settlementState = Effect.fnUntraced(function* (threadId: ThreadId, sourceRunId: RunId) {
-  const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
-  const { id } = continuation(threadId, sourceRunId);
-  const { request } = Option.getOrThrow(yield* (yield* EffectOutbox.EffectOutboxV2).get(id));
-  return {
-    stopOffered: runs[0]?.restartRetryPending === true,
-    queued: runs[1]?.status,
-    unsettled: request.type === "provider-runtime.continue" && request.unsettled === true,
-  };
-});
-
 const cutTurnLayer = (
   activated: Deferred.Deferred<void>,
   options: Pick<
@@ -2319,7 +2307,16 @@ it.effect.each([
         orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id }),
       );
       assert.isTrue(ended);
-      const state = settlementState(threadId, source.id);
+      const state = Effect.gen(function* () {
+        const { runs } = yield* orchestrator.getThreadProjection(threadId);
+        const { id } = continuation(threadId, source.id);
+        const { request } = Option.getOrThrow(yield* outbox.get(id));
+        return {
+          stopOffered: runs[0]?.restartRetryPending === true,
+          queued: runs[1]?.status,
+          unsettled: request.type === "provider-runtime.continue" && request.unsettled === true,
+        };
+      });
       assert.deepEqual(yield* state, {
         // Nothing retries after a failure, so only a dead server leaves Stop on offer.
         stopOffered: marked && end === "died" && at !== "flag is cleared",
@@ -2347,54 +2344,34 @@ it.effect.each([
 );
 
 it.effect.each([
-  { name: "when it is unarchived", died: false },
-  { name: "at the next start, if the server died as it was unarchived", died: true },
-])("an archived thread's queue is settled $name", ({ died }) =>
+  { name: "is still pending", stored: false },
+  { name: "ended without being settled", stored: true },
+])("archiving a cut turn whose continuation $name leaves nothing to resume", ({ stored }) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
     const threadId = ThreadId.make("archived-continuation");
     const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
-    const restart = Effect.gen(function* () {
-      yield* TestClock.adjust("1 second");
-      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-      yield* orchestrator.recoverDelegatedTasks;
-    });
+    const { id } = continuation(threadId, source.id);
+    if (stored) assert.include(yield* storeResults(), id);
+    for (const type of ["thread.archive", "thread.unarchive"] as const)
+      yield* orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId });
+    if (stored) yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id });
+    yield* TestClock.adjust("1 second");
     yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-    yield* storeResults();
-    const { thread } = yield* orchestrator.getThreadProjection(threadId);
-    const setArchived = Effect.fnUntraced(function* (archivedAt: DateTime.Utc | null) {
-      yield* (yield* EventSink.EventSinkV2).write({
-        events: [
-          {
-            id: EventId.make(`archived:${archivedAt !== null}`),
-            type: "thread.metadata-updated",
-            threadId,
-            occurredAt: yield* DateTime.now,
-            payload: { ...thread, archivedAt },
-          },
-        ],
-      });
-    });
-    const state = settlementState(threadId, source.id);
+    yield* orchestrator.recoverDelegatedTasks;
 
-    yield* setArchived(yield* DateTime.now);
-    yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id });
-    const waiting = { stopOffered: false, queued: "queued" as const, unsettled: true };
-    assert.deepEqual(yield* state, waiting);
-    yield* restart;
-    assert.deepEqual(yield* state, waiting, "a start leaves an archived thread's queue alone");
-
-    if (died) {
-      yield* setArchived(null);
-      yield* restart;
-    } else {
-      yield* orchestrator.dispatch({
-        type: "thread.unarchive",
-        commandId: CommandId.make("unarchive"),
-        threadId,
-      });
-    }
-    assert.deepEqual(yield* state, { stopOffered: false, queued: "starting", unsettled: false });
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    assert.deepEqual(
+      runs.map((run) => [run.status, run.restartRetryPending === true]),
+      [
+        ["cancelled", false],
+        ["cancelled", false],
+      ],
+    );
+    const effect = Option.getOrThrow(yield* outbox.get(id));
+    assert.equal(effect.status, stored ? "succeeded" : "cancelled");
+    assert.notProperty(effect.request, "unsettled");
   }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
 

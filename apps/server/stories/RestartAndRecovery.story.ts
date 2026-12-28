@@ -1634,6 +1634,46 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
+  it.effect("does not start again a continuation whose thread was archived while it waits", () => {
+    const t1 = Thread.ref("cut-retry-archived");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [2])),
+      Story.when(Thread.archive(t1)),
+      Story.call(Provider.unloadThread),
+      Story.succeed(Provider.unloadThread),
+      Story.when(Thread.unarchive(t1)),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [])),
+      Story.advance("1 minute"),
+      Story.runs(t1, ["cancelled", "failed"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], "archived");
+      }),
+    );
+  });
+
+  it.effect("ends a delegated task whose child is archived while its continuation waits", () => {
+    const parent = Thread.ref("cut-retry-archived-parent");
+    const child = Thread.ref("cut-retry-archived-child");
+    return story(
+      Story.runningTurn(parent, "coordinate"),
+      Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /child job/),
+      Story.emit(lost(child)),
+      refuseStart(child),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "running")),
+      Story.when(Thread.archive(child)),
+      Story.call(Provider.unloadThread, { threadId: child }),
+      Story.succeed(Provider.unloadThread),
+      Story.call(Provider.steerTurn, { threadId: parent, delegatedCompletion: true }),
+      Story.succeed(Provider.steerTurn),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "failed")),
+    );
+  });
+
   it.effect("continues a turn the server restarted on while its lost stream was settling", () => {
     const t1 = Thread.ref("cut-restart-window");
     return story(
