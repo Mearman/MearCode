@@ -3458,6 +3458,19 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
     projection.messages.map((message) => message.id),
     [first.user, first.assistant, second.user, second.assistant],
   );
+  // This window has the reply's item and not that of the prompt.
+  const window = yield* store.getThreadSnapshotWindow(threadId, {
+    rowLimit: 2,
+    pruneOffWindowMessages: true,
+  });
+  assert.notInclude(
+    window.projection.turnItems.map((item) => item.type),
+    "notification",
+  );
+  assert.deepEqual(
+    window.projection.messages.map((message) => message.id),
+    [second.user, second.assistant],
+  );
   // A narrow read (ids, runs or one role) seeks only its own messages in the same index.
   const narrowReads = [
     {
