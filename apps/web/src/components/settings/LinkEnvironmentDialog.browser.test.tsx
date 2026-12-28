@@ -132,7 +132,8 @@ describe("LinkEnvironmentDialog", () => {
       await vi.waitFor(() => expect(mocks.link).toHaveBeenCalledOnce());
       expect(linkInput()).toEqual({
         ...(entered === undefined
-          ? { url: relink.urls[0], alternateUrls: [relink.urls[1]] }
+          ? // The proven one leads.
+            { url: relink.urls[1], alternateUrls: [relink.urls[0]] }
           : { url: entered }),
         expectedEnvironmentId: vmId,
         expectedLabel: "vm",

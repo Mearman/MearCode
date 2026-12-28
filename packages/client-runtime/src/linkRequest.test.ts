@@ -47,6 +47,21 @@ describe("linking again", () => {
   });
 });
 
+describe("linking again with a proven address known", () => {
+  it("names that one first, so that an older server sends the code there too", () => {
+    const { urls } = machineToRelink(
+      {
+        environmentId: EnvironmentId.make("environment-vps"),
+        label: "VPS",
+        urls: ["http://127.0.0.1:4100", "https://vps.example.com"],
+        access: "auto",
+      },
+      [],
+    );
+    expect(urls).toEqual(["https://vps.example.com", "http://127.0.0.1:4100"]);
+  });
+});
+
 describe("linkRequestAnswerInput", () => {
   const vps = {
     environmentId: EnvironmentId.make("environment-vps"),

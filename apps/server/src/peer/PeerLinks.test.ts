@@ -498,6 +498,85 @@ it.effect("says that a link was revoked as soon as it is listed, until it is mad
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("keeps why the last call failed when the peer still accepts the link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
+      yield* a.links.recordOutcome(box.environmentId, { error: "The call failed there." });
+      for (let listing = 0; listing < 2; listing++) {
+        expect(yield* a.links.list).toMatchObject([
+          { check: "accepted", lastError: "The call failed there." },
+        ]);
+      }
+      // What says that the link itself does not work is over once it does.
+      yield* a.links.recordOutcome(box.environmentId, { error: PeerLinks.LINKS_OFF_THERE });
+      expect(yield* a.links.list).toMatchObject([{ check: "accepted", lastError: null }]);
+      expect(Option.getOrThrow(yield* a.links.get(box.environmentId)).lastError).toBeNull();
+
+      // A call that failed for its own reason after a refusal is not part of the refusal.
+      yield* a.links.recordOutcome(box.environmentId, { error: "Refused.", refused: true });
+      yield* a.links.recordOutcome(box.environmentId, { error: "The call failed there." });
+      expect(yield* a.links.list).toMatchObject([
+        { check: "accepted", lastError: "The call failed there." },
+      ]);
+      expect(yield* a.links.isRefused(box.environmentId)).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("sends the code for a link made again to a proven address before a stored port", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const impostor = yield* serveApart(box);
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      const forwarded = impostor.url.replace("127.0.0.1", "localhost");
+      yield* linkedAt(a, b, forwarded);
+      yield* revokeAt(b);
+
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({
+        url: forwarded,
+        alternateUrls: [underName(b, BOX_ON_TAILNET)],
+        pairingCode: pairing.credential,
+        access: "auto",
+        expectedEnvironmentId: box.environmentId,
+      });
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("does not take one passing refusal for a revoked link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const asked = yield* Ref.make(0);
+      // Answers as B, and fails to read its sessions the first time.
+      const front = yield* serveRaw((request) =>
+        request.url.startsWith("/.well-known/t3/environment")
+          ? HttpClient.get(`${b.url}${request.url}`).pipe(
+              Effect.flatMap((response) => response.text),
+              Effect.map((body) =>
+                HttpServerResponse.text(body, { contentType: "application/json" }),
+              ),
+              Effect.provide(FetchHttpClient.layer),
+              Effect.orDie,
+            )
+          : Ref.getAndUpdate(asked, (times) => times + 1).pipe(
+              Effect.map((times) => HttpServerResponse.empty({ status: times === 0 ? 401 : 405 })),
+            ),
+      );
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      yield* linkedAt(a, b, front.replace("127.0.0.1", BOX_ON_TAILNET));
+      expect(yield* a.links.list).toMatchObject([{ status: "reachable", check: "accepted" }]);
+      expect(yield* a.links.isRefused(box.environmentId)).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "sends no credential to list a link at a port of this computer, and keeps a refusal",
   () =>

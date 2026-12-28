@@ -204,7 +204,9 @@ describe("fleetStacks", () => {
   it("collapses many machines under one host and one access level, and nothing smaller", () => {
     const graph = build([
       environment("nucbox", [
-        ...vms(40, "fs", { access: "full-access" }),
+        ...vms(39, "fs", { access: "full-access" }),
+        // It answers, at an address that proves nothing.
+        link("fs-40", { access: "full-access", check: "unverified" }),
         ...vms(4, "few"),
         link("fs-41", { access: "full-access", status: "unreachable" }),
       ]),
