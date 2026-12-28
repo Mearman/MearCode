@@ -120,6 +120,31 @@ it.effect("authenticates each release page until the requested channel is found"
   }),
 );
 
+it.effect("updates a Mac to the newest release that has its archive", () =>
+  Effect.gen(function* () {
+    const httpClient = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          Response.json([
+            { tag_name: "v1.3.0", assets: [{ name: "t3-1.3.0-linux-x64.tar.gz" }] },
+            { tag_name: "v1.2.3", assets: [{ name: "t3-1.2.3-darwin-arm64.tar.gz" }] },
+          ]),
+        ),
+      ),
+    );
+    const newest = (platform: NodeJS.Platform, arch: string) =>
+      resolveNewestVersion("stable").pipe(
+        Effect.provideService(HostProcess.Platform, platform),
+        Effect.provideService(HostProcess.Architecture, arch),
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+      );
+    assert.equal(yield* newest("darwin", "arm64"), "1.2.3");
+    assert.equal(yield* newest("linux", "x64"), "1.3.0");
+  }),
+);
+
 it.effect("reads the newest version from the update feed file a mirror publishes", () =>
   Effect.gen(function* () {
     const requested: string[] = [];
