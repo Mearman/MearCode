@@ -56,7 +56,12 @@ export type ThreadQueueBlock =
   | "active_run";
 
 /** Why the run next in line cannot start in an otherwise free thread. */
-export type QueueStartBlock = "usage_limit" | "runtime_mode" | "provider_disabled" | "rewinding";
+export type QueueStartBlock =
+  | "usage_limit"
+  | "runtime_mode"
+  | "provider_disabled"
+  | "rewinding"
+  | "continuing_turn";
 
 export type QueueWait =
   | { readonly reason: "held"; readonly cause: QueueHoldCause | null }
@@ -116,7 +121,12 @@ export function queueHoldCauseOf(run: Pick<OrchestrationV2Run, "queueHoldCause">
 
 /** The run without why it waited, for when it stops waiting. */
 export function clearQueueWait(run: OrchestrationV2Run): OrchestrationV2Run {
-  const { queueHoldCause: _cause, queueRewinding: _rewinding, ...rest } = run;
+  const {
+    queueHoldCause: _cause,
+    queueRewinding: _rewinding,
+    queueAwaitsContinuation: _continuing,
+    ...rest
+  } = run;
   return rest;
 }
 
@@ -139,6 +149,11 @@ export function joinQueueHold(run: OrchestrationV2Run, cause: QueueHoldCause): O
 
 export function clearQueueRewinding(run: OrchestrationV2Run): OrchestrationV2Run {
   const { queueRewinding: _rewinding, ...rest } = run;
+  return rest;
+}
+
+export function clearQueueContinuing(run: OrchestrationV2Run): OrchestrationV2Run {
+  const { queueAwaitsContinuation: _continuing, ...rest } = run;
   return rest;
 }
 
@@ -300,6 +315,7 @@ export function describeQueue(
     // The starter flags a run only once it has passed the limit, mode and provider checks. Send now
     // can flag one behind `next`, and lifts a limit that an automatic start still reads.
     if (ordered.some((run) => run.queueRewinding === true)) return "rewinding";
+    if (ordered.some((run) => run.queueAwaitsContinuation === true)) return "continuing_turn";
     const { instanceId } = queuedRunModelSelection(projection, next);
     return (
       queueStartBlock(projection, { providerInstanceId: instanceId }, facts) ??

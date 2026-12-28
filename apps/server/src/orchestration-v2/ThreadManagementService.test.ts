@@ -81,6 +81,7 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import { runOutcome } from "./RestartBackgroundNote.ts";
+import { shouldPublishShellApplicationEvent } from "./ShellStream.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 const driver = ProviderDriverKind.make("codex");
@@ -2136,6 +2137,166 @@ it.effect("forceStopThread refuses once a newer run has started without killing 
     expect(error.reason).toBe("superseded");
     expect(killed).toBe(false);
   }).pipe(Effect.provide(layer));
+});
+
+it.effect("forceStopThread kills no agent whose stop could not be stored", () => {
+  const threadId = ThreadId.make("thread:force-stop-write-failure");
+  let kills = 0;
+  const layer = makeLayer({
+    agentScope: Layer.succeed(AgentScope, {
+      ...AgentScope.defaultValue(),
+      kill: () => Effect.sync(() => ++kills > 0),
+    }),
+  });
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId: ProjectId.make("project:force-stop-write-failure"),
+      title: "Force stop",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { run, now } = yield* startRunningTurn(threadId);
+    const { attempts } = yield* orchestrator.getThreadProjection(threadId);
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:attempt-running`),
+          type: "run-attempt.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...attempts[0]!, status: "running", startedAt: now },
+        },
+      ],
+    });
+    const status = orchestrator
+      .getThreadProjection(threadId)
+      .pipe(Effect.map(({ runs }) => runs.find((candidate) => candidate.id === run.id)?.status));
+
+    yield* sql`CREATE TRIGGER refuse_events BEFORE INSERT ON orchestration_events
+      BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`;
+    yield* Effect.flip(threads.forceStopThread({ threadId }));
+    expect(kills).toBe(0);
+    expect(yield* status).toBe("running");
+
+    yield* sql`DROP TRIGGER refuse_events`;
+    expect((yield* threads.forceStopThread({ threadId })).outcome).toBe("killed");
+    expect(kills).toBe(1);
+    expect(yield* status).toBe("interrupted");
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("forceStopThread is recorded as a Stop, and the settle after another Stop is not", () => {
+  const threadId = ThreadId.make("thread:force-stop-recorded");
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId: ProjectId.make("project:force-stop-recorded"),
+      title: "Force stop",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { run, now } = yield* startRunningTurn(threadId);
+    const { providerTurns } = yield* orchestrator.getThreadProjection(threadId);
+    const { id: providerTurnId, providerThreadId } = providerTurns[0]!;
+    yield* eventSink.write({
+      events: [
+        runEvent(
+          `${threadId}:run-done`,
+          "run.updated",
+          { ...run, status: "completed", completedAt: now },
+          now,
+        ),
+      ],
+    });
+    // The run has ended, and a command that it started still works.
+    const startCommand = (id: string) => {
+      const item = makeTurnItem(threadId, TurnItemId.make(id), now, {
+        type: "command_execution",
+        runId: run.id,
+        providerThreadId,
+        providerTurnId,
+        status: "running",
+        input: "sleep 100",
+      });
+      return eventSink.write({ events: [turnItemUpdatedEvent(`${id}:running`, item, now)] });
+    };
+    const commandStatuses = orchestrator
+      .getThreadProjection(threadId)
+      .pipe(
+        Effect.map(({ turnItems }) =>
+          turnItems.flatMap((item) => (item.type === "command_execution" ? [item.status] : [])),
+        ),
+      );
+
+    yield* startCommand("first-command");
+    yield* threads.dispatch({
+      type: "thread.background-work.settle",
+      commandId: CommandId.make("settle-after-stop"),
+      threadId,
+      providerThreadId,
+      providerTurnId,
+    });
+    expect(yield* commandStatuses).toEqual(["interrupted"]);
+    expect((yield* orchestrator.getThreadShell(threadId))?.sendState).toBeUndefined();
+
+    yield* startCommand("second-command");
+    yield* threads.forceStopThread({ threadId });
+    expect(yield* commandStatuses).toEqual(["interrupted", "interrupted"]);
+    const stopCommandId = (yield* orchestrator.getThreadShell(threadId))?.sendState?.stopCommandId;
+    expect(stopCommandId).toMatch(/^server:force-stop:/);
+    // A subagent's row has to show it as well, although only the command changed.
+    const stopped = yield* eventSink
+      .readByCommandId({ commandId: stopCommandId! })
+      .pipe(Stream.runCollect);
+    expect(
+      stopped.some((stored) => shouldPublishShellApplicationEvent(stored, new Set([threadId]))),
+    ).toBe(true);
+
+    const error = yield* Effect.flip(
+      threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("written-before-force-stop"),
+        threadId,
+        messageId: MessageId.make("written-before-force-stop"),
+        text: "Go on",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+        seen: {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          latestRunId: run.id,
+          holdCauses: [],
+          ownCommandIds: [],
+        },
+      }),
+    );
+    expect(error).toMatchObject({ reason: "stopped-or-held" });
+  }).pipe(Effect.provide(makeLayer()));
 });
 
 it.effect("forceStopThread ends the OpenCode server when no other thread is working", () =>

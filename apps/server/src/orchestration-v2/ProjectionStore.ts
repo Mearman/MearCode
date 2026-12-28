@@ -60,6 +60,7 @@ import {
   type OrchestrationV2SendPoint,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ThreadHistoryPage,
+  UNKNOWN_QUEUE_HOLD_CAUSE,
   type OrchestrationV2AppThread,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointScope,
@@ -206,6 +207,7 @@ import {
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
 import { resumingMessageCondition } from "./resumingMessage.ts";
+import { readThreadChanges } from "./ThreadChanges.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
@@ -1984,6 +1986,7 @@ type ShellThreadRow = {
   readonly active_run_id: string | null;
   readonly active_run_status: string | null;
   readonly handoff_blocked: number;
+  readonly queue_hold_causes: string | null;
   readonly activity_run_status: string | null;
   readonly activity_run_started_at: string | null;
   readonly activity_run_liveness_json: string | null;
@@ -14648,6 +14651,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE r.thread_id = t.thread_id
                   AND r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
               ) AS handoff_blocked,
+              (
+                SELECT group_concat(DISTINCT COALESCE(
+                  json_extract(r.payload_json, '$.queueHoldCause'), ${UNKNOWN_QUEUE_HOLD_CAUSE}
+                ))
+                FROM orchestration_v2_projection_runs r
+                  INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                WHERE r.thread_id = t.thread_id AND r.status = 'queued'
+                  AND json_extract(r.payload_json, '$.queueHeld') IS 1
+              ) AS queue_hold_causes,
               activity.status AS activity_run_status,
               -- Mirrors orchestrationV2RunWorkStartedAt.
               COALESCE(
@@ -15692,6 +15704,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
+        changes: yield* readThreadChanges(sql, threadIds).pipe(
+          Effect.mapError(shellSnapshotReadError),
+        ),
       };
     });
 
@@ -15738,7 +15753,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id = fork.sourceId;
           }
         }
-        shells.push(shellFromState({ state, visibleItemCount }));
+        const changes = rows.changes.get(state.thread.id);
+        const holdCauses = row.queue_hold_causes?.split(",").toSorted();
+        shells.push({
+          ...shellFromState({ state, visibleItemCount }),
+          ...(changes === undefined && holdCauses === undefined
+            ? {}
+            : {
+                sendState: { ...changes?.ids, ...(holdCauses === undefined ? {} : { holdCauses }) },
+              }),
+        });
       }
       return shells;
     });

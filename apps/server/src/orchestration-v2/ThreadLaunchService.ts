@@ -1,3 +1,4 @@
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
@@ -71,6 +72,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -477,9 +479,6 @@ const make = Effect.gen(function* () {
     receipts
       .getByCommandId(commandId)
       .pipe(Effect.mapError(mapError(input, "read-receipt", input.threadId)));
-
-  const initialMessageCommandId = (commandId: CommandId) =>
-    CommandId.make(`${commandId}:initial-message`);
 
   const validateReusableThread = Effect.fn("ThreadLaunchService.validateReusableThread")(function* (
     input: ThreadLaunchInput,
@@ -1639,6 +1638,30 @@ const make = Effect.gen(function* () {
         )("Reusing an existing thread requires a thread id.");
       }
 
+      // The claim does not show what the message needs.
+      const scope =
+        input.initialMessage !== undefined &&
+        isProviderSignOutPrompt({
+          text: input.initialMessage.text,
+          attachments: input.initialMessage.attachments,
+        })
+          ? AuthProvidersManageScope
+          : undefined;
+      yield* Effect.forEach(
+        [
+          {
+            commandId: input.commandId,
+            commandType:
+              input.reuseExistingThread === true ? "thread.metadata.update" : "thread.create",
+          },
+          {
+            commandId: CommandReceiptStore.initialMessageCommandId(input.commandId),
+            commandType: "message.dispatch",
+          },
+        ],
+        (command) => eventSink.admitCommand({ ...command, threadId: input.threadId, scope }),
+        { discard: true },
+      ).pipe(Effect.mapError(mapError(input, "read-receipt", input.threadId)));
       const launchReceipt = yield* readReceipt(input, input.commandId);
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,
@@ -1800,7 +1823,7 @@ const make = Effect.gen(function* () {
         // claim that carried none, takes it in a command of its own.
         let accepted = claimed;
         if (!claimIncludesMessage) {
-          const messageCommandId = initialMessageCommandId(input.commandId);
+          const messageCommandId = CommandReceiptStore.initialMessageCommandId(input.commandId);
           const messageReceipt = yield* readReceipt(input, messageCommandId);
           messageWasAlreadyAccepted = Option.isSome(messageReceipt);
           accepted = yield* threads
@@ -2088,7 +2111,9 @@ const make = Effect.gen(function* () {
       if (input.commandId !== undefined) {
         const receipt = yield* receipts
           .getByCommandId(
-            input.reuseExistingThread ? initialMessageCommandId(input.commandId) : input.commandId,
+            input.reuseExistingThread
+              ? CommandReceiptStore.initialMessageCommandId(input.commandId)
+              : input.commandId,
           )
           .pipe(Effect.orElseSucceed(() => Option.none()));
         if (

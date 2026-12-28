@@ -1461,6 +1461,7 @@
   "7ccaa7c2f9057af6": "Tryb uprawnień przekracza dozwolony",
   "ffee8fb1405f7c18": "Dostawca jest wyłączony",
   "ea843aaaed8bb048": "Czeka na cofnięcie",
+  "e4b7bbdc7a0b6441": "Czeka na wznowienie przerwanej tury",
   "b3cfbf15f9188924": "Czeka na wcześniejsze wiadomości",
   "bc5b3e98befaf0e5": ["Środowisko ", ["environmentId"], " jest offline."],
   "a73d2c3ed489108b": ["Środowisko ", ["environmentId"], " jest zablokowane."],
