@@ -49,6 +49,8 @@ export interface StoryProviderConfig {
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
+  /** Runs as a session closes, when a provider whose process a Force stop cannot kill ends its agent. */
+  readonly onSessionClose?: Effect.Effect<void>;
   /** Sessions offer background compaction; the stub never expects it to be called. */
   readonly prepareCompaction?: true;
 }
@@ -117,6 +119,9 @@ export const make = (input: {
           model: session.modelSelection.model,
           cwd: session.runtimePolicy.cwd,
         });
+      }
+      if (input.config.onSessionClose !== undefined) {
+        yield* Effect.addFinalizer(() => input.config.onSessionClose!);
       }
       const now = yield* DateTime.now;
       const events = yield* Queue.unbounded<
