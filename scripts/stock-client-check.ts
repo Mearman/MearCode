@@ -171,7 +171,7 @@ const checkWith = Effect.fn("checkWith")(function* (options: {
     { concurrency: "unbounded", discard: true },
   );
   const { browser, artifacts } = options;
-  // Both directions finish, so that one failure does not hide what the other would have shown. One at a time: each client lists the thread that the other one works in, and a row that moves while it is clicked gets no click.
+  // Both directions finish, so that one failure does not hide what the other would have shown. One at a time: each client lists the thread that the other one works in, whose activity moves the rows.
   const [, failures] = yield* Effect.partition(PRODUCTS, (product) =>
     driveClient({ servers, agents, link, browser, artifacts }, product),
   );
