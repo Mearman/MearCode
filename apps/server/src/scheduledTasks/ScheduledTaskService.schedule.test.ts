@@ -23,6 +23,7 @@ import { queuedRunsInDeliveryOrder } from "@t3tools/shared/queuedRunOrder";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -546,6 +547,90 @@ it.effect.each([
       }
       expect(yield* nextInterval).toEqual([person]);
       expect((yield* service.list()).tasks[0]?.lastSkippedRun).toBeUndefined();
+    }).pipe(Effect.provide(serviceLayer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an open list drops the skip note when a run older than the task's last one starts", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    const threadId = ThreadId.make("thread:open-list");
+    const projectId = ProjectId.make("project-open-list");
+    const sql = yield* SqlClient.SqlClient;
+    const { serviceLayer, runDueWork } = yield* polledService(sql);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* seedRunningTurn(threadId, projectId);
+      const { task } = yield* decodeUpsertInput({
+        id: "scheduled-task:open-list",
+        title: "Check progress",
+        prompt: "Check progress",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      }).pipe(Effect.flatMap(service.upsert));
+      const nextInterval = TestClock.adjust("60 seconds").pipe(
+        Effect.andThen(untilRunsEnd(runDueWork, 1)),
+      );
+      yield* nextInterval;
+      yield* service.runNow({ id: task.id });
+      yield* nextInterval;
+      const waiting = yield* waitingRuns(threadManagement, threadId);
+      const move = Effect.fnUntraced(function* (
+        run: (typeof waiting)[number]["run"],
+        status: "completed" | "running",
+      ) {
+        const at = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`seed:open-list:${run.id}:${status}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: at,
+              payload: {
+                ...run,
+                status,
+                queuePosition: null,
+                startedAt: at,
+                completedAt: status === "completed" ? at : null,
+              },
+            },
+          ],
+        });
+      });
+      const listed = service.subscribeList().pipe(Stream.map(({ tasks }) => tasks[0]));
+
+      // "Run now" is the task's last run. Once it has ended, nothing follows the older timed run.
+      yield* move(waiting.find(({ message }) => message.id.endsWith(":manual"))!.run, "completed");
+      yield* listed.pipe(
+        Stream.filter((current) => current?.lastRunInProgress !== true),
+        Stream.runHead,
+      );
+
+      const opened = yield* Deferred.make<void>();
+      const dropped = yield* listed.pipe(
+        Stream.tap((current) =>
+          current?.lastSkippedRun?.reason === "previous_run_waiting"
+            ? Deferred.succeed(opened, undefined)
+            : Effect.void,
+        ),
+        Stream.filter((current) => current?.lastSkippedRun === undefined),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(opened);
+      yield* move(waiting.find(({ message }) => message.id.endsWith(":scheduled"))!.run, "running");
+      yield* Fiber.join(dropped);
     }).pipe(Effect.provide(serviceLayer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

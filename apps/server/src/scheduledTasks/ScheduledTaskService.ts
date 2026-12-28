@@ -609,6 +609,7 @@ export const layer = Layer.effect(
     // Every outcome write names its own run, so a newer run's watch replaces the task's last one.
     // A steering task would otherwise leave one watch per occurrence on a turn that never ends.
     const outcomeWatches = yield* FiberMap.make<ScheduledTaskId>();
+    const waitingRunWatches = yield* FiberMap.make<ScheduledTaskId>();
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
@@ -1518,6 +1519,30 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
+    // The task's skip note shows while this run waits. The outcome watch follows only the last run,
+    // which a "Run now" can be, so an open list hears of this one here.
+    const watchWaitingRun = (taskId: ScheduledTaskId, threadId: ThreadId, runId: RunId) =>
+      Effect.gen(function* () {
+        const shell = yield* threadManagement.getThreadShell(threadId);
+        if (shell === null) return;
+        while (true) {
+          const { timedOut } = yield* threadManagement.waitForThread({
+            projectId: shell.projectId,
+            threadId,
+            runId,
+            timeoutMs: RUN_OUTCOME_WAIT_MS,
+            untilStarted: true,
+          });
+          if (!timedOut) return yield* notifyChanged;
+        }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not follow a waiting schedule task run", { taskId, cause }),
+        ),
+        FiberMap.run(waitingRunWatches, taskId),
+        Effect.asVoid,
+      );
+
     // A failed read reads as not moving. The orchestrator still refuses a send to a departing or
     // departed thread, but not to a pending one, where the send cancels the move.
     const threadHandoff = (threadId: string | null) =>
@@ -1801,10 +1826,10 @@ export const layer = Layer.effect(
                 undefined,
                 { earlier: occurrence.message.id, reason: "previous_run_waiting" },
               );
+              yield* watchWaitingRun(active.id, threadId, occurrence.run.id);
               // A limit or mode that no longer blocks the thread does not start its queue by itself.
               if (occurrence.idle) {
                 yield* threadManagement.startWaitingRun(threadId, occurrence.run.id).pipe(
-                  Effect.andThen(notifyChanged),
                   Effect.catch((cause) =>
                     Effect.logWarning("Could not start a waiting schedule task run", {
                       taskId: active.id,
@@ -2545,6 +2570,24 @@ export const layer = Layer.effect(
       ),
       Effect.catch((cause) =>
         Effect.logWarning("Could not resume scheduled run outcome watches", { cause }),
+      ),
+    );
+
+    // And for the runs whose waiting a task shows as the reason for a skip.
+    yield* sql<{ task_id: ScheduledTaskId; thread_id: ThreadId; run_id: RunId }>`
+      SELECT skipped.task_id, run.thread_id, run.run_id
+      FROM fork_timed_occurrences AS skipped
+      JOIN orchestration_v2_projection_messages AS message ON message.message_id = skipped.skipped_by
+      JOIN orchestration_v2_projection_runs AS run ON run.run_id = message.run_id
+      WHERE skipped.skip_reason = 'previous_run_waiting' AND run.status = 'queued'
+    `.pipe(
+      Effect.flatMap((rows) =>
+        Effect.forEach(rows, (row) => watchWaitingRun(row.task_id, row.thread_id, row.run_id), {
+          discard: true,
+        }),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not resume watches of waiting schedule task runs", { cause }),
       ),
     );
 
