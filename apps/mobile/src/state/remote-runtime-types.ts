@@ -10,6 +10,8 @@ export interface EnvironmentRuntimeState {
   readonly connectionErrorTraceId: string | null;
   /** Reconnecting only because the host has not approved this device yet. */
   readonly connectionAwaitingApproval?: true;
+  /** Connected over a slow link. */
+  readonly connectionSlow?: true;
   readonly serverConfig: ServerConfig | null;
 }
 
@@ -24,6 +26,7 @@ export interface ConnectedEnvironmentSummary {
   readonly connectionError: string | null;
   readonly i18nConnectionError?: MarkedText;
   readonly connectionErrorTraceId: string | null;
+  readonly slow?: true;
 }
 
 export interface SelectedThreadRef {

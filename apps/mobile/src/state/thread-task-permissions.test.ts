@@ -807,6 +807,37 @@ describe("mobile task permissions", () => {
     },
   );
 
+  it("keeps the typed answer to a question that is not loaded while another is answered", async () => {
+    state.grantedEnvironments.add("secondary");
+    const input = (id: string) => ({
+      requestId: RuntimeRequestId.make(id),
+      createdAt: "2026-09-05T00:00:00.000Z",
+      responseCapability: "live" as const,
+      dismissible: false,
+      questions: [state.question],
+    });
+    const [first, second] = [input("answered-first"), input("not-loaded")];
+    const type = (request: typeof first, text: string) =>
+      useSelectedThreadRequests().onChangeUserInputCustomAnswer(
+        request.requestId,
+        state.question.id,
+        text,
+      );
+    state.pendingRequests = { approvals: [], userInputs: [first, second] };
+    type(first, "Sent");
+    type(second, "Not sent yet");
+
+    state.pendingRequests = { approvals: [], userInputs: [first] };
+    await useSelectedThreadRequests().onSubmitUserInput();
+    expect(state.answer).toHaveBeenCalledOnce();
+    expect(useSelectedThreadRequests().activePendingUserInputAnswers).toBeNull();
+
+    state.pendingRequests = { approvals: [], userInputs: [second] };
+    expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
+      language: "Not sent yet",
+    });
+  });
+
   it("keeps answer drafts editable after revocation while blocking their submission", async () => {
     state.pendingRequests = {
       approvals: [],

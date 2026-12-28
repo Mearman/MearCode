@@ -1,3 +1,7 @@
+import {
+  DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  ServerSettingsError,
+} from "@t3tools/contracts/settings";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
@@ -3126,6 +3130,46 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
         ServerSettings.ServerSettingsService.layerTest({ workflowSkippedRunsKept: 0 }),
       ),
     );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("the sweep deletes no skipped run beyond the default when settings cannot be read", () =>
+  Effect.gen(function* () {
+    const { boot, database } = yield* harness();
+    const skipped = DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT + 1;
+    const db = <A, E>(query: (sql: SqlClient.SqlClient) => Effect.Effect<A, E>) =>
+      Effect.flatMap(SqlClient.SqlClient, query).pipe(Effect.provide(database));
+    yield* db(
+      (sql) => sql`
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${skipped})
+        INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, idempotency_key, title,
+          status, started_at, updated_at, ended_at, engine_pruned_at)
+        SELECT 'skipped-' || i, 'old', 1, 'old', i, 'Old', 'skipped', '1970-01-01T00:00:00.000Z',
+          '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z', '1970-01-01T00:00:00.000Z'
+        FROM n`,
+    );
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.sweep;
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.effect(
+          ServerSettings.ServerSettingsService,
+          Effect.map(ServerSettings.ServerSettingsService, (service) => ({
+            ...service,
+            getSettings: Effect.fail(
+              new ServerSettingsError({ settingsPath: "settings.json", operation: "read-secret" }),
+            ),
+          })),
+        ).pipe(Layer.provide(ServerSettings.ServerSettingsService.layerTest())),
+      ),
+    );
+    const [left] = yield* db(
+      (sql) => sql<{ runs: number }>`SELECT COUNT(*) AS runs FROM workflow_runs`,
+    );
+    assert.equal(left?.runs, skipped);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 

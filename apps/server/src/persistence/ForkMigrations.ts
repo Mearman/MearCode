@@ -74,7 +74,7 @@ const peerSendUploads: ForkMigration = [
 
 // What a stored command is decided by when it arrives late or is asked about.
 const storedCommands: ForkMigration = [
-  9,
+  8,
   "StoredCommands",
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

@@ -86,7 +86,8 @@ function sameConnection(
     left.phase === right.phase &&
     left.error === right.error &&
     left.traceId === right.traceId &&
-    left.signInMissing === right.signInMissing
+    left.signInMissing === right.signInMissing &&
+    left.slow === right.slow
   );
 }
 
@@ -290,6 +291,7 @@ export interface EnvironmentConnectionSummary {
    */
   readonly isExpectedOffline?: boolean;
   readonly awaitingApproval?: true;
+  readonly slow?: true;
 }
 
 export function projectEnvironmentConnectionSummary(
@@ -311,6 +313,7 @@ export function projectEnvironmentConnectionSummary(
     connectionErrorTraceId: environment.connection.traceId,
     isExpectedOffline: isExpectedOffline(environment),
     ...(environment.connection.awaitingApproval ? { awaitingApproval: true } : {}),
+    ...(environment.connection.slow ? { slow: true } : {}),
   };
 }
 
@@ -378,6 +381,7 @@ export function createEnvironmentSummaryAtoms(input: {
         previous.connectionError === next.connectionError &&
         previous.connectionErrorTraceId === next.connectionErrorTraceId &&
         previous.awaitingApproval === next.awaitingApproval &&
+        previous.slow === next.slow &&
         previous.isExpectedOffline === next.isExpectedOffline
       )
         return previous;

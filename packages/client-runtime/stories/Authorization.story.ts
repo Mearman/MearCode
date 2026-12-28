@@ -6,7 +6,7 @@ import * as Story from "../testkit/story/Story.ts";
 const { Auth } = Story;
 
 describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
-  it.effect("enforces address-class authorization timeouts (3s LAN vs 10s tailnet and SSH)", () => {
+  it.effect("waits as long for a silent LAN address as for a tailnet or SSH one", () => {
     const lan = Story.Host.define("env-auth-lan", {
       label: "LAN Auth Box",
       httpBaseUrl: "http://192.168.1.90:3773",
@@ -21,7 +21,7 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
     });
 
     return Story.make({
-      name: "address-class-auth-timeouts",
+      name: "one-authorization-timeout-for-every-address",
       hosts: [lan, tailnet, sshLoopback],
     })(
       Story.Host.setHttpSilent(lan, true),
@@ -30,13 +30,14 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
       Auth.startAttempt(lan, { as: "lan", kind: "bearer", connectionMethod: "direct" }),
       Auth.startAttempt(tailnet, { as: "tailnet", kind: "bearer", connectionMethod: "direct" }),
       Auth.startAttempt(sshLoopback, { as: "ssh", kind: "bearer", connectionMethod: "ssh" }),
-      Story.advance("3100 millis"),
+      Story.advance("9900 millis"),
+      Auth.expectAttempt("lan", "pending"),
+      Auth.expectAttempt("tailnet", "pending"),
+      Auth.expectAttempt("ssh", "pending"),
+      Story.advance("200 millis"),
       Auth.expectAttempt("lan", {
         failed: { tag: "ConnectionTransientError", reason: "timeout" },
       }),
-      Auth.expectAttempt("tailnet", "pending"),
-      Auth.expectAttempt("ssh", "pending"),
-      Story.advance("7500 millis"),
       Auth.expectAttempt("tailnet", { failed: {} }),
       Auth.expectAttempt("ssh", { failed: {} }),
     );

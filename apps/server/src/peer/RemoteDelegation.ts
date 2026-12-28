@@ -94,18 +94,18 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
 );
 
 /** How long a machine may take to say which driver an instance there has. After that it is unknown. */
-export const DRIVER_LOOKUP_TIMEOUT = PeerLinks.REMOTE_PROBE_TIMEOUT;
+export const DRIVER_LOOKUP_TIMEOUT = Duration.seconds(10);
 
 /**
  * How long a launch waits for the same parent's previous one to that machine: as long as the
- * driver look-up may take, and then a waking machine to answer the probe and the handshake that come
+ * driver look-up may take, and then a busy or waking machine to answer the probe and the handshake that come
  * before a launch. One that takes longer may hang for minutes. Tests set it by hand.
  */
 export const LaunchTurnWait = Context.Reference<Duration.Duration>(
   "t3/peer/RemoteDelegation/LaunchTurnWait",
   {
     defaultValue: () =>
-      Duration.sum(DRIVER_LOOKUP_TIMEOUT, Duration.times(PeerLinks.REMOTE_PROBE_TIMEOUT, 2)),
+      Duration.sum(DRIVER_LOOKUP_TIMEOUT, Duration.times(PeerLinks.PROBE_TIMEOUT, 2)),
   },
 );
 

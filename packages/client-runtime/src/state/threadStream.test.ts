@@ -226,7 +226,6 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
     options?: {
       readonly initialText?: string;
       readonly resumeCache?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]>;
-      readonly initialConfig?: (call: number) => Effect.Effect<ServerConfig>;
       readonly onObserved?: (value: EnvironmentThreadState) => Effect.Effect<void>;
     },
   ) =>
@@ -237,7 +236,6 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
       const observerStarted = yield* Deferred.make<void>();
       const subscriptionCount = yield* SubscriptionRef.make(0);
       let attempt = 0;
-      let initialConfigCall = 0;
       let stateRef: SubscriptionRef.SubscriptionRef<EnvironmentThreadState> | undefined;
 
       const makeSession = (): RpcSession => {
@@ -268,10 +266,7 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
         } as unknown as WsRpcProtocolClient;
         return {
           client,
-          initialConfig: Effect.suspend(() => {
-            const call = ++initialConfigCall;
-            return options?.initialConfig?.(call) ?? Effect.succeed(CONFIG);
-          }),
+          initialConfig: Effect.succeed(CONFIG),
           subscribeServerConfig: () => Stream.empty,
           ready: Effect.void,
           probe: Effect.void,
@@ -799,19 +794,19 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
                   occurredAt: LATER,
                 },
                 { kind: "synchronized" },
-              ]);
+              ]).pipe(
+                Stream.concat(Stream.never),
+                Stream.ensuring(
+                  Deferred.succeed(repairRequested, undefined).pipe(
+                    Effect.andThen(Deferred.await(allowRepairSubscribe)),
+                  ),
+                ),
+              );
             }
             return Stream.fromQueue(secondStream);
           },
           {
             resumeCache,
-            initialConfig: (call) =>
-              call === 1
-                ? Effect.succeed(CONFIG)
-                : Deferred.succeed(repairRequested, undefined).pipe(
-                    Effect.andThen(Deferred.await(allowRepairSubscribe)),
-                    Effect.as(CONFIG),
-                  ),
             onObserved: (value) =>
               Effect.gen(function* () {
                 if (value.status === "synchronizing") {
@@ -824,8 +819,8 @@ describe("makeEnvironmentThreadState text-delta resync", () => {
           },
         );
 
-        // Attempt 2 pauses inside initialConfig before markSynchronizing runs, proving the
-        // mismatched batch itself transitioned retained "live" to "synchronizing".
+        // Attempt 2 replaces attempt 1, whose end is held here, so markSynchronizing has not run
+        // again: the mismatched batch itself moved the retained "live" to "synchronizing".
         yield* Deferred.await(repairRequested);
         expect(harness.statusesAtSubscribe[0]).toBe("live");
         const beforeRepair = yield* SubscriptionRef.get(harness.threadState);

@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 
+import type { EnvironmentConnectionPhase } from "./connection/presentation.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 import { toSortableTimestamp } from "./state/threadSort.ts";
 
@@ -315,12 +316,87 @@ export function assignProjectsToEnvironments(
   return assignment;
 }
 
+/** Connection phases in which a machine cannot be asked. One that is switched off is `available`. */
+const UNREACHABLE_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
+  "offline",
+  "reconnecting",
+  "error",
+  "unsupported",
+]);
+
+export interface PullRequestMachine {
+  readonly environmentId: EnvironmentId;
+  readonly phase: EnvironmentConnectionPhase;
+  /** Its server config is known, now or from before, without which it cannot be asked. */
+  readonly configured: boolean;
+}
+
+/**
+ * `pullRequestProjectQueries` while some machines' projects are not here yet. Such a machine is
+ * asked for all its projects until they are, so its rows stay and the list is known to be
+ * incomplete meanwhile. A repository it shares with a listed machine is then read twice, and shown
+ * once.
+ */
+export function pullRequestQueriesWhileListing(input: {
+  readonly projects: ReadonlyArray<AssignableProject>;
+  readonly machines: ReadonlyArray<PullRequestMachine>;
+  readonly listedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  /** `askedEnvironmentIds` of the last answer, empty when the page opens. */
+  readonly askedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly hostAvailability?: PullRequestHostAvailability | undefined;
+}): {
+  readonly queries: ReturnType<typeof pullRequestProjectQueries>;
+  /**
+   * Every machine asked for all its projects so far; the given set when none is new. One that
+   * drops out while it is asked is asked on, which keeps its rows or says why it has none.
+   */
+  readonly askedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  /** Machines still connecting for the first time, which are asked once their config is here. */
+  readonly awaitedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  /** Machines that cannot be reached and gave nothing to go on, for the page to name. */
+  readonly missingEnvironmentIds: ReadonlyArray<EnvironmentId>;
+} {
+  const listed: Array<EnvironmentId> = [];
+  const asked: Array<EnvironmentId> = [];
+  const awaited: Array<EnvironmentId> = [];
+  const missing: Array<EnvironmentId> = [];
+  for (const { environmentId, phase, configured } of input.machines) {
+    const unreachable = UNREACHABLE_PHASES.has(phase);
+    if (configured && input.listedEnvironmentIds.has(environmentId)) listed.push(environmentId);
+    else if (phase === "available") continue;
+    else if (configured && (!unreachable || input.askedEnvironmentIds.has(environmentId)))
+      asked.push(environmentId);
+    else if (unreachable) missing.push(environmentId);
+    else awaited.push(environmentId);
+  }
+  return {
+    queries: [
+      ...pullRequestProjectQueries(
+        input.projects,
+        listed,
+        input.hostAvailability,
+        new Set(
+          input.machines.flatMap(({ environmentId, phase }) =>
+            UNREACHABLE_PHASES.has(phase) ? [environmentId] : [],
+          ),
+        ),
+      ),
+      ...asked.map((environmentId) => ({ environmentId })),
+    ],
+    askedEnvironmentIds: asked.every((id) => input.askedEnvironmentIds.has(id))
+      ? input.askedEnvironmentIds
+      : new Set([...input.askedEnvironmentIds, ...asked]),
+    awaitedEnvironmentIds: awaited,
+    missingEnvironmentIds: missing,
+  };
+}
+
 /**
  * The reads a list across environments makes, each project
  * on its one environment. An environment that reads all its projects asks for all of them; one
  * that reads some names them, at most a hundred per read; one that reads none is not asked.
  */
-export function pullRequestProjectQueries(
+function pullRequestProjectQueries(
   projects: ReadonlyArray<AssignableProject>,
   environmentIds: ReadonlyArray<EnvironmentId>,
   hostAvailability?: PullRequestHostAvailability,

@@ -1,10 +1,13 @@
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Predicate from "effect/Predicate";
 
+import { entryName, WAITING_PROJECT_SETTINGS } from "../settingsFileEntries.ts";
+import { isRawNumber } from "../settingsFileJson.ts";
+
 type Json = Readonly<Record<string, unknown>>;
 
 const isRecord = (value: unknown): value is Json =>
-  Predicate.isObject(value) && !Array.isArray(value);
+  Predicate.isObject(value) && !Array.isArray(value) && !isRawNumber(value);
 
 /**
  * Written out whatever the source says, because some defaults act by themselves. Nothing here may
@@ -40,6 +43,9 @@ const DROPPED_SETTINGS: ReadonlySet<string> = new Set([
   "previousWorktreesDirectories",
   "projectAutoPullOverrides",
 ]);
+
+/** The settings that hold a record of overrides for each project. */
+const PROJECT_OVERRIDES = ["projectSettingsOverrides", WAITING_PROJECT_SETTINGS];
 
 const withoutSettleTrigger = (scripts: unknown): unknown =>
   Array.isArray(scripts)
@@ -80,22 +86,26 @@ const contains = (value: unknown, matches: (text: string) => boolean): boolean =
 export function withoutHomeReferences(
   settings: Json,
   mentionsHome: (text: string) => boolean,
-  prefix = "",
+  parent: ReadonlyArray<string> = [],
 ): { readonly settings: Json; readonly dropped: ReadonlyArray<string> } {
   const kept: Record<string, unknown> = {};
   const dropped: Array<string> = [];
   for (const [key, value] of Object.entries(settings)) {
-    const name = `${prefix}${key}`;
+    const path = [...parent, key];
     if (!contains(value, mentionsHome)) {
       kept[key] = value;
     } else if (Array.isArray(value)) {
       kept[key] = value.filter((entry) => !contains(entry, mentionsHome));
-      dropped.push(name);
-    } else if (isRecord(value) && key === "projectSettingsOverrides") {
+      dropped.push(entryName(path));
+    } else if (isRecord(value) && PROJECT_OVERRIDES.includes(key)) {
       const projects: Record<string, unknown> = {};
       for (const [projectId, overrides] of Object.entries(value)) {
-        if (!isRecord(overrides)) continue;
-        const cleaned = withoutHomeReferences(overrides, mentionsHome, `${name}.${projectId}.`);
+        if (!isRecord(overrides)) {
+          if (contains(overrides, mentionsHome)) dropped.push(entryName([...path, projectId]));
+          else projects[projectId] = overrides;
+          continue;
+        }
+        const cleaned = withoutHomeReferences(overrides, mentionsHome, [...path, projectId]);
         projects[projectId] = cleaned.settings;
         dropped.push(...cleaned.dropped);
       }
@@ -106,10 +116,11 @@ export function withoutHomeReferences(
       );
       kept[key] = Object.fromEntries(entries);
       for (const entryKey of Object.keys(value)) {
-        if (!entries.some(([keptKey]) => keptKey === entryKey)) dropped.push(`${name}.${entryKey}`);
+        if (!entries.some(([keptKey]) => keptKey === entryKey))
+          dropped.push(entryName([...path, entryKey]));
       }
     } else {
-      dropped.push(name);
+      dropped.push(entryName(path));
     }
   }
   return { settings: kept, dropped };
@@ -134,11 +145,9 @@ export function rewriteImportedSettings(
       withoutSettleTrigger,
     );
   }
-  if (isRecord(rewritten.projectSettingsOverrides)) {
-    rewritten.projectSettingsOverrides = mapEntries(
-      rewritten.projectSettingsOverrides,
-      projectOverrides,
-    );
+  for (const key of PROJECT_OVERRIDES) {
+    const projects = rewritten[key];
+    if (isRecord(projects)) rewritten[key] = mapEntries(projects, projectOverrides);
   }
   return { settings: { ...rewritten, ...NEUTRAL_SETTINGS }, dropped };
 }

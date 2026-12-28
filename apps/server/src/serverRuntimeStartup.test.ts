@@ -22,7 +22,9 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
@@ -41,6 +43,7 @@ import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./cloud/serviceProtocol.ts";
+import * as CommandReadiness from "./commandReadiness.ts";
 import * as ServerConfig from "./config.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
@@ -454,6 +457,42 @@ const layerStartupDependencies = (options: {
   );
 };
 
+/** Sends a malformed token to a route that refuses it, behind the wait for the startup in context. */
+const refuseBehindStartup = Effect.fnUntraced(function* (
+  overrides?: Partial<ServerRuntimeStartup.ServerRuntimeStartup["Service"]>,
+) {
+  const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+  const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+  const letThrough = yield* Deferred.make<void>();
+  const { handler, dispose } = HttpRouter.toWebHandler(
+    HttpRouter.add("GET", "/api/projects", HttpServerResponse.empty({ status: 401 })).pipe(
+      Layer.provide(CommandReadiness.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          Layer.succeed(ServerRuntimeStartup.ServerRuntimeStartup, {
+            ...startup,
+            ...overrides,
+            awaitDescribable: Deferred.succeed(letThrough, undefined).pipe(
+              Effect.andThen(startup.awaitDescribable),
+            ),
+          }),
+          Layer.succeed(EnvironmentAuth.EnvironmentAuth, serverAuth),
+        ),
+      ),
+    ),
+    { disableLogger: true },
+  );
+  yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
+  const response = yield* Effect.promise(() =>
+    handler(
+      new Request("http://127.0.0.1/api/projects", {
+        headers: { authorization: "Bearer malformed" },
+      }),
+    ),
+  ).pipe(Effect.forkScoped);
+  return { letThrough: Deferred.await(letThrough), response };
+});
+
 it.effect.each([
   "disabled-codex",
   "disabled-default",
@@ -540,6 +579,10 @@ it.effect.each([
       const welcome = events.find((event) => event.type === "welcome");
       if (scenario === "project-failure") {
         assert.isUndefined(welcome);
+        // As when startup fails between judging the token and letting the refusal through.
+        const refusal = yield* refuseBehindStartup({ isStarting: Effect.succeed(true) });
+        yield* refusal.letThrough;
+        assert.strictEqual((yield* Fiber.join(refusal.response)).status, 500);
       } else {
         assert.isDefined(welcome);
         if (welcome?.type === "welcome") {
@@ -681,9 +724,14 @@ it.effect("parks automatic pull until activation without delaying command readin
       const described = yield* startup.awaitDescribable.pipe(Effect.forkScoped);
       yield* Effect.yieldNow;
       assert.isUndefined(described.pollUnsafe());
+      const refusal = yield* refuseBehindStartup();
+      yield* refusal.letThrough;
+      yield* Effect.yieldNow;
+      assert.isUndefined(refusal.response.pollUnsafe());
 
       yield* Deferred.succeed(commitTrial, undefined);
       yield* Fiber.join(described);
+      assert.strictEqual((yield* Fiber.join(refusal.response)).status, 401);
       yield* Deferred.await(activation);
       const call = yield* Deferred.await(statusCalled);
       assert.strictEqual(call.root, cwd);
@@ -693,7 +741,7 @@ it.effect("parks automatic pull until activation without delaying command readin
       Effect.provide(
         ServerRuntimeStartup.layerWithOptions({
           activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
-        }).pipe(Layer.provide(dependencies)),
+        }).pipe(Layer.provideMerge(dependencies)),
       ),
       Effect.provideService(ServerActivation, Deferred.await(activation)),
     );

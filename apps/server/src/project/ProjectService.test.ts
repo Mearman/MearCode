@@ -3,13 +3,14 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Queue from "effect/Queue";
 import * as Tracer from "effect/Tracer";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { Project, ProjectTrackedFolder } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ServerSettingsError } from "@t3tools/contracts/settings";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -34,6 +36,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as BlockedPaths from "../process/blockedPaths.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
@@ -113,6 +116,122 @@ const layerTestFor = (
   );
 
 const layerTest = layerTestFor(layerMetadata);
+
+const deniesAccess = HostProcess.Platform.defaultValue() !== "win32" && process.getuid?.() !== 0;
+
+describe.skipIf(!deniesAccess)("a folder with other permissions", () => {
+  it.effect.each([
+    { may: "read", mode: 0o000 },
+    { may: "enter, though it may list it,", mode: 0o400 },
+  ])("lists a project folder it may not $may until it may", ({ mode }) => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    const listed = (count: number) =>
+      BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === count),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const service = yield* ProjectService.ProjectService;
+      const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped();
+      yield* fileSystem.chmod(workspaceRoot, mode);
+      yield* service.create({
+        commandId: CommandId.make("command:denied"),
+        projectId: ProjectId.make("project:denied"),
+        title: "Denied",
+        workspaceRoot,
+      });
+      const [denied] = yield* listed(1);
+      assert.include(denied, {
+        path: workspaceRoot,
+        operation: "read-folder",
+        cause: "permission",
+      });
+      yield* fileSystem.chmod(workspaceRoot, 0o700);
+      yield* TestClock.adjust("15 seconds");
+      yield* listed(0);
+    }).pipe(
+      Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+    );
+  });
+});
+
+it.effect.skipIf(!deniesAccess)(
+  "lists a folder that broke after it was added once a client asks",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const service = yield* ProjectService.ProjectService;
+      const workspaceRoot = yield* fileSystem.makeTempDirectoryScoped();
+      yield* service.create({
+        commandId: CommandId.make("command:broke-later"),
+        projectId: ProjectId.make("project:broke-later"),
+        title: "Broke later",
+        workspaceRoot,
+      });
+      yield* fileSystem.chmod(workspaceRoot, 0o000);
+      yield* TestClock.adjust("30 seconds");
+      yield* service.checkFolders;
+      const listed = yield* BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length === 1),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+      assert.equal(listed[0]!.path, workspaceRoot);
+      yield* fileSystem.chmod(workspaceRoot, 0o700);
+    }).pipe(
+      Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+    );
+  },
+);
+
+it.effect.skipIf(!deniesAccess)("lists a refused folder while any project works in it", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  return Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const service = yield* ProjectService.ProjectService;
+    const shared = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
+    yield* fileSystem.chmod(shared, 0o000);
+    const refused = () => blockedPaths.current().map(({ path }) => path);
+    for (const name of ["first", "second"]) {
+      yield* service.create({
+        commandId: CommandId.make(`command:shared:${name}`),
+        projectId: ProjectId.make(`project:shared:${name}`),
+        title: name,
+        workspaceRoot: yield* fileSystem.makeTempDirectoryScoped(),
+        trackedFolders: [{ path: shared, name: "shared" }],
+      });
+    }
+    yield* BlockedPaths.changes(blockedPaths).pipe(
+      Stream.filter((blocked) => blocked.length === 1),
+      Stream.runHead,
+    );
+    yield* service.delete({
+      commandId: CommandId.make("command:shared:delete-first"),
+      projectId: ProjectId.make("project:shared:first"),
+    });
+    assert.deepEqual(refused(), [shared]);
+    yield* TestClock.adjust("15 seconds");
+    assert.deepEqual(refused(), [shared]);
+    // A process that could not start in the folder goes with it, once nothing works there.
+    blockedPaths.report({ path: `${shared}/app`, operation: "start-process", cause: "stalled" });
+    yield* service.delete({
+      commandId: CommandId.make("command:shared:delete-second"),
+      projectId: ProjectId.make("project:shared:second"),
+    });
+    assert.deepEqual(refused(), []);
+  }).pipe(
+    Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+  );
+});
 
 it.effect("resolves only the requested active project page in creation order", () =>
   Effect.gen(function* () {
