@@ -212,6 +212,7 @@ export function FirstRunGate({
     const transitioned = transitionFirstRunGateState(gateState, {
       type: "evidence",
       decision: nextDecision,
+      overSilence: bootstrapped && !answered,
     });
     if (transitioned !== gateState) setGateState(transitioned);
   }

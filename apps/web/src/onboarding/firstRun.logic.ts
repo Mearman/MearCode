@@ -5,10 +5,17 @@ export type FirstRunDecision = "pending" | "app" | "wizard";
 export interface FirstRunGateState {
   readonly decision: FirstRunDecision;
   readonly stalled: boolean;
+  /** The app was opened without waiting for a silent machine. */
+  readonly overSilence?: true;
 }
 
 type FirstRunGateEvent =
-  | { readonly type: "evidence"; readonly decision: FirstRunDecision }
+  /** `overSilence` when a connected machine had not answered. */
+  | {
+      readonly type: "evidence";
+      readonly decision: FirstRunDecision;
+      readonly overSilence: boolean;
+    }
   /** `listDue` while a connected machine still has time to send its list. */
   | { readonly type: "timeout"; readonly listDue: boolean };
 
@@ -73,7 +80,14 @@ export function transitionFirstRunGateState(
     return state;
   }
 
-  return { decision: event.decision, stalled: false };
+  // Setup would replace what the person has begun since. It opens at the next start instead.
+  if (state.overSilence && event.decision === "wizard") return state;
+
+  return {
+    decision: event.decision,
+    stalled: false,
+    ...(event.overSilence ? { overSilence: true as const } : {}),
+  };
 }
 
 export function isFreshFirstRunWorkspace(input: FirstRunWorkspaceInput): boolean {
