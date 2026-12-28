@@ -268,6 +268,131 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   },
 );
 
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "leaves room for healthy folders and secrets when the rechecks of a dead mount hang",
+  () => {
+    let hanging = 0;
+    const calls = { access: 0, statfs: 0 };
+    // Answers with an error once, and never again: a mount whose server went away for good.
+    const errorThenHang = (call: keyof typeof calls): Promise<never> => {
+      calls[call] += 1;
+      if (calls[call] === 1) {
+        return Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }));
+      }
+      hanging += 1;
+      return new Promise(() => {});
+    };
+    let rounds = 0;
+    const manyRounds = Deferred.makeUnsafe<void>();
+    const recheckDelay = Effect.suspend(() => {
+      rounds += 1;
+      if (rounds === 30) Deferred.doneUnsafe(manyRounds, Effect.void);
+      return Effect.sleep("20 millis");
+    });
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const work = path.join(directory, "work");
+      const healthy = path.join(directory, "healthy");
+      yield* fileSystem.makeDirectory(work);
+      yield* fileSystem.makeDirectory(healthy);
+      const access = NonBlockingSpawner.AccessProbe.defaultValue();
+      yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+        spawner.exitCode(ChildProcess.make("true", [], { cwd: work })),
+      ).pipe(
+        Effect.provide(NonBlockingSpawner.layer),
+        Effect.provideService(NonBlockingSpawner.AccessProbe, (target, mode) =>
+          target.toString() === work ? errorThenHang("access") : access(target, mode),
+        ),
+        Effect.flip,
+      );
+      const hostResources = yield* HostResources.HostResources.pipe(
+        Effect.provide(
+          HostResources.layer.pipe(
+            Layer.provide(NativeTelemetryClient.layerTest()),
+            Layer.provide(
+              Layer.succeed(HostResources.HostSystemProbes, {
+                ...HostResources.HostSystemProbes.defaultValue(),
+                statfs: () => errorThenHang("statfs"),
+              }),
+            ),
+          ),
+        ),
+      );
+      yield* hostResources.read;
+      yield* Deferred.await(manyRounds);
+
+      expect(hanging).toBe(1);
+      expect(yield* probeWithDeadline("path", fileSystem.exists(healthy), stalled, healthy)).toBe(
+        true,
+      );
+      const secrets = yield* ServerSecretStore.make;
+      expect(Option.isNone(yield* secrets.get("absent"))).toBe(true);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(ProbeDeadline, Effect.sleep("50 millis")),
+      Effect.provideService(ServerSecretStore.ReadDeadline, Effect.sleep("5 seconds")),
+      Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths()),
+      Effect.provideService(BlockedPaths.RecheckDelay, recheckDelay),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-dead-rechecks-" }).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    );
+  },
+);
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "lists a broken PATH folder once, however many commands are looked up in it",
+  () => {
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    let loops = 0;
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const commands = path.join(yield* fileSystem.makeTempDirectoryScoped(), "bin");
+      yield* fileSystem.makeDirectory(commands);
+      for (const name of ["first", "second"]) {
+        const command = path.join(commands, name);
+        yield* fileSystem.writeFileString(command, "#!/bin/sh\n");
+        yield* fileSystem.chmod(command, 0o755);
+        yield* ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+          spawner.exitCode(
+            ChildProcess.make(name, [], { env: { PATH: `${commands}:/usr/bin:/bin` } }),
+          ),
+        ).pipe(
+          Effect.provide(NonBlockingSpawner.layer),
+          Effect.provideService(NonBlockingSpawner.AccessProbe, (target) =>
+            target.toString().startsWith(commands)
+              ? Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }))
+              : Promise.resolve(),
+          ),
+          Effect.exit,
+        );
+      }
+      expect(blockedPaths.current().map((blocked) => blocked.path)).toEqual([commands]);
+      expect(loops).toBe(1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provideService(
+        BlockedPaths.RecheckDelay,
+        Effect.suspend(() => {
+          loops += 1;
+          return Effect.never;
+        }),
+      ),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provide(NodeServices.layer),
+    );
+  },
+);
+
 it.effect("lists a folder whose macOS prompt is refused, until access is given", () => {
   const blockedPaths = BlockedPaths.makeBlockedPaths();
   const listed = () => blockedPaths.current().map(({ path, cause }) => `${cause} ${path}`);

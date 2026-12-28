@@ -219,6 +219,8 @@ it.effect.skipIf(!deniesAccess)("lists a refused folder while any project works 
     assert.deepEqual(refused(), [shared]);
     yield* TestClock.adjust("15 seconds");
     assert.deepEqual(refused(), [shared]);
+    // A process that could not start in the folder goes with it, once nothing works there.
+    blockedPaths.report({ path: `${shared}/app`, operation: "start-process", cause: "stalled" });
     yield* service.delete({
       commandId: CommandId.make("command:shared:delete-second"),
       projectId: ProjectId.make("project:shared:second"),

@@ -23,6 +23,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -3489,6 +3490,123 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
       yield* listed([]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  /**
+   * A helper program that never answers reads and answers "touch" as a dead mount does. As the
+   * second process, it logs each start and does not get ready while the file `slow` exists.
+   */
+  const makeFakeHelper = Effect.fn("AgentSessionScanner.test.makeFakeHelper")(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* makeTempDir("t3code-scanner-fake-");
+    const executable = path.join(directory, "helper.cjs");
+    yield* fileSystem.writeFileString(
+      executable,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const second = process.env.UV_THREADPOOL_SIZE === "64";
+if (second) fs.appendFileSync(__dirname + "/starts", process.pid + "\\n");
+if (second && fs.existsSync(__dirname + "/slow")) setInterval(() => {}, 1000);
+else {
+  process.on("message", ({ id, request }) => {
+    if (request.op !== "touch") return;
+    process.send({ id, error: { tag: "Unknown", method: "touch", message: "gone", code: "EIO" } });
+  });
+  process.on("disconnect", () => process.exit());
+  process.send({ ready: true });
+}
+`,
+    );
+    yield* fileSystem.chmod(executable, 0o755);
+    const starts = fileSystem.readFileString(path.join(directory, "starts")).pipe(
+      Effect.map((text) => text.trim().split("\n").map(Number)),
+      Effect.orElseSucceed((): ReadonlyArray<number> => []),
+    );
+    return { executable, slow: path.join(directory, "slow"), starts };
+  });
+
+  it.live("starts another process for the paths when one does not get ready", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { executable, slow, starts } = yield* makeFakeHelper();
+      const blockedPaths = BlockedPaths.makeBlockedPaths();
+      const client = ScannerFiles.makeHelperClient({
+        executable,
+        isExecutable: true,
+        environment: process.env,
+        platform: HostProcess.Platform.defaultValue(),
+        blockedPaths,
+        startDeadlineMs: 2_000,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(client.close));
+      const giveUpOn = (path: string) =>
+        client
+          .ask(path, "readFileString", { op: "readFileString", path })
+          .pipe(Effect.provideService(ScannerFiles.AnswerDeadline, Effect.void), Effect.exit);
+
+      yield* fileSystem.writeFileString(slow, "");
+      yield* giveUpOn("/srv/first");
+      const ended = Effect.gen(function* () {
+        const [pid] = yield* starts;
+        if (pid === undefined) return false;
+        return yield* Effect.try(() => process.kill(pid, 0)).pipe(
+          Effect.as(false),
+          Effect.orElseSucceed(() => true),
+        );
+      });
+      yield* ended.pipe(
+        Effect.repeat({ until: (gone) => gone, schedule: Schedule.spaced("50 millis") }),
+        Effect.timeout("10 seconds"),
+      );
+
+      yield* fileSystem.remove(slow);
+      yield* giveUpOn("/srv/second");
+      const listed = yield* BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length > 0),
+        Stream.runHead,
+        Effect.timeout("10 seconds"),
+      );
+      expect(Option.getOrThrow(listed).map((blocked) => blocked.path)).toEqual(["/srv/second"]);
+      expect(yield* starts).toHaveLength(2);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(BlockedPaths.RecheckDelay, Effect.never),
+      Effect.provide(NodeServices.layer),
+    ),
+  );
+
+  it.live("asks a path that answers with errors again without another process each time", () => {
+    let rounds = 0;
+    const manyRounds = Deferred.makeUnsafe<void>();
+    return Effect.gen(function* () {
+      const { executable, starts } = yield* makeFakeHelper();
+      const client = ScannerFiles.makeHelperClient({
+        executable,
+        isExecutable: true,
+        environment: process.env,
+        platform: HostProcess.Platform.defaultValue(),
+        blockedPaths: BlockedPaths.makeBlockedPaths(),
+        startDeadlineMs: 20_000,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(client.close));
+      yield* client
+        .ask("/srv/gone", "readFileString", { op: "readFileString", path: "/srv/gone" })
+        .pipe(Effect.provideService(ScannerFiles.AnswerDeadline, Effect.void), Effect.exit);
+      yield* Deferred.await(manyRounds).pipe(Effect.timeout("20 seconds"));
+      expect(yield* starts).toHaveLength(1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(
+        BlockedPaths.RecheckDelay,
+        Effect.suspend(() => {
+          rounds += 1;
+          if (rounds === 5) Deferred.doneUnsafe(manyRounds, Effect.void);
+          return Effect.sleep("10 millis");
+        }),
+      ),
+      Effect.provide(NodeServices.layer),
+    );
+  });
 
   it.live("answers as the file system does, and is replaced after a read that never returns", () =>
     Effect.gen(function* () {
