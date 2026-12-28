@@ -185,7 +185,11 @@ import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
 import { checkpointRestoreRefusal } from "./CheckpointRestoreSafety.ts";
 import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import { CUT_DURING_SETUP_SUFFIX, isCommandDecision, refusalReason } from "./CommandRefusal.ts";
-import { describeBlockingFields } from "./ThreadRow.ts";
+import {
+  describeBlockingFields,
+  UNREADABLE_FOLDER_REFUSAL,
+  UNREADABLE_WORKTREE_PATH,
+} from "./ThreadRow.ts";
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
@@ -2603,6 +2607,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
   const refuseUnusableThread = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+    if ("worktreePath" in command && command.worktreePath === UNREADABLE_WORKTREE_PATH) {
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: UNREADABLE_FOLDER_REFUSAL,
+      });
+    }
     const refusesImported = !isAllowedOnImportedThread(command);
     const refusesUnreadable = !isAllowedOnUnreadableThread(command);
     if (!refusesImported && !refusesUnreadable) return;

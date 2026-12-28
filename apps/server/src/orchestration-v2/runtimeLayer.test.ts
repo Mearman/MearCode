@@ -6417,6 +6417,25 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }),
   );
 
+  it.effect("makes no project while a thread in the folder cannot be read whole", () =>
+    Effect.gen(function* () {
+      const promotion = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const projects = yield* ProjectService.ProjectService;
+      const sql = yield* SqlClient.SqlClient;
+      const { folder, createThread } = yield* setup("unreadable");
+      const threadId = yield* createThread("main", folder);
+      const siblingId = yield* createThread("sibling", folder);
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.branch', 7) WHERE thread_id = ${siblingId}`;
+
+      const refused = yield* Effect.flip(promotion.promote({ threadId }));
+      assert.include(refused.message, '"unreadable sibling"');
+      assert.include(refused.message, "branch");
+      assert.isTrue(Option.isNone(yield* projects.getByWorkspaceRoot(folder)));
+      assert.equal((yield* shellOf(threadId))?.projectId, SCRATCH_PROJECT_ID);
+    }),
+  );
+
   it.effect("moves a thread and its schedule and starts the next run in the destination", () =>
     Effect.gen(function* () {
       const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;

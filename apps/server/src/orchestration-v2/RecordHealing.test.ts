@@ -105,6 +105,8 @@ const serverOf = (build: string, sessionAdapter = adapter) =>
   );
 const layerTest = serverOf("a").pipe(Layer.provideMerge(layerDatabase));
 
+const STARTED = ["preparing", "starting", "running"];
+
 /** Ends the thread's first turn with the status. */
 const turnEnded = (threadId: ThreadId, now: DateTime.Utc, status: "completed" | "failed") => {
   const ids = turnIds(threadId, 1);
@@ -1136,6 +1138,10 @@ const readsOfEveryThread = (projections: ProjectionReads, healthy: ThreadId, now
     getPullRequestSnapshot: projections.getPullRequestSnapshot({}),
     getRestoreIsolationThreads: projections.getRestoreIsolationThreads(healthy, "/healthy"),
     getLimitRecoveryWakeAt: projections.getLimitRecoveryWakeAt(now),
+    listOlderSettledThreads: projections.listOlderSettledThreads({
+      before: { settledAt: DateTime.formatIso(now) },
+      limit: 0,
+    }),
   }) satisfies Record<ReadOfEveryThread, AnyRead> & Record<string, AnyRead>;
 
 const DAMAGE_OF_OTHERS: ReadonlyArray<{
@@ -1180,6 +1186,141 @@ it.effect.each(DAMAGE_OF_OTHERS)(
       }
       assert.deepEqual(failures, []);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  { kind: "blank", value: "" },
+  { kind: "a word", value: "nonsense" },
+  { kind: "bytes", value: new Uint8Array([7]) },
+])("lists every thread while a column of some holds $kind", ({ value }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const healthy = ThreadId.make("thread:healthy");
+    yield* createThread(healthy);
+    const damaged: Array<ThreadId> = [];
+    for (const [field, column] of Object.entries(THREAD_FIELD_COLUMNS)) {
+      // Without its id a row is no thread, and these two decide which list the thread is in.
+      if (["id", "archivedAt", "deletedAt"].includes(field)) continue;
+      // A word is a value that these can hold, so nothing says that it is wrong.
+      if (value === "nonsense" && ["projectId", "title"].includes(field)) continue;
+      for (const isPayloadRead of [true, false]) {
+        const threadId = ThreadId.make(`thread:${column}:${isPayloadRead}`);
+        yield* createThread(threadId);
+        yield* sql`UPDATE orchestration_v2_projection_threads SET ${sql.literal(column)} = ${value}
+          WHERE thread_id = ${threadId}`;
+        if (!isPayloadRead) yield* damageThread(threadId, field);
+        damaged.push(threadId);
+      }
+    }
+
+    const reads = readsOfEveryThread(projections, healthy, yield* DateTime.now);
+    for (const [name, read] of Object.entries<AnyRead>(reads)) {
+      const exit = yield* Effect.exit(orchestrator.withHealing(healthy, read));
+      assert.isTrue(Exit.isSuccess(exit), `${name}: ${String(exit)}`);
+    }
+    const shells = new Map(
+      (yield* orchestrator.getShellSnapshot()).threads.map((shell) => [shell.id, shell]),
+    );
+    const index = yield* projections.listActiveShellIndex();
+    const listed = yield* projections.listActiveThreads();
+    const links = yield* projections.getThreadLinkMetadata([healthy, ...damaged]);
+    const titles = yield* projections.getThreadTitles([healthy, ...damaged]);
+    for (const id of [healthy, ...damaged]) {
+      const shell = shells.get(id);
+      assert.isDefined(shell, id);
+      if (shell === undefined) continue;
+      const { projectId, title } = shell;
+      assert.equal(index.find((entry) => entry.id === id)?.projectId, projectId, id);
+      const entry = listed.find((thread) => thread.id === id);
+      assert.deepEqual([entry?.projectId, entry?.title], [projectId, title], id);
+      assert.deepEqual(links[id], { projectId, title }, id);
+      assert.equal(titles[id], title, id);
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("names every thread whose folder cannot be read, and no other", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const stored = [
+      ["null", "null"],
+      ["path", '"/folder"'],
+      ["number", "7"],
+      ["flag", "false"],
+      ["object", "{}"],
+      ["empty", '""'],
+      ["spaces", '"  "'],
+      ["newline", '"\\n"'],
+    ] as const;
+    for (const [name, value] of stored) {
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* createThread(threadId);
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(payload_json, '$.worktreePath', json(${value}))
+        WHERE thread_id = ${threadId}`;
+    }
+    const missing = ThreadId.make("thread:missing");
+    yield* createThread(missing);
+    yield* sql`UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_remove(payload_json, '$.worktreePath') WHERE thread_id = ${missing}`;
+
+    const shells = (yield* projections.getShellSnapshot()).threads;
+    const expected = shells.flatMap((shell) => {
+      const isUnreadable = shell.unreadableFields?.includes("worktreePath") === true;
+      if (!isUnreadable && shell.worktreePath === null) return [];
+      return [[shell.id, isUnreadable ? null : shell.worktreePath]];
+    });
+    assert.lengthOf(shells, stored.length + 1);
+    const byId = (rows: ReadonlyArray<ReadonlyArray<string | null>>) =>
+      rows.toSorted((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const paths = () =>
+      Effect.map(projections.getThreadWorktreePaths(), (rows) =>
+        byId(rows.map((row) => [row.threadId, row.worktreePath])),
+      );
+    assert.deepEqual(yield* paths(), byId(expected));
+
+    yield* damageThread(missing);
+    assert.deepEqual(yield* paths(), byId(expected));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("refuses the stand-in for an unreadable folder as a thread's folder", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:refused-folder");
+    yield* createThread(threadId);
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    const create = yield* Effect.exit(
+      orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-in-stand-in"),
+        threadId: ThreadId.make("thread:in-stand-in"),
+        projectId: thread.projectId,
+        title: "In the stand-in",
+        modelSelection: TEST_MODEL_SELECTION,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: UNREADABLE_WORKTREE_PATH,
+        createdBy: "user",
+        creationSource: "web",
+      }),
+    );
+    assert.include(String(create), "folder cannot be read");
+    const update = yield* Effect.exit(
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("set-stand-in"),
+        threadId,
+        worktreePath: UNREADABLE_WORKTREE_PATH,
+      }),
+    );
+    assert.include(String(update), "folder cannot be read");
+    assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.worktreePath);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 const settings = (threadId: ThreadId, worktreePath: string | null) => {
@@ -1390,7 +1531,7 @@ it.effect.each([{ cause: undefined }, { cause: "restart" }])(
         commandId: CommandId.make("resume"),
         threadId,
       });
-      assert.notEqual((yield* queued)?.status, "queued");
+      assert.include(STARTED, String((yield* queued)?.status));
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1467,7 +1608,7 @@ it.effect.each(REPAIRS)(
         commandId: CommandId.make("resume"),
         threadId,
       });
-      assert.notEqual((yield* state).queued?.status, "queued");
+      assert.include(STARTED, String((yield* state).queued?.status));
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1613,9 +1754,9 @@ it.effect("keeps a refused value through other changes, for a build that can rea
       type: "thread.metadata.update",
       commandId: CommandId.make("folder"),
       threadId,
-      worktreePath: UNREADABLE_WORKTREE_PATH,
+      worktreePath: "/folder",
     });
-    assert.deepInclude(yield* stored, { worktreePath: UNREADABLE_WORKTREE_PATH });
+    assert.deepInclude(yield* stored, { worktreePath: "/folder" });
     assert.equal(
       (yield* orchestrator.getThreadProjection(threadId)).thread.unreadableFields,
       undefined,

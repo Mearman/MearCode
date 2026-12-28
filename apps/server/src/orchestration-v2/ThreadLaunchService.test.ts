@@ -34,6 +34,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
@@ -835,6 +836,38 @@ it.live("an existing task folder moves every checkout and its threads to the new
       );
     }),
   ),
+);
+
+it.live.each([false, true])(
+  "refuses to launch in the stand-in for an unreadable folder, reusing a thread=%s",
+  (reuse) =>
+    withGitRepo("launch-stand-in-", ({ repo }) =>
+      Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const threadId = ThreadId.make("thread:stand-in");
+        if (reuse)
+          yield* launches.launch(launchInput({ command: "launch:empty", thread: threadId }));
+        const refused = yield* Effect.flip(
+          launches.launch({
+            ...launchInput({
+              command: "launch:stand-in",
+              thread: threadId,
+              message: "Start",
+              workspace: { type: "existing_worktree", worktreePath: UNREADABLE_WORKTREE_PATH },
+            }),
+            reuseExistingThread: reuse,
+          }),
+        );
+        assert(refused._tag === "ThreadLaunchError");
+        assert.include(String(refused.cause), "folder cannot be read");
+        const shell = yield* threads.getThreadShell(threadId);
+        assert.deepEqual(
+          [shell?.worktreePath, shell?.latestRunId],
+          reuse ? [null, null] : [undefined, undefined],
+        );
+      }).pipe(Effect.provide(makeLaunchFixture({ workspaceRoot: repo }).layer)),
+    ),
 );
 
 it.live("a thread on one checkout of a task folder renames only that checkout", () =>
