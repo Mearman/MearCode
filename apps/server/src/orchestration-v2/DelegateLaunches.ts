@@ -10,6 +10,7 @@ import {
   usageReports,
   workspaceUsage,
 } from "@t3tools/provider-core/server/usageLimits";
+import { Quiescence } from "@t3tools/shared/Quiescence";
 import { exhaustedUsageWindow, windowLimitsModel } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -142,7 +143,13 @@ export interface LaunchSlot {
   readonly release: Effect.Effect<unknown>;
   readonly capacity: number;
   readonly setResendWaiting?: (waiting: boolean) => Effect.Effect<void, EffectOutboxError>;
+  /** Told what holds the start back whenever that changes, and null once it is granted. */
+  readonly held?: (hold: LaunchHold | null) => Effect.Effect<void>;
 }
+
+export type LaunchHold =
+  | { readonly kind: "slot" }
+  | { readonly kind: "usage_limit"; readonly resetAtMs: number };
 
 interface Job {
   readonly checkout: string | undefined;
@@ -156,6 +163,7 @@ interface Job {
   parentTurn: number;
   grantOrder?: number;
   ready: Deferred.Deferred<void>;
+  hold?: LaunchHold;
 }
 interface QuotaHold {
   readonly model?: string | Pick<ServerProviderUsageWindow, "id" | "modelIds">;
@@ -310,19 +318,27 @@ function limit(account: Account, now: number, until = now) {
   });
 }
 
-function modelBlocked({ modelResets }: Account, model: string | undefined) {
-  return (
-    model &&
-    modelResets.size &&
-    (modelResets.has(model) ||
-      modelResets
-        .values()
-        .some(
-          ({ model: window }) =>
-            typeof window === "object" &&
-            (window.modelIds?.includes(model) ?? windowLimitsModel(window, model)),
-        ))
+function modelHolds({ modelResets }: Account, model: string | undefined) {
+  if (!model || !modelResets.size) return [];
+  return [...modelResets].flatMap(([key, hold]) => {
+    const { model: window } = hold;
+    const applies =
+      key === model ||
+      (typeof window === "object" &&
+        (window.modelIds?.includes(model) ?? windowLimitsModel(window, model)));
+    return applies ? [hold] : [];
+  });
+}
+
+const modelBlocked = (account: Account, model: string | undefined) =>
+  modelHolds(account, model).length > 0;
+
+function launchHold(account: Account, model: string | undefined, now: number): LaunchHold {
+  const resetAtMs = Math.max(
+    account.quota?.reset ?? 0,
+    ...modelHolds(account, model).map(({ reset }) => reset),
   );
+  return resetAtMs > now ? { kind: "usage_limit", resetAtMs } : { kind: "slot" };
 }
 
 function nextJob(account: Account, waiting: ReadonlySet<string>) {
@@ -393,6 +409,7 @@ const make = Effect.gen(function* () {
   const providers = Option.getOrUndefined(
     yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
   );
+  const quiescence = yield* Quiescence;
   const accounts = new Map<string, Account>();
   const knownAccounts = new WeakMap<ProviderInstance, string>();
   const wake = yield* Queue.sliding<void>(1);
@@ -734,6 +751,19 @@ const make = Effect.gen(function* () {
       deadline = Math.min(deadline, now + OBSERVATION_MS);
       yield* Deferred.succeed(job.ready, undefined);
     }
+    for (const account of accounts.values()) {
+      for (const job of account.pending) {
+        const hold = launchHold(account, job.model, now);
+        if (
+          job.hold?.kind === hold.kind &&
+          (hold.kind === "slot" ||
+            (job.hold.kind === "usage_limit" && job.hold.resetAtMs === hold.resetAtMs))
+        )
+          continue;
+        job.hold = hold;
+        if (job.slot.held) yield* job.slot.held(hold);
+      }
+    }
     if (deadline === Infinity) yield* Queue.take(wake);
     else
       yield* Queue.take(wake).pipe(
@@ -804,9 +834,12 @@ const make = Effect.gen(function* () {
         );
         const wait = Effect.gen(function* () {
           if (slot.setResendWaiting) yield* slot.setResendWaiting(true);
+          delete job.hold;
+          if (slot.held) yield* slot.held({ kind: "slot" });
           yield* slot.release;
           yield* signal;
-          yield* Deferred.await(job.ready);
+          yield* quiescence.waiting(Deferred.await(job.ready));
+          if (slot.held) yield* slot.held(null);
           if (slot.setResendWaiting) yield* slot.setResendWaiting(false);
         });
         yield* wait;

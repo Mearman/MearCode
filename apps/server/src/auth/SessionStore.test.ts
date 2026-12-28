@@ -619,6 +619,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
         "MalformedWebSocketTokenError",
         "InvalidWebSocketTokenSignatureError",
       ]);
+      const unsigned = yield* Effect.forEach(
+        ["malformed", badlySigned(issued.token), issued.token, ticket.token],
+        sessions.lacksValidSignature,
+      );
+      expect(unsigned).toEqual([true, true, false, false]);
       // The control: a correctly signed token is still judged from its row, which is held.
       for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow;
       expect(signed.pollUnsafe()).toBeUndefined();

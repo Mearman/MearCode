@@ -1,3 +1,4 @@
+import { slowConnectionLabel } from "@t3tools/client-runtime/connection";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -52,6 +53,7 @@ import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
+import { RunRecoveryActions, useRunLivenessBannerItem } from "./chat/RunRecoveryActions";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import {
   isThreadEnvironmentLocked,
@@ -495,7 +497,12 @@ import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
-import { ThreadNow, ThreadSyncStatus, SavedCopyStatus } from "./chat/ThreadNow";
+import {
+  ThreadNow,
+  ThreadSyncStatus,
+  SavedCopyStatus,
+  SlowConnectionStatus,
+} from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
@@ -1512,6 +1519,7 @@ export default function ChatView(props: ChatViewProps) {
   const activeEnvironmentUnavailable =
     activeEnvironment !== null && activeEnvironment.connection.phase !== "connected";
   const activeEnvironmentUnavailableLabel = activeEnvironment?.label ?? null;
+  const slowConnection = slowConnectionLabel(activeEnvironment?.connection.slow, messages);
   // A reconnect is often over before it can be read; an offline machine is named at once.
   const showsSavedCopy =
     useDelayedStatus(
@@ -3231,6 +3239,13 @@ export default function ChatView(props: ChatViewProps) {
           recovery: activeThreadShell.limitRecovery ?? null,
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
+          otherActions: (
+            <RunRecoveryActions
+              thread={activeThreadShell}
+              runId={limitRecoveryRun.runId}
+              kind="limited"
+            />
+          ),
           onChange: async (limitRecovery) => {
             const result = await updateThreadMetadata({
               environmentId,
@@ -3242,6 +3257,7 @@ export default function ChatView(props: ChatViewProps) {
       : null,
     messages,
   );
+  const runLivenessBanner = useRunLivenessBannerItem(activeThreadShell, timestampFormat);
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const heldRunsBanner = useHeldRunsBanner({
     environmentId,
@@ -3299,7 +3315,9 @@ export default function ChatView(props: ChatViewProps) {
             ),
           ]
         : [];
-    const limitRecoveryItems = limitRecoveryBanner === null ? [] : [limitRecoveryBanner];
+    const limitRecoveryItems = [limitRecoveryBanner, runLivenessBanner].filter(
+      (item) => item !== null,
+    );
     const extensionStatusBanner = extensionStatusBannerItem(
       deriveProviderExtensionStatuses(serverProjection),
     );
@@ -4454,6 +4472,8 @@ export default function ChatView(props: ChatViewProps) {
                       <ThreadSyncStatus phase={shownThreadSyncPhase} loadError={threadLoadError} />
                     ) : showsSavedCopy ? (
                       <SavedCopyStatus lastConfirmedAt={threadLastConfirmedAt} />
+                    ) : slowConnection !== null ? (
+                      <SlowConnectionStatus label={slowConnection} />
                     ) : null
                   }
                   listRef={legendListRef}

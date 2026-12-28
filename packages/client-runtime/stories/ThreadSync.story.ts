@@ -1,11 +1,17 @@
 import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it } from "@effect/vitest";
 
+import type { HostRef } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
 
 const { Shell, Thread } = Story;
 const { THREAD_ID } = Thread;
 const THREAD = Thread.projection({ title: "Cached thread" });
+
+const SUBSCRIBE_THREAD = ORCHESTRATION_V2_WS_METHODS.subscribeThread;
+const SUBSCRIBE_SHELL = ORCHESTRATION_V2_WS_METHODS.subscribeShell;
+const ORDERED_TAGS: ReadonlySet<string> = new Set([SUBSCRIBE_THREAD, SUBSCRIBE_SHELL]);
 
 const paginatedServerConfig = {
   threadResumeCompletionMarker: true,
@@ -74,6 +80,97 @@ describe("Spec: Thread Detail State, History Paging, and Deferred Turn Resolutio
       );
     },
   );
+
+  /** What the newest socket was asked for, in order, the config aside. */
+  const expectAsked = (box: HostRef, ...expected: ReadonlyArray<string>) =>
+    Story.do(`${box.environmentId} was asked for ${expected.join(", ")}`, (state) => {
+      const asked = state.host(box).sockets.at(-1)?.sentRequests() ?? [];
+      expect(asked.map(({ tag }) => tag).filter((tag) => ORDERED_TAGS.has(tag))).toEqual(expected);
+    });
+  const shellFlags = { shellThreadFamilies: true, shellOlderSettled: true } as const;
+  /** Connects with a list, then leaves the machine reconnecting with its config held back. */
+  const reconnecting = (box: HostRef) => [
+    Thread.open(box, { gateStorageLoad: { threadId: THREAD_ID, gate: "saved-copy" } }),
+    Shell.open(box),
+    Shell.acceptSub(box),
+    Shell.push(box, Shell.snapshot(7), Shell.synced()),
+    Shell.expectLive(box, { sequence: 7 }),
+    Shell.holdConfig(box),
+    Shell.dropSocket(box, { awaitPhase: "backoff" }),
+    Thread.mount(box, THREAD_ID),
+    Thread.awaitGate(box, "saved-copy"),
+    Story.advance("3 seconds"),
+    Story.settle(),
+  ];
+
+  it.effect(
+    "asks for the open thread first, and shows nothing before the config proves whose it is",
+    () => {
+      const box = Shell.box("env-thread-first", {
+        capabilities: { repositoryIdentity: true, ...shellFlags, threadSnapshotPagination: true },
+        serverConfig: { ...paginatedServerConfig, ...shellFlags },
+      });
+      const answer = (title: string) =>
+        Thread.push(box, Thread.snapshot(9, Thread.projection({ title })), Thread.synced());
+      return Story.make({ name: "thread-asked-first", hosts: [box] })(
+        ...reconnecting(box),
+        // Its saved copy is still loading, and nothing goes ahead of it.
+        expectAsked(box),
+        Thread.releaseGate(box, "saved-copy"),
+        Thread.acceptSub(box, { without: ["afterSequence"] }),
+        Shell.acceptSub(box),
+        expectAsked(box, SUBSCRIBE_THREAD, SUBSCRIBE_SHELL),
+
+        answer("Unproven"),
+        Story.settle(),
+        Thread.expect(box, THREAD_ID, { status: "synchronizing", sequence: 0 }),
+
+        // The machine never proved to be the right one, so its answer is dropped and the next
+        // session still opens over the socket.
+        Shell.dropSocket(box, { awaitPhase: "backoff" }),
+        Story.advance("5 seconds"),
+        Thread.acceptSub(box, { without: ["afterSequence"] }),
+        Shell.acceptSub(box),
+        expectAsked(box, SUBSCRIBE_THREAD, SUBSCRIBE_SHELL),
+        Thread.expect(box, THREAD_ID, { status: "synchronizing", sequence: 0 }),
+        answer("Proven"),
+        Shell.releaseConfig(box, { awaitPhase: "connected" }),
+        Thread.await(box, THREAD_ID, { status: "live", title: "Proven" }),
+        Thread.expectHost(box, { boundedRequests: 0 }),
+      );
+    },
+  );
+
+  it.effect("does not hold the list back for a thread that has to wait for the config", () => {
+    const box = Shell.box("env-thread-stock", {
+      capabilities: { repositoryIdentity: true, ...shellFlags },
+      serverConfig: { ...paginatedServerConfig, ...shellFlags },
+    });
+    return Story.make({ name: "thread-first-stock", hosts: [box] })(
+      ...reconnecting(box),
+      Thread.releaseGate(box, "saved-copy"),
+      Shell.acceptSub(box),
+      Story.settle(),
+      expectAsked(box, SUBSCRIBE_SHELL),
+      Shell.releaseConfig(box, { awaitPhase: "connected" }),
+      Thread.acceptSub(box, { without: ["afterSequence"] }),
+      expectAsked(box, SUBSCRIBE_SHELL, SUBSCRIBE_THREAD),
+    );
+  });
+
+  it.effect("lets the list go as soon as a thread that is still loading is left", () => {
+    const box = Shell.box("env-thread-left", {
+      capabilities: { repositoryIdentity: true, ...shellFlags, threadSnapshotPagination: true },
+      serverConfig: { ...paginatedServerConfig, ...shellFlags },
+    });
+    return Story.make({ name: "thread-left-while-loading", hosts: [box] })(
+      ...reconnecting(box),
+      expectAsked(box),
+      Thread.unmount(box, THREAD_ID),
+      Shell.acceptSub(box),
+      expectAsked(box, SUBSCRIBE_SHELL),
+    );
+  });
 
   it.effect(
     "removes the saved copy of a deleted thread, open or not, and keeps an archived thread's",

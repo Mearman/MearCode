@@ -11,6 +11,7 @@ const freshWorkspace = {
   enabled: true,
   hydrated: true,
   completed: false,
+  answered: true,
   bootstrapped: true,
   authoritative: true,
   workspaceAuthoritative: true,
@@ -67,11 +68,19 @@ describe("resolveFirstRunDecision", () => {
     ).toEqual({ decision: "wizard", persistCompletion: false });
   });
 
+  it("opens the app without concluding anything while another machine is silent", () => {
+    expect(resolveFirstRunDecision({ ...freshWorkspace, answered: false })).toEqual({
+      decision: "app",
+      persistCompletion: false,
+    });
+  });
+
   it("does not wait for server data after onboarding is already complete", () => {
     expect(
       resolveFirstRunDecision({
         ...freshWorkspace,
         authoritative: false,
+        answered: false,
         bootstrapped: false,
         completed: true,
         serverConfigAvailable: false,
@@ -91,16 +100,43 @@ describe("transitionFirstRunGateState", () => {
       expect(
         transitionFirstRunGateState(
           { decision: previous, stalled: false },
-          { type: "evidence", decision: evidence.decision },
+          { type: "evidence", decision: evidence.decision, overSilence: false },
         ),
       ).toEqual({ decision, stalled: false });
     },
   );
 
+  it("does not open setup once the app was opened over a silent machine", () => {
+    const opened = transitionFirstRunGateState(
+      { decision: "pending", stalled: true },
+      { type: "evidence", decision: "app", overSilence: true },
+    );
+    expect(opened.decision).toBe("app");
+    // The machine answers at last, with nothing on it.
+    expect(
+      transitionFirstRunGateState(opened, {
+        type: "evidence",
+        decision: "wizard",
+        overSilence: false,
+      }),
+    ).toBe(opened);
+  });
+
+  it("stalls at the timeout only once no connected machine still has time for its list", () => {
+    const waiting = { decision: "pending", stalled: false } as const;
+    expect(transitionFirstRunGateState(waiting, { type: "timeout", listDue: true })).toBe(waiting);
+    expect(transitionFirstRunGateState(waiting, { type: "timeout", listDue: false })).toEqual({
+      decision: "pending",
+      stalled: true,
+    });
+  });
+
   // regression: #19680 unchanged gate evidence must not produce a new state
   it.each(["app"] as const)("preserves state identity for unchanged %s evidence", (decision) => {
     const state = { decision, stalled: false };
-    expect(transitionFirstRunGateState(state, { type: "evidence", decision })).toBe(state);
+    expect(
+      transitionFirstRunGateState(state, { type: "evidence", decision, overSilence: false }),
+    ).toBe(state);
   });
 });
 

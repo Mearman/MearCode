@@ -31,6 +31,7 @@ import * as RpcClientError from "effect/rpc/RpcClientError";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import { awaitLoadTurn } from "./loadOrder.ts";
 import type { RpcSession } from "../rpc/session.ts";
 
 export class EnvironmentRpcUnavailableError extends Schema.TaggedError<EnvironmentRpcUnavailableError>()(
@@ -321,7 +322,28 @@ interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   readonly resubscribe?: Stream.Stream<unknown, never, never>;
   /** Start subscribing while the socket is synchronizing initial config, before `session` publishes. */
   readonly includeOpeningSession?: boolean;
+  /**
+   * Holds what an opening session answers, failures included, until its config proves which
+   * environment it belongs to. A session that fails that is replaced, and its answers are dropped.
+   */
+  readonly holdUntilVerified?: boolean;
+  /** Runs as each request leaves. */
+  readonly onRequest?: () => void;
 }
+
+const heldUntilVerified = (session: RpcSession) => {
+  const verified = session.initialConfig.pipe(
+    Effect.asVoid,
+    Effect.catch(() => Effect.never),
+  );
+  return <A, E, R>(answers: Stream.Stream<A, E, R>): Stream.Stream<A, E, R> =>
+    answers.pipe(
+      Stream.onFirst(() => verified),
+      Stream.catchCause((cause) =>
+        Stream.unwrap(verified.pipe(Effect.as(Stream.failCause(cause)))),
+      ),
+    );
+};
 
 function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
   tag: TTag,
@@ -387,7 +409,12 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                 Stream.suspend(() =>
                   Stream.unwrap(
                     Effect.gen(function* () {
+                      yield* awaitLoadTurn(supervisor, session, tag);
                       const input = yield* makeInput(session);
+                      const isOpening =
+                        options?.holdUntilVerified === true &&
+                        Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) !==
+                          session;
                       const completeObservation = yield* observer.observe({
                         environmentId: supervisor.target.environmentId,
                         method: tag,
@@ -396,8 +423,12 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                       const stream = mapStream(
                         session,
                         input,
-                        Stream.suspend(() => method(input)),
+                        Stream.suspend(() => {
+                          options?.onRequest?.();
+                          return method(input);
+                        }),
                       ).pipe(
+                        isOpening ? heldUntilVerified(session) : (answers) => answers,
                         Stream.onFirst(() =>
                           Effect.sync(() => {
                             expectedFailureRetries = 0;
