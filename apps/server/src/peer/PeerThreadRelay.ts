@@ -179,7 +179,7 @@ const make = Effect.gen(function* () {
     }
     const timeout = PeerLinks.PROBE_TIMEOUT;
     const query = new URLSearchParams({ thread: input.threadId, ...params });
-    const response = yield* HttpClient.withScope(httpClient)
+    const ask = HttpClient.withScope(httpClient)
       .execute(
         HttpClientRequest.get(`${resolved.url}${route}?${query}`).pipe(
           HttpClientRequest.setHeaders({ authorization: `Bearer ${resolved.token}` }),
@@ -191,6 +191,9 @@ const make = Effect.gen(function* () {
         // Not recorded: listing checks again whether the peer answers.
         Effect.mapError((error) => unreachable(label, error)),
       );
+    const first = yield* ask;
+    // A peer that cannot read its sessions for a moment refuses too, so a refusal is asked twice.
+    const response = first.status === 401 ? yield* ask : first;
     if (response.status !== 200) {
       // A refusal whose body never arrives is still the refusal its status names.
       const refusal = yield* response.json.pipe(

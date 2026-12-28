@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
-import { type PeerLinkHealth, peerLinkHealthText } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  linkAnswers,
+  type PeerLinkHealth,
+  peerLinkHealthText,
+} from "@t3tools/client-runtime/state/peerLinks";
 import { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
@@ -50,12 +54,22 @@ export const accessLevel = (access: AuthMcpClientAccess) => ACCESS_LEVELS.indexO
 
 /** Colour says how a link is doing; a healthy one stays neutral so trouble stands out. */
 export function healthTone(health: PeerLinkHealth): string {
+  if (linkAnswers(health) && health.expiresInDays !== null) return "text-warning";
   if (health.kind === "unreachable" || health.kind === "unchecked") return "text-muted-foreground";
-  if (health.kind !== "reachable") return "text-destructive";
-  return health.expiresInDays === null ? "text-foreground/70" : "text-warning";
+  return health.kind === "reachable" ? "text-foreground/70" : "text-destructive";
 }
 
 export function healthLabel(health: PeerLinkHealth, gt: GT): string {
+  // It says when a link ends before that nobody checked it, which the details say too.
+  if (linkAnswers(health) && health.expiresInDays !== null) {
+    return gt`${plural(
+      { days: health.expiresInDays },
+      {
+        one: part`Expires in ${{ days: health.expiresInDays }} day`,
+        other: part`Expires in ${{ days: health.expiresInDays }} days`,
+      },
+    )}`;
+  }
   switch (health.kind) {
     case "expired":
       return gt({ context: "status of a link between two machines" })`Expired`;
@@ -68,15 +82,7 @@ export function healthLabel(health: PeerLinkHealth, gt: GT): string {
     case "failing":
       return gt({ context: "status of a link between two machines" })`Failing`;
     case "reachable":
-      return health.expiresInDays === null
-        ? gt`Reachable`
-        : gt`${plural(
-            { days: health.expiresInDays },
-            {
-              one: part`Expires in ${{ days: health.expiresInDays }} day`,
-              other: part`Expires in ${{ days: health.expiresInDays }} days`,
-            },
-          )}`;
+      return gt`Reachable`;
   }
 }
 
@@ -114,13 +120,13 @@ export function HealthGlyph({ health }: { health: PeerLinkHealth }) {
   if (health.kind === "failing") {
     return <TriangleAlertIcon aria-hidden className={cn("size-3", tone)} />;
   }
-  if (health.kind === "unreachable" || health.kind === "unchecked") {
-    return <span aria-hidden className="size-2 rounded-full border border-muted-foreground" />;
+  if (linkAnswers(health) && health.expiresInDays !== null) {
+    return <ClockAlertIcon aria-hidden className={cn("size-3", tone)} />;
   }
-  return health.expiresInDays === null ? (
+  return health.kind === "reachable" ? (
     <span aria-hidden className="size-2 rounded-full bg-success forced-colors:border-4" />
   ) : (
-    <ClockAlertIcon aria-hidden className={cn("size-3", tone)} />
+    <span aria-hidden className="size-2 rounded-full border border-muted-foreground" />
   );
 }
 

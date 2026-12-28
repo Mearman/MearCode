@@ -472,7 +472,12 @@ const make = Effect.gen(function* () {
     const { repeat } = input;
     /** The credential of the latest attempt, so that what came of it is never held against a newer link. */
     const used = yield* Ref.make<string | undefined>(undefined);
-    let outcome = yield* Effect.result(attempt(input, used));
+    // A peer that cannot read its sessions for a moment refuses too. It refuses a call before it
+    // runs, so the call itself is what asks again.
+    const ask = attempt(input, used).pipe(
+      Effect.catchTags({ PeerLinkRefused: () => attempt(input, used) }),
+    );
+    let outcome = yield* Effect.result(ask);
     let unknown = Result.isFailure(outcome) && outcomeUnknown(outcome.failure);
     // An unreadable answer would be unreadable again.
     if (
@@ -481,7 +486,7 @@ const make = Effect.gen(function* () {
       Result.isFailure(outcome) &&
       outcome.failure._tag !== "PeerReplyUnreadable"
     ) {
-      const again = yield* Effect.result(attempt(input, used));
+      const again = yield* Effect.result(ask);
       if (Result.isSuccess(again)) {
         outcome = again;
         // A refusal of the repeat does not show what the first attempt did.
@@ -494,6 +499,13 @@ const make = Effect.gen(function* () {
         }
       }
       // Otherwise the first failure stands: whatever stopped the repeat, the first may have run.
+      if (Result.isFailure(again) && again.failure._tag === "PeerLinkRefused") {
+        yield* links.recordOutcome(input.environmentId, {
+          error: again.failure.message,
+          refused: true,
+          secretName: yield* Ref.get(used),
+        });
+      }
     }
     if (repeat !== undefined && unknown) yield* repeat.onUnknown;
     const secretName = yield* Ref.get(used);

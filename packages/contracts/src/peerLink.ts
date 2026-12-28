@@ -66,12 +66,6 @@ export const PeerLinkCreateInput = Schema.Struct({
   expectedEnvironmentId: Schema.optionalKey(EnvironmentId),
   /** What the user calls that environment, to name it when it cannot be reached. */
   expectedLabel: Schema.optionalKey(TrimmedNonEmptyString),
-  /**
-   * The addresses were found on a network or reported by another machine, and neither given by a
-   * person nor saved by an app that is paired with the machine. The code is then sent only where
-   * TLS or Tailscale proves who answers. An older server ignores this and sends it anyway.
-   */
-  addressesFound: Schema.optionalKey(Schema.Boolean),
 });
 export type PeerLinkCreateInput = typeof PeerLinkCreateInput.Type;
 

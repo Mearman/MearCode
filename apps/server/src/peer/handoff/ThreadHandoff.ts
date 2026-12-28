@@ -310,9 +310,8 @@ const make = Effect.gen(function* () {
     );
   const keepLinkOfMove = Effect.fnUntraced(function* (
     handoffId: string,
-    environmentId: EnvironmentId,
+    secretName: string | undefined,
   ) {
-    const secretName = yield* presentLink(environmentId);
     if (secretName === undefined) return;
     yield* sql`
       INSERT INTO fork_handoff_links (handoff_id, secret_name) VALUES (${handoffId}, ${secretName})
@@ -1613,6 +1612,8 @@ const make = Effect.gen(function* () {
         message: "This request to move the thread was already answered.",
       });
     }
+    // Read first: asking the machine takes time, in which it can be linked again.
+    const acceptedOver = yield* presentLink(input.environmentId);
     const link = (yield* links.list.pipe(Effect.orElseSucceed(() => []))).find(
       (candidate) => candidate.environmentId === input.environmentId,
     );
@@ -1646,7 +1647,7 @@ const make = Effect.gen(function* () {
         ? {}
         : { continuationPrompt: request.continuationPrompt }),
     };
-    yield* keepLinkOfMove(handoffId, input.environmentId);
+    yield* keepLinkOfMove(handoffId, acceptedOver);
     // Once the move starts, the server owns it even if the client stops waiting.
     return yield* Effect.gen(function* () {
       if (busy) {

@@ -170,6 +170,11 @@ export class PeerLinks extends Context.Service<
     readonly get: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<PeerLink>, PeerLinkError>;
+    /**
+     * The origins among `urls` that linking would send a pairing code to although nothing proves
+     * who answers there. It asks no peer.
+     */
+    readonly unprovenOrigins: (urls: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
     /** Forgets the link here, then asks the peer to end the link's session. */
     readonly unlink: (
       environmentId: EnvironmentId,
@@ -487,6 +492,16 @@ const make = Effect.gen(function* () {
     return Option.some(httpClientOver(bound.fetch));
   });
 
+  const unprovenOrigins: PeerLinks["Service"]["unprovenOrigins"] = Effect.fn(
+    "PeerLinks.unprovenOrigins",
+  )(function* (urls) {
+    const readTailnet = yield* Effect.cached(tailnetPeers);
+    const origins = yield* Effect.forEach(urls, (url) => Effect.option(peerOrigin(url)));
+    return yield* Effect.filter(new Set(origins.flatMap(Option.toArray)), (origin) =>
+      provenClient(origin, readTailnet).pipe(Effect.map(Option.isNone), Effect.scoped),
+    );
+  });
+
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
   const signIn = Effect.fn("PeerLinks.signIn")(
     function* (
@@ -699,25 +714,8 @@ const make = Effect.gen(function* () {
     if (disabled !== undefined) {
       return yield* new PeerLinkError({ reason: "disabled", message: disabled });
     }
-    const given = [input.url, ...(input.alternateUrls ?? [])];
+    const urls = [input.url, ...(input.alternateUrls ?? [])];
     const readTailnet = yield* Effect.cached(tailnetPeers);
-    const urls =
-      input.addressesFound === true
-        ? yield* Effect.filter(given, (url) =>
-            Effect.gen(function* () {
-              return Option.isSome(yield* provenClient(yield* peerOrigin(url), readTailnet));
-            }).pipe(
-              Effect.orElseSucceed(() => false),
-              Effect.scoped,
-            ),
-          )
-        : given;
-    if (urls.length === 0) {
-      return yield* new PeerLinkError({
-        reason: "unreachable",
-        message: `Nothing proves who answers at the addresses found for ${input.expectedLabel ?? "that machine"}, so no pairing code was sent. Link it at an https address.`,
-      });
-    }
     const expected =
       input.expectedEnvironmentId === undefined
         ? Option.none()
@@ -1283,6 +1281,7 @@ const make = Effect.gen(function* () {
     list,
     names,
     get,
+    unprovenOrigins,
     unlink,
     resolve,
     secretName,

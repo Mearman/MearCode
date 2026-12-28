@@ -23,6 +23,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  linkAnswers,
   peerLinkHealth,
   type PeerLinkHealth,
   peerLinkHealthText,
@@ -256,9 +257,7 @@ function LinkedEnvironmentRow({
               tooltipText={status}
               dotClassName={
                 LINK_DOT[
-                  health.kind === "reachable" && health.expiresInDays !== null
-                    ? "expiring"
-                    : health.kind
+                  linkAnswers(health) && health.expiresInDays !== null ? "expiring" : health.kind
                 ]
               }
               pingClassName={null}

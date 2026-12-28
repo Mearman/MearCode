@@ -227,6 +227,8 @@ const make = Effect.gen(function* () {
         payload: request,
       })
       .pipe(
+        // Asked twice before it counts as refused, as every call over a link is.
+        Effect.retry({ times: 1, while: isUnauthorized }),
         Effect.timeout(PeerLinks.PROBE_TIMEOUT),
         Effect.tap(() =>
           links.recordOutcome(environmentId, { error: null, secretName: peer.secretName }),

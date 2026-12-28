@@ -205,21 +205,16 @@ const linkBatch = Effect.fn("environment.linkBatch")(function* (
 });
 
 /** Says beforehand that a pairing code goes where nothing proves who answers. */
-const warnOfUnprovenAddresses = (urls: ReadonlyArray<string>) => {
-  const unproven = [
-    ...new Set(
-      urls.flatMap((url) => {
-        const parsed = URL.parse(url);
-        return parsed?.protocol === "http:" ? [parsed.origin] : [];
-      }),
-    ),
-  ];
-  return unproven.length === 0
-    ? Effect.void
-    : Console.error(
-        `Without TLS, an address does not itself prove who answers there. The pairing code goes to whoever answers at ${unproven.join(", ")}.`,
-      );
-};
+const warnOfUnprovenAddresses = Effect.fn("environment.warnOfUnprovenAddresses")(function* (
+  links: PeerLinks.PeerLinks["Service"],
+  urls: ReadonlyArray<string>,
+) {
+  const unproven = yield* links.unprovenOrigins(urls);
+  if (unproven.length === 0) return;
+  yield* Console.error(
+    `Nothing proves who answers at ${unproven.join(", ")}. The pairing code goes to whoever does.`,
+  );
+});
 
 const readLinkBatch = Effect.fn("environment.readLinkBatch")(function* (from: string) {
   if (from === "-") {
@@ -276,8 +271,12 @@ const environmentLinkCommand = Command.make("link", {
           });
         }
         const text = yield* readLinkBatch(flags.from.value);
-        yield* warnOfUnprovenAddresses(parseLinkBatch(text).map((entry) => entry.url));
-        return yield* runWithPeerLinks(flags, (links) => linkBatch(links, text, flags.access));
+        return yield* runWithPeerLinks(flags, (links) =>
+          warnOfUnprovenAddresses(
+            links,
+            parseLinkBatch(text).map((entry) => entry.url),
+          ).pipe(Effect.andThen(linkBatch(links, text, flags.access))),
+        );
       }
       if (Option.isNone(flags.url) || Option.isNone(flags.pairingCode)) {
         return yield* new EnvironmentLinkUsageError({
@@ -286,9 +285,9 @@ const environmentLinkCommand = Command.make("link", {
       }
       const url = flags.url.value;
       const pairingCode = flags.pairingCode.value;
-      yield* warnOfUnprovenAddresses([url, ...flags.alternateUrl]);
       return yield* runWithPeerLinks(flags, (links) =>
         Effect.gen(function* () {
+          yield* warnOfUnprovenAddresses(links, [url, ...flags.alternateUrl]);
           const linked = yield* links.link({
             url,
             alternateUrls: flags.alternateUrl,
