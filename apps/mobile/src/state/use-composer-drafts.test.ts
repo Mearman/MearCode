@@ -1183,12 +1183,13 @@ describe("mobile composer drafts", () => {
         attachments: [file],
         createdAt: "2026-08-31T12:00:00.000Z",
       };
+      const sent = { ...queued, dispatchMode: type === "image" ? "steer" : "auto" } as const;
       appAtomRegistry.set(composerDraftsAtom, {
         [key]: { text: "Unsent notes", attachments: [file] },
         "direct-environment:thread-1": DRAFT,
         "pending-task:queued-1": { text: "Edited queued task", attachments: [file] },
       });
-      appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, { queued: [queued] });
+      appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, { queued: [sent] });
       await archiveCloudComposerDrafts("account-a", new Set([environmentId]), [
         environmentId,
         EnvironmentId.make("direct-environment"),
@@ -1241,7 +1242,10 @@ describe("mobile composer drafts", () => {
           ? "Edited queued task"
           : "Edited queued task [notes.pdf](t3-context://v1/file/local-notes) ",
       );
-      expect(enqueue).toHaveBeenCalledExactlyOnceWith(queued);
+      // It waited, so it steers no run that is active by now.
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+        type === "image" ? { ...queued, dispatchMode: "queue" } : queued,
+      );
       expect(appAtomRegistry.get(composerCloudDraftsAtom).signedOut).toEqual({});
       const persisted = decodePersistedComposerState(
         JSON.parse(composerDraftFileMocks.getDocument()),
