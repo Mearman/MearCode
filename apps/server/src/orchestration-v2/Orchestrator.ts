@@ -683,18 +683,17 @@ export interface OrchestratorV2Shape {
     onPendingContinuation?: (run: OrchestrationV2Run) => void,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   /**
-   * Stops every turn that a restart cut and that is about to continue, as a Stop does, whether or not
-   * another run is active. The caller holds the thread's lock, and calls
-   * `startQueueAfterStoppedContinuation` later if this returns true.
+   * Records a Force stop, settles the work of its target and only then runs `kill`, whose result it
+   * returns. If a write fails, nothing is killed. Queued messages that waited for the continuation of
+   * a turn that a restart cut start last, or are held for the failure if its start had failed. The
+   * caller holds the thread's lock, or a Resume could start a run before the work is settled.
    */
-  readonly stopDueContinuations: (
-    command: Omit<RunInterruptCommand, "runId">,
-  ) => Effect.Effect<boolean, OrchestratorV2Error>;
-  /**
-   * Queued messages stop waiting for the stopped turn: they start, or are held for the failure if the
-   * start of a continuation had failed. Takes the thread's lock.
-   */
-  readonly startQueueAfterStoppedContinuation: (threadId: ThreadId) => Effect.Effect<void>;
+  readonly forceStop: <A>(input: {
+    readonly command: Omit<RunInterruptCommand, "runId">;
+    /** What ends the target. Absent if it has nothing left to end. */
+    readonly settle: DispatchCommand | undefined;
+    readonly kill: Effect.Effect<A>;
+  }) => Effect.Effect<A, OrchestratorV2Error>;
   /** With `unstartedOnly`, ends a continuation still to start and leaves one that started alone. */
   readonly interruptRunFollowingRestart: (
     command: Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }>,
@@ -21431,28 +21430,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : dispatch;
   });
 
-  const stopDueContinuations: OrchestratorV2Shape["stopDueContinuations"] = Effect.fn(
-    "Orchestrator.stopDueContinuations",
-  )(function* (command) {
-    const projectionError = (cause: unknown) =>
-      new OrchestratorProjectionError({ threadId: command.threadId, cause });
-    const { thread, runs } = yield* projectionStore
-      .getThreadRecords(command.threadId, ["runs"], { stopRunIds: [] })
-      .pipe(Effect.mapError(projectionError));
-    const due = yield* dueContinuations(command.threadId, runs).pipe(
-      Effect.mapError(projectionError),
-    );
-    for (const run of runs) {
-      if (!due.some(({ sourceRunId }) => sourceRunId === run.id)) continue;
-      yield* dispatchWithReceiptEffect(
-        { ...command, commandId: CommandId.make(`${command.commandId}:${run.id}`), runId: run.id },
-        [],
-        undefined,
-        { thread, run },
-      );
-    }
-    return due.length > 0;
-  });
+  const forceStop: OrchestratorV2Shape["forceStop"] = Effect.fn("Orchestrator.forceStop")(
+    function* ({ command, settle, kill }) {
+      const { threadId } = command;
+      const projectionError = (cause: unknown) =>
+        new OrchestratorProjectionError({ threadId, cause });
+      const { thread, runs } = yield* projectionStore
+        .getThreadRecords(threadId, ["runs"], { stopRunIds: [] })
+        .pipe(Effect.mapError(projectionError));
+      const due = yield* dueContinuations(threadId, runs).pipe(Effect.mapError(projectionError));
+      // Settling the target does not reach these, and they could start once the lock is released.
+      for (const run of runs) {
+        if (!due.some(({ sourceRunId }) => sourceRunId === run.id)) continue;
+        yield* dispatchWithReceiptEffect(
+          {
+            ...command,
+            commandId: CommandId.make(`${command.commandId}:${run.id}`),
+            runId: run.id,
+          },
+          [],
+          undefined,
+          { thread, run },
+        );
+      }
+      if (settle !== undefined) yield* dispatchWithReceiptEffect(settle);
+      const killed = yield* kill;
+      // Last, as a run it starts can launch an agent of its own.
+      if (due.length > 0) {
+        yield* startQueueAfterCommit(threadId, "a stopped restart continuation");
+      }
+      return killed;
+    },
+    // A client that goes away must not leave a run settled whose agent still works.
+    Effect.uninterruptible,
+  );
 
   const interruptRunFollowingRestart: OrchestratorV2Shape["interruptRunFollowingRestart"] =
     Effect.fn("Orchestrator.interruptRunFollowingRestart")(function* (command, options) {
@@ -22308,15 +22319,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     recoverDelegatedTask,
     cancelDelegatedTask,
     delegatedTaskResultPending,
-    stopDueContinuations,
-    startQueueAfterStoppedContinuation: Effect.fn(
-      "OrchestratorV2.startQueueAfterStoppedContinuation",
-    )((threadId) =>
-      threadDispatch.withLock(
-        threadId,
-        startQueueAfterCommit(threadId, "a stopped restart continuation"),
-      ),
-    ),
+    forceStop,
     interruptRunFollowingRestart,
     recoveredQuestionPending: Effect.fn("OrchestratorV2.recoveredQuestionPending")(
       function (threadId, run, pendingRuntimeRequests) {

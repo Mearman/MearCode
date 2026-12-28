@@ -352,6 +352,15 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
           waited = events.some(
             (event) => event.type === "run.updated" && event.payload.queueAwaitsContinuation,
           );
+          // Only one that asked to join the turn says why it queued instead.
+          assert.equal(
+            events.flatMap((event) =>
+              event.type === "run.created" && event.payload.status === "queued"
+                ? [event.payload.queuedBecause]
+                : [],
+            )[0],
+            kind === "message" ? undefined : "turn_starting",
+          );
         }),
         ...continuesThen(t, "stored"),
         Story.projection(t, ({ runs }) => {
@@ -623,11 +632,70 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     return story(
       Story.runningTurn(t, "first"),
       Story.reconcile("startup", {
-        beforeEffects: [Thread.forceStop(t, { effectsRunMeanwhile: true })],
+        beforeEffects: [Thread.forceStop(t, { meanwhile: [] })],
       }),
       Story.runs(t, ["cancelled"]),
       processEnds(t),
       isStopped(t),
+    );
+  });
+
+  for (const [kind, command] of [
+    ["Resume", Thread.resumeQueue],
+    ["Send now", (t: ThreadId) => Thread.startQueued(t)],
+  ] as const) {
+    it.effect(`settles the work before the queue that ${kind} starts during a Force stop`, () => {
+      const t = Thread.ref("stored-force-stop-resumed");
+      return story(
+        Story.runningTurn(t, "first"),
+        Story.when(Thread.queue(t, "waiting")),
+        Story.reconcile("startup"),
+        Story.turnStarts(t, /Continue where you left off/),
+        Story.emit(Provider.backgroundTasks(t, [work])),
+        Story.emit(
+          Provider.turnFailed(t, {
+            message: "The provider timed out.",
+            class: "transport_error",
+            promptDropped: true,
+          }),
+        ),
+        openWork(t, ["watcher"]),
+        Story.when(Thread.forceStop(t, { meanwhile: [command(t)] })),
+        openWork(t, []),
+        isStopped(t),
+        processEnds(t),
+        Story.turnStarts(t, /waiting$/),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.advance("5 minutes"),
+        Story.runs(t, ["cancelled", "failed", "completed"]),
+      );
+    });
+  }
+
+  it.effect("keeps the queue that a restart held when a Force stop ends the cut turn", () => {
+    const t = Thread.ref("stored-force-stop-queue-held");
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.reconcile("startup", { beforeEffects: [Thread.forceStop(t)] }),
+      processEnds(t),
+      Story.advance("5 minutes"),
+      Story.runs(t, ["cancelled", "queued:held"]),
+      Story.shell(t, (shell) => assert.deepEqual(shell.sendState?.holdCauses, ["restart"])),
+      Story.when(Thread.resumeQueue(t)),
+      Story.turnStarts(t, /waiting$/),
+    );
+  });
+
+  it.effect("starts the queued message once a Force stop ended the running turn", () => {
+    const t = Thread.ref("stored-force-stop-queue");
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.when(Thread.forceStop(t)),
+      Story.turnStarts(t, /waiting$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["interrupted", "completed"]),
     );
   });
 

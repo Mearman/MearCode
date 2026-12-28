@@ -2139,6 +2139,65 @@ it.effect("forceStopThread refuses once a newer run has started without killing 
   }).pipe(Effect.provide(layer));
 });
 
+it.effect("forceStopThread kills no agent whose stop could not be stored", () => {
+  const threadId = ThreadId.make("thread:force-stop-write-failure");
+  let kills = 0;
+  const layer = makeLayer({
+    agentScope: Layer.succeed(AgentScope, {
+      ...AgentScope.defaultValue(),
+      kill: () => Effect.sync(() => ++kills > 0),
+    }),
+  });
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId: ProjectId.make("project:force-stop-write-failure"),
+      title: "Force stop",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { run, now } = yield* startRunningTurn(threadId);
+    const { attempts } = yield* orchestrator.getThreadProjection(threadId);
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:attempt-running`),
+          type: "run-attempt.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...attempts[0]!, status: "running", startedAt: now },
+        },
+      ],
+    });
+    const status = orchestrator
+      .getThreadProjection(threadId)
+      .pipe(Effect.map(({ runs }) => runs.find((candidate) => candidate.id === run.id)?.status));
+
+    yield* sql`CREATE TRIGGER refuse_events BEFORE INSERT ON orchestration_events
+      BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`;
+    yield* Effect.flip(threads.forceStopThread({ threadId }));
+    expect(kills).toBe(0);
+    expect(yield* status).toBe("running");
+
+    yield* sql`DROP TRIGGER refuse_events`;
+    expect((yield* threads.forceStopThread({ threadId })).outcome).toBe("killed");
+    expect(kills).toBe(1);
+    expect(yield* status).toBe("interrupted");
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect("forceStopThread is recorded as a Stop, and the settle after another Stop is not", () => {
   const threadId = ThreadId.make("thread:force-stop-recorded");
   return Effect.gen(function* () {
