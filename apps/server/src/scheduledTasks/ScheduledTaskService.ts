@@ -1532,30 +1532,48 @@ export const layer = Layer.effect(
       }),
     );
 
+    const skipWaitingRun = Effect.fn("ScheduledTaskService.skipWaitingRun")(function* (
+      sent: { readonly messageId: MessageId; readonly threadId: ThreadId },
+      by: MessageId,
+    ) {
+      const { runs } = yield* threadManagement.getThreadRecords(sent.threadId, ["runs"], {
+        runStatuses: ["queued"],
+      });
+      const run = runs.find(
+        (candidate) => candidate.status === "queued" && candidate.userMessageId === sent.messageId,
+      );
+      if (run === undefined) return;
+      yield* threadManagement.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make(`scheduled-task-replace:${run.id}`),
+        threadId: sent.threadId,
+        runId: run.id,
+        replaced: { messageId: sent.messageId, by },
+      });
+    });
+
     // A task pointed at another thread leaves its waiting run where no later one would replace it.
     // Done after the new run is sent, so a refused send keeps the old one.
     const skipWaitingElsewhere = Effect.fn("ScheduledTaskService.skipWaitingElsewhere")(
       function* (taskId: ScheduledTaskId, threadId: ThreadId | null, by: MessageId) {
-        for (const sent of yield* TimedOccurrences.sentElsewhere(taskId, threadId).pipe(withSql)) {
-          const { runs } = yield* threadManagement.getThreadRecords(sent.threadId, ["runs"], {
-            runStatuses: ["queued"],
-          });
-          const run = runs.find(
-            (candidate) =>
-              candidate.status === "queued" && candidate.userMessageId === sent.messageId,
-          );
-          if (run === undefined) continue;
-          yield* threadManagement.dispatch({
-            type: "queued-run.cancel",
-            commandId: CommandId.make(`scheduled-task-replace:${run.id}`),
-            threadId: sent.threadId,
-            runId: run.id,
-            replaced: { messageId: sent.messageId, by },
-          });
-        }
+        const sentElsewhere = yield* TimedOccurrences.sentElsewhere(taskId, threadId).pipe(withSql);
+        const timed = yield* TimedOccurrences.timedAmong(
+          sentElsewhere.map((sent) => sent.messageId),
+        ).pipe(withSql);
+        // Each on its own, so that a thread which refuses or cannot be read keeps back no other.
+        yield* Effect.forEach(
+          sentElsewhere.filter((sent) => timed.has(sent.messageId)),
+          (sent) =>
+            skipWaitingRun(sent, by).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not skip a run in a task's earlier thread.", cause),
+              ),
+            ),
+          { discard: true },
+        );
       },
       Effect.catchCause((cause) =>
-        Effect.logWarning("Could not skip a run that waits in a task's earlier thread.", cause),
+        Effect.logWarning("Could not read what a task sent to its earlier threads.", cause),
       ),
     );
 

@@ -22035,11 +22035,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               yield* startNextQueuedRunOnce(threadId);
             }
             if (outcome._tag !== "waiting" || outcome.reason !== "usage_limit") return;
-            const { limitRecovery } = yield* projectionStore.getThread(threadId);
+            const {
+              thread: { limitRecovery },
+              runs,
+            } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+              runStatuses: ["starting"],
+              includeLatestExecutedRun: true,
+            });
             const now = DateTime.toEpochMillis(yield* DateTime.now);
             // Automatic resuming continues the cut turn, which a timed run ahead of it would drop.
             if (
               limitRecovery?.autoResume === true &&
+              limitRecovery.runId === latestExecutedRun(runs)?.id &&
               now - Date.parse(limitRecovery.resetAt) < MAX_OVERDUE_ARM_MS
             ) {
               return;

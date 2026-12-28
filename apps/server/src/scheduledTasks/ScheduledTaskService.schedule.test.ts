@@ -439,77 +439,109 @@ it.effect("a timed run takes the place of the one before it that has not started
       expect(
         (yield* threadManagement.getThreadRecords(otherThreadId, ["messages"])).messages,
       ).toHaveLength(elsewhere.messages.length + 1);
+    }).pipe(Effect.provide(serviceLayer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
 
-      // A usage limit blocks the queue without holding it. Once it resets, the timed run that is due
-      // starts, and what a person queued goes on waiting for the thread to be continued.
-      yield* nextInterval;
-      const limitedRun = started[0]!;
-      const blockedAt = yield* DateTime.now;
-      const queue = yield* waiting;
+it.effect.each([
+  { reset: "has passed", resetAt: "2026-07-01T09:02:30.000Z", waits: 1 },
+  { reset: "is unknown", resetAt: null, waits: 0 },
+] as const)("a waiting timed run starts alone once the thread's limit reset $reset", (limit) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+    const threadId = ThreadId.make("thread:limited");
+    const projectId = ProjectId.make("project-limited");
+    const sql = yield* SqlClient.SqlClient;
+    const { serviceLayer, runDueWork } = yield* polledService(sql);
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { activeRun } = yield* seedRunningTurn(threadId, projectId);
+      yield* threadManagement.sendToThread({
+        commandId: CommandId.make("command:limited:person"),
+        projectId,
+        threadId,
+        messageId: MessageId.make("message:limited:person"),
+        text: "from a person",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        mode: "queue",
+      });
+      yield* decodeUpsertInput({
+        id: "scheduled-task:limited",
+        title: "Check progress",
+        prompt: "from the schedule",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      }).pipe(Effect.flatMap(service.upsert));
+      const nextInterval = TestClock.adjust("60 seconds").pipe(
+        Effect.andThen(untilRunsEnd(runDueWork, 1)),
+        Effect.andThen(waitingRuns(threadManagement, threadId)),
+        Effect.map((queue) =>
+          queue.map(({ run, message }) => ({ text: message.text, held: run.queueHeld === true })),
+        ),
+      );
+      const person = { text: "from a person", held: false };
+      const queue = [person, { text: "from the schedule", held: false }];
+      expect(yield* nextInterval).toEqual(queue);
+
+      const limitedAt = yield* DateTime.now;
       yield* eventSink.write({
         events: [
           {
-            id: EventId.make("seed:replaced:end:limit"),
+            id: EventId.make("seed:limited:error"),
             type: "turn-item.updated",
             threadId,
-            runId: limitedRun.id,
-            occurredAt: blockedAt,
+            runId: activeRun.id,
+            occurredAt: limitedAt,
             payload: {
-              id: TurnItemId.make("turn-item:replaced:end"),
+              id: TurnItemId.make("turn-item:limited:error"),
               threadId,
-              runId: limitedRun.id,
-              nodeId: limitedRun.rootNodeId!,
-              providerThreadId: limitedRun.providerThreadId,
+              runId: activeRun.id,
+              nodeId: activeRun.rootNodeId!,
+              providerThreadId: activeRun.providerThreadId,
               providerTurnId: null,
               nativeItemRef: null,
               parentItemId: null,
-              ordinal: 1_000,
+              ordinal: 1,
               status: "failed",
               title: null,
-              startedAt: blockedAt,
-              completedAt: blockedAt,
-              updatedAt: blockedAt,
+              startedAt: limitedAt,
+              completedAt: limitedAt,
+              updatedAt: limitedAt,
               type: "error",
               failure: {
                 class: "usage_limit",
                 message: "Usage limit reached",
                 code: null,
                 retryable: null,
-                resetAt: DateTime.formatIso(DateTime.add(blockedAt, { seconds: 90 })),
+                resetAt: limit.resetAt,
               },
             },
           },
           {
-            id: EventId.make("seed:replaced:end:run"),
+            id: EventId.make("seed:limited:run"),
             type: "run.updated",
             threadId,
-            runId: limitedRun.id,
-            occurredAt: blockedAt,
-            payload: { ...limitedRun, status: "failed", completedAt: blockedAt },
+            runId: activeRun.id,
+            occurredAt: limitedAt,
+            payload: { ...activeRun, status: "failed", completedAt: limitedAt },
           },
-          ...queue.map(({ run }) => ({
-            id: EventId.make(`seed:replaced:end:released:${run.id}`),
-            type: "run.updated" as const,
-            threadId,
-            runId: run.id,
-            occurredAt: blockedAt,
-            payload: { ...run, queueHeld: false },
-          })),
         ],
       });
-      expect((yield* nextInterval).map(({ run }) => run.id)).toEqual(
-        queue.map(({ run }) => run.id),
-      );
-      const isTimed = (id: MessageId) => id.endsWith(":scheduled");
-      const due = queue.find(
-        ({ message }) => message.text === "changed" && isTimed(message.id),
-      )!.run;
-      const afterReset = yield* nextInterval;
-      expect(afterReset.map(({ run }) => run.id)).toEqual(
-        queue.flatMap(({ run }) => (run.id === due.id ? [] : [run.id])),
-      );
-      // Nothing else that waits was held by the failed turn.
-      expect(afterReset.some(({ run }) => run.queueHeld === true)).toBe(false);
+      for (let interval = 0; interval < limit.waits; interval++) {
+        expect(yield* nextInterval).toEqual(queue);
+      }
+      expect(yield* nextInterval).toEqual([person]);
     }).pipe(Effect.provide(serviceLayer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
