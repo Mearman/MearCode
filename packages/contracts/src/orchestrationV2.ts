@@ -1017,6 +1017,25 @@ export const QUEUE_HOLD_CAUSES = [
 ] as const;
 export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
 
+/** Why a message sent to join or restart the running turn queued instead. */
+export type QueuedSendReason =
+  | "turn_starting"
+  | "turn_ending"
+  | "turn_stopping"
+  | "steer_unread"
+  | "provider_cannot_steer"
+  | "provider_switch"
+  | "maintenance_turn"
+  | "other_session"
+  | "slash_command"
+  | "goal_command"
+  | "needs_own_turn"
+  | "earlier_message_queued"
+  | "queue_waited_long"
+  | "scheduled_send"
+  | "worktree_missing"
+  | "rewinding";
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -1036,6 +1055,8 @@ export const OrchestrationV2Run = Schema.Struct({
   queueRewinding: Schema.optional(Schema.Literal(true)),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
+  /** A `QueuedSendReason`, recorded at dispatch and never set for a send that asked to queue. A string, as `queueHoldCause` is. */
+  queuedBecause: Schema.optional(Schema.String),
   steerWhenReadyRunId: Schema.optional(RunId),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -4117,6 +4138,8 @@ export const OrchestrationV2Command = Schema.Union([
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
+    /** The sender asked to steer, but no turn was running, so it is delivered as `auto`. Only decides the recorded `queuedBecause`. */
+    steerRequested: Schema.optional(Schema.Literal(true)),
     explicitQueue: Schema.optional(Schema.Literal(true)),
     delegatedCompletion: Schema.optional(
       Schema.Struct({

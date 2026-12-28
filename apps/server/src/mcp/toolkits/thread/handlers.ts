@@ -14,7 +14,6 @@ import {
   type ThreadRelayedQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
@@ -37,6 +36,12 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import {
+  describeThreadQueue,
+  QUEUE_RECORD_FILTER,
+  QUEUE_RECORDS,
+  queuePlace,
+} from "../../threadQueue.ts";
 import { readPendingRequests } from "../../../orchestration-v2/PendingRequestsRead.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -46,15 +51,9 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { describeQueueHold, type QueueHold } from "@t3tools/shared/queueHold";
-import { describeQueue, instanceDisabledForProject } from "@t3tools/shared/queueWait";
 import type { QueueEntry } from "@t3tools/shared/queueWait";
 import * as DateTime from "effect/DateTime";
-import {
-  threadPullRequestKeysEqual,
-  threadPullRequestsOf,
-} from "../../../sourceControl/threadPullRequests.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
-import * as ServerSettings from "../../../serverSettings.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -75,9 +74,7 @@ export function queueEntry(
 }
 function queueEntryDetails({ position, wait, sender, run, ahead }: QueueEntry) {
   return {
-    position,
-    waitReason: wait.reason,
-    ...(wait.reason === "held" && wait.cause !== null ? { holdCause: wait.cause } : {}),
+    ...queuePlace({ position, wait }),
     sender,
     queuedAt: DateTime.formatIso(run.requestedAt),
     ...(ahead.length === 0 ? {} : { noticesAhead: ahead }),
@@ -567,45 +564,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const { threads, projection: stored } = yield* readThread(
           input.threadId,
-          ["runs", "providerSessions", "providerThreads", "turnItems"],
-          {
-            recentCommandRuns: { omitOlderCompletedRuns: true, keepRunIds: [] },
-            turnItemTypes: ["error"],
-          },
+          [...QUEUE_RECORDS, "providerThreads"],
+          QUEUE_RECORD_FILTER,
         );
-        const messages = yield* threads
-          .getMessagesById(
-            stored.thread.id,
-            stored.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
-          )
-          .pipe(Effect.mapError(unavailable));
-        const queuedMessages = [...messages.values()];
-        // A pull request wake is judged against the notice that ended a watch, delivered earlier.
-        const judged = queuedMessages.some(
-          ({ notification }) =>
-            notification?.source.kind === "monitor" &&
-            notification.source.pullRequest !== undefined,
-        )
-          ? (yield* threads
-              .getProjectThreadRecords(
-                { projectId: stored.thread.projectId, threadId: stored.thread.id },
-                ["messages"],
-                { messageRoles: ["user"] },
-              )
-              .pipe(Effect.mapError(unavailable))).messages
-          : queuedMessages;
-        const projection = { ...stored, messages: judged };
-        const serverSettings = yield* ServerSettings.ServerSettingsService;
-        const settings = yield* serverSettings.getSettings.pipe(Effect.mapError(unavailable));
-        const now = yield* DateTime.now;
-        const isProviderDisabled = (instanceId: ProviderInstanceId) =>
-          instanceDisabledForProject(settings, projection.thread.projectId, instanceId);
-        const entries = describeQueue(projection, {
-          now,
-          runtimeModeCeiling: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
-          isProviderDisabled,
-          pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
-        });
+        const { entries, messages, isProviderDisabled } = yield* describeThreadQueue(
+          threads,
+          stored,
+        ).pipe(Effect.mapError(unavailable));
+        const projection = { ...stored, messages };
         const detailed = (entry: QueueEntry, limit: number) => {
           const base = queueEntry(projection, entry.run.id, limit);
           return base === undefined ? [] : [{ ...base, ...queueEntryDetails(entry) }];
@@ -617,7 +583,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             .getThreadShell(projection.thread.id)
             .pipe(Effect.mapError(unavailable));
           const hold = describeQueueHold(projection, {
-            now,
+            now: yield* DateTime.now,
             isProviderDisabled,
             workspaceMissing: yield* workspaceFolderMissing(shell),
             // A watched pull request keeps no provider session busy, so it does not hold the queue.

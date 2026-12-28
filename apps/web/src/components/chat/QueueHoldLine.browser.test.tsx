@@ -91,7 +91,10 @@ it("says why an idle thread's queue is held, how many messages wait and offers t
 it("offers Retry in place of a resume the server would refuse", async () => {
   using thread = heldThread([stoppedSetup, held(2, "restart")]);
   await using _screen = await renderHold(thread);
-  await expect.element(page.getByText("Held after a restart · 1 message waiting")).toBeVisible();
+  // The reason and the hint are one line of text.
+  await expect
+    .element(page.getByText("Held after a restart · 1 message waiting", { exact: false }))
+    .toBeVisible();
   await expect.element(page.getByText("The worktree has to be set up first")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Retry worktree setup" })).toBeEnabled();
   await expect.element(page.getByRole("button", { name: "Resume queue" })).not.toBeInTheDocument();
