@@ -26,8 +26,28 @@ const iosNodes = (): Node[] => {
   JSON.parse(run("axe", ["describe-ui", "--udid", udid])).forEach(walk);
   return found;
 };
+let maestroOnly = false;
+const maestroNodes = (): Node[] => {
+  const out = run(process.env.MAESTRO!, ["hierarchy"], 120_000);
+  const found: Node[] = [];
+  const walk = (node: any) => {
+    const read = (name: string) => String(node.attributes?.[name] ?? "");
+    const box = /\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/.exec(read("bounds"));
+    if (box) {
+      const [x1, y1, x2, y2] = box.slice(1).map(Number) as [number, number, number, number];
+      for (const label of new Set([read("text"), read("accessibilityText"), read("hintText")].filter(Boolean)))
+        found.push({ label, value: "", type: read("class").split(".").at(-1)!, x: x1, y: y1, w: x2 - x1, h: y2 - y1, off: node.enabled === false || read("enabled") === "false" });
+    }
+    node.children?.forEach(walk);
+  };
+  walk(JSON.parse(out.slice(out.indexOf("{"))));
+  return found;
+};
 const androidNodes = (): Node[] => {
-  adb("shell", "uiautomator", "dump", "/sdcard/ui.xml");
+  // The dump waits for a still screen and leaves the last file where a running turn's clock keeps it moving.
+  adb("shell", "rm", "-f", "/sdcard/ui.xml");
+  for (let attempt = 0; attempt < 2 && !maestroOnly; attempt++) { try { adb("shell", "uiautomator", "dump", "/sdcard/ui.xml"); if (/ui\.xml/.test(adb("shell", "ls", "/sdcard/"))) break; } catch {} if (attempt === 1 && process.env.MAESTRO) maestroOnly = true; }
+  if (maestroOnly) return maestroNodes();
   return [...adb("exec-out", "cat", "/sdcard/ui.xml").matchAll(/<node [^>]*>/g)].flatMap(([tag]) => {
     const read = (name: string) => unescape(new RegExp(` ${name}="([^"]*)"`).exec(tag)?.[1] ?? "");
     const box = /\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/.exec(read("bounds"));
@@ -105,6 +125,7 @@ if (ios) {
 } else {
   adb("reverse", `tcp:${server.port}`, `tcp:${server.port}`);
   adb("shell", "cmd", "uimode", "night", "no");
+  for (const scale of ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"]) adb("shell", "settings", "put", "global", scale, "0");
   adb("shell", "monkey", "-p", bundle, "-c", "android.intent.category.LAUNCHER", "1");
 }
 await sleep(25_000);

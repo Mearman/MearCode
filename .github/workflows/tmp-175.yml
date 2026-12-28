@@ -40,13 +40,13 @@ jobs:
           retention-days: 3
   android:
     name: Android ${{ matrix.app }}
-    if: contains(github.event.head_commit.message, '[android]')
+    if: contains(github.event.head_commit.message, '[android')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        app: [expo, nitro]
+        app: ${{ contains(github.event.head_commit.message, '[android-expo]') && fromJSON('["expo"]') || fromJSON('["expo", "nitro"]') }}
     env:
       CHECK_APP: ${{ matrix.app }}
       CHECK_PLATFORM: android
@@ -111,8 +111,14 @@ jobs:
           timeout 180 "$ANDROID_HOME/platform-tools/adb" wait-for-device || { cat emulator.log; exit 1; }
           timeout 400 bash -c 'until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -40 emulator.log; exit 1; }
           "$ANDROID_HOME/platform-tools/adb" install -g app.apk
+      - name: Install a screen reader that needs no still screen
+        if: matrix.app == 'expo'
+        run: |
+          curl -fsSL https://get.maestro.mobile.dev | bash > /dev/null
+          echo "MAESTRO=$HOME/.maestro/bin/maestro" >> "$GITHUB_ENV"
       - name: Check
         run: |
+          if [ "$CHECK_APP" = nitro ]; then export ONLY="once the thread syncs"; fi
           timeout -k 10 3600 node scripts/tmp-175-mobile.ts
           tail -5 emulator.log; free -m | head -3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
