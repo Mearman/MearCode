@@ -292,7 +292,8 @@ export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
 /**
  * `abortInFlightCalls` models a process death: in-flight provider calls never return.
- * `planned` closes the live sessions before it reconciles, as a server that is told to stop does.
+ * `planned` first stops the old server in order: it closes its sessions, cuts its turns and runs
+ * no effect that it queued for the next one.
  * `beforeEffects` commands commit before any effect recovery queued, such as a continuation, runs.
  */
 export const reconcile = (

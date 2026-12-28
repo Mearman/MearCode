@@ -585,9 +585,7 @@ describe("Spec: A turn waiting for a person survives a restart", () => {
       return story(
         Story.runningTurn(t, "deploy"),
         ...asks.map((ask) => ask(t)),
-        Story.reconcile("shutdown", { planned: true }),
-        Story.advance("1 second"),
-        Story.reconcile("startup"),
+        Story.reconcile("startup", { planned: true }),
         ...(continues ? [Story.turnStarts(t, askAgain)] : []),
         questionsOpen(t, open),
         Story.runs(t, continues ? ["cancelled", "running"] : ["cancelled"]),
@@ -608,6 +606,19 @@ describe("Spec: A turn waiting for a person survives a restart", () => {
       approval(t),
       Story.reconcile("startup"),
       Story.turnStarts(t, /cancelled before it finished.*pnpm build.*That is not a refusal/s),
+    );
+  });
+
+  it.effect("still says that nobody refused when a restart cuts the continuation's start", () => {
+    const t = Thread.ref("waiting-cut-twice");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      approval(t),
+      Story.reconcile("startup"),
+      Story.call(Provider.startTurn, { threadId: t }),
+      Story.advance("1 second"),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.turnStarts(t, askAgain),
     );
   });
 

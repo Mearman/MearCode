@@ -722,10 +722,14 @@ const run = Effect.fn("Story.run")(function* (
           yield* FiberSet.clear(workers);
         }
         if (step.planned) {
-          yield* recovery.prepareForShutdown.pipe(
-            Effect.mapError((cause) => new StepFailed({ message: cause.message })),
+          const stopped = Effect.mapError(
+            (cause: ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryError) =>
+              new StepFailed({ message: cause.message }),
           );
+          yield* recovery.prepareForShutdown.pipe(stopped);
           yield* providerSessions.shutdown;
+          yield* recovery.reconcile("shutdown").pipe(stopped);
+          yield* TestClock.adjust("1 second");
         }
         yield* recovery
           .reconcile(step.trigger)
