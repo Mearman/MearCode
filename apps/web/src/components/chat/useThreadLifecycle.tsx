@@ -94,7 +94,9 @@ import { useForceStopThread } from "./useForceStopThread";
 import { useAtomValue } from "@effect/atom-react";
 import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-execution";
 import * as Atom from "effect/reactivity/Atom";
+import { relayedQuestionsAtom } from "../../state/relayedQuestions";
 import { environmentThreadDetails } from "../../state/threads";
+import { childrenNotRelayed } from "@t3tools/client-runtime/state/relayed-questions";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import { threadAncestors } from "../../lib/threadAncestors";
@@ -599,9 +601,10 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   };
   const onOpenRelatedThreadStable = useStableCallback(onOpenRelatedThread);
   const childThreadInputs = useChildThreadInputs(activeThreadRef);
+  const relayedQuestions = useAtomValue(relayedQuestionsAtom(activeThreadRef));
   const childInputNow = childInputNowItem(
     {
-      childThreadInputs,
+      childThreadInputs: childrenNotRelayed(childThreadInputs, relayedQuestions),
       parentAwaitingUser: Boolean(
         activePendingApproval || activePendingUserInput || activeThreadShell?.hasPendingUserInput,
       ),

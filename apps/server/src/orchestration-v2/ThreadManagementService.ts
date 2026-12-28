@@ -235,6 +235,22 @@ export interface ThreadManagementSendInput {
   readonly creationSource: OrchestrationV2CreationSource;
 }
 
+/** How an accepted message reached its thread, from the item dispatch wrote for it (null while it is queued). */
+export const sentMessageDelivery = (
+  item: Pick<
+    Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
+    "inputIntent"
+  > | null,
+  mode: ThreadManagementSendInput["mode"],
+): ThreadManagementSendResult["delivery"] =>
+  item === null || item.inputIntent === "queued_turn"
+    ? "queued"
+    : item.inputIntent === "turn_start"
+      ? "started"
+      : mode === "restart"
+        ? "restarted"
+        : "steered";
+
 export interface ThreadManagementSendResult {
   readonly dispatch: Orchestrator.OrchestratorV2DispatchResult;
   readonly message: OrchestrationV2ConversationMessage;
@@ -1206,6 +1222,7 @@ const make = Effect.gen(function* () {
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       dispatchMode,
       ...(deliveryIntent === "auto" || deliveryIntent === "steer" ? { deliveryIntent } : {}),
+      ...(mode === "steer" && deliveryIntent === "auto" ? { steerRequested: true as const } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
@@ -1249,13 +1266,7 @@ const make = Effect.gen(function* () {
       );
     const delivery: ThreadManagementSendResult["delivery"] = restartedAsNextTurn
       ? "restarted"
-      : turnItem === null || turnItem.inputIntent === "queued_turn"
-        ? "queued"
-        : turnItem.inputIntent === "turn_start"
-          ? "started"
-          : mode === "restart"
-            ? "restarted"
-            : "steered";
+      : sentMessageDelivery(turnItem, mode);
     // Dispatch writes a steer as completed at once; only a provider's later completion is a read.
     const read =
       delivery !== "steered" || turnItem === null
@@ -2203,9 +2214,8 @@ const make = Effect.gen(function* () {
     "ThreadManagementService.forceStopThread",
   )(
     function* (input) {
-      // Under the thread lock no new run can be created between the check and the kill. The
-      // settlement below dispatches, which takes that lock itself, so it runs after release.
-      const locked = yield* threadDispatch.withLock(
+      // Under the thread lock no new run can be created between the check and the kill.
+      const { providerThreads, target, killed } = yield* threadDispatch.withLock(
         input.threadId,
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
@@ -2252,31 +2262,39 @@ const make = Effect.gen(function* () {
                 })).providerTurns.findLast(
                   (turn) => !isActiveRun(target) || turn.status === "running",
                 );
-          // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
-          const killed = yield* agentScope.kill(input.threadId);
-          const commandId = CommandId.make(
-            `server:force-stop:${input.threadId}:${yield* Clock.currentTimeMillis}`,
-          );
-          // The settlement does not reach a turn that a restart cut, whose continuation could start
-          // as soon as the lock is released.
-          const stoppedContinuation = yield* orchestrator.stopDueContinuations({
-            type: "run.interrupt",
-            commandId,
+          const command = {
+            commandId: CommandId.make(
+              `server:force-stop:${input.threadId}:${yield* Clock.currentTimeMillis}`,
+            ),
             threadId: input.threadId,
             reason: FORCE_STOP_REASON,
-          });
-          return {
-            providerThreads: records.providerThreads,
-            providerTurn,
-            target,
-            commandId,
-            stoppedContinuation,
-            killed,
           };
+          const killed = yield* orchestrator.forceStop({
+            command: { ...command, type: "run.interrupt" },
+            // A run that already ended may still hold background work; settling it is a no-op otherwise.
+            settle:
+              providerTurn !== undefined
+                ? {
+                    ...command,
+                    type: "thread.background-work.settle",
+                    providerThreadId: providerTurn.providerThreadId,
+                    providerTurnId: providerTurn.id,
+                    forceStop: true,
+                  }
+                : target !== undefined && isActiveRun(target)
+                  ? {
+                      ...command,
+                      type: "run.interrupt",
+                      runId: target.id,
+                      allowAlreadySettled: true,
+                    }
+                  : undefined,
+            // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
+            kill: agentScope.kill(input.threadId),
+          });
+          return { providerThreads: records.providerThreads, target, killed };
         }),
       );
-      const { providerThreads, providerTurn, target, commandId, stoppedContinuation, killed } =
-        locked;
       const sessionIds = new Set(
         providerThreads.flatMap((providerThread) =>
           providerThread.appThreadId === input.threadId && providerThread.providerSessionId !== null
@@ -2284,35 +2302,6 @@ const make = Effect.gen(function* () {
             : [],
         ),
       );
-      // A run that already ended may still hold background work; settling it is a no-op otherwise.
-      const run = target;
-      if (run !== undefined) {
-        const active = isActiveRun(run);
-        yield* providerTurn === undefined && !active
-          ? Effect.void
-          : providerTurn === undefined
-            ? orchestrator.dispatch({
-                type: "run.interrupt",
-                commandId,
-                threadId: input.threadId,
-                runId: run.id,
-                reason: FORCE_STOP_REASON,
-                allowAlreadySettled: true,
-              })
-            : orchestrator.dispatch({
-                type: "thread.background-work.settle",
-                commandId,
-                threadId: input.threadId,
-                providerThreadId: providerTurn.providerThreadId,
-                providerTurnId: providerTurn.id,
-                reason: FORCE_STOP_REASON,
-                forceStop: true,
-              });
-      }
-      // Background work of the target would not be settled any more once a newer run is active.
-      if (stoppedContinuation) {
-        yield* orchestrator.startQueueAfterStoppedContinuation(input.threadId);
-      }
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === input.threadId ? [providerThread.id] : [],
       );

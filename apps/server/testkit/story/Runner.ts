@@ -5,6 +5,7 @@ import type {
   OrchestrationV2StoredEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -12,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -117,7 +119,10 @@ const run = Effect.fn("Story.run")(function* (
 
   const layerDatabase = SqlitePersistence.layerMemory;
   let vcsProgress = 0;
-  const runtime = yield* Layer.build(
+  // One map for both builds, so that the services of the second take the orchestrator's thread locks.
+  const memoMap = yield* Layer.makeMemoMap;
+  const scope = yield* Effect.scope;
+  const runtime = yield* Layer.buildWithMemoMap(
     Layer.merge(
       layerDatabase,
       ProviderReplayHarness.layerWithRegistry(
@@ -143,6 +148,8 @@ const run = Effect.fn("Story.run")(function* (
         },
       ),
     ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
+    memoMap,
+    scope,
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);
@@ -153,19 +160,13 @@ const run = Effect.fn("Story.run")(function* (
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
-  let beforeWorkSettles: Effect.Effect<void> = Effect.void;
-  const threadsOrchestrator = Orchestrator.OrchestratorV2.of({
-    ...orchestrator,
-    dispatch: (command) =>
-      command.type === "thread.background-work.settle"
-        ? Effect.andThen(
-            Effect.suspend(() => beforeWorkSettles),
-            orchestrator.dispatch(command),
-          )
-        : orchestrator.dispatch(command),
+  let whileKilling: Effect.Effect<void> = Effect.void;
+  const layerAgentScope = Layer.succeed(AgentScope, {
+    ...AgentScope.defaultValue(),
+    kill: () => Effect.suspend(() => whileKilling).pipe(Effect.as(false)),
   });
   // Over the story's own database and, for the diff panel's query, the workspace's real Git.
-  const services = yield* Layer.build(
+  const services = yield* Layer.buildWithMemoMap(
     CheckpointDiffQuery.layer.pipe(
       Layer.provide(
         CheckpointStore.layer.pipe(
@@ -175,16 +176,20 @@ const run = Effect.fn("Story.run")(function* (
       ),
       Layer.provideMerge(
         ThreadManagement.layer.pipe(
-          Layer.provide(Layer.merge(CommandReceiptStore.layer, ServerSettings.layerTest({}))),
+          Layer.provide(
+            Layer.mergeAll(
+              CommandReceiptStore.layer,
+              ServerSettings.layerTest({}),
+              layerAgentScope,
+            ),
+          ),
         ),
       ),
-      Layer.provide(
-        Layer.succeedContext(
-          Context.add(runtime, Orchestrator.OrchestratorV2, threadsOrchestrator),
-        ),
-      ),
+      Layer.provide(Layer.succeedContext(runtime)),
       Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
     ),
+    memoMap,
+    scope,
   ).pipe(Effect.orDie);
   const diffQuery = Context.get(services, CheckpointDiffQuery.CheckpointDiffQuery);
   const threads = Context.get(services, ThreadManagement.ThreadManagementService);
@@ -308,11 +313,33 @@ const run = Effect.fn("Story.run")(function* (
       const threadId = resolve(builder.threadId);
       touched.add(threadId);
       if (builder._tag === "ForceStopBuilder") {
-        if (builder.effectsRunMeanwhile === true) beforeWorkSettles = settle.pipe(Effect.orDie);
+        const sent: Array<Fiber.Fiber<unknown, StepFailed>> = [];
+        if (builder.meanwhile !== undefined) {
+          const commands = yield* Effect.forEach(builder.meanwhile, (command) =>
+            command.peerId === undefined
+              ? command.build(commandContext, threadId)
+              : command.build(commandContext, threadId, resolve(command.peerId)),
+          );
+          whileKilling = Effect.gen(function* () {
+            for (const command of commands) {
+              sent.push(
+                yield* orchestrator.dispatch(command).pipe(
+                  Effect.mapError((error) => new StepFailed({ message: rejectionText(error) })),
+                  quiescence.tracker.busy,
+                  Effect.forkChild,
+                ),
+              );
+            }
+            if (yield* claimable) yield* startWorker;
+            // Long enough for each to reach the thread's lock, or to get past a place without one.
+            for (let turn = 0; turn < QUIET_TURNS; turn += 1) yield* Effect.yieldNow;
+          });
+        }
         yield* threads.forceStopThread({ threadId }).pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
-          Effect.ensuring(Effect.sync(() => (beforeWorkSettles = Effect.void))),
+          Effect.ensuring(Effect.sync(() => (whileKilling = Effect.void))),
         );
+        yield* Effect.forEach(sent, Fiber.join);
         lastOutcome = { _tag: "Accepted" };
         continue;
       }

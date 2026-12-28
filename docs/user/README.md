@@ -115,7 +115,7 @@ MearCode is an open-source control plane for coding agents. It gives the coding 
 ### Operations, monitoring & admin
 
 - [Running MearCode in the background](./background-service.md) — Background user service, `service.env`, Linux OOM protection, and `mearcode doctor`.
-- [Updating MearCode](./updating.md) — Updating desktop, servers, providers, Stable/Nightly tracks, and restart continuation.
+- [Updating MearCode](./updating.md) — Updating desktop, servers, providers, and restart continuation.
 - [Usage and limits](./usage.md) — Token/cost tracking, custom model pricing, pooled subscription quotas, CLIProxyAPI hubs, and HTTP quota sources.
 - [Maintenance, power, and diagnostics](./diagnostics.md) — Background activity profiles, keep awake, Diagnostics UI, and `mearcode trace`.
 - [CLI reference (`mearcode`)](./cli.md) — Complete overview of `mearcode` subcommands.

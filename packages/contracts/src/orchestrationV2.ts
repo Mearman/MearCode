@@ -613,6 +613,29 @@ export const sameThreadGroup = (
   b: ThreadGroup | null | undefined,
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
+/**
+ * Another thread's pending question, shown in this thread for the user to answer. Only a pointer:
+ * clients read the question from the asking thread and answer it there, so nothing here says
+ * whether it is still open.
+ */
+export const ThreadRelayedQuestion = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+  /** The asking thread's title when it was relayed, for a client that cannot reach that thread. */
+  title: TrimmedNonEmptyString,
+});
+export type ThreadRelayedQuestion = typeof ThreadRelayedQuestion.Type;
+
+/** The relays one thread keeps. The oldest gives way to a new one past it. */
+export const MAX_THREAD_RELAYED_QUESTIONS = 20;
+
+export const sameRelayedQuestion = (
+  a: Omit<ThreadRelayedQuestion, "title">,
+  b: Omit<ThreadRelayedQuestion, "title">,
+) =>
+  a.environmentId === b.environmentId && a.threadId === b.threadId && a.requestId === b.requestId;
+
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -682,6 +705,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  relayedQuestions: Schema.optional(Schema.Array(ThreadRelayedQuestion)),
   /** When the last result before the latest quiet scheduled runs came in. Read only while `latestRunQuiet`. */
   lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
@@ -995,6 +1019,25 @@ export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
 /** Reported in place of a cause for a queued run that was held without one. */
 export const UNKNOWN_QUEUE_HOLD_CAUSE = "unknown";
 
+/** Why a message sent to join or restart the running turn queued instead. */
+export type QueuedSendReason =
+  | "turn_starting"
+  | "turn_ending"
+  | "turn_stopping"
+  | "steer_unread"
+  | "provider_cannot_steer"
+  | "provider_switch"
+  | "maintenance_turn"
+  | "other_session"
+  | "slash_command"
+  | "goal_command"
+  | "needs_own_turn"
+  | "earlier_message_queued"
+  | "queue_waited_long"
+  | "scheduled_send"
+  | "worktree_missing"
+  | "rewinding";
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -1016,6 +1059,8 @@ export const OrchestrationV2Run = Schema.Struct({
   queueAwaitsContinuation: Schema.optional(Schema.Literal(true)),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
+  /** A `QueuedSendReason`, recorded at dispatch and never set for a send that asked to queue. A string, as `queueHoldCause` is. */
+  queuedBecause: Schema.optional(Schema.String),
   steerWhenReadyRunId: Schema.optional(RunId),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -2984,6 +3029,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** Other threads' questions this thread shows. Absent when none, and from older servers. */
+  relayedQuestions: Schema.optional(Schema.Array(ThreadRelayedQuestion)),
   /** The result a quiet latest run leaves unread. Absent from older servers. */
   lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3087,6 +3134,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   tags: OrchestrationV2ThreadShell.fields.tags,
   group: OrchestrationV2ThreadShell.fields.group,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  relayedQuestions: OrchestrationV2ThreadShell.fields.relayedQuestions,
   lastResultAt: OrchestrationV2ThreadShell.fields.lastResultAt,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
@@ -3934,6 +3982,14 @@ export const OrchestrationV2Command = Schema.Union([
     toolOverrides: ThreadToolOverrides,
   }),
   Schema.Struct({
+    /** Shows another thread's question in this thread, or takes it away. The question is untouched. */
+    type: Schema.Literal("thread.question-relay.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    question: ThreadRelayedQuestion,
+    relayed: Schema.Boolean,
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.pin.reorder"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -4130,6 +4186,8 @@ export const OrchestrationV2Command = Schema.Union([
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
+    /** The sender asked to steer, but no turn was running, so it is delivered as `auto`. Only decides the recorded `queuedBecause`. */
+    steerRequested: Schema.optional(Schema.Literal(true)),
     explicitQueue: Schema.optional(Schema.Literal(true)),
     delegatedCompletion: Schema.optional(
       Schema.Struct({

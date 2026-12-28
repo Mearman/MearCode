@@ -30,9 +30,11 @@ import { useRef, useState } from "react";
 
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import {
   type PendingThreadRequests,
+  type ThreadPendingUserInput,
   type ThreadUserInputQuestion,
   appendUnsentAnswers,
   displacedCustomAnswer,
@@ -211,6 +213,55 @@ function collectAnsweredRequestDrafts(
       .map((request) => request.requestId)
       .filter((requestId) => requestId !== answeredRequestId),
   );
+}
+
+// A thread prunes its own drafts only while it is loaded.
+function clearUserInputDraft(requestKey: string) {
+  const { [requestKey]: _answered, ...others } = appAtomRegistry.get(
+    userInputDraftsByRequestKeyAtom,
+  );
+  appAtomRegistry.set(userInputDraftsByRequestKeyAtom, others);
+}
+
+/** Answers another thread's question, sharing that thread's own drafts. */
+export function useRelayedQuestionAnswer(thread: ScopedThreadRef, request: ThreadPendingUserInput) {
+  const respondToUserInput = useAtomCommand(threadEnvironment.respondToUserInput, {
+    reportFailure: false,
+  });
+  const [responding, setResponding] = useState(false);
+  const requestKey = userInputDraftKey(thread.environmentId, thread.threadId, request.requestId);
+  const stored = useAtomValue(userInputDraftsByRequestKeyAtom)[requestKey];
+  const drafts = seedUserInputDraftAnswers(request.questions, stored ?? {});
+  const answers = buildPendingUserInputAnswers(request.questions, drafts);
+  return {
+    drafts,
+    answers,
+    responding,
+    selectOption: (question: ThreadUserInputQuestion, value: string) => {
+      const displaced = setUserInputDraftOption(requestKey, question, value);
+      if (!displaced) return;
+      const threadKey = scopedThreadKey(thread.environmentId, thread.threadId);
+      setComposerDraftText(
+        threadKey,
+        appendUnsentAnswers(getComposerDraftSnapshot(threadKey).text, [displaced]),
+      );
+    },
+    changeCustomAnswer: (question: ThreadUserInputQuestion, text: string) =>
+      setUserInputDraftCustomAnswer(requestKey, question, text),
+    submit: async () => {
+      if (answers === null || responding) return undefined;
+      setResponding(true);
+      const result = await respondToUserInput({
+        environmentId: thread.environmentId,
+        input: { threadId: thread.threadId, requestId: request.requestId, answers },
+      });
+      setResponding(false);
+      if (result._tag === "Success") {
+        clearUserInputDraft(requestKey);
+      }
+      return result;
+    },
+  };
 }
 
 export function useSelectedThreadRequests() {

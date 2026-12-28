@@ -25,7 +25,7 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 
 ## Install
 
-Get the desktop installers and the standalone `mearcode` command from [GitHub Releases](https://github.com/Mearman/MearCode/releases), or use this repository as a [Homebrew tap and Scoop bucket](docs/user/install.md#command-line). To build from source, follow the [development runbook](docs/operations/00_development.md#first-checkout).
+Get the desktop installers from [GitHub Releases](https://github.com/Mearman/MearCode/releases). Get the standalone `mearcode` command with the [install script](docs/user/install.md#command-line), or use this repository as a [Homebrew tap and Scoop bucket](docs/user/install.md#command-line). To build from source, follow the [development runbook](docs/operations/00_development.md#first-checkout).
 
 MearCode needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`. [Provider setup](./docs/user/install.md#providers) has the steps for each agent.
 
@@ -159,11 +159,11 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 ## Running beside T3 Code <!-- product-name: keep -->
 
-MearCode claims none of the names T3 Code does: its data is in `~/.mearcode`, its command is `mearcode`, and its desktop profile, link scheme (`mearcode://`), background service and Linux package are its own, all derived in `packages/shared/src/productIdentity.ts`. The two connect to each other as any two environments do. <!-- product-name: keep -->
+MearCode claims none of the names T3 Code does: its data is in `~/.mearcode`, its command is `mearcode`, and its desktop profile, link scheme (`mearcode://`), background service and Linux package are its own, all derived in `packages/shared/src/productIdentity.ts`. One exception is [managed policy](docs/user/managed-policy.md), which MearCode reads from T3 Code's locations, so one policy binds both. The two connect to each other as any two environments do. <!-- product-name: keep -->
 
 Installs made while MearCode shared T3 Code's names kept their data in `~/.t3`. Nothing moves it, but [`mearcode import`](docs/user/import.md) copies its threads. <!-- product-name: keep -->
 
-MearCode refuses to open T3 Code's data folder. It applies database migrations that T3 Code's releases do not have yet, and T3 Code then refuses to start on that database. `T3CODE_HOME` overrides the data folder for both products, so unset it in a shell that T3 Code opened. <!-- product-name: keep -->
+MearCode refuses to open T3 Code's data folder. It applies database migrations that T3 Code's releases do not have yet, and T3 Code then refuses to start on that database. `T3CODE_HOME` overrides the data folder for both products, so unset it first if it is set, for example in a shell that an agent in T3 Code runs. <!-- product-name: keep -->
 
 ## MearCode and upstream
 

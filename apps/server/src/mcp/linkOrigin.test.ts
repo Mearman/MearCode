@@ -32,6 +32,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
@@ -51,6 +52,8 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ThreadForkService from "../orchestration-v2/ThreadForkService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -196,9 +199,77 @@ const makeTestLayer = () => {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerSeed),
     Layer.provide(layerLaunches),
+    Layer.provide(layerOlderPeer),
     Layer.provideMerge(layerSupport),
   );
 };
+
+const olderPeer = EnvironmentId.make("environment-older");
+const remoteThread = {
+  threadId: "thread:remote",
+  projectId: "project:remote",
+  title: "Remote migration",
+  createdBy: "user",
+  creationSource: "web",
+  status: "running",
+  latestRunId: null,
+  activeRunId: null,
+  providerInstanceId: "codex",
+  model: "gpt-5",
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  linkedPullRequest: null,
+  titleRegeneration: null,
+  branch: null,
+  worktreePath: null,
+  parentThreadId: null,
+  relationshipToParent: null,
+  runCount: 1,
+  itemCount: 0,
+  pendingRequestCount: 1,
+  archived: false,
+  settled: false,
+  settledAt: null,
+  snoozed: false,
+  snoozedUntil: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+};
+/** A linked environment from before relaying: it reads a question, and refuses a newer action. */
+const layerOlderPeer = PeerForwarding.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      PeerMcpClient.PeerMcpClient,
+      PeerMcpClient.PeerMcpClient.of({
+        upload: () => Effect.die("unused"),
+        call: (input) => {
+          const { action, requestId } = input.arguments as { action?: string; requestId?: string };
+          const reply =
+            input.tool === "t3_thread_read"
+              ? {
+                  thread: remoteThread,
+                  recentRuns: [],
+                  items: [],
+                  nextPosition: null,
+                  hasMore: false,
+                }
+              : input.tool === "t3_pending_request" && action === "read"
+                ? { requestId, questions: [] }
+                : undefined;
+          return reply === undefined
+            ? Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Unknown action ${action}.`,
+                }),
+              )
+            : // oxlint-disable-next-line t3code/no-inline-schema-compile -- each tool call carries its own response schema
+              Schema.decodeEffect(input.success)(reply).pipe(Effect.orDie);
+        },
+      }),
+    ),
+  ),
+);
 
 const mcpClient = McpSchema.McpServerClient.of({
   clientId: 1,
@@ -323,7 +394,10 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         call(laptop, "t3_thread_read", { threadId }).pipe(
           Effect.map((result) => failureOf(result)?.message),
         );
-      assert.equal(yield* missing(id), `Thread ${id} was not found.`);
+      assert.equal(
+        yield* missing(id),
+        `Thread ${id} was not found. Thread ids belong to one environment: for a thread on your own machine, leave \`environmentId\` out.`,
+      );
       // Handoff sources of every version match this exact text to release a move that never landed.
       const imported = "thread:import:0123456789abcdef0123456789abcdef";
       assert.equal(yield* missing(imported), `Thread ${imported} is no longer available.`);
@@ -345,10 +419,19 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const thread = (yield* ThreadManagement.ThreadManagementService.pipe(
         Effect.flatMap((threads) => threads.getThreadProjection(launched)),
       )).thread;
+      const relayedQuestions = [
+        {
+          environmentId: EnvironmentId.make("environment-box"),
+          threadId: ThreadId.make("thread:asks"),
+          requestId: RuntimeRequestId.make("request:relayed"),
+          title: "Asks",
+        },
+      ];
       const child = makeSubagentChildThread({
         // A move the parent made or is making stays with the parent.
         parentThread: {
           ...thread,
+          relayedQuestions,
           handoff: {
             state: "failed",
             handoffId: "handoff:parent",
@@ -369,10 +452,11 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       });
       assert.deepEqual(child.linkOrigin, shell?.linkOrigin);
       assert.isUndefined(child.handoff);
+      assert.isUndefined(child.relayedQuestions);
       const fork = yield* ThreadForkService.ThreadForkServiceV2.pipe(
         Effect.flatMap((forks) =>
           forks.plan({
-            sourceProjection: { thread },
+            sourceProjection: { thread: { ...thread, relayedQuestions } },
             sourceRun: { id: RunId.make("run:source"), status: "completed" } as OrchestrationV2Run,
             sourceProviderThread: undefined,
             canonicalSourcePoint: { threadId: launched },
@@ -386,6 +470,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         Effect.provide(ThreadForkService.layer),
       );
       assert.deepEqual(fork.targetThread.linkOrigin, shell?.linkOrigin);
+      assert.isUndefined(fork.targetThread.relayedQuestions);
 
       // An ordinary outside agent's launch is not a link's.
       const plain = yield* launch(claudeCode, "Started by Claude Code");
@@ -772,6 +857,64 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
     }),
   );
 
+  it.effect("tasks that one link delegated can message each other", () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const parent = {
+        environmentId: "environment-laptop",
+        threadId: "thread:laptop-parent",
+        title: "Laptop parent",
+      };
+      const first = yield* launch(laptop, "First task", { delegatedFrom: parent });
+      const second = yield* launch(laptop, "Second task", { delegatedFrom: parent });
+
+      // A sibling that runs on the laptop reaches both over the link, and starts their turns.
+      const onLaptop = {
+        environmentId: EnvironmentId.make("environment-laptop"),
+        threadId: ThreadId.make("thread:laptop-sibling"),
+        title: "Laptop sibling",
+      };
+      const sibling = { ...laptop, client: { ...laptop.client!, senderThread: onLaptop } };
+      for (const threadId of [first, second]) {
+        const sent = yield* call(sibling, "t3_thread_send", { threadId, message: "Begin." });
+        assert.equal(sent.isError, false, JSON.stringify(sent.content));
+        const { messages } = yield* threads.getThreadProjection(threadId);
+        assert.deepEqual(messages.at(-1)?.linkedSender, onLaptop);
+      }
+
+      const from = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+        environmentId: boxEnvironmentId,
+        requestNamespace: `session:${threadId}`,
+        thread: {
+          threadId,
+          providerSessionId: `session:${threadId}`,
+          providerInstanceId: instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      });
+      for (const [sender, target] of [
+        [first, second],
+        [second, first],
+      ] as const) {
+        const sent = yield* call(from(sender), "t3_thread_send", {
+          threadId: target,
+          message: "Which path?",
+        });
+        assert.equal(sent.isError, false, JSON.stringify(sent.content));
+        const { messages } = yield* threads.getThreadProjection(target);
+        assert.equal(messages.at(-1)?.senderThreadId, sender);
+      }
+      // The link's fence still keeps them from the person's own threads.
+      const refused = yield* call(from(first), "t3_thread_send", {
+        threadId: yield* usersOwnThread,
+        message: "Which path?",
+      });
+      assert.equal(failureCode(refused), "capability_denied");
+    }),
+  );
+
   it.effect("records an agent's answer to a live question as the agent's, not the user's", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -865,6 +1008,87 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         },
       });
 
+      // Another thread's agent shows the user the original instead of asking it again.
+      const orchestratorId = ThreadId.make("thread:relays-question");
+      const runId = RunId.make("run:relays-question");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:relays-question"),
+        threadId: orchestratorId,
+        projectId,
+        title: "Orchestrator",
+        modelSelection: { instanceId, model: "gpt-5" },
+        // Below the asking thread's mode: relaying changes nothing there.
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* projections.apply({
+        id: EventId.make("relays-question:run"),
+        type: "run.created",
+        threadId: orchestratorId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: runId,
+          threadId: orchestratorId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          modelSelection: { instanceId, model: "gpt-5" },
+          providerThreadId: null,
+          userMessageId: MessageId.make("message:relays-question"),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: now,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      const orchestratorScope: McpInvocationContext.McpInvocationScope = {
+        ...claudeCode,
+        client: undefined,
+        thread: {
+          threadId: orchestratorId,
+          providerSessionId: sessionId,
+          providerInstanceId: instanceId,
+        },
+      };
+      const relay = { action: "relay", threadId, requestId };
+      const relayedIn = projections
+        .getThreadShell(orchestratorId)
+        .pipe(Effect.map((shell) => shell?.relayedQuestions));
+      for (const attempt of [1, 2]) {
+        const relayed = yield* call(orchestratorScope, "t3_pending_request", relay);
+        assert.equal(relayed.isError, false, `${attempt}: ${JSON.stringify(relayed.content)}`);
+      }
+      const shown = {
+        environmentId: orchestratorScope.environmentId,
+        threadId,
+        requestId,
+        title: "Live question",
+      };
+      assert.deepEqual(yield* relayedIn, [shown]);
+      assert.equal((yield* projections.getRuntimeRequest(threadId, requestId))?.status, "pending");
+
+      const linked = {
+        environmentId: olderPeer,
+        threadId: ThreadId.make(remoteThread.threadId),
+        requestId: RuntimeRequestId.make("request:remote"),
+      };
+      const relayedThere = yield* call(orchestratorScope, "t3_pending_request", {
+        ...linked,
+        action: "relay",
+      });
+      assert.equal(relayedThere.isError, false, JSON.stringify(relayedThere.content));
+      const shownThere = { ...linked, title: remoteThread.title };
+      assert.deepEqual(yield* relayedIn, [shown, shownThere]);
+
       const sender = {
         environmentId: EnvironmentId.make("environment-laptop"),
         threadId: ThreadId.make("thread:laptop-asker"),
@@ -886,6 +1110,34 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");
+
+      // The first answer is the only one: a card still open elsewhere cannot replace it.
+      const second = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("live-question-agent-answer:second"),
+          threadId,
+          requestId,
+          answers: { colour: "Red" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.flip);
+      assert.equal(second._tag, "OrchestratorDispatchError");
+      const after = yield* projections.getThreadProjection(threadId);
+      assert.equal(after.messages.filter((message) => message.role === "user").length, 1);
+
+      const late = yield* call(orchestratorScope, "t3_pending_request", relay);
+      assert.include(failureOf(late)?.message, "already answered");
+      // The next write drops the answered one, and keeps the one only clients can see close.
+      yield* orchestrator.dispatch({
+        type: "thread.question-relay.set",
+        commandId: CommandId.make("relays-question:remove-other"),
+        threadId: orchestratorId,
+        question: { ...shown, requestId: RuntimeRequestId.make("request:other") },
+        relayed: false,
+      });
+      assert.deepEqual(yield* relayedIn, [shownThere]);
     }),
   );
 });

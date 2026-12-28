@@ -76,8 +76,8 @@ export interface ForceStopBuilder {
   readonly threadId: ThreadId;
   /** Declared so that a `StoryCommand` written in place still tells the two kinds of command apart. */
   readonly peerId?: undefined;
-  /** Due effects, such as a continuation, run once the agent is killed and before its work is settled. */
-  readonly effectsRunMeanwhile?: true;
+  /** Commands that arrive as the agent is killed, when a due effect such as a continuation runs too. */
+  readonly meanwhile?: ReadonlyArray<CommandBuilder>;
 }
 
 export type StoryCommand = CommandBuilder | ForceStopBuilder;
@@ -389,7 +389,7 @@ export const Thread = {
 
   forceStop: (
     threadId: ThreadId,
-    options: Pick<ForceStopBuilder, "effectsRunMeanwhile"> = {},
+    options: Pick<ForceStopBuilder, "meanwhile"> = {},
   ): ForceStopBuilder => ({
     _tag: "ForceStopBuilder",
     label: "force stop",

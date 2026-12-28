@@ -40,7 +40,9 @@ import { secretRequestPageUrl } from "./secretRequest.ts";
 import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
+  MAX_THREAD_RELAYED_QUESTIONS,
   ThreadGroup,
+  ThreadRelayedQuestion,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
@@ -234,7 +236,7 @@ export const orchestratorMcpQuestionBlocksSend = (
   threadId: string,
   requestIds: ReadonlyArray<string>,
 ): string =>
-  `Nothing was sent: thread ${threadId} is waiting on a question, and a message cannot reach it. Read the question with t3_pending_request action read, threadId ${threadId}, and requestId ${requestIds.join(" or ")}. Answer it with action respond only when the answer follows from the user's instructions; otherwise ask the user. Never guess an answer.`;
+  `Nothing was sent: thread ${threadId} is waiting on a question, and a message cannot reach it. Read the question with t3_pending_request action read, threadId ${threadId}, and requestId ${requestIds.join(" or ")}. Answer it with action respond only when the answer follows from the user's instructions; otherwise show the user the original with action relay instead of asking it yourself. Never guess an answer.`;
 
 /** Why `t3_thread_send` refused a subagent its provider runs. Nothing was sent or claimed. */
 export const orchestratorMcpReadOnlySubagentSend = (input: {
@@ -343,7 +345,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
-      "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does.",
+      "A question blocks the child and ends a wait. Answer or relay it via `t3_pending_request` on `childThreadId`.",
   }),
   pendingApproval: Schema.NullOr(
     Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
@@ -817,6 +819,17 @@ export const orchestratorMcpQueueSendNext = (
     ? `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this. If the turn is waiting for it, or it changes or informs what the turn is doing (a go-ahead, a release, an answer, a contract, a correction), call \`t3_queue\` with ${JSON.stringify({ action: "promote_to_steer", ...promote })} now. Leave it queued only if it is separate, later work. Omit \`mode\` on your next message, so a running turn sees it, unless that one is later work too.`
     : "The thread was idle, so this started at once and `queue` had no effect. Omit `mode` on your next message, unless it is later work: `queue` hides it from a running turn until that turn ends.";
 
+/** With delivery `queued`. Strings, and all optional: a linked environment may run another release. */
+export const orchestratorMcpQueuedSendFields = {
+  /** From 1, counting automatic notices too. Absent once the message left the queue. */
+  position: Schema.optional(PositiveInt),
+  /** Why it has not started, and what holds it, as `t3_queue` lists them. */
+  waitReason: Schema.optional(Schema.String),
+  holdCause: Schema.optional(Schema.String),
+  /** Why it queued instead of joining the running turn. Absent when it was sent to queue: by `mode`, or as a steer or restart that `freshContext` or `outputSchema` turned into one. */
+  queuedBecause: Schema.optional(Schema.String),
+};
+
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
@@ -827,6 +840,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
+  ...orchestratorMcpQueuedSendFields,
   next: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
@@ -979,6 +993,10 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       pinnedAt: Schema.DateTimeUtcFromString,
       orderKey: Schema.NullOr(TrimmedNonEmptyString),
     }),
+  ),
+  /** Other threads' questions it shows. Each names its environment, so it holds here too. */
+  relayedQuestions: Schema.optional(
+    Schema.Array(ThreadRelayedQuestion).check(Schema.isMaxLength(MAX_THREAD_RELAYED_QUESTIONS)),
   ),
   /** Where the conversation comes from; with `handoffId`, this names the import. */
   source: Schema.Struct({
