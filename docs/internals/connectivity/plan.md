@@ -507,7 +507,7 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 - **Blocked by:** M2, L2
 - **Do:** Let the thread subscription use the opening session when the descriptor names paging support, as the shell does. Add one planner in `client-runtime` that orders work across environments by the tiers on the load page. Let each machine fill in by itself where a view waits for every machine: on web these are the consumers of `allEnvironmentShellsBootstrappedAtom` (pull request list, first-run gate, start page). From M2's figures, decide here whether clients may ask for a smaller first page.
 - **Accepted when:**
-  - The open thread's request is sent first, then waiting requests, then lists and mounted extras. (#121.1, #121.2)
+  - The open thread's request is sent first, then the list, then waiting requests together with mounted extras. (#121.1, #121.2)
   - With one connected machine that never sends its list, the others' lists show and those views are usable. (#121.3)
   - History is fetched newest first, after both. (#55.3)
   - Round trips to the open thread fall against M2's baseline.

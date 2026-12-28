@@ -149,6 +149,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.voiceM4a": advertised("passthrough", "decode"),
   "capabilities.shellThreadFamilies": flag,
   "capabilities.shellOlderSettled": flag,
+  "capabilities.threadSnapshotPagination": flag,
   "capabilities.htmlPreviewTheme": flag,
   "capabilities.linkedThreadRefreshes": flag,
   "capabilities.agentFeedback": flag,
