@@ -707,7 +707,10 @@ const make = Effect.gen(function* () {
 
   // Large snapshots take seconds; use the reader worker instead of blocking the event loop.
   const readThreads = Effect.fn("StorageCleanup.readThreads")(function* () {
-    const snapshot = yield* projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly);
+    const snapshot = yield* engine.withHealing(
+      undefined,
+      projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly),
+    );
     const projects = yield* projectStore.listShells();
     const projectFolders = [...projects, ...(yield* projectStore.listFoldersWithoutProjectId())];
     return {

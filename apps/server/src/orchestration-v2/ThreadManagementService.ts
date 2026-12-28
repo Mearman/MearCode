@@ -2216,7 +2216,7 @@ const make = Effect.gen(function* () {
   )(
     function* (input) {
       // Under the thread lock no new run can be created between the check and the kill.
-      const { providerThreads, target, killed } = yield* threadDispatch.withLock(
+      const stop = threadDispatch.withLock(
         input.threadId,
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
@@ -2295,6 +2295,11 @@ const make = Effect.gen(function* () {
           });
           return { providerThreads: records.providerThreads, target, killed };
         }),
+      );
+      // Nothing heals under the lock, so a record that cannot be read ends the stop before its kill.
+      const { providerThreads, target, killed } = yield* orchestrator.withHealing(
+        input.threadId,
+        stop,
       );
       const sessionIds = new Set(
         providerThreads.flatMap((providerThread) =>

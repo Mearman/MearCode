@@ -689,12 +689,12 @@ export interface OrchestratorV2DispatchResult {
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   /**
-   * Runs `effect` for the thread. If a stored record that will not decode fails it, heals the
-   * thread's records and runs it once more. Does nothing for work that holds a thread lock: what
-   * took the lock is then the one to heal and retry.
+   * Runs `effect` for the thread, or for every thread when none is named. If a stored record that
+   * will not decode fails it, heals the threads concerned and runs it again. Does nothing for work
+   * that holds a thread lock: what took the lock is then the one to heal and retry.
    */
   readonly withHealing: <A, E, R>(
-    threadId: ThreadId,
+    threadId: ThreadId | undefined,
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E, R>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;

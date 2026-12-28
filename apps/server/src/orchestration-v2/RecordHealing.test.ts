@@ -533,6 +533,58 @@ it.effect.each([
   }).pipe(Effect.provide(layerTest)),
 );
 
+const setInPayload = (path: string, value: string) =>
+  `payload_json = json_set(payload_json, '${path}', ${value})`;
+
+// These callers read the projections themselves, so no heal puts a row right for them.
+it.effect.each<{
+  readonly kind: string;
+  readonly table: "messages" | "turn_items";
+  readonly set: string;
+}>([
+  { kind: "newest message in broken JSON", table: "turn_items", set: `payload_json = '${BROKEN}'` },
+  {
+    kind: "newest message with no fields",
+    table: "turn_items",
+    set: `payload_json = '${REFUSED}'`,
+  },
+  { kind: "newest message with no id", table: "turn_items", set: setInPayload("$.messageId", "7") },
+  {
+    kind: "newest message with refused files",
+    table: "turn_items",
+    set: setInPayload("$.attachments", "7"),
+  },
+  {
+    kind: "newest message with an unreadable time",
+    table: "turn_items",
+    set: setInPayload("$.updatedAt", "'nonsense'"),
+  },
+  { kind: "message in broken JSON", table: "messages", set: `payload_json = '${BROKEN}'` },
+  { kind: "message with an unreadable time", table: "messages", set: "updated_at = 'nonsense'" },
+])("a read of the projections lists every thread past a $kind", ({ table, set }) =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadIds = [ThreadId.make("thread:healthy"), ThreadId.make("thread:damaged")];
+    for (const threadId of threadIds) {
+      yield* createThread(threadId, { worktreePath: "/folder" });
+      yield* storeTurn(threadId);
+    }
+    yield* sql`UPDATE ${sql(storedRecordSqlName(table))} SET ${sql.literal(set)}
+      WHERE thread_id = 'thread:damaged'`;
+    const options = [{}, { worktreePath: "/folder" }, { threadIds }];
+    for (const option of options) {
+      const { threads } = yield* projections.getShellSnapshot(option);
+      assert.sameMembers(
+        threads.map((thread) => thread.id),
+        threadIds,
+      );
+      const healthy = threads.find((thread) => thread.id === threadIds[0]);
+      assert.equal(healthy?.latestVisibleMessage?.text, "Answer 1");
+    }
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(DAMAGED)("starts and reads usage limits past $kind", ({ payload }) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

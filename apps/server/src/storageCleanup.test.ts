@@ -527,6 +527,8 @@ const cleanupFixture = (
       } as unknown as EventSink.EventSinkV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         streamReactorEvents: () => Stream.suspend(() => events),
+        withHealing: <A, E, R>(_threadId: ThreadId | undefined, effect: Effect.Effect<A, E, R>) =>
+          effect,
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
       Effect.provideService(
         SqlClient.SqlClient,

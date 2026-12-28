@@ -2887,6 +2887,10 @@ function latestVisibleMessageForShell(
   };
 }
 
+/** A time as its column or payload holds it, or null when it is no time. */
+const storedTime = (value: string | null): DateTime.Utc | null =>
+  value === null ? null : Option.getOrNull(DateTime.make(value));
+
 const decodeShellLatestMessage = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -14325,15 +14329,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
+    // NULL for JSON that will not parse, on which json_extract would fail every row of the read.
+    const readablePayload = (alias: string) =>
+      sql.literal(`CASE WHEN json_valid(${alias}.payload_json) THEN ${alias}.payload_json END`);
     // A message's text trimmed of JavaScript trim whitespace.
     const trimmedMessageText = (alias: string) =>
-      sql`trim(json_extract(${sql.literal(`${alias}.payload_json`)}, '$.text'),
+      sql`trim(json_extract(${readablePayload(alias)}, '$.text'),
         char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195,
           8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)
       )`;
     // Mirror idleCompactionOf.
     const isIdleCompactionMessage = (alias: string) => {
-      const payload = sql.literal(`${alias}.payload_json`);
+      const payload = readablePayload(alias);
       return sql`(
         ${sql.literal(`${alias}.role`)} = 'user'
         AND lower(${trimmedMessageText(alias)}) = ${IDLE_COMPACTION_TEXT}
@@ -14420,15 +14427,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return sql`EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages wake
         WHERE wake.message_id = json_extract(${run}.payload_json, '$.userMessageId')
-          AND json_extract(wake.payload_json, '$.notification.source.kind')
+          AND json_extract(${readablePayload("wake")}, '$.notification.source.kind')
             IN ('background_task', 'background_command', 'command', 'monitor')
-          AND json_extract(wake.payload_json, '$.notification.source.work') IS NULL
-          AND json_extract(wake.payload_json, '$.notification.outcome') = 'updated'
-          AND json_extract(wake.payload_json, '$.delegatedCompletion') IS NULL
+          AND json_extract(${readablePayload("wake")}, '$.notification.source.work') IS NULL
+          AND json_extract(${readablePayload("wake")}, '$.notification.outcome') = 'updated'
+          AND json_extract(${readablePayload("wake")}, '$.delegatedCompletion') IS NULL
       ) AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_messages steer
         WHERE steer.run_id = ${run}.run_id
-          AND json_extract(steer.payload_json, '$.createdBy') = 'user'
+          AND json_extract(${readablePayload("steer")}, '$.createdBy') = 'user'
       )`;
     };
 
@@ -14445,7 +14452,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND EXISTS (
             SELECT 1 FROM orchestration_v2_projection_messages prompt
             WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
-              AND json_extract(prompt.payload_json, '$.scheduledTaskId') IS NOT NULL
+              AND json_extract(${readablePayload("prompt")}, '$.scheduledTaskId') IS NOT NULL
           )
         ) THEN NULL
         WHEN EXISTS (
@@ -14454,7 +14461,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND said.message_id <> json_extract(${run}.payload_json, '$.userMessageId')
             AND (
               ${trimmedMessageText("said")} <> ''
-              OR coalesce(json_array_length(said.payload_json, '$.attachments'), 0) > 0
+              OR coalesce(json_array_length(${readablePayload("said")}, '$.attachments'), 0) > 0
             )
         ) THEN NULL
         ELSE (
@@ -14536,14 +14543,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // the tool calls after it.
     const latestVisibleMessage = sql`(
       SELECT json_object(
-        'id', json_extract(shown.payload_json, '$.messageId'),
+        'id', json_extract(${readablePayload("shown")}, '$.messageId'),
         'role', CASE shown.type WHEN 'user_message' THEN 'user' ELSE 'assistant' END,
         'text', substr(
           ${trimmedMessageText("shown")}, ${-SHELL_MESSAGE_WINDOW_CHARS}
         ),
         'attachments', CASE WHEN shown.type = 'assistant_message'
-          THEN json(shown.payload_json -> '$.attachments') END,
-        'updatedAt', json_extract(shown.payload_json, '$.updatedAt')
+          THEN json(${readablePayload("shown")} -> '$.attachments') END,
+        'updatedAt', json_extract(${readablePayload("shown")}, '$.updatedAt')
       )
       FROM orchestration_v2_projection_turn_items shown
         INDEXED BY orchestration_v2_projection_turn_items_conversation_idx
@@ -14553,37 +14560,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND shown.type IN ('user_message', 'assistant_message')
         AND shown_run.status IS NOT 'rolled_back'
         AND CASE WHEN shown.type = 'assistant_message'
-          THEN json_extract(shown.payload_json, '$.streaming') IS NOT 1
-          ELSE json_extract(shown.payload_json, '$.createdBy') = 'user'
-            AND json_extract(shown.payload_json, '$.scheduledTaskId') IS NULL
-            AND json_type(shown.payload_json, '$.linkedSender') IS NULL
-            AND json_extract(shown.payload_json, '$.workflowScript') IS NOT 1
-            AND json_type(shown.payload_json, '$.context.guest') IS NULL
+          THEN json_extract(${readablePayload("shown")}, '$.streaming') IS NOT 1
+          ELSE json_extract(${readablePayload("shown")}, '$.createdBy') = 'user'
+            AND json_extract(${readablePayload("shown")}, '$.scheduledTaskId') IS NULL
+            AND json_type(${readablePayload("shown")}, '$.linkedSender') IS NULL
+            AND json_extract(${readablePayload("shown")}, '$.workflowScript') IS NOT 1
+            AND json_type(${readablePayload("shown")}, '$.context.guest') IS NULL
             AND ${nonPlaceholderMessageCondition(sql, "shown")}
             AND NOT (
-              json_extract(shown.payload_json, '$.messageId') GLOB ${`${QUESTION_ANSWER_MESSAGE_PREFIX}*`}
+              json_extract(${readablePayload("shown")}, '$.messageId') GLOB ${`${QUESTION_ANSWER_MESSAGE_PREFIX}*`}
               AND EXISTS (
                 SELECT 1 FROM orchestration_v2_projection_turn_items card
                   INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
                 WHERE card.thread_id = shown.thread_id
                   AND card.type = 'user_input_request'
                   AND card.run_id IS shown.run_id
-                  AND json_extract(shown.payload_json, '$.messageId') =
-                    ${QUESTION_ANSWER_MESSAGE_PREFIX} || json_extract(card.payload_json, '$.questionAnswer.requestId')
+                  AND json_extract(${readablePayload("shown")}, '$.messageId') =
+                    ${QUESTION_ANSWER_MESSAGE_PREFIX} || json_extract(${readablePayload("card")}, '$.questionAnswer.requestId')
               )
             )
             AND NOT (
-              json_extract(shown.payload_json, '$.inputIntent') = 'queued_turn'
+              json_extract(${readablePayload("shown")}, '$.inputIntent') = 'queued_turn'
               AND COALESCE(
                 shown_run.status = 'queued' OR (
                   shown_run.status = 'cancelled'
-                  AND json_extract(shown_run.payload_json, '$.startedAt') IS NULL
+                  AND json_extract(${readablePayload("shown_run")}, '$.startedAt') IS NULL
                 ), 0)
             )
             AND NOT (
-              json_extract(shown.payload_json, '$.idleCompaction') IS NOT NULL
+              json_extract(${readablePayload("shown")}, '$.idleCompaction') IS NOT NULL
               AND lower(${trimmedMessageText("shown")}) = ${IDLE_COMPACTION_TEXT}
-              AND coalesce(json_array_length(shown.payload_json, '$.attachments'), 0) = 0
+              AND coalesce(json_array_length(${readablePayload("shown")}, '$.attachments'), 0) = 0
             )
         END
         AND ${trimmedMessageText("shown")} <> ''
@@ -14680,7 +14687,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     WHERE t.thread_id = ${threadId}
                   `;
             const writtenAt = written[0]?.written_at ?? null;
-            const movedOnAt = writtenAt === null ? null : DateTime.makeUnsafe(writtenAt);
+            const movedOnAt = storedTime(writtenAt);
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence
               FROM orchestration_events
@@ -15378,27 +15385,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     snoozedAt: thread.snoozedAt ?? null,
                     status,
                     latestRunId,
-                    latestRunRequestedAt:
-                      row.latest_run_requested_at === null
-                        ? null
-                        : DateTime.makeUnsafe(row.latest_run_requested_at),
-                    latestRunStartedAt:
-                      row.latest_run_started_at === null
-                        ? null
-                        : DateTime.makeUnsafe(row.latest_run_started_at),
-                    latestRunCompletedAt:
-                      row.latest_run_completed_at === null
-                        ? null
-                        : DateTime.makeUnsafe(row.latest_run_completed_at),
+                    latestRunRequestedAt: storedTime(row.latest_run_requested_at),
+                    latestRunStartedAt: storedTime(row.latest_run_started_at),
+                    latestRunCompletedAt: storedTime(row.latest_run_completed_at),
                     latestRunQuiet: yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json),
-                    latestUserMessageAt:
-                      row.latest_user_message_at === null
-                        ? null
-                        : DateTime.makeUnsafe(row.latest_user_message_at),
-                    latestResumingMessageAt:
-                      row.latest_resuming_message_at === null
-                        ? null
-                        : DateTime.makeUnsafe(row.latest_resuming_message_at),
+                    latestUserMessageAt: storedTime(row.latest_user_message_at),
+                    latestResumingMessageAt: storedTime(row.latest_resuming_message_at),
                     activityRunStatus: null,
                     activityRunStartedAt: null,
                     pendingRuntimeRequest: null,
@@ -15579,14 +15571,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }) {
         const { row, itemCount, providerThreadsByThreadId, pendingTurnItemsByThreadId } = input;
         const thread = yield* decodeThreadRow(sql, ThreadId.make(row.thread_id), row);
-        const latestUserAuthoredMessageAt =
-          row.latest_user_authored_message_at === null
-            ? null
-            : DateTime.makeUnsafe(row.latest_user_authored_message_at);
+        const latestUserAuthoredMessageAt = storedTime(row.latest_user_authored_message_at);
         const latestMessage =
           row.latest_visible_message_json === null
             ? null
-            : yield* decodeShellLatestMessage(row.latest_visible_message_json);
+            : yield* decodeShellLatestMessage(row.latest_visible_message_json).pipe(
+                Effect.orElseSucceed(() => null),
+              );
         const waitingCards = [
           row.pending_secret_request_payload_json === null
             ? null
@@ -15627,14 +15618,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
         if (pendingRuntimeRequest !== null) {
           // linkCardStillAsks: a message the user wrote later has moved past the card.
-          const links = decodeWaitingLinks(row.waiting_link_rows_json).filter(
-            (link) =>
+          const links = decodeWaitingLinks(row.waiting_link_rows_json).filter((link) => {
+            const askedAt = storedTime(link.askedAt);
+            return (
               latestUserAuthoredMessageAt === null ||
-              !DateTime.isGreaterThan(
-                latestUserAuthoredMessageAt,
-                DateTime.makeUnsafe(link.askedAt),
-              ),
-          );
+              askedAt === null ||
+              !DateTime.isGreaterThan(latestUserAuthoredMessageAt, askedAt)
+            );
+          });
           pendingRuntimeRequest = withOpenIds(pendingRuntimeRequest, [
             ...decodeIds(row.pending_request_ids_json),
             ...decodeIds(row.waiting_secret_ids_json),
@@ -15647,18 +15638,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             : yield* decodeTurnItemPayload(row.terminal_failure_payload_json);
         let latestRunId = row.latest_run_id === null ? null : RunId.make(row.latest_run_id);
         let latestRunStatus = shellStatusFromStoredRunStatus(row.latest_run_status);
-        let latestRunRequestedAt =
-          row.latest_run_requested_at === null
-            ? null
-            : DateTime.makeUnsafe(row.latest_run_requested_at);
-        let latestRunStartedAt =
-          row.latest_run_started_at === null
-            ? null
-            : DateTime.makeUnsafe(row.latest_run_started_at);
-        let latestRunCompletedAt =
-          row.latest_run_completed_at === null
-            ? null
-            : DateTime.makeUnsafe(row.latest_run_completed_at);
+        let latestRunRequestedAt = storedTime(row.latest_run_requested_at);
+        let latestRunStartedAt = storedTime(row.latest_run_started_at);
+        let latestRunCompletedAt = storedTime(row.latest_run_completed_at);
         let latestRunStopRequested = row.latest_run_stop_requested === 1;
         let latestRunBackgroundWake = row.latest_run_background_wake === 1;
         let latestRunQuiet = yield* quietRunFromToolsJson(row.latest_run_quiet_tools_json);
@@ -15678,18 +15660,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             latestRunBackgroundWake = row.blocking_run_background_wake === 1;
             latestRunQuiet = false;
             latestRunStatus = "failed";
-            latestRunRequestedAt =
-              row.blocking_run_requested_at === null
-                ? null
-                : DateTime.makeUnsafe(row.blocking_run_requested_at);
-            latestRunStartedAt =
-              row.blocking_run_started_at === null
-                ? null
-                : DateTime.makeUnsafe(row.blocking_run_started_at);
-            latestRunCompletedAt =
-              row.blocking_run_completed_at === null
-                ? null
-                : DateTime.makeUnsafe(row.blocking_run_completed_at);
+            latestRunRequestedAt = storedTime(row.blocking_run_requested_at);
+            latestRunStartedAt = storedTime(row.blocking_run_started_at);
+            latestRunCompletedAt = storedTime(row.blocking_run_completed_at);
           }
         }
         const providerThreads = providerThreadsByThreadId.get(thread.id) ?? [];
@@ -15743,10 +15716,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           ),
           pendingRuntimeRequest,
-          latestUserMessageAt:
-            row.latest_user_message_at === null
-              ? null
-              : DateTime.makeUnsafe(row.latest_user_message_at),
+          latestUserMessageAt: storedTime(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
           latestVisibleMessage:
             latestMessage === null
@@ -15788,7 +15758,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         runlessStatus === null ? row.activity_run_started_at : row.runless_work_started_at;
       return {
         activityRunStatus: runStatus ?? runlessStatus,
-        activityRunStartedAt: startedAt === null ? null : DateTime.makeUnsafe(startedAt),
+        activityRunStartedAt: storedTime(startedAt),
         runLiveness: Option.getOrUndefined(decodeRunLiveness(row.activity_run_liveness_json)),
       };
     };
