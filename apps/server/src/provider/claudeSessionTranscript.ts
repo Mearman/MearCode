@@ -1,8 +1,8 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { withoutToolInputSecrets } from "../mcp/toolInputSecrets.ts";
-import { withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
+import { showsToolServers, withoutToolInputSecrets } from "../mcp/toolInputSecrets.ts";
+import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -63,25 +63,39 @@ const isEncrypted = (value: unknown): boolean =>
         ([name, item]) => name.startsWith("encrypted_") || isEncrypted(item),
       );
 
-/** What became of each tool call, by its id. One without an entry has no result. */
-export type ClaudeToolResults = Map<string, "readable" | "encrypted">;
+/** The tool calls of a session, by their ids. */
+export interface ClaudeToolCalls {
+  /** What became of each. One without an entry has no result. */
+  readonly results: Map<string, "readable" | "encrypted">;
+  /** Whether what each answered may be read elsewhere. */
+  readonly shown: Map<string, boolean>;
+}
+export const noToolCalls = (): ClaudeToolCalls => ({ results: new Map(), shown: new Map() });
 
-/** Adds the results that `line` holds. */
-export const collectToolResults = (line: string, results: ClaudeToolResults) => {
+/** Adds the calls and results that `line` holds. */
+export const collectToolCalls = (line: string, { results, shown }: ClaudeToolCalls) => {
   const record = parseRecord(line);
   if (record === undefined || isSubagentRecord(record) || !isMessageRecord(record)) return;
   for (const block of contentBlocks(record)) {
-    if (typeof block.tool_use_id !== "string") continue;
-    results.set(block.tool_use_id, isEncrypted(block) ? "encrypted" : "readable");
+    if (typeof block.tool_use_id === "string") {
+      results.set(block.tool_use_id, isEncrypted(block) ? "encrypted" : "readable");
+    }
+    if (isToolCall(block) && typeof block.id === "string") {
+      const hidden =
+        typeof block.name !== "string" ||
+        showsToolServers(block.name, block.input) ||
+        shown.get(block.id) === false;
+      shown.set(block.id, !hidden);
+    }
   }
 };
 
-const portableBlock = (block: Json, results: ClaudeToolResults): ReadonlyArray<Json> => {
+const portableBlock = (block: Json, calls: ClaudeToolCalls): ReadonlyArray<Json> => {
   // Thinking is signed or encrypted too.
   if (block.type === "thinking" || block.type === "redacted_thinking") return [];
   if (isToolCall(block)) {
     const name = typeof block.name === "string" ? block.name : "tool";
-    const result = typeof block.id === "string" ? results.get(block.id) : undefined;
+    const result = typeof block.id === "string" ? calls.results.get(block.id) : undefined;
     if (result === "readable") {
       return [{ ...block, input: withoutToolInputSecrets(name, block.input) }];
     }
@@ -97,14 +111,18 @@ const portableBlock = (block: Json, results: ClaudeToolResults): ReadonlyArray<J
   }
   // The text of an answer stays without its encrypted references.
   if (block.type === "text") return [pick(block, ["type", "text"])];
-  return isEncrypted(block) ? [] : [block];
+  if (isEncrypted(block)) return [];
+  // A result whose call is not in the session cannot be judged.
+  return typeof block.tool_use_id === "string" && calls.shown.get(block.tool_use_id) !== true
+    ? [{ ...block, content: WITHHELD }]
+    : [block];
 };
 
-const portableMessage = (record: Json, results: ClaudeToolResults) => {
+const portableMessage = (record: Json, calls: ClaudeToolCalls) => {
   if (!isMessageRecord(record)) return undefined;
   const { message } = record;
   const content = Array.isArray(message.content)
-    ? contentBlocks(record).flatMap((block) => portableBlock(block, results))
+    ? contentBlocks(record).flatMap((block) => portableBlock(block, calls))
     : message.content;
   if (typeof content !== "string" && !(Array.isArray(content) && content.length > 0)) {
     return undefined;
@@ -120,8 +138,8 @@ const portableMessage = (record: Json, results: ClaudeToolResults) => {
   };
 };
 
-const portableEntry = (record: Json, results: ClaudeToolResults): Json => {
-  const message = portableMessage(record, results);
+const portableEntry = (record: Json, calls: ClaudeToolCalls): Json => {
+  const message = portableMessage(record, calls);
   if (message !== undefined) return message;
   if (record.type === "system" && record.subtype === "compact_boundary") {
     return {
@@ -158,18 +176,18 @@ export interface PortableClaudeLine {
 /**
  * A line of a Claude session for another machine's copy, or undefined when it stays out. Only the
  * conversation passes: from the rest Claude takes up a worktree folder, an agent and scheduled jobs
- * again. Used on both sides, since the receiver cannot rely on the sender. `results` covers
+ * again. Used on both sides, since the receiver cannot rely on the sender. `calls` covers
  * the whole session, and `target` is left out while the copy is between machines.
  */
 export const portableClaudeLine = (
   line: string,
-  results: ClaudeToolResults,
+  calls: ClaudeToolCalls,
   target?: { readonly sessionId: string; readonly cwd: string },
 ): PortableClaudeLine | undefined => {
   const record = parseRecord(line);
   if (record === undefined || typeof record.uuid !== "string") return undefined;
   if (isSubagentRecord(record)) return undefined;
-  const entry = portableEntry(record, results);
+  const entry = portableEntry(record, calls);
   return {
     line: withoutWebhookUrlToken(
       encodeLine({ ...pick(record, LINK_FIELDS), isSidechain: false, ...entry, ...target }),

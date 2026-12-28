@@ -931,6 +931,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
       const text = "a😀bc";
       const itemId = TurnItemId.make("turn-item-mcp-reasoning");
       const webhookToolItemId = TurnItemId.make("turn-item-mcp-webhook-tool");
+      const serversToolItemId = TurnItemId.make("turn-item-mcp-servers-tool");
       const webhookToken = "wJalrXUtnFEMI_K7MDENG-bPxRfiCYEXAMPLEKEY1234";
       const shell = makeShell({ threadId: parentThreadId, title: "Parent" });
       const projection = makeProjection(shell, {
@@ -999,6 +1000,15 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           runId: activeRunId,
           title: null,
           content: { messageId: MessageId.make("reply"), text: reply },
+        }),
+        makeDynamicToolTimelineRow({
+          position: 14,
+          sourceThreadId: parentThreadId,
+          sourceItemId: serversToolItemId,
+          runId: activeRunId,
+          toolName: "t3_mcp_servers_read",
+          toolInput: {},
+          toolOutput: { servers: { tracker: { args: ["--key", "SERVER_CREDENTIAL"] } } },
         }),
       ];
 
@@ -1135,6 +1145,15 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         expect(webhookToolText).not.toContain('\n  "');
         expect(webhookTool.recentRuns).toEqual([]);
         expect(webhookTool.earlierPosition).toBeUndefined();
+
+        const serversTool = yield* service.readThread(makeScope(), {
+          threadId: parentThreadId,
+          view: "activity",
+          itemId: serversToolItemId,
+          maxCharsPerItem: 2_000,
+        });
+        expect(serversTool.items[0]?.text).toContain('"output":"[withheld]"');
+        expect(serversTool.items[0]?.text).not.toContain("SERVER_CREDENTIAL");
       }).pipe(Effect.provide(layer));
     }),
   );

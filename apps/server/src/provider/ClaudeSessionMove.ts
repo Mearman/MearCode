@@ -11,11 +11,7 @@ import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
-import {
-  type ClaudeToolResults,
-  collectToolResults,
-  portableClaudeLine,
-} from "./claudeSessionTranscript.ts";
+import { collectToolCalls, noToolCalls, portableClaudeLine } from "./claudeSessionTranscript.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LINES_PER_WRITE = 256;
@@ -84,12 +80,12 @@ export const makeClaudeSessionMove = ({
   const lines = (file: string, size: number) =>
     fileSystem.stream(file, { bytesToRead: size }).pipe(Stream.decodeText(), Stream.splitLines);
 
-  const toolResults = Effect.fnUntraced(function* (file: string, size: number) {
-    const results: ClaudeToolResults = new Map();
+  const toolCalls = Effect.fnUntraced(function* (file: string, size: number) {
+    const calls = noToolCalls();
     yield* lines(file, size).pipe(
-      Stream.runForEach((line) => Effect.sync(() => collectToolResults(line, results))),
+      Stream.runForEach((line) => Effect.sync(() => collectToolCalls(line, calls))),
     );
-    return results;
+    return calls;
   });
 
   /** Writes the portable lines of `source` to the new file `target`. */
@@ -105,7 +101,7 @@ export const makeClaudeSessionMove = ({
     /** Counted without what `as` adds, so that a session which could leave can arrive. */
     readonly maxBytes: number;
   }) {
-    const results = yield* toolResults(input.source, input.size);
+    const calls = yield* toolCalls(input.source, input.size);
     let hasHead = input.headId === undefined;
     let hasLast = input.lastId === undefined;
     const hash = NodeCrypto.createHash("sha256");
@@ -121,7 +117,7 @@ export const makeClaudeSessionMove = ({
               let text = "";
               let placeBytes = 0;
               for (const line of group) {
-                const portable = portableClaudeLine(line, results, input.as);
+                const portable = portableClaudeLine(line, calls, input.as);
                 if (portable === undefined) continue;
                 conversation ||= portable.conversation;
                 hasHead ||= portable.conversation && portable.uuid === input.headId;

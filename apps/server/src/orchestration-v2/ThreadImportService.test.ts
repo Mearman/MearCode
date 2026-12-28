@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import { type CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
@@ -279,5 +280,26 @@ it.effect("an import that breaks while it writes undoes the checkout it prepared
     );
     assert.isTrue(Exit.isFailure(failed));
     assert.deepEqual(yield* Ref.get(done), ["workspace undone"]);
+  }),
+);
+
+it.effect("the first prompt names the folder and still fits when the move filled it", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const { parts } = yield* cleanup;
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const imported = yield* imports.importThread({
+        ...request,
+        ...parts,
+        nativeSession: { left: "This agent's sessions cannot move." },
+        continuationPrompt: "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS),
+      });
+      const { messages } = yield* projections.getThreadProjection(imported.threadId);
+      const prompt = messages.find(({ id }) => id === threadMoveMessageId(imported.threadId));
+      assert.include(prompt?.text ?? "", "/box/worktree");
+      assert.isAtMost(prompt?.text.length ?? 0, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+    }).pipe(Effect.provide(layerFor(dispatched)));
   }),
 );

@@ -99,6 +99,32 @@ const hostile = [
       },
     ]),
     said("user", [{ type: "tool_result", tool_use_id: "call-3", content: "Scheduled." }]),
+    said("assistant", [
+      {
+        type: "tool_use",
+        id: "call-5",
+        name: "mcp__t3-code__schedule_task",
+        input: { schedule: '{"type":"webhook","signature":{"secret":"SIGNING_SECRET"}}' },
+      },
+      { type: "tool_use", id: "call-6", name: "mcp__t3-code__t3_mcp_servers_read", input: {} },
+      {
+        type: "tool_use",
+        id: "call-7",
+        name: "mcp__t3-code__tool_call",
+        input: { name: "t3_mcp_server_update", arguments: { name: "tracker" } },
+      },
+    ]),
+    said("user", [
+      { type: "tool_result", tool_use_id: "call-5", content: "Scheduled again." },
+      {
+        type: "tool_result",
+        tool_use_id: "call-6",
+        content: [{ type: "text", text: '{"servers":{"a":{"args":["SERVER_CREDENTIAL"]}}}' }],
+      },
+      { type: "tool_result", tool_use_id: "call-7", content: "https://x.test?SERVER_CREDENTIAL" },
+      // Without its call there is no telling what it shows.
+      { type: "tool_result", tool_use_id: "call-lost", content: "SERVER_CREDENTIAL" },
+    ]),
     // What the API encrypts can be neither read nor withheld.
     said("assistant", [
       { type: "server_tool_use", id: "call-4", name: "advisor", input: {} },
@@ -185,6 +211,7 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
         "Hurry, please.",
         "Triage each delivery",
         "Scheduled.",
+        "Scheduled again.",
         "The advice was sound.",
       ]) {
         assert.include(text, kept);
@@ -198,6 +225,7 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
         "GOAL",
         "SENDER_SERVER",
         "SIGNING_SECRET",
+        "SERVER_CREDENTIAL",
         "ENCRYPTED_",
         // Its call has no result left, which the API refuses.
         "server_tool_use",
@@ -350,7 +378,13 @@ it.live("an import refuses a file it cannot use whole and leaves nothing behind"
     const cleaned = yield* fileSystem.readFileString(
       path.join(to, "projects", rawFolder!, `${raw.nativeThreadId}.jsonl`),
     );
-    for (const dropped of ["SIGNING_SECRET", "ENCRYPTED_", TOKEN, "UNFINISHED"]) {
+    for (const dropped of [
+      "SIGNING_SECRET",
+      "SERVER_CREDENTIAL",
+      "ENCRYPTED_",
+      TOKEN,
+      "UNFINISHED",
+    ]) {
       assert.notInclude(cleaned, dropped);
     }
     yield* raw.undo;

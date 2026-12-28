@@ -1,16 +1,26 @@
 import { assert, it } from "@effect/vitest";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 
-import { withoutToolInputSecrets } from "./toolInputSecrets.ts";
+import { withoutToolInputSecrets, withoutToolOutputSecrets } from "./toolInputSecrets.ts";
 
 const webhook = (secret: string) => ({
   prompt: "Triage",
   schedule: { type: "webhook", signature: { header: "x-signature", secret } },
+});
+const webhookText = (secret: string) => ({
+  prompt: "Triage",
+  schedule: JSON.stringify(webhook(secret).schedule),
 });
 
 it("withholds the secrets an agent can pass to a T3 tool, called directly or by name", () => {
   for (const [tool, input, shown] of [
     ["schedule_task", webhook("SECRET"), webhook("[withheld]")],
     ["update_scheduled_task", webhook("SECRET"), webhook("[withheld]")],
+    // Some agents send the schedule as JSON text.
+    ["schedule_task", webhookText("SECRET"), webhookText("[withheld]")],
+    ["update_scheduled_task", webhookText("SECRET"), webhookText("[withheld]")],
+    ["schedule_task", { schedule: '{"secret":"SECRET"' }, { schedule: "[withheld]" }],
+    ["schedule_task", { schedule: '"SECRET"' }, { schedule: "[withheld]" }],
     [
       "request_secret",
       { label: "Key", reason: "Deploy", value: "SECRET" },
@@ -21,13 +31,75 @@ it("withholds the secrets an agent can pass to a T3 tool, called directly or by 
       { name: "tracker", server: { url: "https://x.test?key=SECRET", env: { KEY: "SECRET" } } },
       { name: "tracker", server: "[withheld]" },
     ],
+    [
+      "t3_mcp_server_update",
+      { name: "tracker", server: '{"env":{"KEY":"SECRET"}}' },
+      { name: "tracker", server: "[withheld]" },
+    ],
   ] as const) {
     assert.deepEqual(withoutToolInputSecrets(`mcp__t3-code__${tool}`, input), shown);
-    assert.deepEqual(withoutToolInputSecrets(tool, input), shown);
+    for (const name of [
+      tool,
+      `mcp__t3_code_direct__${tool}`,
+      `t3_code/${tool}`,
+      `t3-code · ${tool}`,
+      `t3-code-thread_1_${tool}`,
+      `t3-code:${tool} completed`,
+    ]) {
+      assert.equal(resolveT3McpToolId(name), tool);
+      assert.deepEqual(withoutToolInputSecrets(name, input), shown);
+    }
     assert.deepEqual(
       withoutToolInputSecrets("mcp__t3-code__tool_call", { name: tool, arguments: input }),
       { name: tool, arguments: shown },
     );
+    // A call that was refused for sending text is in the history too.
+    const text = JSON.stringify(input);
+    assert.equal(withoutToolInputSecrets(tool, text), JSON.stringify(shown));
+    assert.deepEqual(withoutToolInputSecrets("tool_call", { name: tool, arguments: text }), {
+      name: tool,
+      arguments: JSON.stringify(shown),
+    });
+    assert.equal(withoutToolInputSecrets(tool, `${text}...`), "[withheld]");
+  }
+});
+
+it("withholds what a tool that shows tool servers answers", () => {
+  const output = {
+    servers: { tracker: { url: "https://x.test?key=SECRET", env: { KEY: "SECRET" } } },
+  };
+  for (const tool of ["t3_mcp_server_update", "t3_mcp_servers_read"]) {
+    for (const [name, input] of [
+      [tool, {}],
+      [`mcp__t3-code__${tool}`, {}],
+      ["mcp__t3-code__tool_call", { name: tool, arguments: {} }],
+      ["mcp__t3-code__tool_call", { name: ` ${tool} ` }],
+      ["mcp__t3-code__tool_call", JSON.stringify({ name: tool })],
+      ["mcp__t3-code__tool_call", `{"name":"${tool}"`],
+    ] as const) {
+      assert.equal(withoutToolOutputSecrets(name, input, output), "[withheld]");
+      assert.isUndefined(withoutToolOutputSecrets(name, input, undefined));
+    }
+  }
+  assert.equal(withoutToolOutputSecrets("mcp__t3-code__t3_project_list", {}, output), output);
+  assert.equal(withoutToolOutputSecrets(null, null, output), output);
+  assert.equal(withoutToolOutputSecrets("tool_call", '{"name":"device_list"}', output), output);
+  assert.equal(withoutToolInputSecrets("Bash", "not JSON"), "not JSON");
+});
+
+it("withholds values under a name that ends in one for a secret", () => {
+  for (const name of [
+    "GITHUB_TOKEN",
+    "OPENAI_API_KEY",
+    "x-api-key",
+    "secretKey",
+    "AWS_SECRET_ACCESS_KEY",
+    "Proxy-Authorization",
+    "DB_PASSWORD",
+  ]) {
+    assert.deepEqual(withoutToolInputSecrets("mcp__other__run", { env: { [name]: "SECRET" } }), {
+      env: { [name]: "[withheld]" },
+    });
   }
 });
 
@@ -55,6 +127,9 @@ it("withholds values under a name that means a secret and nothing else", () => {
     secret: false,
     password: "${VAULT_PASSWORD}",
     pageToken: "next",
+    next_page_token: "next",
+    AWS_ACCESS_KEY_ID: "kept",
+    tokenizer: "kept",
     fields: [{ name: "email", secret: false }],
     file_path: "/home/user/token.txt",
   };

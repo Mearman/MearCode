@@ -207,7 +207,7 @@ import {
   movedThreadRefusal,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
-import { withoutToolInputSecrets } from "./toolInputSecrets.ts";
+import { withoutToolInputSecrets, withoutToolOutputSecrets } from "./toolInputSecrets.ts";
 import { withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -1537,7 +1537,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
       return jsonText({
         toolName: item.toolName,
         input: withoutToolInputSecrets(item.toolName, item.input),
-        output: item.output,
+        output: withoutToolOutputSecrets(item.toolName, item.input, item.output),
         outputExpired: item.outputExpired,
       });
   }

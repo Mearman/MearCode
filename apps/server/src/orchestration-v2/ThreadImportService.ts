@@ -19,9 +19,11 @@ import {
   type OrchestratorMcpThreadImportInput,
   type OrchestratorMcpThreadImportResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { ProviderSessionMoveError } from "@t3tools/provider-core/server/ProviderAdapter";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -443,11 +445,20 @@ const make = Effect.gen(function* () {
         return landed === null;
       }),
     );
+    const note =
+      input.continuationPrompt === undefined || input.nativeSession === undefined
+        ? ""
+        : yield* folderNote(threadId, input);
     const runId = yield* startContinuation(threadId, {
       ...input,
-      ...(input.continuationPrompt === undefined || input.nativeSession === undefined
-        ? {}
-        : { continuationPrompt: input.continuationPrompt + (yield* folderNote(threadId, input)) }),
+      // A longer first message is refused, and the thread would arrive without starting.
+      continuationPrompt:
+        input.continuationPrompt === undefined
+          ? undefined
+          : graphemePrefix(
+              input.continuationPrompt,
+              PROVIDER_SEND_TURN_MAX_INPUT_CHARS - note.length,
+            ) + note,
     });
     return { threadId, projectId: input.projectId, created, runId };
   });
