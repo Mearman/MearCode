@@ -2261,11 +2261,11 @@ it.effect.each(["completed", "cancelled"] as const)(
       const threadId = ThreadId.make("two-continuations");
       const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
       yield* storeResults();
-      const { restartRetryPending: _, ...ran } = source;
-      const older = yield* seedContinuedRun(ran, "older", {
-        ordinal: 0,
+      const older = yield* seedContinuedRun(source, "older", {
+        ordinal: 3,
         status,
         startedAt: source.startedAt,
+        completedAt: DateTime.subtract(source.completedAt!, { seconds: 1 }),
       });
       const queued = orchestrator
         .getThreadProjection(threadId)
