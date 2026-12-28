@@ -260,8 +260,9 @@ export function upsertRoute(
 }
 
 /**
- * `registration` with an id of its own when a saved route at another address has its id. Editing a
- * route's address keeps the id, which names the address it was first paired at.
+ * `registration` with the id it is saved under. A route saved at its address gives it its id, since
+ * learned routes find the credential they borrow by that id. An id held by a route at another
+ * address is left alone: editing an address keeps the id, which names where it was first paired.
  */
 export function withOwnRouteId(
   registration: ConnectionRegistration,
@@ -269,15 +270,16 @@ export function withOwnRouteId(
 ): ConnectionRegistration {
   if (registration._tag === "RelayConnectionRegistration") return registration;
   const { target, profile } = registration;
-  const taken = routes.find((route) => connectionRouteId(route.target) === target.connectionId);
-  const incoming = { target, profile: Option.some(profile) };
-  if (taken === undefined || findRouteToSameAddress([taken], incoming) !== undefined) {
-    return registration;
-  }
+  const saved = findRouteToSameAddress(
+    routes.filter((route) => !isLearned(route)),
+    { target, profile: Option.some(profile) },
+  );
   const ids = new Set(routes.map((route) => connectionRouteId(route.target)));
-  let copy = 2;
-  while (ids.has(`${target.connectionId}#${copy}`)) copy += 1;
-  const connectionId = `${target.connectionId}#${copy}`;
+  let connectionId = saved === undefined ? target.connectionId : connectionRouteId(saved.target);
+  for (let copy = 2; saved === undefined && ids.has(connectionId); copy += 1) {
+    connectionId = `${target.connectionId}#${copy}`;
+  }
+  if (connectionId === target.connectionId) return registration;
   return registration._tag === "BearerConnectionRegistration"
     ? new BearerConnectionRegistration({
         ...registration,
