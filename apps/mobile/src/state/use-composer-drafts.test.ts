@@ -152,6 +152,13 @@ vi.mock("expo-file-system", () => ({
   Paths: { document: { uri: "file:///documents" } },
 }));
 
+// The one document above stands for the drafts file alone.
+vi.mock("./command-outbox-storage", async () => {
+  const { makeCommandOutboxStore, memoryCommandOutboxStorage } =
+    await import("@t3tools/client-runtime/platform");
+  return { mobileCommandOutboxStore: makeCommandOutboxStore(memoryCommandOutboxStorage()) };
+});
+
 vi.mock("../lib/composerImages", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/composerImages")>()),
   removePersistedComposerAttachmentFile: composerAttachmentCleanupMocks.remove,

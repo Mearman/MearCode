@@ -280,9 +280,12 @@ describe("thread outbox", () => {
     onTestFinished(() => outboxFiles.clear());
     const message = queuedMessage({ messageId: "stuck", createdAt: "2026-06-08T10:00:01.000Z" });
     outboxFiles.set("stuck.json", JSON.stringify(encodeQueuedThreadMessage(message)));
-    const remove = vi.spyOn(outboxFiles, "delete").mockImplementation(() => {
-      throw new Error("not permitted");
+    const removeKey = outboxFiles.delete.bind(outboxFiles);
+    const remove = vi.spyOn(outboxFiles, "delete").mockImplementation((key) => {
+      if (key === "stuck.json") throw new Error("not permitted");
+      return removeKey(key);
     });
+    onTestFinished(() => remove.mockRestore());
     await expect((await startApp()).load()).resolves.toMatchObject({
       messages: [],
       errors: [{ operation: "remove", fileName: "stuck.json" }],
@@ -295,19 +298,19 @@ describe("thread outbox", () => {
     await expect((await startApp()).load()).resolves.toEqual({ messages: [], errors: [] });
   });
 
-  it("holds back cleanup while the outbox has a message that this version cannot read", async () => {
-    const store = makeCommandOutboxStore(memoryCommandOutboxStorage());
-    const storage = createThreadOutboxStorage(store, async () => []);
-    const message = queuedMessage({ messageId: "whole", createdAt: "2026-06-08T10:00:01.000Z" });
-    await storage.write(message);
-    await Effect.runPromise(
-      store.importEntries([{ commandId: "newer", action: { type: "newer" }, local: {} }]),
-    );
-    await expect(storage.load()).resolves.toMatchObject({
-      messages: [message],
-      errors: [{ operation: "read-message" }],
-    });
-  });
+  it.effect("holds back cleanup while it has a message that this version cannot read", () =>
+    Effect.gen(function* () {
+      const store = makeCommandOutboxStore(memoryCommandOutboxStorage());
+      const storage = createThreadOutboxStorage(store, async () => []);
+      const message = queuedMessage({ messageId: "whole", createdAt: "2026-06-08T10:00:01.000Z" });
+      yield* Effect.promise(() => storage.write(message));
+      yield* store.importEntries([{ commandId: "newer", action: { type: "newer" }, local: {} }]);
+      expect(yield* Effect.promise(() => storage.load())).toMatchObject({
+        messages: [message],
+        errors: [{ operation: "read-message" }],
+      });
+    }),
+  );
 
   it.each(["read", "json", "schema"] as const)(
     "recovers usable messages without permitting cleanup after a record %s failure",
