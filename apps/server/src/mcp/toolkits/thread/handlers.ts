@@ -66,7 +66,7 @@ export function queueEntry(
   if (run === undefined || message === undefined) return undefined;
   return { queuedRunId: run.id, ...cutQueuedText(message.text, limit) };
 }
-function queueEntryDetails({ position, wait, sender, run, ahead }: QueueEntry) {
+export function queueEntryDetails({ position, wait, sender, run, ahead }: QueueEntry) {
   return {
     ...queuePlace({ position, wait }),
     sender,

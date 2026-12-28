@@ -1019,6 +1019,42 @@ export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
 /** Reported in place of a cause for a queued run that was held without one. */
 export const UNKNOWN_QUEUE_HOLD_CAUSE = "unknown";
 
+/**
+ * What an active run is short of. A closed list here, an open string on the wire. `usage_limit` and
+ * `waiting_slot` hold a start back on purpose, and it goes on by itself.
+ */
+export const RUN_LIVENESS_STATES = ["not_started", "quiet", "usage_limit", "waiting_slot"] as const;
+export type RunLivenessState = (typeof RUN_LIVENESS_STATES)[number];
+
+/**
+ * Which step a run that has not started is on: its folder, its session, or its sent prompt. In
+ * `earlier_step` it waits behind unfinished work on its thread, whose effect type is `lastSeen.type`.
+ * In `retrying` the server took the start up and has not got to its folder, and tries again.
+ */
+export type RunStartPhase = "earlier_step" | "retrying" | "workspace" | "session" | "prompt";
+
+/** An observation, never a verdict: nothing stops, retries or moves a run because of it. */
+export const OrchestrationV2RunLiveness = Schema.Struct({
+  /** A `RunLivenessState`. */
+  state: Schema.String,
+  /** The last progress of a quiet run; when the start or the wait began for any other. */
+  since: IsoDateTime,
+  /** When the limit that holds a `usage_limit` run back ends, if that is known. */
+  resetAt: Schema.optional(IsoDateTime),
+  /** A `RunStartPhase`, on a run that has not started. Absent when nothing says what it waits for. */
+  phase: Schema.optional(Schema.String),
+  lastSeen: Schema.optional(
+    Schema.Struct({
+      /** The turn item's type; an effect type in the `earlier_step` phase. */
+      type: Schema.String,
+      label: Schema.optional(Schema.String),
+      /** It has not ended, such as a long command. */
+      running: Schema.optional(Schema.Literal(true)),
+    }),
+  ),
+});
+export type OrchestrationV2RunLiveness = typeof OrchestrationV2RunLiveness.Type;
+
 /** Why a message sent to join or restart the running turn queued instead. */
 export type QueuedSendReason =
   | "turn_starting"
@@ -1087,6 +1123,8 @@ export const OrchestrationV2Run = Schema.Struct({
   freshContext: Schema.optional(Schema.Boolean),
   /** The JSON Schema of the result this run was asked to return as data. */
   outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+  /** Set while the active run is quiet or has not started. Means nothing once the run has ended. */
+  liveness: Schema.optional(OrchestrationV2RunLiveness),
   /**
    * Its own field, written by its own event: lifecycle writers hold a copy of the run from when
    * the turn started, and their updates must not put an unanswered run back.
@@ -2896,6 +2934,8 @@ export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
   id: MessageId,
   role: OrchestrationV2ConversationMessage.fields.role,
   text: Schema.String,
+  /** What the timeline shows below a reply's text. Absent when it has none, or from older servers. */
+  attachments: Schema.optionalKey(Schema.Array(ChatAttachment)),
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2LatestVisibleMessageSummary =
@@ -2981,6 +3021,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activityRunStatus: Schema.optional(
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
+  /** The activity run's `liveness`. Absent while it makes progress, and from older servers. */
+  runLiveness: Schema.optional(OrchestrationV2RunLiveness),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
@@ -3092,6 +3134,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
+  runLiveness: OrchestrationV2ThreadShell.fields.runLiveness,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
   sendState: OrchestrationV2ThreadShell.fields.sendState,

@@ -918,6 +918,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                   new DeviceOperationError({
                     operation: "configure",
                     reason: "settings_failed",
+                    detail: cause.message,
                     cause,
                   }),
               ),

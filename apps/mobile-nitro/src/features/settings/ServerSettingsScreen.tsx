@@ -62,6 +62,7 @@ import {
   uniformMobileSetting,
 } from "./scopedServerSettings.ts";
 import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
+import { saveEnvironmentSettings } from "./saveEnvironmentSettings.ts";
 import { SourceControlSections } from "./SourceControlScreens.tsx";
 
 export const SERVER_SETTINGS_TITLES: Record<ServerSettingsPage, string | Msg> = {
@@ -1098,9 +1099,8 @@ function AgentFeedbackSection(props: {
           selected={mode === choice.mode}
           disabled={managed || !writable}
           onPress={() =>
-            void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
-              environmentId: environment.environmentId,
-              input: { patch: { agentFeedback: { mode: choice.mode } } },
+            void saveEnvironmentSettings(environment.environmentId, {
+              agentFeedback: { mode: choice.mode },
             })
           }
         />

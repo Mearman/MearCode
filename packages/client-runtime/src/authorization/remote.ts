@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import {
-  executeEnvironmentHttpRequest,
+  executePatientEnvironmentHttpRequest,
   hedgeIdempotentRequest,
   makeEnvironmentHttpApiGroupClient,
   RemoteEnvironmentAuthUndeclaredStatusError,
@@ -154,7 +154,7 @@ export const exchangeRemoteDpopAccessToken = Effect.fn(
   readonly timeoutMs?: number;
 }) {
   const client = yield* makeEnvironmentHttpApiGroupClient(input.httpBaseUrl, "auth");
-  const response = yield* executeEnvironmentHttpRequest(
+  const response = yield* executePatientEnvironmentHttpRequest(
     environmentEndpointUrl(input.httpBaseUrl, "/oauth/token"),
     input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
     client.token({
@@ -182,7 +182,7 @@ export const bootstrapRemoteBearerSession = Effect.fn(
   readonly timeoutMs?: number;
 }) {
   const client = yield* makeEnvironmentHttpApiGroupClient(input.httpBaseUrl, "auth");
-  return yield* executeEnvironmentHttpRequest(
+  return yield* executePatientEnvironmentHttpRequest(
     environmentEndpointUrl(input.httpBaseUrl, "/oauth/token"),
     input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
     client.token({
@@ -207,7 +207,7 @@ export const fetchRemoteSessionState = Effect.fn(
   readonly timeoutMs?: number;
 }) {
   const client = yield* makeEnvironmentHttpApiGroupClient(input.httpBaseUrl, "auth");
-  return yield* executeEnvironmentHttpRequest(
+  return yield* executePatientEnvironmentHttpRequest(
     environmentEndpointUrl(input.httpBaseUrl, "/api/auth/session"),
     input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
     client.session({
@@ -253,7 +253,7 @@ export const issueRemoteWebSocketTicket = Effect.fn(
   const client = yield* makeEnvironmentHttpApiGroupClient(input.httpBaseUrl, "auth");
   const headers = { authorization: `Bearer ${input.bearerToken}` };
   return yield* issueWebSocketTicketWithFallback(input.use, (use) =>
-    executeEnvironmentHttpRequest(
+    executePatientEnvironmentHttpRequest(
       environmentEndpointUrl(input.httpBaseUrl, webSocketTicketPath(use)),
       input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
       // Bearer tickets are stateless and short-lived, so an unused duplicate is harmless.
@@ -288,7 +288,7 @@ export const issueRemoteDpopWebSocketTicket = Effect.fn(
         const dpopProof =
           use === input.use || fallbackProof === undefined ? input.dpopProof : yield* fallbackProof;
         const headers = { authorization: `DPoP ${input.accessToken}`, dpop: dpopProof };
-        return yield* executeEnvironmentHttpRequest(
+        return yield* executePatientEnvironmentHttpRequest(
           environmentEndpointUrl(input.httpBaseUrl, webSocketTicketPath(use)),
           input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
           use === undefined

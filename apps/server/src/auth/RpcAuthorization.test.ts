@@ -1,3 +1,4 @@
+import { McpServerName } from "@t3tools/contracts/agentTools";
 import {
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
@@ -743,6 +744,47 @@ describe("settings mutation authorization", () => {
     }),
   );
 });
+
+it.effect("a sign-out for a save needs what the save needs", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.mcpGatewaySignOut> =>
+          tag !== WS_METHODS.mcpGatewaySignOut,
+      ),
+    );
+    let handled = 0;
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          group.toLayerHandler(WS_METHODS.mcpGatewaySignOut, () =>
+            Effect.sync(() => {
+              handled++;
+            }),
+          ),
+          RpcAuthorization.layer([AuthProvidersManageScope]),
+        ),
+      ),
+    );
+    const server = McpServerName.make("docs");
+    const signOut = client[WS_METHODS.mcpGatewaySignOut];
+    yield* signOut({ server });
+    yield* signOut({ server, forSave: { mcpServers: { [server]: null } } });
+    expect(handled).toBe(2);
+    expect(
+      yield* signOut({
+        server,
+        forSave: {
+          mcpServers: { [server]: null },
+          setMcpServerEager: { name: server, eager: true },
+        },
+      }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
+    expect(handled).toBe(2);
+  }),
+);
 
 it.effect("answering a secret request with a reference needs provider management", () =>
   Effect.gen(function* () {

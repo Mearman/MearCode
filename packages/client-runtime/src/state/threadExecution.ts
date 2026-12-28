@@ -473,15 +473,24 @@ export function deriveResumableRunId(
       ((runtime?.lastErrorClass === "usage_limit" && failure?.class === "usage_limit") ||
         // The provider never saw the message; once the folder is restored or moved, resend it.
         failure?.code === WORKSPACE_MISSING_ERROR_CODE));
-  if (!resumable) return null;
+  return resumable && canContinueRun(projection, run.id) ? run.id : null;
+}
+
+/** Whether the server can go on with `runId` once it has ended without a result. */
+export function canContinueRun(
+  projection: Pick<
+    ThreadStructure,
+    "runs" | "attempts" | "providerTurns" | "providerThreads" | "providerSessions"
+  >,
+  runId: RunId,
+): boolean {
+  const run = projection.runs.find((candidate) => candidate.id === runId);
+  if (run === undefined) return false;
   // Without native resume the server can only resend a message the provider never received.
-  if (
-    runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume === false &&
-    unsentManualContinuationSource({ manualContinuationOfRunId: run.id }, projection) === undefined
-  ) {
-    return null;
-  }
-  return run.id;
+  return (
+    runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume !== false ||
+    unsentManualContinuationSource({ manualContinuationOfRunId: runId }, projection) !== undefined
+  );
 }
 
 function runProviderSession(

@@ -231,6 +231,8 @@ export interface EnvironmentThreadShell {
   readonly latestRun: ThreadRunSummary | null;
   readonly runtime: ThreadRuntimeSummary | null;
   readonly blockedOnThreadWait?: boolean;
+  /** Set while the active run is quiet or has not started. */
+  readonly runLiveness?: OrchestrationV2ThreadShell["runLiveness"];
   readonly latestUserMessageAt: string | null;
   readonly latestUserAuthoredMessageAt?: string | null;
   readonly hasPendingApprovals: boolean;
@@ -423,6 +425,7 @@ export function presentThreadShell(
     latestRun,
     runtime,
     blockedOnThreadWait: thread.blockedOnThreadWait ?? false,
+    ...(thread.runLiveness === undefined ? {} : { runLiveness: thread.runLiveness }),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     ...(thread.latestUserAuthoredMessageAt === undefined
       ? {}
@@ -435,9 +438,7 @@ export function presentThreadShell(
     // wait on work only the user can finish; that has no card, and its own end wakes the agent.
     hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input" || waitsOnUserAction,
     pendingUserInputAt,
-    // `openIds` shows every change. Without it only the thread's time does, needed while the named
-    // request blocks the run. Other requests, and secret or link cards (`userOnly`, sent as blocking
-    // though a link card's agent carries on), are keyed by id so activity does not re-read them.
+    // `openIds` shows every change. Without it only the thread's time does, needed while the named request blocks the run. The agent works on past other requests, and past link cards (`userOnly`, sent as blocking), so the thread's time would re-read them on every tool call. They are keyed by the time of the last message in the user role, which is how the server records the answer to a question beside them. Wakes and messages from agents move it too, at the cost of one more read; a question that ends without an answer, dismissed or cancelled with its run, does not.
     ...(thread.pendingRuntimeRequest === null
       ? {}
       : {
@@ -447,7 +448,7 @@ export function presentThreadShell(
                 waitingRequestKey:
                   thread.pendingRuntimeRequest.blocking === false ||
                   thread.pendingRuntimeRequest.userOnly === true
-                    ? thread.pendingRuntimeRequest.id
+                    ? `${thread.pendingRuntimeRequest.id} ${nullableIso(thread.latestUserMessageAt)}`
                     : `${thread.pendingRuntimeRequest.id} ${updatedAt}`,
               }
             : {
