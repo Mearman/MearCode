@@ -100,10 +100,30 @@ const peerLinkRefusals: ForkMigration = [
   }),
 ];
 
+// The link each move under way was started over, so that it does not go on over another.
+const handoffLinks: ForkMigration = [
+  13,
+  "HandoffLinks",
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      CREATE TABLE fork_handoff_links (handoff_id TEXT PRIMARY KEY, secret_name TEXT NOT NULL)
+    `,
+  ),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, peerLinkRefusals] },
+  {
+    defaultValue: () => [
+      commandRefusals,
+      peerSends,
+      peerSendUploads,
+      peerLinkRefusals,
+      handoffLinks,
+    ],
+  },
 );
 
 /**

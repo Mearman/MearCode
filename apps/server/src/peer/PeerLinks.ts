@@ -456,10 +456,44 @@ const make = Effect.gen(function* () {
       Effect.map((rows) => Option.fromNullishOr(rows[0])),
     );
 
+  /** The tailnet's other machines, or none where Tailscale cannot be asked or is not used. */
+  const tailnetPeers = readTailnetPeers.pipe(
+    Effect.orElseSucceed((): ReadonlyArray<TailnetPeer> => []),
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+  );
+
+  /** Whether something can prove who answers at `url`, before anything is asked. */
+  const isProvable = (url: string) =>
+    url.startsWith("https:") || isTailnetHost(new URL(url).hostname);
+
+  /**
+   * A client whose requests to `origin` reach the machine it names, which TLS proves, or
+   * Tailscale's own status when they go to the address given there. None where neither does.
+   */
+  const provenClient = Effect.fnUntraced(function* (
+    origin: string,
+    tailnet: Effect.Effect<ReadonlyArray<TailnetPeer>>,
+  ) {
+    if (origin.startsWith("https:")) return Option.some(peerHttpClient);
+    if (!isProvable(origin)) return Option.none();
+    const addresses = tailnetAddressesOf(yield* tailnet, new URL(origin).hostname);
+    if (addresses.length === 0) return Option.none();
+    const bound = yield* Effect.acquireRelease(
+      Effect.sync(() => PeerNameLookup.makeBoundFetch(addresses)),
+      (made) => Effect.promise(() => made.close()),
+    );
+    return Option.some(httpClientOver(bound.fetch));
+  });
+
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
   const signIn = Effect.fn("PeerLinks.signIn")(
-    function* (origin: string, input: PeerLinkCreateInput, clientName: string) {
-      const client = yield* clientFor(origin);
+    function* (
+      origin: string,
+      input: PeerLinkCreateInput,
+      clientName: string,
+      http: HttpClient.HttpClient,
+    ) {
+      const client = yield* clientFor(origin, http);
       // Only the peer's own refusals are rejections. A dropped connection or
       // an answer this version cannot read is classified below.
       const registered = yield* client.mcpOAuth
@@ -663,7 +697,25 @@ const make = Effect.gen(function* () {
     if (disabled !== undefined) {
       return yield* new PeerLinkError({ reason: "disabled", message: disabled });
     }
-    const urls = [input.url, ...(input.alternateUrls ?? [])];
+    const given = [input.url, ...(input.alternateUrls ?? [])];
+    const readTailnet = yield* Effect.cached(tailnetPeers);
+    const urls =
+      input.addressesFound === true
+        ? yield* Effect.filter(given, (url) =>
+            peerOrigin(url).pipe(
+              Effect.flatMap((origin) => provenClient(origin, readTailnet)),
+              Effect.map(Option.isSome),
+              Effect.orElseSucceed(() => false),
+              Effect.scoped,
+            ),
+          )
+        : given;
+    if (urls.length === 0) {
+      return yield* new PeerLinkError({
+        reason: "unreachable",
+        message: `Nothing proves who answers at the addresses found for ${input.expectedLabel ?? "that machine"}, so no pairing code was sent. Link it at an https address.`,
+      });
+    }
     const expected =
       input.expectedEnvironmentId === undefined
         ? Option.none()
@@ -715,7 +767,22 @@ const make = Effect.gen(function* () {
         message: `${peer.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
       });
     }
-    const issued = yield* signIn(primary, input, `${LINK_CLIENT_NAME_PREFIX}${self.label}`);
+    const issued = yield* Effect.gen(function* () {
+      const proven = yield* provenClient(primary, readTailnet);
+      const http = Option.getOrElse(proven, () => peerHttpClient);
+      // Tailscale can place the machine elsewhere than its name leads, which is where the
+      // description came from.
+      if (http !== peerHttpClient) {
+        const there = yield* probe(primary, PROBE_TIMEOUT, undefined, http);
+        if (there.environmentId !== peer.environmentId) {
+          return yield* new PeerLinkError({
+            reason: "unreachable",
+            message: `${primary} does not lead to the machine that Tailscale has under that name, so no pairing code was sent.`,
+          });
+        }
+      }
+      return yield* signIn(primary, input, `${LINK_CLIENT_NAME_PREFIX}${self.label}`, http);
+    }).pipe(Effect.scoped);
     const now = yield* DateTime.now;
     const linked: PeerLink = {
       environmentId: peer.environmentId,
@@ -879,7 +946,10 @@ const make = Effect.gen(function* () {
     const verified = yield* Deferred.make<Peer>();
     const settled = yield* Deferred.make<Settled>();
 
-    const verify = Effect.fnUntraced(function* (url: string, http: HttpClient.HttpClient) {
+    const verify = Effect.fnUntraced(function* (url: string) {
+      const proven = yield* provenClient(url, tailnet);
+      if (Option.isNone(proven)) return;
+      const http = proven.value;
       const peer = yield* answersAs(url, link.environmentId, {
         retryDelay: LIST_PROBE_RETRY_DELAY,
         http,
@@ -891,28 +961,10 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       if (outcome !== undefined) yield* Deferred.succeed(settled, outcome);
-    });
-    const verifyOnTailnet = Effect.fnUntraced(function* (url: string) {
-      const addresses = tailnetAddressesOf(yield* tailnet, new URL(url).hostname);
-      if (addresses.length === 0) return;
-      const bound = yield* Effect.acquireRelease(
-        Effect.sync(() => PeerNameLookup.makeBoundFetch(addresses)),
-        (made) => Effect.promise(() => made.close()),
-      );
-      yield* verify(url, httpClientOver(bound.fetch));
     }, Effect.scoped);
 
-    const plain = link.urls.filter((url) => !url.startsWith("https:"));
-    const verifiable = [
-      ...link.urls
-        .filter((url) => url.startsWith("https:"))
-        .map((url) => verify(url, peerHttpClient)),
-      ...plain
-        .filter((url) => isTailnetHost(new URL(url).hostname))
-        .map((url) => verifyOnTailnet(url)),
-    ];
     const describe = Effect.forEach(
-      plain,
+      link.urls.filter((url) => !url.startsWith("https:")),
       (url) =>
         answersAs(url, link.environmentId, { retryDelay: LIST_PROBE_RETRY_DELAY }).pipe(
           Effect.flatMap((peer) =>
@@ -925,7 +977,10 @@ const make = Effect.gen(function* () {
       Effect.asVoid(Deferred.await(settled)),
       Effect.all(
         [
-          Effect.all(verifiable, { concurrency: "unbounded", discard: true }),
+          Effect.forEach(link.urls.filter(isProvable), (url) => verify(url), {
+            concurrency: "unbounded",
+            discard: true,
+          }),
           Effect.raceFirst(describe, Effect.asVoid(Deferred.await(answered))),
         ],
         { concurrency: "unbounded", discard: true },
@@ -1013,15 +1068,9 @@ const make = Effect.gen(function* () {
     // Read once for the whole list, and only where an address needs it. It goes on by itself, so
     // that a link given up on does not end it for the others.
     const asksTailscale = links.some(({ link }) =>
-      link.urls.some((url) => !url.startsWith("https:") && isTailnetHost(new URL(url).hostname)),
+      link.urls.some((url) => !url.startsWith("https:") && isProvable(url)),
     );
-    const reading = asksTailscale
-      ? yield* readTailnetPeers.pipe(
-          Effect.orElseSucceed((): ReadonlyArray<TailnetPeer> => []),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.forkIn(scope),
-        )
-      : undefined;
+    const reading = asksTailscale ? yield* Effect.forkIn(tailnetPeers, scope) : undefined;
     const tailnet = reading === undefined ? Effect.succeed([]) : Fiber.join(reading);
     return yield* Effect.forEach(links, ({ row, link }) => statusOf(row, link, now, tailnet), {
       concurrency: "unbounded",

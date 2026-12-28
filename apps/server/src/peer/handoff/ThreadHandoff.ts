@@ -32,6 +32,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
@@ -55,7 +56,7 @@ import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
-import { isPeerTransportFailure } from "../PeerMcpClient.ts";
+import * as PeerMcpClient from "../PeerMcpClient.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import { UPLOAD_OWNER_REFUSAL } from "./HandoffImport.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
@@ -194,7 +195,7 @@ const fromRemote = (cause: OrchestratorMcpFailure) =>
       : importRefuses(cause, "subagentBranches")
         ? "Update T3 Code on the other machine before moving a thread with subagent branches."
         : // A lost transport's message ends in retry advice for an agent; a user reads this one.
-          isPeerTransportFailure(cause)
+          PeerMcpClient.isPeerTransportFailure(cause)
           ? cause.diagnosis
           : cause.message,
     cause,
@@ -202,7 +203,7 @@ const fromRemote = (cause: OrchestratorMcpFailure) =>
 
 /** The error as an agent hears it: a lost transport also says whether to retry. */
 const messageForAgent = ({ message, cause }: ThreadHandoffError) =>
-  isPeerTransportFailure(cause) ? cause.message : message;
+  PeerMcpClient.isPeerTransportFailure(cause) ? cause.message : message;
 
 const checkoutReport = (moved: HandoffGit.HandoffExtra | undefined) => {
   if (moved === undefined) return undefined;
@@ -238,6 +239,7 @@ const reportMessages = (summary: string, sections: ReadonlyArray<string>) => {
 
 const make = Effect.gen(function* () {
   const handoffs = yield* Scope.Scope;
+  const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const maxRuntimeMode = linkCeilingOf(yield* ServerSettings.ServerSettingsService);
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -280,6 +282,36 @@ const make = Effect.gen(function* () {
     issuedAt: 0,
   });
 
+  /** The credential of the link a move was started over; none for a move from before it was kept. */
+  const linkOfMove = (handoffId: string) =>
+    sql<{ secret_name: string }>`
+      SELECT secret_name FROM fork_handoff_links WHERE handoff_id = ${handoffId}
+    `.pipe(
+      Effect.map((rows) => rows[0]?.secret_name),
+      Effect.orDie,
+    );
+  const presentLink = (environmentId: EnvironmentId) =>
+    links.secretName(environmentId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.mapError(
+        (cause) => new ThreadHandoffError({ reason: "failed", message: cause.message, cause }),
+      ),
+    );
+  const keepLinkOfMove = Effect.fnUntraced(function* (
+    handoffId: string,
+    environmentId: EnvironmentId,
+  ) {
+    const secretName = yield* presentLink(environmentId);
+    if (secretName === undefined) return;
+    yield* sql`
+      INSERT INTO fork_handoff_links (handoff_id, secret_name) VALUES (${handoffId}, ${secretName})
+    `.pipe(Effect.orDie);
+  });
+  const forgetLinkOfMove = (handoffId: string) =>
+    sql`DELETE FROM fork_handoff_links WHERE handoff_id = ${handoffId}`.pipe(
+      Effect.ignoreCause({ log: true }),
+    );
+
   const setHandoff = (
     threadId: ThreadId,
     expected: HandoffState | null,
@@ -307,6 +339,12 @@ const make = Effect.gen(function* () {
         Effect.mapError(
           (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
         ),
+        Effect.tap(() => {
+          const ended = handoff === null ? clearing : handoff.handoffId;
+          const over =
+            handoff === null || handoff.state === "departed" || handoff.state === "failed";
+          return over && ended !== undefined ? forgetLinkOfMove(ended) : Effect.void;
+        }),
       );
 
   /**
@@ -1117,9 +1155,30 @@ const make = Effect.gen(function* () {
     const { handoffId } = handoff;
     if (departing.has(handoffId)) return undefined;
     departing.add(handoffId);
-    return yield* departOnce(thread, handoff).pipe(
-      Effect.ensuring(Effect.sync(() => departing.delete(handoffId))),
-    );
+    return yield* Effect.gen(function* () {
+      const startedOver = yield* linkOfMove(handoffId);
+      const present = yield* presentLink(handoff.environmentId);
+      // Whoever made the link again agreed to a link, and not to what an earlier one left undone.
+      if (startedOver !== undefined && present !== undefined && present !== startedOver) {
+        const lastError = `${handoff.label} was linked again while this thread was moving, so nothing was sent over the new link. ${
+          handoff.confirmingImport === true
+            ? "The thread may already be there: look before you move it again."
+            : "Move it again if you still want to."
+        }`;
+        yield* failMove(threadId, "departing", {
+          state: "failed",
+          handoffId,
+          environmentId: handoff.environmentId,
+          label: handoff.label,
+          lastError,
+        });
+        recovering.delete(threadId);
+        return yield* new ThreadHandoffError({ reason: "refused", message: lastError });
+      }
+      return yield* departOnce(thread, handoff).pipe(
+        Effect.provideService(PeerMcpClient.OnlyOverLink, startedOver),
+      );
+    }).pipe(Effect.ensuring(Effect.sync(() => departing.delete(handoffId))));
   });
 
   /** Background subagents outlive their turn and still change the checkout a move would pack. */
@@ -1458,6 +1517,7 @@ const make = Effect.gen(function* () {
         ? {}
         : { continuationPrompt: request.continuationPrompt }),
     };
+    yield* keepLinkOfMove(handoffId, input.environmentId);
     // Once the move starts, the server owns it even if the client stops waiting.
     return yield* Effect.gen(function* () {
       if (busy) {

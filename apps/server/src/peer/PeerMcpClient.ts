@@ -72,6 +72,15 @@ export class PeerMcpClient extends Context.Service<
   }
 >()("t3/peer/PeerMcpClient") {}
 
+/**
+ * The one stored credential that everything sent in this context may leave with, for work that a
+ * person agreed to over that link. Once the link is made again, nothing more is sent.
+ */
+export const OnlyOverLink = Context.Reference<string | undefined>(
+  "t3/peer/PeerMcpClient/OnlyOverLink",
+  { defaultValue: () => undefined },
+);
+
 const ToolCallResponse = Schema.Struct({
   result: Schema.optional(
     Schema.Struct({
@@ -328,8 +337,8 @@ const make = Effect.gen(function* () {
   ) {
     const resolved = yield* links.resolve(input.environmentId, "agent-call");
     yield* Ref.set(used, resolved.secretName);
-    if (input.secretName !== undefined && resolved.secretName !== input.secretName) {
-      return yield* relinkedSinceRecorded;
+    for (const only of [input.secretName, yield* OnlyOverLink]) {
+      if (only !== undefined && resolved.secretName !== only) return yield* relinkedSinceRecorded;
     }
     const limitHeader = {
       [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
@@ -495,6 +504,8 @@ const make = Effect.gen(function* () {
         error._tag === "HttpClientError" ||
         error._tag === "PeerSessionNotStarted" ||
         error._tag === "PeerGatewayError" ||
+        // The link there now is not the one that this call was meant for.
+        error === relinkedSinceRecorded ||
         (error._tag === "PeerLinkError" && error.reason === "unreachable")
           ? Effect.void
           : links.recordOutcome(input.environmentId, {
@@ -543,9 +554,11 @@ const make = Effect.gen(function* () {
       readonly bytes: Stream.Stream<Uint8Array, E>;
     },
   ) {
-    const { url } = yield* links
+    const { url, secretName } = yield* links
       .resolve(input.environmentId, "attachment-upload")
       .pipe(Effect.mapError(fromLinkError));
+    const only = yield* OnlyOverLink;
+    if (only !== undefined && secretName !== only) return yield* relinkedSinceRecorded;
     // The client reports a body that failed as its own transport error.
     const unread = yield* Ref.make(Option.none<E>());
     const body = input.bytes.pipe(Stream.tapError((error) => Ref.set(unread, Option.some(error))));

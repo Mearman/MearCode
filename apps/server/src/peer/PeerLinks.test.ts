@@ -569,6 +569,33 @@ it.effect("checks a link where Tailscale says the machine is, whatever its name 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("sends a code to found addresses only where something proves who answers", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const found = Effect.fnUntraced(function* (a: Effect.Success<ReturnType<typeof makeA>>) {
+        const pairing = yield* b.auth.issuePairingCredential();
+        return yield* a.links.link({
+          url: b.url,
+          alternateUrls: [underName(b, BOX_ON_TAILNET)],
+          pairingCode: pairing.credential,
+          access: "auto",
+          expectedEnvironmentId: box.environmentId,
+          addressesFound: true,
+        });
+      });
+      const refused = yield* found(yield* makeOnTailnet()).pipe(Effect.flip);
+      expect(refused.message).toContain("no pairing code was sent");
+      expect(yield* linkedSessions(b)).toEqual([]);
+
+      // Only the address that Tailscale vouches for is linked and kept.
+      expect((yield* found(yield* makeOnTailnet(boxOnTailnet))).urls).toEqual([
+        underName(b, BOX_ON_TAILNET),
+      ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("reaches a peer saved under a host name while other peers' names do not resolve", () =>
   Effect.scoped(
     Effect.gen(function* () {
