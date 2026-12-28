@@ -46,7 +46,10 @@ export function ThreadHandoffSheet() {
       : null;
   const [picked, setPicked] = useState<EnvironmentId>();
   const [starting, setStarting] = useState<EnvironmentId | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly reason: string;
+  } | null>(null);
   const outboxWaiting = useAtomValue(threadOutboxAtom, (entries) =>
     entries.some((entry) => entry.environmentId === environmentId && entry.threadId === threadId),
   );
@@ -54,7 +57,7 @@ export function ThreadHandoffSheet() {
   const choose = async (target: EnvironmentId, projectId?: ProjectId) => {
     impactHaptic();
     setStarting(target);
-    setError(null);
+    setFailure(null);
     const failed = mNow(msg("Could not move the thread."));
     await stopAndMove({
       stop:
@@ -77,7 +80,7 @@ export function ThreadHandoffSheet() {
         ),
       isOpen: () => navigation.isFocused(),
       close: () => navigation.goBack(),
-      showInScreen: (reason) => setError(reason ?? failed),
+      showInScreen: (reason) => setFailure({ environmentId: target, reason: reason ?? failed }),
       showInApp: (reason) => void showAlert(failed, reason ?? ""),
       resolve: mNow,
     });
@@ -167,6 +170,12 @@ export function ThreadHandoffSheet() {
                       {option.reason}
                     </Text>
                   )}
+                  {option.projectSelectionRequired ||
+                  failure?.environmentId !== option.environmentId ? null : (
+                    <Text fontSize={14} color={theme.danger}>
+                      {failure.reason}
+                    </Text>
+                  )}
                 </View>
                 {selected ? <Icon name="checkmark" size={16} color={theme.primary} /> : null}
               </Pressable>
@@ -175,6 +184,12 @@ export function ThreadHandoffSheet() {
         </GroupedSection>
       )}
       {project.picker}
+      {/* Above the button, since what is below it can be past the sheet's edge. */}
+      {needsProject && failure?.environmentId === picked ? (
+        <Text fontSize={14} color={theme.danger}>
+          {failure?.reason}
+        </Text>
+      ) : null}
       {needsProject && picked !== undefined && (project.clone || project.projectId) ? (
         <Button
           label={project.clone ? m(msg("Add project and move")) : m(msg("Move"))}
@@ -187,11 +202,6 @@ export function ThreadHandoffSheet() {
           }}
         />
       ) : null}
-      {error === null ? null : (
-        <Text fontSize={14} color={theme.danger}>
-          {error}
-        </Text>
-      )}
     </ScrollPage>
   );
 }
