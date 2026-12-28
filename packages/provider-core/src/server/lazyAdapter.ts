@@ -60,6 +60,8 @@ export interface LazyProviderAdapterOptions<Module, E, R> {
     input: ProviderSelectionTransitionInput,
   ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterError>;
   readonly hasNeedsOwnTurn?: boolean;
+  /** "unsupported" until a run has shown that the provider resumes a copied session. */
+  readonly sessionMove: NonNullable<ProviderAdapter["Service"]["sessionMove"]>;
   readonly loadModule: () => Promise<Module>;
   readonly create: (
     module: Module,
@@ -142,6 +144,7 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
       return yield* adapter.getCapabilities();
     }),
     planSelectionTransition: options.planSelectionTransition,
+    sessionMove: options.sessionMove,
     ...(options.hasNeedsOwnTurn
       ? {
           needsOwnTurn: (input) =>

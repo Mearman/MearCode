@@ -711,6 +711,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
+      sessionMove: "unsupported",
       // The adapter's flavor sets no `steersWithPrompt`.
       steeringNeverNegotiated: true,
       planSelectionTransition: (transition) => Effect.succeed(acpSelectionTransition(transition)),
