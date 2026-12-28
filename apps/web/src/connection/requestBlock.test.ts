@@ -1,4 +1,5 @@
 import { requestBlockTarget } from "@t3tools/client-runtime/rpc";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
@@ -58,7 +59,7 @@ describe("readBlockedRequest", () => {
   it.effect("asks the desktop app, and names nothing in a version that cannot answer", () =>
     Effect.gen(function* () {
       const target = requestBlockTarget(LAN)!;
-      const read = (desktopBridge: Parameters<typeof readBlockedRequest>[2]["desktopBridge"]) =>
+      const read = (desktopBridge: Pick<DesktopBridge, "readRequestBlock">) =>
         readBlockedRequest(target, chromeOnMac, { ...browserPage("t3code://app"), desktopBridge });
       expect(yield* read({ readRequestBlock: async () => "certificate" })).toBe(
         "certificate_untrusted",
