@@ -192,7 +192,10 @@ export interface McpServerCommands {
   readonly save: (patch: ServerSettingsPatch) => Promise<AtomCommandResult<unknown, unknown>>;
 }
 
-/** Signs out of a server at an address, then removes it; a failed sign-out keeps the server. */
+/**
+ * Signs out of a server at an address, then removes it. A failed sign-out keeps the server, and a
+ * removal the settings would refuse keeps the sign-in.
+ */
 export async function removeMcpServer(
   name: string,
   source: McpServerSource,
@@ -200,15 +203,18 @@ export async function removeMcpServer(
 ): Promise<AtomCommandResult<unknown, unknown>> {
   // Only servers that accept this patch report the failures an agent's server is removed from.
   if (source === "agent") return save({ setAgentMcpServerOff: { name, off: true } });
+  const patch: ServerSettingsPatch = source.projectId
+    ? { removeProjectMcpServer: { projectId: source.projectId, name } }
+    : { mcpServers: { [name]: null } };
   if (source.transport.type === "http") {
-    const result = await signOut({ server: name, removingFrom: source.projectId ?? null });
+    const result = await signOut({
+      server: name,
+      removingFrom: source.projectId ?? null,
+      forSave: patch,
+    });
     if (result._tag === "Failure") return result;
   }
-  return save(
-    source.projectId
-      ? { removeProjectMcpServer: { projectId: source.projectId, name } }
-      : { mcpServers: { [name]: null } },
-  );
+  return save(patch);
 }
 
 /** What the Remove confirmation says will happen. */

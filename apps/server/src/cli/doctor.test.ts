@@ -187,15 +187,22 @@ it.effect("doctor distinguishes missing, unreadable and invalid settings files",
     assert.notInclude(unreadable, "using default settings");
 
     yield* fs.remove(settingsPath, { recursive: true });
-    yield* fs.writeFileString(settingsPath, `{ "backgroundActivityProfile": "custom" }`);
+    yield* fs.writeFileString(
+      settingsPath,
+      `{ "backgroundActivityProfile": "custom", "mcpServers": [1`,
+    );
     yield* dryRun;
     const output = (yield* TestConsole.logLines).join("\n");
     assert.include(output, `Settings file rejected: ${settingsPath}`);
-    assert.include(output, "backgroundActivityProfile");
-    assert.equal(
-      yield* fs.readFileString(settingsPath),
-      `{ "backgroundActivityProfile": "custom" }`,
-    );
+
+    const invalid = `{ "backgroundActivityProfile": "custom", "mcpServers": { "docs": { "secret": "hidden" } } }`;
+    yield* fs.writeFileString(settingsPath, invalid);
+    yield* dryRun;
+    const skipped = (yield* TestConsole.logLines).join("\n");
+    assert.include(skipped, "backgroundActivityProfile");
+    assert.include(skipped, "mcpServers.docs");
+    assert.notInclude(skipped, "hidden");
+    assert.equal(yield* fs.readFileString(settingsPath), invalid);
   }).pipe(Effect.provide(Layer.mergeAll(layerHost, NetService.layer, TestConsole.layer))),
 );
 

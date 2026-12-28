@@ -6,6 +6,8 @@ import {
 } from "@t3tools/contracts/settingsSecretValue";
 import type * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 
@@ -71,6 +73,15 @@ const hostSettingsSchemas = new Map(
     definition.settings ? [[definition.kind as string, definition.settings] as const] : [],
   ),
 );
+
+/** Whether the settings of a host kind can be read with `value` in `field`. One bad field loses them all. */
+export function isReadableHostField(kind: string, field: string, value: unknown): boolean {
+  const schema = hostSettingsSchemas.get(kind);
+  return (
+    schema === undefined ||
+    Option.isSome(Schema.decodeOption(schema as Schema.Decoder<unknown>)({ [field]: value }))
+  );
+}
 
 /** Every secret provider reference held in any host kind's credential fields. */
 function collectSourceControlHostSecretReferences(
