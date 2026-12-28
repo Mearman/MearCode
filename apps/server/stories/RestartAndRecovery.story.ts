@@ -616,11 +616,6 @@ describe("Spec: Turns cut by a lost provider", () => {
 
   it.effect.each([
     {
-      name: "settled",
-      command: (thread: ThreadId) => Thread.settle(thread),
-      unloads: true,
-    },
-    {
       name: "snoozed",
       command: (thread: ThreadId) => Thread.snooze(thread, "2100-01-01T00:00:00.000Z"),
       unloads: false,
@@ -1000,11 +995,6 @@ describe("Spec: Turns cut by a lost provider", () => {
       name: "stopped",
       command: (thread: ThreadId) => Thread.stop(thread),
       unloads: false,
-    },
-    {
-      name: "settled",
-      command: (thread: ThreadId) => Thread.settle(thread),
-      unloads: true,
     },
     {
       name: "snoozed",
@@ -1652,6 +1642,25 @@ describe("Spec: Turns cut by a lost provider", () => {
         assert.lengthOf(notices(p), 1);
         assert.include(notices(p)[0], "archived");
       }),
+    );
+  });
+
+  it.effect("settles a thread whose continuation waits to start again only after a Stop", () => {
+    const t1 = Thread.ref("cut-retry-settled");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      Story.when(Thread.settle(t1)),
+      Story.rejected("OrchestratorDispatchError", /Stop it before settling/),
+      Story.when(Thread.interrupt(t1, { run: 1, holdQueue: true })),
+      Story.when(Thread.settle(t1)),
+      Story.when(Thread.unsettle(t1)),
+      Story.advance("1 minute"),
+      Story.call(Provider.unloadThread),
+      Story.succeed(Provider.unloadThread),
+      Story.runs(t1, ["cancelled", "failed"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "stopped")),
     );
   });
 
