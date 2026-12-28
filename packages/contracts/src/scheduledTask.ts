@@ -323,7 +323,7 @@ export const ScheduledTask = Schema.Struct({
   lastRunQueued: Schema.optional(Schema.Boolean),
   /** The last run was sent and its turn has not ended, so its status is not final yet. */
   lastRunInProgress: Schema.optional(Schema.Boolean),
-  /** The latest timed run that was skipped. Cleared when a run of any kind starts after it. */
+  /** The latest timed run that was skipped. Gone once a later run, or the one it gave way to, starts. */
   lastSkippedRun: Schema.optional(ScheduledTaskSkippedRun),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** Shell command run before each scheduled run; the run starts only if it exits 0. */

@@ -540,8 +540,12 @@ it.effect.each([
       });
       for (let interval = 0; interval < limit.waits; interval++) {
         expect(yield* nextInterval).toEqual(queue);
+        expect((yield* service.list()).tasks[0]?.lastSkippedRun?.reason).toBe(
+          "previous_run_waiting",
+        );
       }
       expect(yield* nextInterval).toEqual([person]);
+      expect((yield* service.list()).tasks[0]?.lastSkippedRun).toBeUndefined();
     }).pipe(Effect.provide(serviceLayer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -802,6 +806,9 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       yield* sql`DELETE FROM orchestration_v2_projection_provider_turns
         WHERE provider_turn_id = 'provider-turn:old'`;
       expect(sentNow).toHaveLength(1);
+      // The skip said that this copy still waited, which it no longer does.
+      expect(listed?.lastSkippedRun?.reason).toBe("previous_run_waiting");
+      expect((yield* service.list()).tasks[0]?.lastSkippedRun).toBeUndefined();
 
       // Promotion removed the queued run while the unread steer is still in flight; the next
       // interval sees the unread steer and does not enqueue a second copy, also after a "Run now".
@@ -836,6 +843,13 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
               queueHeld: true,
               userMessageId: declinedMessage.id,
             }),
+          },
+          {
+            id: EventId.make("seed:busy:steer-requeued-message"),
+            type: "message.updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...declinedMessage, runId: heldRunId },
           },
         ],
       });

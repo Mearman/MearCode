@@ -668,10 +668,16 @@ export const layer = Layer.effect(
       Effect.asVoid,
     );
 
+    // A skip for a run that still waits is shown only while it does, however that run starts.
     const lastSkipped = (column: "sent_at" | "skip_reason") => sql`
-      (SELECT ${sql(column)} FROM fork_timed_occurrences
-        WHERE task_id = scheduled_tasks.task_id AND skipped_by IS NOT NULL
-        ORDER BY sent_at DESC LIMIT 1)
+      (SELECT ${sql(column)} FROM fork_timed_occurrences AS skipped
+        WHERE skipped.task_id = scheduled_tasks.task_id AND skipped.skipped_by IS NOT NULL
+          AND (skipped.skip_reason <> 'previous_run_waiting' OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages AS message
+            JOIN orchestration_v2_projection_runs AS run ON run.run_id = message.run_id
+            WHERE message.message_id = skipped.skipped_by AND run.status = 'queued'
+          ))
+        ORDER BY skipped.sent_at DESC LIMIT 1)
     `;
 
     const selectAllRows = () =>
@@ -1798,6 +1804,7 @@ export const layer = Layer.effect(
               // A limit or mode that no longer blocks the thread does not start its queue by itself.
               if (occurrence.idle) {
                 yield* threadManagement.startWaitingRun(threadId, occurrence.run.id).pipe(
+                  Effect.andThen(notifyChanged),
                   Effect.catch((cause) =>
                     Effect.logWarning("Could not start a waiting schedule task run", {
                       taskId: active.id,
