@@ -2035,17 +2035,14 @@ const make = Effect.gen(function* () {
           }),
         );
     });
-    // Work that ends by itself can still owe a follow-up turn, which archiving now would drop.
+    // Work that ends by itself can still owe a follow-up turn, which closing now would drop.
     // Stop drops those, so only after it does an ended item leave nothing to wait for.
     let stopRequested = false;
     yield* Stream.fromEffect(tryAction).pipe(
       Stream.concat(
         Stream.mergeAll(
-          // Background work can end without another run, and nothing else archives the thread later.
-          (input.action === "archive"
-            ? (["run.updated", "provider-thread.updated", "turn-item.updated"] as const)
-            : (["run.updated"] as const)
-          ).map((eventType) =>
+          // Background work can end without another run, and nothing else closes the thread later.
+          (["run.updated", "provider-thread.updated", "turn-item.updated"] as const).map((eventType) =>
             orchestrator.streamStoredEventsFrom({
               threadId: input.threadId,
               afterSequence,
