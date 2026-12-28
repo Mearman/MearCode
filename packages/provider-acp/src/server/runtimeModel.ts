@@ -961,6 +961,10 @@ function acpMcpFallbackInput(value: string | undefined): Record<string, unknown>
 export function acpMcpCallInput(identity: AcpMcpToolCallIdentity, rawInput: unknown): unknown {
   if (identity.input !== undefined) return identity.input;
   if (!isRecord(rawInput)) return {};
+  // The proxy's own input has `arguments` too, next to the name of the tool it calls.
+  if (identity.tool === T3_MCP_TOOL_CALL_PROXY && typeof rawInput.name === "string") {
+    return rawInput;
+  }
   const isT3Tool = resolveT3McpToolId(`${identity.server}.${identity.tool}`) !== null;
   const sent =
     rawInput.arguments ?? (isT3Tool ? (rawInput.Arguments ?? rawInput.tool_input) : undefined);
@@ -1147,9 +1151,9 @@ export function extractMcpToolCallIdentity(
       qualified?.[1] &&
       qualified[2] &&
       /^editor_t3_?code_[0-9a-f]{8}$/.test(qualified[1]) &&
-      T3_MCP_TOOL_NAMES.has(qualified[2])
+      (T3_MCP_TOOL_NAMES.has(qualified[2]) || qualified[2] === T3_MCP_TOOL_CALL_PROXY)
     ) {
-      return { server: "t3-code", tool: qualified[2] };
+      return unwrapT3ToolCallProxy({ server: "t3-code", tool: qualified[2] }, rawInput);
     }
     if (qualified?.[1] && qualified[2] && !/^t3[-_ ]?code$/i.test(qualified[1]))
       return { server: qualified[1], tool: qualified[2] };

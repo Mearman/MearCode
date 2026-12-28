@@ -5,6 +5,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import {
   applyAcpAgentTerminalUpdate,
   acpContentBlockDisplayText,
+  acpMcpCallInput,
   extractMcpToolCallIdentity,
   mergeToolCallState,
   parsePermissionRequest,
@@ -1330,6 +1331,30 @@ describe("extractMcpToolCallIdentity", () => {
         tool: "delegate_task",
       });
     }
+  });
+
+  it("keeps which tool a renamed tool_call proxy calls", () => {
+    const rawInput = { name: "schedule_task", arguments: { prompt: "Triage" } };
+    const identityFor = (title: string) =>
+      extractMcpToolCallIdentity(
+        toolCallFromUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "renamed-proxy",
+          kind: "other",
+          title,
+          status: "pending",
+          rawInput,
+        }),
+      );
+
+    expect(identityFor("mcp__editor_t3_code_f6129534__tool_call")).toEqual({
+      server: "t3-code",
+      tool: "schedule_task",
+      input: rawInput.arguments,
+    });
+    const other = identityFor("mcp__renamed__tool_call");
+    expect(other).toEqual({ server: "renamed", tool: "tool_call" });
+    expect(other && acpMcpCallInput(other, rawInput)).toEqual(rawInput);
   });
 
   it("unwraps T3 tool_call proxy invocations to the target tool and arguments", () => {
