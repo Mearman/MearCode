@@ -3246,6 +3246,7 @@ export default function ChatView(props: ChatViewProps) {
   const heldRunsBanner = useHeldRunsBanner({
     environmentId,
     threadId: isServerThread ? (activeThread?.id ?? null) : null,
+    providers: providerStatuses,
     enabled: canOperateThread && !activeEnvironmentUnavailable,
   });
   const composerBannerItems = (() => {
@@ -4062,7 +4063,7 @@ export default function ChatView(props: ChatViewProps) {
             key={`queue-hold:${routeThreadKey}`}
             environmentId={activeThread.environmentId}
             threadId={activeThread.id}
-            serverConfig={serverConfig}
+            serverConfig={serverConfig && { ...serverConfig, providers: providerStatuses }}
             canOperateThread={canOperateThread}
             disabled={isSendBusy || isResuming || activeEnvironmentUnavailable}
             workspaceMissing={missingWorkspace !== null}

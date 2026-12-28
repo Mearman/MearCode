@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { msg, useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -22,15 +23,18 @@ const NO_RUNS: ReadonlyArray<RunId> = [];
 export function useHeldRunsBanner(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId | null;
+  readonly providers: ReadonlyArray<ServerProvider>;
   readonly enabled: boolean;
 }): ComposerBannerStackItem | null {
-  const { environmentId, threadId } = input;
+  const { environmentId, threadId, providers } = input;
   const messages = useMessages();
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, { reportFailure: false });
   const [cancelling, setCancelling] = useState(false);
   const serverConfig = useServerConfigs().get(environmentId) ?? null;
   const select = (structure: ThreadStructure | null) =>
-    structure === null ? NO_RUNS : heldRunIdsStartedBySend(structure, serverConfig);
+    structure === null
+      ? NO_RUNS
+      : heldRunIdsStartedBySend(structure, serverConfig && { ...serverConfig, providers });
   const runIds = useThreadStructureValue(
     threadId === null ? null : scopeThreadRef(environmentId, threadId),
     select,
