@@ -91,6 +91,8 @@ interface QueuePosition {
   readonly sessionInstanceId: ProviderInstanceId | undefined;
   /** Where the background work can run: a session the thread already had, until a fresh run ends it. */
   readonly workInstanceIds: ReadonlyArray<ProviderInstanceId>;
+  /** A queued fresh run opened a session, so the next one ends that and not the one with the work. */
+  readonly hasFreshSession: boolean;
 }
 
 function threadPosition({ thread, providerThreads }: QueueHoldProjection): QueuePosition {
@@ -104,6 +106,7 @@ function threadPosition({ thread, providerThreads }: QueueHoldProjection): Queue
       thread.modelSelection.instanceId,
       ...(sessionInstanceId === undefined ? [] : [sessionInstanceId]),
     ],
+    hasFreshSession: false,
   };
 }
 
@@ -118,6 +121,17 @@ function selectionAt(
   );
 }
 
+/** The instance that the server switches the run from. A run that follows the thread can find the picker ahead of its session. */
+function instanceLeftBy(
+  { messages }: QueueHoldProjection,
+  run: OrchestrationV2Run,
+  { selection, sessionInstanceId }: QueuePosition,
+): ProviderInstanceId | undefined {
+  return followsCurrentConversation(messages.find(({ id }) => id === run.userMessageId))
+    ? sessionInstanceId
+    : selection.instanceId;
+}
+
 /**
  * Whether a person's fresh run leaves the instance's session up. It ends each session that the
  * switch to its own instance replaces, busy or not, and the conversation's session unless that one
@@ -126,16 +140,18 @@ function selectionAt(
 function survivesFreshRun(
   { providerSessions }: QueueHoldProjection,
   instanceId: ProviderInstanceId,
-  { selection, sessionInstanceId }: QueuePosition,
+  { sessionInstanceId, hasFreshSession }: QueuePosition,
+  from: ProviderInstanceId | undefined,
   target: ProviderInstanceId,
   sharesNativeThread: QueueHoldFacts["sharesNativeThread"],
 ): boolean {
-  const from = selection.instanceId;
   const replaced =
+    from !== undefined &&
     from !== target &&
     (sharesNativeThread?.(from, target) === true ? instanceId === from : instanceId !== target);
   if (replaced) return false;
   return (
+    hasFreshSession ||
     instanceId !== sessionInstanceId ||
     !providerSessions.some(
       (session) =>
@@ -158,12 +174,16 @@ function positionAfter(
   }
   const message = projection.messages.find(({ id }) => id === run.userMessageId);
   // A schedule's fresh run is a side conversation: the thread's own stays where it was, still busy.
-  if (message?.scheduledTaskId !== undefined) return { ...position, selection };
+  if (message?.scheduledTaskId !== undefined) {
+    return { ...position, selection, hasFreshSession: true };
+  }
+  const from = instanceLeftBy(projection, run, position);
   return {
     selection,
     sessionInstanceId: instanceId,
+    hasFreshSession: true,
     workInstanceIds: position.workInstanceIds.filter((id) =>
-      survivesFreshRun(projection, id, position, instanceId, sharesNativeThread),
+      survivesFreshRun(projection, id, position, from, instanceId, sharesNativeThread),
     ),
   };
 }
@@ -181,10 +201,7 @@ function restartsBusySession(
 ): boolean {
   if (run.freshContext === true) return false;
   const { instanceId } = selectionAt(projection, run, position);
-  const message = projection.messages.find(({ id }) => id === run.userMessageId);
-  const current = followsCurrentConversation(message)
-    ? position.sessionInstanceId
-    : position.selection.instanceId;
+  const current = instanceLeftBy(projection, run, position);
   return (
     current !== undefined &&
     position.workInstanceIds.includes(current) &&
