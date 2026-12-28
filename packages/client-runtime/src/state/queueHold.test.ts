@@ -520,6 +520,13 @@ describe("the step that has to come before the queue can go on", () => {
         hint: "Stop the background work or wait for it to finish",
       },
       {
+        move: "resumes the busy one, though a steer followed a schedule's prompt that is not loaded",
+        busyThread: "conversation",
+        cut: true,
+        steered: true,
+        hint: "Stop the background work or wait for it to finish",
+      },
+      {
         // Nobody replied to the launch, so the schedule's latest run is all the thread has.
         move: "leaves the run alone with which the schedule launched the thread",
         threads: ["conversation", "schedule"],
@@ -593,9 +600,18 @@ describe("the step that has to come before the queue can go on", () => {
         {
           ...input.messages[0]!,
           id: schedule.userMessageId,
+          runId: schedule.id,
+          role: "user" as const,
+          createdAt: now,
           scheduledTaskId: ScheduledTaskId.make("task"),
         },
-        { ...input.messages[0]!, id: steer },
+        {
+          ...input.messages[0]!,
+          id: steer,
+          runId: schedule.id,
+          role: "user" as const,
+          createdAt: DateTime.add(now, { seconds: 1 }),
+        },
       ];
       expect(notice({ ...input, messages })?.hint).toBe(hint);
     });

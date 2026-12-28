@@ -6,6 +6,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 
 type Prompt = Extract<OrchestrationV2TurnItem, { type: "user_message" }>;
 type PromptIndex = { byRun: Map<string, Prompt>; byMessage: Map<string, Prompt> };
@@ -15,7 +16,10 @@ type ConversationTurnItems = ReadonlyArray<
 >;
 
 type ConversationMessages = ReadonlyArray<
-  Pick<OrchestrationV2ConversationMessage, "id" | "scheduledTaskId">
+  Pick<
+    OrchestrationV2ConversationMessage,
+    "id" | "runId" | "role" | "createdAt" | "scheduledTaskId"
+  >
 >;
 
 /** What tells which runs and provider threads belong to the thread's conversation. */
@@ -92,7 +96,17 @@ export function scheduledRunTaskId(
     promptIndexes.set(turnItems, index);
   }
   const prompt = index.byRun.get(run.id) ?? index.byMessage.get(run.userMessageId);
-  return (prompt ?? messages?.find(({ id }) => id === run.userMessageId))?.scheduledTaskId;
+  if (prompt !== undefined || messages === undefined) return prompt?.scheduledTaskId;
+  const [first] = messages
+    .filter(
+      (message) =>
+        message.role === "user" && (message.runId === run.id || message.id === run.userMessageId),
+    )
+    .sort(
+      (left, right) =>
+        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+    );
+  return first?.scheduledTaskId;
 }
 
 /** Ordinal of the latest started, not rolled back, fresh-context run. Runs before it never reach a provider again. */
