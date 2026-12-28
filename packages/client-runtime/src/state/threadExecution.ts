@@ -490,8 +490,10 @@ export function canContinueRun(
 ): boolean {
   const run = projection.runs.find((candidate) => candidate.id === runId);
   if (run === undefined) return false;
-  // Without native resume the server can only resend a message the provider never received.
+  // Without native resume the server can only resend a message the provider never received. A cut
+  // turn is told so in a prompt, which needs none.
   return (
+    run.restartResumable === true ||
     runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume !== false ||
     unsentManualContinuationSource({ manualContinuationOfRunId: runId }, projection) !== undefined
   );

@@ -27,6 +27,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
+  CUT_TURN_NOTE,
   asksPerson,
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
@@ -46,8 +47,7 @@ import {
   restartContinuationNote,
 } from "./RestartBackgroundNote.ts";
 
-const CONTINUE_PROMPT =
-  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+const CONTINUE_PROMPT = `Continue where you left off. ${CUT_TURN_NOTE}`;
 
 const isProviderAdapterRegistryError = Schema.is(
   ProviderAdapterRegistry.ProviderAdapterRegistryV2Error,

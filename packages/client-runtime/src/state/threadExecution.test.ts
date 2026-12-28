@@ -200,7 +200,7 @@ describe("thread execution presentation", () => {
     expect(deriveResumableRunId({ ...projection, runs: [cut] }, null)).toBeNull();
     expect(
       deriveResumableRunId({ ...projection, runs: [{ ...cut, restartResumable: true }] }, null),
-    ).toBe(resumes ? stopped.id : null);
+    ).toBe(stopped.id);
   });
 
   it("keeps a subscription limit visible while later messages stay queued", () => {
