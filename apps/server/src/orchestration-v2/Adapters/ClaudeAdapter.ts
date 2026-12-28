@@ -4992,6 +4992,8 @@ const claudeSessionCronTask = (cron: SessionCronSummary): OrchestrationV2Pending
 // Claude Code jitters one-shot wakeups early but never before the requested time, which is at
 // most 60 s before the minute-rounded scheduledFor it reports; the rest is slack.
 const CLAUDE_SCHEDULED_WAKEUP_EARLY_FIRE_MARGIN_MS = 120_000;
+// A silent process that is this late with a wakeup is not going to fire it.
+const CLAUDE_SCHEDULED_WAKEUP_LATE_FIRE_MARGIN_MS = 60_000;
 
 // The CLI answers a control request such as setModel with a replayed local-command user frame.
 // It belongs to no turn, so on an idle session it is not the start of a wake.
@@ -16663,9 +16665,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         );
 
         /** Work that is not in the task roster and ends with the process all the same. */
-        const holdsScheduledWork = Effect.fnUntraced(function* (nativeThreadId: string) {
+        const holdsScheduledWork = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          unanswered = false,
+        ) {
+          const wakeupAt = scheduledWakeupsByNativeThread.get(nativeThreadId);
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
           return (
-            scheduledWakeupsByNativeThread.has(nativeThreadId) ||
+            (wakeupAt !== undefined &&
+              !(unanswered && now > wakeupAt + CLAUDE_SCHEDULED_WAKEUP_LATE_FIRE_MARGIN_MS)) ||
             sessionCronsByNativeThread.has(nativeThreadId) ||
             heldTurnNotificationsByNativeThread.has(nativeThreadId) ||
             (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0
@@ -16985,7 +16993,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ((unanswered ||
                 existing.query.lostStdioRoute?.() ||
                 existing.mcpToolsFingerprint !== mcpSession?.tools?.fingerprint) &&
-                (yield* holdsScheduledWork(existing.nativeThreadId))))
+                (yield* holdsScheduledWork(existing.nativeThreadId, unanswered))))
           ) {
             return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError(
               unanswered ? { unanswered } : {},
