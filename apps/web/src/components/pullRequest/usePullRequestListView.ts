@@ -1,4 +1,3 @@
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import {
   pullRequestProjectRefKey,
   type EnvironmentPullRequestEntry,
@@ -64,13 +63,6 @@ export interface PullRequestsSearch extends PullRequestListPreferences {
 }
 
 const SEARCH_DEBOUNCE_MS = 250;
-const UNREACHABLE_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
-  "offline",
-  "reconnecting",
-  "error",
-  "unsupported",
-]);
-
 const NO_ENVIRONMENT_IDS: ReadonlySet<EnvironmentId> = new Set();
 
 /** Which servers and projects the page reads, from the URL and what this client knows. */
@@ -140,38 +132,41 @@ export function usePullRequestScope(
     scopedProjectId,
     projectsKnown,
   );
-  const unreachable = new Set(
-    environments.flatMap((environment) =>
-      UNREACHABLE_PHASES.has(environment.connection.phase) ? [environment.environmentId] : [],
-    ),
-  );
+  const machines = environments
+    .filter(
+      ({ environmentId }) => scopedEnvironmentId === null || environmentId === scopedEnvironmentId,
+    )
+    .toSorted((left, right) => left.environmentId.localeCompare(right.environmentId))
+    .map(({ environmentId, connection, serverConfig }) => ({
+      environmentId,
+      phase: connection.phase,
+      configured: serverConfig !== null,
+    }));
   const queriesFor = (
     availability?: PullRequestHostAvailability,
-  ): ReturnType<typeof pullRequestQueriesWhileListing> => {
-    if (scopedProjectId !== undefined) {
-      return {
-        queries: queryEnvironmentIds.map((environmentId) => ({ environmentId })),
-        askedEnvironmentIds: [],
-        missingEnvironmentIds: [],
-      };
-    }
-    return pullRequestQueriesWhileListing({
-      projects,
-      environmentIds: queryEnvironmentIds,
-      listedEnvironmentIds,
-      unreachableEnvironmentIds: unreachable,
-      askedEnvironmentIds,
-      hostAvailability: availability,
-    });
-  };
+  ): ReturnType<typeof pullRequestQueriesWhileListing> =>
+    scopedProjectId !== undefined
+      ? {
+          queries: queryEnvironmentIds.map((environmentId) => ({ environmentId })),
+          askedEnvironmentIds,
+          awaitedEnvironmentIds: [],
+          missingEnvironmentIds: [],
+        }
+      : pullRequestQueriesWhileListing({
+          projects,
+          machines,
+          listedEnvironmentIds,
+          askedEnvironmentIds,
+          hostAvailability: availability,
+        });
   const {
     queries: environmentQueries,
-    askedEnvironmentIds: askedNow,
+    askedEnvironmentIds: nextAskedEnvironmentIds,
+    awaitedEnvironmentIds,
     missingEnvironmentIds,
   } = queriesFor(hostAvailability);
-  // A machine that drops out while it is asked keeps its rows, or says why it has none.
-  if (askedNow.some((id) => !askedEnvironmentIds.has(id))) {
-    setAskedEnvironmentIds(new Set([...askedEnvironmentIds, ...askedNow]));
+  if (nextAskedEnvironmentIds !== askedEnvironmentIds) {
+    setAskedEnvironmentIds(nextAskedEnvironmentIds);
   }
   // What the page reads once a refresh forgets host reads; refresh must refetch these too.
   const { queries: preferredEnvironmentQueries } = queriesFor();
@@ -231,6 +226,7 @@ export function usePullRequestScope(
     linkedSelection,
     expectedHosts,
     projectsKnown,
+    awaitedEnvironmentIds,
     missingEnvironmentIds,
   };
 }

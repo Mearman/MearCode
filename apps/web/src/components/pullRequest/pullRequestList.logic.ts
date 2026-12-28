@@ -5,6 +5,7 @@ import {
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { msg } from "gt-react";
 
+import type { MessageResolver } from "~/i18n/messages";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import {
@@ -643,6 +644,18 @@ export const pullRequestEnvironmentSetKey = (environmentIds: ReadonlyArray<strin
 export interface PullRequestPartitionsSnapshot {
   readonly authored: ReadonlyArray<EnvironmentPullRequestEntry>;
   readonly reviewing: ReadonlyArray<EnvironmentPullRequestEntry>;
+}
+
+/** Names the machines a list is missing, or null when it is missing none. */
+export function missingPullRequestMachinesText(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  labels: ReadonlyMap<EnvironmentId, string>,
+  resolve: MessageResolver,
+): string | null {
+  if (environmentIds.length === 0) return null;
+  return environmentIds
+    .map((id) => resolve(msg`${{ environment: labels.get(id) ?? id }} is not connected.`))
+    .join(" ");
 }
 
 /**

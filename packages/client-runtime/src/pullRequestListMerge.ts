@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 
+import type { EnvironmentConnectionPhase } from "./connection/presentation.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
 import { toSortableTimestamp } from "./state/threadSort.ts";
 
@@ -315,43 +316,78 @@ export function assignProjectsToEnvironments(
   return assignment;
 }
 
+/** Connection phases in which a machine cannot be asked. One that is switched off is `available`. */
+const UNREACHABLE_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
+  "offline",
+  "reconnecting",
+  "error",
+  "unsupported",
+]);
+
+export interface PullRequestMachine {
+  readonly environmentId: EnvironmentId;
+  readonly phase: EnvironmentConnectionPhase;
+  /** Its server config is known, now or from before, without which it cannot be asked. */
+  readonly configured: boolean;
+}
+
 /**
  * `pullRequestProjectQueries` while some machines' projects are not here yet. Such a machine is
  * asked for all its projects until they are, so its rows stay and the list is known to be
  * incomplete meanwhile. A repository it shares with a listed machine is then read twice, and shown
- * once. One that cannot be reached and was not asked before is `missing`, for the page to name.
+ * once.
  */
 export function pullRequestQueriesWhileListing(input: {
   readonly projects: ReadonlyArray<AssignableProject>;
-  readonly environmentIds: ReadonlyArray<EnvironmentId>;
+  readonly machines: ReadonlyArray<PullRequestMachine>;
   readonly listedEnvironmentIds: ReadonlySet<EnvironmentId>;
-  readonly unreachableEnvironmentIds: ReadonlySet<EnvironmentId>;
-  /** Asked for all their projects since the page opened. */
+  /** `askedEnvironmentIds` of the last answer, empty when the page opens. */
   readonly askedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly hostAvailability?: PullRequestHostAvailability | undefined;
 }): {
   readonly queries: ReturnType<typeof pullRequestProjectQueries>;
-  /** Asked for all their projects by `queries`. */
-  readonly askedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  /**
+   * Every machine asked for all its projects so far; the given set when none is new. One that
+   * drops out while it is asked is asked on, which keeps its rows or says why it has none.
+   */
+  readonly askedEnvironmentIds: ReadonlySet<EnvironmentId>;
+  /** Machines still connecting for the first time, which are asked once their config is here. */
+  readonly awaitedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  /** Machines that cannot be reached and gave nothing to go on, for the page to name. */
   readonly missingEnvironmentIds: ReadonlyArray<EnvironmentId>;
 } {
-  const listed = input.environmentIds.filter((id) => input.listedEnvironmentIds.has(id));
-  const unlisted = input.environmentIds.filter((id) => !input.listedEnvironmentIds.has(id));
-  const isMissing = (id: EnvironmentId) =>
-    input.unreachableEnvironmentIds.has(id) && !input.askedEnvironmentIds.has(id);
-  const asked = unlisted.filter((id) => !isMissing(id));
+  const listed: Array<EnvironmentId> = [];
+  const asked: Array<EnvironmentId> = [];
+  const awaited: Array<EnvironmentId> = [];
+  const missing: Array<EnvironmentId> = [];
+  for (const { environmentId, phase, configured } of input.machines) {
+    const unreachable = UNREACHABLE_PHASES.has(phase);
+    if (configured && input.listedEnvironmentIds.has(environmentId)) listed.push(environmentId);
+    else if (phase === "available") continue;
+    else if (configured && (!unreachable || input.askedEnvironmentIds.has(environmentId)))
+      asked.push(environmentId);
+    else if (unreachable) missing.push(environmentId);
+    else awaited.push(environmentId);
+  }
   return {
     queries: [
       ...pullRequestProjectQueries(
         input.projects,
         listed,
         input.hostAvailability,
-        input.unreachableEnvironmentIds,
+        new Set(
+          input.machines.flatMap(({ environmentId, phase }) =>
+            UNREACHABLE_PHASES.has(phase) ? [environmentId] : [],
+          ),
+        ),
       ),
       ...asked.map((environmentId) => ({ environmentId })),
     ],
-    askedEnvironmentIds: asked,
-    missingEnvironmentIds: unlisted.filter(isMissing),
+    askedEnvironmentIds: asked.every((id) => input.askedEnvironmentIds.has(id))
+      ? input.askedEnvironmentIds
+      : new Set([...input.askedEnvironmentIds, ...asked]),
+    awaitedEnvironmentIds: awaited,
+    missingEnvironmentIds: missing,
   };
 }
 

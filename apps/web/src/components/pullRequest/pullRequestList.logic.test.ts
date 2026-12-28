@@ -4,6 +4,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   comparePullRequestsByRecency,
   mergePullRequestLists,
+  type PullRequestMachine,
   pullRequestQueriesWhileListing,
   type EnvironmentPullRequestEntry,
 } from "@t3tools/client-runtime/pull-request-list-merge";
@@ -32,6 +33,7 @@ import {
   applyPullRequestOverrides,
   settlePullRequestOverrides,
   isEmptyPullRequestListProvisional,
+  missingPullRequestMachinesText,
   isPullRequestSearchShortcut,
 } from "./pullRequestList.logic";
 import { pullRequestSurfaceId } from "~/rightPanelStore";
@@ -69,26 +71,66 @@ function entry(
 
 describe("pull request reads while machines are still listing", () => {
   const [first, slow, offline] = ["first", "slow", "offline"].map((id) => EnvironmentId.make(id));
-  const read = (listed: ReadonlyArray<EnvironmentId>, asked: ReadonlyArray<EnvironmentId> = []) => {
-    const { queries, missingEnvironmentIds } = pullRequestQueriesWhileListing({
+  const NONE: ReadonlySet<EnvironmentId> = new Set();
+  const MACHINES: ReadonlyArray<PullRequestMachine> = [
+    { environmentId: first!, phase: "connected", configured: true },
+    { environmentId: slow!, phase: "connected", configured: true },
+    { environmentId: offline!, phase: "offline", configured: true },
+  ];
+  const read = (listed: ReadonlyArray<EnvironmentId>, asked = NONE, machines = MACHINES) =>
+    pullRequestQueriesWhileListing({
       projects: [
         { id: ProjectId.make("project"), environmentId: first!, repositoryIdentity: null },
       ].filter(({ environmentId }) => listed.includes(environmentId)),
-      environmentIds: [first!, slow!, offline!],
+      machines,
       listedEnvironmentIds: new Set(listed),
-      unreachableEnvironmentIds: new Set([offline!]),
-      askedEnvironmentIds: new Set(asked),
+      askedEnvironmentIds: asked,
     });
-    return [queries, missingEnvironmentIds];
-  };
+  const everything = [{ environmentId: first }, { environmentId: slow }];
 
   it("asks a machine for everything until its list arrives, and names one it cannot ask", () => {
-    const everything = [{ environmentId: first }, { environmentId: slow }];
-    expect(read([])).toEqual([everything, [offline]]);
+    const start = read([]);
+    expect([start.queries, start.missingEnvironmentIds]).toEqual([everything, [offline]]);
     // The first list changes nothing about the machine that has yet to send its own.
-    expect(read([first!])).toEqual([everything, [offline]]);
-    // One that is lost while it is asked is still asked, which keeps its rows.
-    expect(read([first!], [offline!])).toEqual([[...everything, { environmentId: offline }], []]);
+    const listed = read([first!], start.askedEnvironmentIds);
+    expect([listed.queries, listed.missingEnvironmentIds]).toEqual([everything, [offline]]);
+    expect(listed.askedEnvironmentIds).toBe(start.askedEnvironmentIds);
+  });
+
+  it("goes on asking a machine that drops out before its list arrived", () => {
+    const { askedEnvironmentIds } = read([]);
+    const dropped = MACHINES.map((machine) =>
+      machine.environmentId === slow ? { ...machine, phase: "reconnecting" as const } : machine,
+    );
+    expect(read([first!], askedEnvironmentIds, dropped).queries).toEqual(everything);
+    expect(read([first!], NONE, dropped).missingEnvironmentIds).toEqual([slow, offline]);
+  });
+
+  it("waits for a config on its way, names a machine without one, and skips one switched off", () => {
+    const unknown = (["connecting", "error", "available"] as const).map((phase) => ({
+      environmentId: EnvironmentId.make(phase),
+      phase,
+      configured: false,
+    }));
+    const off = { environmentId: first!, phase: "available", configured: true } as const;
+    const { queries, awaitedEnvironmentIds, missingEnvironmentIds } = read([], NONE, [
+      ...unknown,
+      off,
+    ]);
+    expect(queries).toEqual([]);
+    expect(awaitedEnvironmentIds).toEqual(["connecting"]);
+    expect(missingEnvironmentIds).toEqual(["error"]);
+  });
+
+  it("says which machines the list is missing", () => {
+    const labels = new Map([
+      [first!, "Studio"],
+      [offline!, "Laptop"],
+    ]);
+    expect(missingPullRequestMachinesText([], labels, mSource)).toBe(null);
+    expect(missingPullRequestMachinesText([first!, offline!], labels, mSource)).toBe(
+      "Studio is not connected. Laptop is not connected.",
+    );
   });
 
   it("does not call the list empty while a machine has yet to answer", () => {

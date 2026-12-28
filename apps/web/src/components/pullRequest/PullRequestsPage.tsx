@@ -46,6 +46,7 @@ import { useEffect, useEffectEvent, useRef, useState, type ComponentProps } from
 import {
   collectPullRequestListFacets,
   isEmptyPullRequestListProvisional,
+  missingPullRequestMachinesText,
   narrowPullRequestsToFilters,
   mergePullRequestDiffStats,
   pullRequestDiffStatKey,
@@ -246,6 +247,7 @@ export function PullRequestsPage() {
     linkedSelection,
     expectedHosts,
     projectsKnown,
+    awaitedEnvironmentIds,
     missingEnvironmentIds,
   } = usePullRequestScope(search, hostReads);
   const rightPanelRef = capableEnvironments.length === 0 ? null : PULL_REQUESTS_PANEL_REF;
@@ -1360,15 +1362,11 @@ export function PullRequestsPage() {
   const listError = listQuery.error
     ? `${environmentLabels.get(listQuery.error.environmentId) || gt`Environment`}: ${listQuery.error.message}`
     : null;
-  const missingEnvironments =
-    missingEnvironmentIds.length === 0
-      ? null
-      : missingEnvironmentIds
-          .map((id) => {
-            const environment = environmentLabels.get(id) || gt`Environment`;
-            return gt`${{ environment }} is not connected.`;
-          })
-          .join(" ");
+  const missingEnvironments = missingPullRequestMachinesText(
+    missingEnvironmentIds,
+    environmentLabels,
+    resolve,
+  );
   const settingsEnvironmentId = pullRequestAuthenticationSettingsProvider(listQuery.error?.failure)
     ? listQuery.error?.environmentId
     : undefined;
@@ -1377,12 +1375,14 @@ export function PullRequestsPage() {
     querySettled,
     showingCarried,
     isPending: listQuery.isPending,
-    awaitingFirstAnswer: listQuery.awaitingFirstAnswer,
+    awaitingFirstAnswer: listQuery.awaitingFirstAnswer || awaitedEnvironmentIds.length > 0,
   });
   const carriedToNothing = shownCount === 0 && typedQuery.length === 0 && emptyIsProvisional;
   const listBody = (
     <>
-      {!capabilityKnown ? (
+      {!capabilityKnown && missingEnvironments !== null && awaitedEnvironmentIds.length === 0 ? (
+        <PullRequestsUnavailableState error={missingEnvironments} />
+      ) : !capabilityKnown ? (
         <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
       ) : !pullRequestsSupported ? (
         <PullRequestsUnavailableState
