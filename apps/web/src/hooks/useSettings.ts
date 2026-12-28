@@ -286,6 +286,15 @@ export function isClientSettingsHydrated(): boolean {
 }
 
 /** Failed reads reject and remain retryable so defaults cannot overwrite saved preferences. */
+/** False until the settings have loaded. */
+export const saveThreadsAheadAtom = Atom.make((get): boolean => {
+  const read = () => isClientSettingsHydrated() && getClientSettings().saveThreadsAhead;
+  const update = () => get.setSelf(read());
+  get.addFinalizer(subscribeClientSettings(update));
+  get.addFinalizer(subscribeClientSettingsHydration(update));
+  return read();
+});
+
 export function ensureClientSettingsHydrated(): Promise<void> {
   return hydrateClientSettings();
 }

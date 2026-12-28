@@ -36,12 +36,6 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Stream from "effect/Stream";
 
 import { environmentCatalog } from "../connection/catalog";
-import {
-  getClientSettings,
-  isClientSettingsHydrated,
-  subscribeClientSettings,
-  subscribeClientSettingsHydration,
-} from "../hooks/useSettings";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -278,30 +272,22 @@ export const runningThreadKeepAliveAtom = createRunningThreadKeepAliveAtom({
   stateAtom: environmentThreads.stateAtom,
 });
 
-const saveThreadsAheadAtom = Atom.make((get): boolean => {
-  const read = () => isClientSettingsHydrated() && getClientSettings().saveThreadsAhead;
-  const update = () => get.setSelf(read());
-  get.addFinalizer(subscribeClientSettings(update));
-  get.addFinalizer(subscribeClientSettingsHydration(update));
-  return read();
-});
-
-const threadPageSaverAtom = createThreadPageSaverAtom({
-  runtime: connectionAtomRuntime,
-  threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
-  allThreadsAtom: environmentThreadShells.threadShellsAtom,
-  aheadAtom: saveThreadsAheadAtom,
-  shellStatusAtom: environmentShell.statusAtom,
-  requestLoadingAtom: pendingRequestAtoms.readingAtom,
-  unsentThreadsAtom: threadEnvironment.storedThreadKeysAtom,
-});
-
 /**
  * Saves the listed threads' newest pages before they are opened, and reads what each waiting
  * thread asks, whatever screen shows.
  */
-export const installIdleThreadPages = () => {
-  const stopPages = appAtomRegistry.mount(threadPageSaverAtom);
+export const installIdleThreadPages = (aheadAtom: Atom.Atom<boolean>) => {
+  const stopPages = appAtomRegistry.mount(
+    createThreadPageSaverAtom({
+      runtime: connectionAtomRuntime,
+      threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+      allThreadsAtom: environmentThreadShells.threadShellsAtom,
+      aheadAtom,
+      shellStatusAtom: environmentShell.statusAtom,
+      requestLoadingAtom: pendingRequestAtoms.readingAtom,
+      unsentThreadsAtom: threadEnvironment.storedThreadKeysAtom,
+    }),
+  );
   const stopRequests = startPendingRequestLoader({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.threadShellsAtom,
