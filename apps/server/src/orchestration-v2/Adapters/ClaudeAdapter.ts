@@ -297,6 +297,7 @@ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
+  isNothingToCompactMessage,
   makeProviderFailure,
   makeProviderRetryTurnItem,
   PROVIDER_RETRY_BUDGET_MS,
@@ -15465,17 +15466,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 (usageLimited
                   ? "Claude usage limit reached. Send the message again once the limit resets."
                   : rewrittenVersionError));
-            // Usage-limited /compact reports success; fail it so queued messages wait for the limit to clear.
-            const limitedCompaction =
-              usageLimited && message.subtype === "success" && message.local_command === "compact"
+            // A failed /compact reports success. Fail it, so that queued messages wait and nobody takes
+            // the thread for compacted, unless there was only nothing to compact.
+            const failedCompaction =
+              message.subtype === "success" &&
+              message.local_command === "compact" &&
+              (usageLimited || !isNothingToCompactMessage(context.compactionFailure?.message ?? ""))
                 ? context.compactionFailure
                 : null;
             const resultFailure = interrupted
               ? null
-              : limitedCompaction !== null
+              : failedCompaction !== null
                 ? makeProviderFailure({
-                    class: "usage_limit",
-                    message: limitedCompaction.message ?? failureHint,
+                    class: usageLimited ? "usage_limit" : "provider_error",
+                    message:
+                      failedCompaction.message ??
+                      failureHint ??
+                      "Claude could not compact the conversation.",
                     code: "compaction_failed",
                   })
                 : providerFailureFromResult(
@@ -15530,7 +15537,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : resultFailure;
             const status = interrupted
               ? "interrupted"
-              : limitedCompaction !== null
+              : failedCompaction !== null
                 ? "failed"
                 : terminalStatusFromResult(message, failureHint);
             // Claude answers a steer it has not read yet as the next native turn, which echoes

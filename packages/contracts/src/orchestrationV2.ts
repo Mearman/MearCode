@@ -805,6 +805,15 @@ export function isCompactionCommandMessage(message: CompactionMessageFields): bo
   );
 }
 
+/** As `isCompactionCommandMessage`, also with what to keep: `/compact keep the tests`. */
+export function asksToCompact(
+  message: Pick<CompactionMessageFields, "text" | "attachments">,
+): boolean {
+  return (
+    /^\/compact(?:\s|$)/iu.test(message.text.trim()) && (message.attachments?.length ?? 0) === 0
+  );
+}
+
 const LEADING_COMMAND = /^\s*(?:\/|\p{Sc}[a-zA-Z0-9:_-]*[a-zA-Z])/u;
 
 /**
@@ -1323,10 +1332,16 @@ export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
 );
 
 /**
- * Failures of the conversation itself, which going on as before would only repeat. A closed list
- * here, an open string on the wire.
+ * What a failure has to do with the conversation's size. A closed list here, an open string on the
+ * wire. `request_too_large` is a refusal of the request's bytes, which compacting would send again,
+ * and `nothing_to_compact` leaves the thread as it was.
  */
-export const PROVIDER_FAILURE_KINDS = ["context_too_large", "compaction_failed"] as const;
+export const PROVIDER_FAILURE_KINDS = [
+  "context_too_large",
+  "request_too_large",
+  "compaction_failed",
+  "nothing_to_compact",
+] as const;
 export type ProviderFailureKind = (typeof PROVIDER_FAILURE_KINDS)[number];
 
 /** Producers must redact credentials from diagnostic text before construction. */

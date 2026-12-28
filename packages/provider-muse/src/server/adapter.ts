@@ -2199,7 +2199,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 result.status === "accepted"
                   ? undefined
                   : result.status === "noop"
-                    ? (result.reason ?? "Muse has no context to compact.")
+                    ? `Nothing to compact${result.reason === undefined ? "." : `: ${result.reason}`}`
                     : `Muse returned an unsupported compaction status: ${result.status}`,
               ),
               Effect.catch((error) => (broken ? Effect.fail(error) : Effect.succeed(error.detail))),

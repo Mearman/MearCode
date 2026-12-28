@@ -3,6 +3,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2TurnItem,
+  type ProviderFailureKind,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   isToolLifecycleItemType,
@@ -104,22 +105,28 @@ export function contextCompactionLabel(
     : resolve(msg("Context compacted"));
 }
 
+const FAILURE_KIND_LABELS: Record<ProviderFailureKind, string> = {
+  context_too_large: msg("Context too large"),
+  request_too_large: msg("Context too large"),
+  compaction_failed: msg("Context compaction failed"),
+  nothing_to_compact: msg("Nothing to compact"),
+};
+
 export function providerErrorPresentation(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "error" }>,
   resolve: M = mSource,
   locale?: string,
 ): { readonly label: string; readonly detail: string } {
   const kind = providerFailureKind(item.failure);
+  if (kind !== null && item.status === "failed") {
+    return { label: resolve(FAILURE_KIND_LABELS[kind]), detail: item.failure.message };
+  }
   if (item.retry === undefined) {
     return {
       label:
         item.failure.class === "usage_limit"
           ? resolve(msg("Usage limit reached"))
-          : kind === "context_too_large"
-            ? resolve(msg("Context too large"))
-            : kind === "compaction_failed"
-              ? resolve(msg("Context compaction failed"))
-              : item.title?.trim() || resolve(msg("Provider error")),
+          : item.title?.trim() || resolve(msg("Provider error")),
       detail: item.failure.message,
     };
   }

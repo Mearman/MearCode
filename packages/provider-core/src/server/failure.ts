@@ -66,6 +66,17 @@ const CONTEXT_TOO_LARGE_CODES: ReadonlySet<string> = new Set([
 const CONTEXT_TOO_LARGE_MESSAGE =
   /\bprompt is too long\b|\bmaximum context length\b|\bcontext_length_exceeded\b|\bexceeds? (?:(?:the|this|your) )?(?:model's )?context (?:window|limit|length)\b|\binput token count\b[^\n]{0,40}\bexceeds\b|\bout of room in the model's context window\b/iu;
 
+/** Whether a provider's words say that the conversation does not fit the model. */
+export const isContextTooLargeMessage = (message: string) =>
+  CONTEXT_TOO_LARGE_MESSAGE.test(message);
+
+// Copilot's, Claude's and Pi's answers to compacting a thread that has too little to compact.
+const NOTHING_TO_COMPACT_MESSAGE =
+  /\bnothing to compact\b|\bnot enough messages to compact\b|^already compacted\b/iu;
+
+export const isNothingToCompactMessage = (message: string) =>
+  NOTHING_TO_COMPACT_MESSAGE.test(message);
+
 // For an agent whose own text is not shown.
 const CONTEXT_TOO_LARGE_EXPLANATION =
   "The conversation exceeds the model's context window. Compact it, start a fresh session with /clear, or continue in a new thread.";
@@ -408,22 +419,30 @@ const failsByContent = (failureClass: OrchestrationV2ProviderFailureClass) =>
   failureClass === "validation_error" ||
   failureClass === "unknown";
 
+/** What compacting cannot change, or did not try to. */
+const NOT_A_FAILED_COMPACTION: ReadonlySet<string | undefined> = new Set<ProviderFailureKind>([
+  "request_too_large",
+  "nothing_to_compact",
+]);
+
 /** A failure that ended a compaction, or that came because one had failed before it. */
 export const asCompactionFailure = (
   failure: OrchestrationV2ProviderFailure,
 ): OrchestrationV2ProviderFailure =>
-  failsByContent(failure.class)
+  failsByContent(failure.class) && !NOT_A_FAILED_COMPACTION.has(failure.kind)
     ? { ...failure, kind: "compaction_failed" satisfies ProviderFailureKind }
     : failure;
 
+const FAILURE_TITLES: Partial<Record<string, string>> = {
+  context_too_large: "Context too large",
+  request_too_large: "Context too large",
+  compaction_failed: "Context compaction failed",
+  nothing_to_compact: "Nothing to compact",
+} satisfies Record<ProviderFailureKind, string>;
+
 function failureTitle(failure: OrchestrationV2ProviderFailure): string {
   if (failure.class === "usage_limit") return "Usage limit reached";
-  if (failure.kind === ("context_too_large" satisfies ProviderFailureKind)) {
-    return "Context too large";
-  }
-  return failure.kind === ("compaction_failed" satisfies ProviderFailureKind)
-    ? "Context compaction failed"
-    : "Provider error";
+  return FAILURE_TITLES[failure.kind ?? ""] ?? "Provider error";
 }
 
 export function makeProviderFailure(input: {
@@ -457,13 +476,15 @@ export function makeProviderFailure(input: {
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));
   const failureClass = input.class ?? "unknown";
   const kind =
-    input.kind ??
     // An adapter can pass on this message after having it worded here.
-    (rawMessage === REQUEST_TOO_LARGE_MESSAGE ||
-    CONTEXT_TOO_LARGE_CODES.has(code ?? "") ||
-    CONTEXT_TOO_LARGE_MESSAGE.test(message)
-      ? "context_too_large"
-      : undefined);
+    rawMessage === REQUEST_TOO_LARGE_MESSAGE
+      ? "request_too_large"
+      : (input.kind ??
+        (isNothingToCompactMessage(message)
+          ? "nothing_to_compact"
+          : CONTEXT_TOO_LARGE_CODES.has(code ?? "") || isContextTooLargeMessage(message)
+            ? "context_too_large"
+            : undefined));
 
   return {
     class: failureClass,

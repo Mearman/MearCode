@@ -33,6 +33,7 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
+  asksToCompact,
   parseGoalCommand,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -205,6 +206,8 @@ interface ActiveTurn {
   before: string | null | undefined;
   compaction: { readonly nativeId: string; readonly startedAt: DateTime.Utc } | undefined;
   compactions: number;
+  /** Why the turn's latest compaction failed. */
+  compactionFailure: ReturnType<typeof makeProviderFailure> | undefined;
   todoPlanId: PlanId | undefined;
   retry:
     | {
@@ -2071,6 +2074,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       before: undefined,
       compaction: undefined,
       compactions: 0,
+      compactionFailure: undefined,
       todoPlanId: undefined,
       retry: undefined,
       interrupted: false,
@@ -3763,9 +3767,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           };
           return yield* emitCompaction(state, turn, "running");
         case "session.compaction.ended":
+          turn.compactionFailure = undefined;
           return yield* emitCompaction(state, turn, "completed", event.data.text);
-        case "session.compaction.failed":
-          return yield* emitCompaction(state, turn, "failed");
+        case "session.compaction.failed": {
+          const { type, message, status, response } = event.data.error;
+          turn.compactionFailure = makeProviderFailure({
+            message: readableProviderErrorMessage(message, status, response?.body),
+            code: type,
+            class: isUsageLimit(event.data.error) ? "usage_limit" : "provider_error",
+            resetAt: claudeUsageLimit(message)?.resetAt ?? usageLimitResetAt(response?.body),
+          });
+          return yield* emitCompaction(state, turn, "failed", turn.compactionFailure.message);
+        }
         case "session.step.started":
           turn.startedSteps += 1;
           turn.models.add(`${event.data.model.providerID}/${event.data.model.id}`);
@@ -3802,7 +3815,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return yield* endExecution(
             state,
             turn,
-            { status: turn.interrupted ? "interrupted" : "completed" },
+            turn.interrupted
+              ? { status: "interrupted" }
+              : // An execution that only compacted succeeds although its compaction failed.
+                turn.compactionFailure !== undefined && asksToCompact(turn.input.message)
+                ? { status: "failed", failure: turn.compactionFailure }
+                : { status: "completed" },
             { idleID: SessionMessage.ID.fromEvent(event.id), seq: event.durable.seq },
           );
         case "session.execution.interrupted":

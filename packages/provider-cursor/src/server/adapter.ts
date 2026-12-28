@@ -74,7 +74,10 @@ import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import {
+  isContextTooLargeMessage,
+  makeProviderFailure,
+} from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
   isProviderNativeImageAttachment,
@@ -3535,6 +3538,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               Effect.catch((cause) =>
                 Effect.gen(function* () {
                   if (context !== null) {
+                    const message = CursorAgentSdk.isCursorAgentSdkRunnerError(cause)
+                      ? CursorAgentSdk.cursorSdkFailureMessage(cause)
+                      : undefined;
                     yield* finalizeTurn({
                       context,
                       status: context.interrupted
@@ -3547,12 +3553,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                         : {
                             failure: makeProviderFailure({
                               cause,
-                              message: CursorAgentSdk.isCursorAgentSdkRunnerError(cause)
-                                ? CursorAgentSdk.cursorSdkFailureMessage(cause)
-                                : undefined,
+                              message,
                               class: CursorAgentSdk.isCursorUsageLimitError(cause)
                                 ? "usage_limit"
-                                : "transport_error",
+                                : message !== undefined && isContextTooLargeMessage(message)
+                                  ? "provider_error"
+                                  : "transport_error",
                             }),
                           }),
                     });

@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  asksToCompact,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   type OrchestrationV2AppThread,
@@ -2850,7 +2851,7 @@ export const layer: Layer.Layer<
           input.message.attachments.length === 0 &&
           input.message.text.trim().toLowerCase() === "/compact";
         const startFailure = (failure: OrchestrationV2ProviderFailure) =>
-          compact ? asCompactionFailure(failure) : failure;
+          asksToCompact(input.message) ? asCompactionFailure(failure) : failure;
         const { message: _message, ...resumeInput } = turnInput;
         const startTurn =
           input.resume === true

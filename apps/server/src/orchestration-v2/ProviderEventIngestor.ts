@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  asksToCompact,
   isOrchestrationV2WorkActive,
   OrchestrationV2DomainEvent,
   OrchestrationV2StoredEvent,
@@ -384,10 +385,12 @@ export const layer: Layer.Layer<
           turnItemTypes: ["compaction"],
         },
       );
-      const asked = messages.some(
-        (message) =>
-          message.attachments.length === 0 && /^\/compact(?:\s|$)/iu.test(message.text.trim()),
-      );
+      // Only the message that opened the run: a later one steered into it.
+      const opened = messages.toSorted(
+        (left, right) =>
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+      )[0];
+      const asked = opened !== undefined && asksToCompact(opened);
       const last = turnItems.toSorted((left, right) => right.ordinal - left.ordinal)[0];
       const namesIt =
         failure.kind === ("context_too_large" satisfies ProviderFailureKind) ||

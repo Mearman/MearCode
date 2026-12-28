@@ -28,41 +28,19 @@ export const dismissedContextFailuresAtom = Atom.make<ReadonlySet<RunId>>(new Se
 
 export interface ContextFailure {
   readonly runId: RunId;
-  readonly kind: ProviderFailureKind;
+  readonly kind: Exclude<ProviderFailureKind, "nothing_to_compact">;
   /** A question or approval waits, and a message now would not start a turn. */
   readonly requestPending: boolean;
 }
 
-/** What a run holds besides the agent's work. The server ends every completed run on a checkpoint. */
-const NOT_WORK: ReadonlySet<ThreadStructure["turnItems"][number]["type"]> = new Set([
-  "user_message",
-  "checkpoint",
-  "notification",
-  "system_notice",
-] as const);
-
-/**
- * That the thread's newest run ended on its context. A provider can also end `/compact` as done and
- * report only the compaction as failed, so one with no work after it in the run counts too.
- */
+/** That the thread's newest run failed on the size of its context, or on compacting it. */
 export function selectContextFailure(
   projection: Pick<ThreadStructure, "runs" | "turnItems" | "runtimeRequests"> | null,
 ): ContextFailure | null {
   const run = projection === null ? null : latestExecutedRun(projection.runs);
   if (projection === null || run === null) return null;
-  if (run.status !== "failed" && run.status !== "completed") return null;
-  const failure = latestRootProviderFailure(run, projection.turnItems);
-  let kind = providerFailureKind(failure);
-  if (kind === null && failure === null) {
-    const last = projection.turnItems
-      .filter((item) => item.runId === run.id && !NOT_WORK.has(item.type))
-      .reduce<ThreadStructure["turnItems"][number] | null>(
-        (latest, item) => (latest === null || item.ordinal > latest.ordinal ? item : latest),
-        null,
-      );
-    if (last?.type === "compaction" && last.status === "failed") kind = "compaction_failed";
-  }
-  return kind === null
+  const kind = providerFailureKind(latestRootProviderFailure(run, projection.turnItems));
+  return kind === null || kind === "nothing_to_compact"
     ? null
     : {
         runId: run.id,
@@ -76,7 +54,7 @@ export function presentContextFailure(
   { canCompact }: Pick<ContextFailureChoices, "canCompact">,
   resolve: M = mSource,
 ): { readonly title: string; readonly description: string } {
-  if (kind === "context_too_large") {
+  if (kind !== "compaction_failed") {
     return {
       title: resolve(msg("The conversation is too large for the model")),
       description: canCompact
@@ -115,7 +93,9 @@ export function contextFailureChoices(input: {
   const canSend = input.failure !== null && input.canOperate && !input.failure.requestPending;
   return {
     canCompact:
-      canSend && input.slashCommands?.some((command) => command.name === "compact") === true,
+      canSend &&
+      input.failure?.kind !== "request_too_large" &&
+      input.slashCommands?.some((command) => command.name === "compact") === true,
     canStartFresh: canSend && input.freshContext,
     canStartThread: input.failure !== null && input.canOperate,
   };
