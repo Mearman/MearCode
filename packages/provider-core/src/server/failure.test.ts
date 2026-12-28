@@ -86,6 +86,32 @@ it("reports an oversized provider request as not retryable instead of the gatewa
   }
 });
 
+it("names a context that is too large, and no other failure, by what the provider reported", () => {
+  const kindOf = (input: Parameters<typeof makeProviderFailure>[0]) =>
+    makeProviderFailure({ class: "provider_error", ...input }).kind;
+  for (const input of [
+    { message: "API Error: 400 prompt is too long: 210000 tokens > 200000 maximum" },
+    { message: "input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000" },
+    { message: "This model's maximum context length is 128000 tokens." },
+    { message: "The input token count (1200000) exceeds the maximum number of tokens allowed." },
+    { message: "Codex ran out of room in the model's context window. Start a new thread." },
+    { message: "Bad request", code: "context_length_exceeded" },
+    { message: "Bad request", code: "contextWindowExceeded" },
+    { message: "Too much text", code: "ContextOverflowError" },
+    { message: "Too much text", code: "context_limit" },
+    { message: "413 Payload Too Large" },
+  ]) {
+    assert.equal(kindOf(input), "context_too_large", input.message);
+  }
+  for (const input of [
+    { message: "context deadline exceeded" },
+    { message: "The title is too long." },
+    { message: "prompt is too long", class: "usage_limit" as const },
+  ]) {
+    assert.isUndefined(kindOf(input), input.message);
+  }
+});
+
 it("does not expose arbitrary cause messages and preserves explicit messages", () => {
   const cause = new Error("Adapter failed", {
     cause: new Error("Session expired. Sign in again."),

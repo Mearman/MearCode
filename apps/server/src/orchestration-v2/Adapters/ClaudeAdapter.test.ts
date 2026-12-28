@@ -7245,6 +7245,7 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       expected:
         "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.",
       expectedClass: "provider_error" as const,
+      expectedKind: "context_too_large",
       expectedCode: "api_error_413",
     },
     {
@@ -7266,7 +7267,19 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       expected:
         "Claude stopped: the prompt exceeds the model's context window. Run /compact or start a new thread.",
       expectedClass: "provider_error" as const,
+      expectedKind: "context_too_large",
       expectedCode: "api_error_400",
+    },
+    {
+      name: "rapid_refill_breaker",
+      isError: true,
+      result: "",
+      apiErrorStatus: undefined,
+      terminalReason: "rapid_refill_breaker" as const,
+      expected: "Claude stopped: the context refilled too quickly after compaction.",
+      expectedClass: "provider_error" as const,
+      expectedKind: "context_too_large",
+      expectedCode: "rapid_refill_breaker",
     },
     {
       name: "model version error rewritten by custom endpoint",
@@ -7327,6 +7340,7 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       assert.equal(terminal.status, "failed");
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.class, row.expectedClass);
+      assert.equal(terminal.failure.kind, "expectedKind" in row ? row.expectedKind : undefined);
       assert.equal(terminal.failure.code, row.expectedCode);
       if (row.expected !== undefined) assert.equal(terminal.failure.message, row.expected);
       else assert.isNotEmpty(terminal.failure.message);
@@ -8588,6 +8602,10 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         assert.equal(terminal.failure.class, expectedClass);
         assert.equal(terminal.failure.code, "blocking_limit");
         assert.include(terminal.failure.message, expectedMessage);
+        assert.equal(
+          terminal.failure.kind,
+          expectedClass === "provider_error" ? "context_too_large" : undefined,
+        );
         if (expectedClass === "provider_error")
           assert.include(terminal.failure.message, "/compact");
       }).pipe(Effect.provide(layerAdapterTest)),

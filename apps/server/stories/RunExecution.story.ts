@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Effect from "effect/Effect";
@@ -27,6 +27,48 @@ describe("Spec: Run Execution", () => {
       Story.emit(Provider.turnRunning(t1)),
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["completed", "completed"]),
+    );
+  });
+
+  it.effect("a failed /compact, and a turn whose own compaction failed, say that it failed", () => {
+    const asked = Thread.ref("compact-fails");
+    const own = Thread.ref("own-compact-fails");
+    const large = Thread.ref("context-too-large");
+    const kindIs = (thread: typeof asked, kind: string) =>
+      Story.projection(thread, (p) => {
+        const error = p.turnItems.findLast((item) => item.type === "error");
+        assert.equal(error?.type === "error" ? error.failure.kind : undefined, kind);
+        assert.equal(error?.type === "error" ? error.failure.class : undefined, "provider_error");
+      });
+    return story(
+      Story.runningTurn(asked, "hello"),
+      Story.emit(Provider.turnCompleted(asked)),
+      Story.when(Thread.send(asked, "/compact")),
+      Story.call(Provider.compactThread, { threadId: asked, text: "/compact" }),
+      Story.succeed(Provider.compactThread),
+      Story.emit(Provider.turnRunning(asked)),
+      Story.emit(Provider.turnFailed(asked, { message: "The model gave no summary." })),
+      kindIs(asked, "compaction_failed"),
+
+      Story.runningTurn(own, "hello"),
+      Story.emit(
+        Provider.turnItem(own, {
+          id: "own-compaction",
+          type: "compaction",
+          driver: ProviderDriverKind.make("codex"),
+          status: "failed",
+        }),
+      ),
+      Story.emit(
+        Provider.turnFailed(own, { message: "Prompt is too long", kind: "context_too_large" }),
+      ),
+      kindIs(own, "compaction_failed"),
+
+      Story.runningTurn(large, "hello"),
+      Story.emit(
+        Provider.turnFailed(large, { message: "Prompt is too long", kind: "context_too_large" }),
+      ),
+      kindIs(large, "context_too_large"),
     );
   });
 

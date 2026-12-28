@@ -598,6 +598,7 @@ export const ProviderEvents = {
     input: {
       readonly message: string;
       readonly class?: OrchestrationV2ProviderFailure["class"];
+      readonly kind?: OrchestrationV2ProviderFailure["kind"];
       readonly code?: string;
       readonly resetInMs?: number;
       readonly childTurnsContinue?: boolean;
@@ -623,6 +624,7 @@ export const ProviderEvents = {
               status: "failed",
               failure: {
                 class: input.class ?? "provider_error",
+                ...(input.kind === undefined ? {} : { kind: input.kind }),
                 message: input.message,
                 code: input.code ?? null,
                 retryable: false,
