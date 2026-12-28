@@ -4216,6 +4216,7 @@
   "7ccaa7c2f9057af6": "Der Berechtigungsmodus liegt über dem Erlaubten",
   "ffee8fb1405f7c18": "Der Anbieter ist deaktiviert",
   "ea843aaaed8bb048": "Wartet auf das Zurücksetzen",
+  "e4b7bbdc7a0b6441": "Wartet, bis der unterbrochene Durchgang fortgesetzt wird",
   "b3cfbf15f9188924": "Wartet auf frühere Nachrichten",
   "bc5b3e98befaf0e5": ["Umgebung ", ["environmentId"], " ist offline."],
   "a73d2c3ed489108b": ["Umgebung ", ["environmentId"], " ist blockiert."],

@@ -54,6 +54,7 @@ describe("fork migrations", () => {
         "CommandRefusals",
         "PeerSends",
         "PeerSendUploads",
+        "StoredCommands",
         "PeerLinkRefusals",
         "HandoffLinks",
         "Probe",

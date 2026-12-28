@@ -806,6 +806,56 @@ describe("importHome", () => {
     }).pipe(Effect.scoped, Effect.provide(layerFiles)),
   );
 
+  it.live("copies settings with an invalid entry, and names it", () =>
+    Effect.gen(function* () {
+      const { fs, path, state, destinationState, run } = yield* withHomes();
+      const valid = {
+        addProjectBaseDirectory: "/work",
+        mcpServers: { docs: { command: "npx", args: ["server"] } },
+      };
+      const invalid = {
+        providerInstances: {
+          work: { driver: "codex", displayName: 7 },
+          " work ": { driver: "codex", displayName: "Other" },
+        },
+      };
+      yield* fs.writeFileString(
+        path.join(state, "settings.json"),
+        JSON.stringify({
+          ...valid,
+          ...invalid,
+          cloudSpeechCredentials: { openai: 5 },
+          defaultAutoPull: true,
+          projectSettingsOverrides: { project: 7 },
+          projectSettingsWaiting: {
+            project: {
+              defaultAutoPull: true,
+              defaultProjectScripts: [{ id: "tidy", runOnSettle: true }],
+            },
+          },
+        }).replace('"openai":5', '"openai":98765432109876543210'),
+      );
+
+      const report = yield* run;
+
+      expect(report.invalidSettings.toSorted()).toEqual([
+        "cloudSpeechCredentials.openai",
+        "projectSettingsOverrides.project",
+        'providerInstances." work "',
+        "providerInstances.work",
+      ]);
+      expect(report.skippedFiles).toEqual([]);
+      const text = yield* fs.readFileString(path.join(destinationState, "settings.json"));
+      expect(text).toContain("98765432109876543210");
+      const copied = JSON.parse(text);
+      expect(copied).toMatchObject({ ...valid, ...invalid, defaultAutoPull: false });
+      // Used once the project's entry is corrected, so nothing in it may act by itself either.
+      expect(copied.projectSettingsWaiting).toEqual({
+        project: { defaultProjectScripts: [{ id: "tidy" }] },
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerFiles)),
+  );
+
   it.live("reads a database another process is writing without touching its files", () =>
     Effect.gen(function* () {
       const { fs, path, sourceHome, state, destinationState, run } = yield* withHomes();
@@ -931,6 +981,29 @@ it.effect("a migration's new table is left behind until it is listed as safe to 
   ),
 );
 
+it("names what it leaves out so that the spaces in a key show", () => {
+  const folder = "/home/me/.original/folder";
+  const { dropped } = rewriteImportedSettings(
+    {
+      providerInstances: { " codex ": { driver: "codex", config: { homePath: folder } } },
+      projectSettingsOverrides: {
+        " whole ": folder,
+        " list ": { defaultProjectScripts: [folder] },
+        " member ": { mcpServers: { "docs\u200b": folder } },
+        " value ": { branchNameInstructions: folder },
+      },
+    },
+    (text) => text.includes("/.original"),
+  );
+  expect(dropped).toEqual([
+    'providerInstances." codex "',
+    'projectSettingsOverrides." whole "',
+    'projectSettingsOverrides." list ".defaultProjectScripts',
+    'projectSettingsOverrides." member ".mcpServers."docs\\u200b"',
+    'projectSettingsOverrides." value ".branchNameInstructions',
+  ]);
+});
+
 it("rewrites settings so that nothing acts by itself or uses the source home", () => {
   const script = { id: "stop", name: "Stop", command: "./stop", runOnSettle: true };
   const { settings, dropped } = rewriteImportedSettings(
@@ -944,6 +1017,8 @@ it("rewrites settings so that nothing acts by itself or uses the source home", (
           branchNamePrefix: "mine",
           defaultProjectScripts: [script],
         },
+        invalid: ["kept"],
+        dropped: ["/home/me/.original/folder"],
       },
       projectScriptOverrides: { repo: [script] },
       projectAutoPullOverrides: { repo: true },
@@ -968,9 +1043,14 @@ it("rewrites settings so that nothing acts by itself or uses the source home", (
   });
   expect(settings.projectSettingsOverrides).toEqual({
     repo: { branchNamePrefix: "mine", defaultProjectScripts: [quiet] },
+    invalid: ["kept"],
   });
   expect(settings).not.toHaveProperty("providerInstances.work");
   expect(settings).not.toHaveProperty("projectAutoPullOverrides");
   expect(settings).not.toHaveProperty("previousWorktreesDirectories");
-  expect(dropped).toEqual(["addProjectBaseDirectory", "providerInstances.work"]);
+  expect(dropped).toEqual([
+    "projectSettingsOverrides.dropped",
+    "addProjectBaseDirectory",
+    "providerInstances.work",
+  ]);
 });

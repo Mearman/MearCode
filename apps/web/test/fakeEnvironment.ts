@@ -164,7 +164,7 @@ const project: OrchestrationProjectShell = {
   updatedAt: "2026-03-17T19:12:28.000Z",
 };
 
-const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
+export const itemBase = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
   id: TurnItemId.make(id),
   threadId,
   runId,
@@ -183,7 +183,7 @@ const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => 
 
 function userItem(threadId: ThreadId, runId: RunId, id: string, ordinal: number, text: string) {
   return {
-    ...base(threadId, runId, id, ordinal),
+    ...itemBase(threadId, runId, id, ordinal),
     type: "user_message",
     messageId: MessageId.make(id),
     text,
@@ -203,7 +203,7 @@ function assistantItem(
   streaming = false,
 ) {
   return {
-    ...base(threadId, runId, id, ordinal),
+    ...itemBase(threadId, runId, id, ordinal),
     type: "assistant_message",
     messageId: MessageId.make(id),
     text,
@@ -260,6 +260,8 @@ export interface FakeThread {
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
+  /** Listed with the thread; unset, the thread list names no message, as an older server's does. */
+  readonly latestVisibleMessage?: OrchestrationV2ThreadShell["latestVisibleMessage"];
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
@@ -328,11 +330,14 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdBy: thread.providerSubagentOf ? "agent" : "user",
     creationSource: thread.providerSubagentOf ? "provider" : "web",
     latestRunId: latest?.id ?? null,
-    activeRunId: null,
+    activeRunId: latest?.status === "running" ? latest.id : null,
+    ...(latest?.status === "running"
+      ? { activityRunStatus: "running" as const, activityRunStartedAt: latest.startedAt }
+      : {}),
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
-    status: latest ? "completed" : "idle",
+    status: latest?.status === "running" ? "running" : latest ? "completed" : "idle",
     pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
+    latestVisibleMessage: thread.latestVisibleMessage ?? null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
@@ -784,6 +789,21 @@ export async function rejectPendingCommand(message: string): Promise<void> {
 /** Commands the app dispatched to the environment, oldest first. */
 export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
   return dispatched;
+}
+
+/** Holds back everything thread subscriptions would send until `release`. */
+export function holdThreadFrames(): Disposable & { readonly release: () => void } {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const subscribeThread = handlers[ORCHESTRATION_V2_WS_METHODS.subscribeThread]!;
+  const answer = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, (input, environmentId) =>
+    Stream.unwrap(
+      Effect.promise(() => held).pipe(
+        Effect.map(() => subscribeThread(input, environmentId) as Stream.Stream<unknown>),
+      ),
+    ),
+  );
+  return { release, [Symbol.dispose]: () => answer[Symbol.dispose]() };
 }
 
 /** Answers one RPC method with `handler` until disposed. */

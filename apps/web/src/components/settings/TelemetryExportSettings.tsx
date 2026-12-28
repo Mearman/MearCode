@@ -8,6 +8,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
+import { useSaveServerSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -139,7 +140,7 @@ function TelemetryExportForm() {
       }),
     ),
   );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
+  const updateSettings = useSaveServerSettings();
   const checkOtlpEndpoint = useAtomCommand(serverEnvironment.checkOtlpEndpoint);
   const values = { ...saved, ...draft };
   const changedSignals = SIGNALS.filter(({ key }) => values[key].trim() !== saved[key]);

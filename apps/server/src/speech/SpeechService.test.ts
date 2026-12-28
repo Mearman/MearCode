@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
 import * as PlatformError from "effect/PlatformError";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@t3tools/contracts/speech";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SpeechCleanupTagger from "./cleanup/CleanupTagger.ts";
@@ -23,7 +24,10 @@ const FALLBACK_MODEL_ID = "handy-computer/canary-180m-flash-gguf";
 
 type LoadedNativeModel = Awaited<ReturnType<typeof loadNativeSpeechModel>>;
 
-const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
+const makeHarness = (
+  initialModelId = PRIMARY_MODEL_ID,
+  saveSettings?: Effect.Effect<never, ServerSettingsError>,
+) => {
   const readyModels = new Set([
     PRIMARY_MODEL_ID,
     MULTILINGUAL_STREAMING_MODEL_ID,
@@ -55,6 +59,11 @@ const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
   const download = vi.fn<SpeechModelStore.SpeechModelStore["Service"]["download"]>(() =>
     Effect.succeed("test.gguf"),
   );
+  const remove = vi.fn<SpeechModelStore.SpeechModelStore["Service"]["remove"]>((model) =>
+    Effect.sync(() => {
+      readyModels.delete(model.id);
+    }),
+  );
   const store = Layer.succeed(
     SpeechModelStore.SpeechModelStore,
     SpeechModelStore.SpeechModelStore.of({
@@ -64,10 +73,7 @@ const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
       download,
       link: () => Effect.succeed([]),
       linkedFrom: () => Effect.undefined,
-      remove: (model) =>
-        Effect.sync(() => {
-          readyModels.delete(model.id);
-        }),
+      remove,
     }),
   );
   // The cleanup tagger downloads a model; these tests cover the word-list fallback.
@@ -86,10 +92,19 @@ const makeHarness = (initialModelId = PRIMARY_MODEL_ID) => {
     Layer.provide(nativeRuntime),
     Layer.provide(store),
     Layer.provide(cleanupTagger),
-    Layer.provideMerge(ServerSettings.layerTest({ speechModelId: initialModelId })),
+    Layer.provideMerge(
+      Layer.effect(
+        ServerSettings.ServerSettingsService,
+        Effect.map(ServerSettings.ServerSettingsService, (settings) =>
+          saveSettings === undefined
+            ? settings
+            : { ...settings, updateSettings: () => saveSettings },
+        ),
+      ).pipe(Layer.provide(ServerSettings.layerTest({ speechModelId: initialModelId }))),
+    ),
     Layer.provide(NodeServices.layer),
   );
-  return { native, loadNative, download, readyModels, layer };
+  return { native, loadNative, download, remove, readyModels, layer };
 };
 
 const pcm = () => new Uint8Array(new Float32Array([0.25]).buffer);
@@ -348,6 +363,45 @@ it.effect("keeps a detached download exclusive until the transfer finishes", () 
     expect(helperStartedDuringInstall).toBe(true);
     yield* speech.removeModel(PRIMARY_MODEL_ID);
     expect(readyModels.has(PRIMARY_MODEL_ID)).toBe(false);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("keeps a model's files when settings refuse to select another one", () => {
+  const refusal = new ServerSettingsError({
+    settingsPath: "/settings.json",
+    operation: "write-file",
+    invalidEntries: ["speechModelId"],
+  });
+  const { readyModels, layer } = makeHarness(PRIMARY_MODEL_ID, Effect.fail(refusal));
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    yield* Effect.flip(speech.removeModel(PRIMARY_MODEL_ID));
+    expect(readyModels.has(PRIMARY_MODEL_ID)).toBe(true);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect.each([
+  { left: "its files", filesRemain: true, selected: PRIMARY_MODEL_ID },
+  { left: "only a leftover", filesRemain: false, selected: MULTILINGUAL_STREAMING_MODEL_ID },
+])("a failed removal that leaves $left selects $selected", ({ filesRemain, selected }) => {
+  const { remove, readyModels, layer } = makeHarness();
+  remove.mockImplementationOnce((model) =>
+    Effect.suspend(() => {
+      if (!filesRemain) readyModels.delete(model.id);
+      return Effect.fail(
+        PlatformError.systemError({
+          _tag: "PermissionDenied",
+          module: "FileSystem",
+          method: "remove",
+        }),
+      );
+    }),
+  );
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    yield* Effect.flip(speech.removeModel(PRIMARY_MODEL_ID));
+    expect((yield* settings.getSettings).speechModelId).toBe(selected);
   }).pipe(Effect.provide(layer));
 });
 

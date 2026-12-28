@@ -1092,6 +1092,32 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const removeFiles = (definition: SpeechModel) =>
+    attempt("model removal", async () => {
+      await loading?.catch(() => undefined);
+      if (loadedModelId === definition.id) await disposeModel();
+    }).pipe(
+      Effect.andThen(
+        store
+          .remove(definition)
+          .pipe(Effect.mapError((cause) => speechError("model removal", cause))),
+      ),
+    );
+
+  /** Undoes the selection of `replacementId` for a removal that left the model usable. */
+  const reselect = (definition: SpeechModel, speechModelId: string, replacementId: string) =>
+    store.isReady(definition).pipe(
+      Effect.flatMap((ready) =>
+        ready
+          ? serverSettings.updateSettings(
+              { speechModelId },
+              (current) => current.speechModelId === replacementId,
+            )
+          : Effect.void,
+      ),
+      Effect.ignoreCause({ log: true }),
+    );
+
   return SpeechService.of({
     status: freshStatus("status"),
     models: readModels,
@@ -1152,22 +1178,23 @@ const make = Effect.gen(function* () {
           const settings = yield* readSettings("model removal");
           const definition = getSpeechModel(modelId);
           if (!definition) return yield* new SpeechModelNotFoundError({ modelId });
-          yield* attempt("model removal", async () => {
-            await loading?.catch(() => undefined);
-            if (loadedModelId === modelId) await disposeModel();
-          });
-          yield* store
-            .remove(definition)
-            .pipe(Effect.mapError((cause) => speechError("model removal", cause)));
-          if (selectedModel(settings).id !== modelId) return;
-          const candidates = yield* Effect.forEach(
-            SPEECH_MODELS.filter((candidate) => candidate.id !== modelId),
-            (candidate) =>
-              store.isReady(candidate).pipe(Effect.map((ready) => ({ candidate, ready }))),
-            { concurrency: "unbounded" },
-          );
-          const replacement = candidates.find(({ ready }) => ready)?.candidate;
-          if (replacement) yield* writeSettings("model removal", { speechModelId: replacement.id });
+          // Saved first: a refused save must not cost the model's files.
+          if (selectedModel(settings).id === modelId) {
+            const candidates = yield* Effect.forEach(
+              SPEECH_MODELS.filter((candidate) => candidate.id !== modelId),
+              (candidate) =>
+                store.isReady(candidate).pipe(Effect.map((ready) => ({ candidate, ready }))),
+              { concurrency: "unbounded" },
+            );
+            const replacement = candidates.find(({ ready }) => ready)?.candidate;
+            if (replacement) {
+              return yield* writeSettings("model removal", { speechModelId: replacement.id }).pipe(
+                Effect.andThen(removeFiles(definition)),
+                Effect.onError(() => reselect(definition, settings.speechModelId, replacement.id)),
+              );
+            }
+          }
+          yield* removeFiles(definition);
         }),
       ).pipe(Effect.andThen(modelsEffect)),
     ),

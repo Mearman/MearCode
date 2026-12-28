@@ -4150,6 +4150,7 @@
   "7ccaa7c2f9057af6": "The permission mode is above what is allowed",
   "ffee8fb1405f7c18": "The provider is disabled",
   "ea843aaaed8bb048": "Waiting for the rewind",
+  "e4b7bbdc7a0b6441": "Waiting for the interrupted turn to continue",
   "b3cfbf15f9188924": "Waiting for earlier messages",
   "bc5b3e98befaf0e5": ["Environment ", ["environmentId"], " is offline."],
   "a73d2c3ed489108b": ["Environment ", ["environmentId"], " is blocked."],

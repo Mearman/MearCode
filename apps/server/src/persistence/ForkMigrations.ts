@@ -72,6 +72,65 @@ const peerSendUploads: ForkMigration = [
   ),
 ];
 
+// What a stored command is decided by when it arrives late or is asked about.
+const storedCommands: ForkMigration = [
+  8,
+  "StoredCommands",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // Who last changed a thread's modes, to what, and who last stopped it. It is not cleared
+    // with the row of the thread's projection, which maintenance deletes and builds again from the events.
+    yield* sql`
+      CREATE TABLE fork_thread_changes (
+        thread_id TEXT PRIMARY KEY,
+        runtime_mode_command_id TEXT,
+        runtime_mode TEXT,
+        interaction_mode_command_id TEXT,
+        interaction_mode TEXT,
+        stop_command_id TEXT
+      )
+    `;
+    // The permission a command needed beyond the one to operate threads, forgotten with its receipt.
+    yield* sql`
+      CREATE TABLE fork_command_scopes (command_id TEXT PRIMARY KEY, scope TEXT NOT NULL)
+    `;
+    yield* sql`
+      CREATE TRIGGER fork_command_scopes_forget
+      AFTER DELETE ON orchestration_command_receipts
+      BEGIN
+        DELETE FROM fork_command_scopes WHERE command_id = OLD.command_id;
+      END
+    `;
+    // Every withdrawal, also of an id whose receipt belongs to a command the caller may not know of.
+    // `extra_scope` is empty where none was named, and `held_scopes` lists those the caller had. They
+    // do not go with the receipt, which can give way to a command the withdrawal was not about.
+    yield* sql`
+      CREATE TABLE fork_command_withdrawals (
+        command_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        command_type TEXT NOT NULL,
+        extra_scope TEXT NOT NULL,
+        held_scopes TEXT NOT NULL,
+        PRIMARY KEY (command_id, thread_id, command_type, extra_scope, held_scopes)
+      )
+    `;
+    yield* sql`
+      CREATE INDEX fork_command_withdrawals_thread ON fork_command_withdrawals (thread_id)
+    `;
+    // A deleted thread takes no command any more. The scopes stay with their receipts, or anyone who
+    // knows an id could learn that it signed a provider out.
+    yield* sql`
+      CREATE TRIGGER fork_thread_deleted_forget
+      AFTER UPDATE OF deleted_at ON orchestration_v2_projection_threads
+      WHEN NEW.deleted_at IS NOT NULL
+      BEGIN
+        DELETE FROM fork_thread_changes WHERE thread_id = NEW.thread_id;
+        DELETE FROM fork_command_withdrawals WHERE thread_id = NEW.thread_id;
+      END
+    `;
+  }),
+];
+
 // The credentials that a linked environment refused, by the name each is stored under. Linking again
 // stores another, so the triggers forget the refusal with the credential it was about.
 const peerLinkRefusals: ForkMigration = [
@@ -120,6 +179,7 @@ export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
       commandRefusals,
       peerSends,
       peerSendUploads,
+      storedCommands,
       peerLinkRefusals,
       handoffLinks,
     ],
