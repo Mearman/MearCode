@@ -42,15 +42,3 @@ swap(
 );
 NodeFS.writeFileSync(agent, scripted);
 
-// The scripted agent cannot continue a turn without a message, so its adapter gets what the providers that can have: the same start, with a prompt in place of the native resume.
-const patch = (path: string, from: string, to: string) => {
-  const text = NodeFS.readFileSync(path, "utf8");
-  if (text.split(from).length !== 2) throw new Error(`${path} changed`);
-  NodeFS.writeFileSync(path, text.replace(from, to));
-};
-patch(
-  "packages/provider-acp/src/server/adapter.ts",
-  "\n          startTurn,\n",
-  '\n          startTurn,\n          resumeTurn: ({ messageId, ...turn }: any) => startTurn({ ...turn, message: { messageId, text: "Continue.", attachments: [], createdBy: "user", creationSource: "server" } }),\n',
-);
-patch("packages/provider-fx/src/server/constants.ts", "    ...AcpProviderCapabilities.turns,\n", "    ...AcpProviderCapabilities.turns,\n    supportsNativeResume: true,\n");
