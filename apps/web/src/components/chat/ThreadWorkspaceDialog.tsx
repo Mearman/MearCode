@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { useMessages, T, useGT } from "gt-react";
 import { FolderXIcon } from "lucide-react";
 import { useState } from "react";
@@ -54,7 +55,7 @@ export function MissingWorkspaceWarning({
           <T>Workspace folder missing</T>
         </AlertTitle>
         <AlertDescription>
-          <code className="break-all">{path}</code>
+          {isInUnreadableFolder(path) ? null : <code className="break-all">{path}</code>}
           <div className="flex flex-wrap gap-1.5">
             {canMove ? (
               <>

@@ -8,6 +8,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
@@ -61,7 +62,9 @@ export function MissingWorkspaceCard({
       <Text accessibilityRole="alert" className="font-t3-medium text-warning-foreground">
         <T>Workspace folder missing</T>
       </Text>
-      <Text className="font-mono text-xs text-warning-foreground">{workspace.path}</Text>
+      {isInUnreadableFolder(workspace.path) ? null : (
+        <Text className="font-mono text-xs text-warning-foreground">{workspace.path}</Text>
+      )}
       {canMove ? (
         <View className="gap-2">
           <Button

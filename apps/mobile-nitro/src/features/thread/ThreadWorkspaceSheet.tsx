@@ -13,6 +13,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -65,9 +66,11 @@ export function MissingWorkspaceCard(props: {
       <Text fontSize={14} fontWeight="semibold" color={theme.warningForeground}>
         {m(msg("Workspace folder missing"))}
       </Text>
-      <Text fontSize={12} color={theme.warningForeground} numberOfLines={0}>
-        {workspace.path}
-      </Text>
+      {isInUnreadableFolder(workspace.path) ? null : (
+        <Text fontSize={12} color={theme.warningForeground} numberOfLines={0}>
+          {workspace.path}
+        </Text>
+      )}
       {canMove ? (
         <View layout={{ gap: 8 }}>
           <Button
