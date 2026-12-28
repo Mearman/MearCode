@@ -765,6 +765,10 @@ export function restartContinuationBlockReason(
     return "provider-turn-ended";
 }
 
+/** Tells the agent of a turn that a restart or a lost provider cut why it cannot just repeat it. */
+export const CUT_TURN_NOTE =
+  "Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+
 /** Requests that wait for a person, unlike the ones T3 answers itself. */
 export function asksPerson(request: Pick<OrchestrationV2RuntimeRequest, "kind">): boolean {
   return request.kind !== "dynamic_tool_call" && request.kind !== "auth_refresh";
@@ -811,9 +815,7 @@ export function cutRequestsNote(
   );
   const ended = asked.filter(
     (request) =>
-      asksPerson(request) &&
-      (request.status === "expired" || request.status === "cancelled") &&
-      request.responseCapability.type === "not_resumable",
+      asksPerson(request) && (request.status === "expired" || request.status === "cancelled"),
   );
   const kinds = [
     ...(ended.some((request) => request.kind !== "user_input") ? ["an approval"] : []),

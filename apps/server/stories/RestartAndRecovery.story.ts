@@ -611,6 +611,42 @@ describe("Spec: A turn waiting for a person survives a restart", () => {
     );
   });
 
+  it.effect("names lost background work to the answer of a kept question", () => {
+    const t = Thread.ref("waiting-question-lost-work");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      Story.emit(
+        Provider.backgroundTasks(t, [
+          { taskId: "build", kind: "command", description: "pnpm build", awaited: true },
+        ]),
+      ),
+      question(t),
+      Story.reconcile("startup"),
+      Story.runs(t, ["cancelled"]),
+      Story.when(answer(t)),
+      Story.turnStarts(t, /cancelled before it finished.*pnpm build.*Which port\?\nUse 8080$/s),
+    );
+  });
+
+  // The turn's own end dismisses the request here, before the session is released.
+  it.effect("tells a turn cut by a lost provider that nobody refused its approval", () => {
+    const t = Thread.ref("waiting-provider-exit");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      approval(t),
+      Story.emit(
+        Provider.turnFailed(t, {
+          message: "The agent process exited.",
+          class: "transport_error",
+          runtimeLost: true,
+        }),
+      ),
+      Story.turnStarts(t, askAgain),
+      Story.when(Thread.respond(t, `${t}:approval`, { decision: "accept" })),
+      Story.rejected("OrchestratorDispatchError", /is cancelled/),
+    );
+  });
+
   it.effect("offers to resume a turn that a restart cut with continuing off", () => {
     const t = Thread.ref("waiting-off");
     return off(
@@ -626,7 +662,7 @@ describe("Spec: A turn waiting for a person survives a restart", () => {
         ),
       ),
       Story.when(Thread.continue(t)),
-      Story.turnStarts(t),
+      Story.turnStarts(t, /That is not a refusal.*Continue where you left off/s),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["cancelled", "completed"]),
     );

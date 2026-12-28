@@ -126,6 +126,8 @@ import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   CONTINUATION_REFUSED_TITLE,
   continuationRefusedNotice,
+  CUT_TURN_NOTE,
+  cutRequestsNote,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
@@ -2315,6 +2317,27 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
+      const cutSource = manualResume
+        ? projection.runs.find(
+            (source) =>
+              source.id === run.manualContinuationOfRunId && source.restartResumable === true,
+          )
+        : undefined;
+      // Carried as context, it also makes the resume a prompt, which every provider can take.
+      const cutTurnNotes =
+        cutSource === undefined
+          ? []
+          : [
+              cutRequestsNote(cutSource, {
+                ...projection,
+                ...(yield* projectionStore.getThreadRecords(
+                  projection.thread.id,
+                  ["runtimeRequests", "turnItems"],
+                  { turnItemTypes: ["secret_request"], turnItemRunIds: [cutSource.id] },
+                )),
+              }) ?? "",
+              CUT_TURN_NOTE,
+            ];
       const turnContext = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
@@ -2323,6 +2346,7 @@ export const layer: Layer.Layer<
         restartCancelledWork.length === 0
           ? ""
           : restartCancelledBackgroundWorkNote(restartCancelledWork),
+        ...cutTurnNotes,
         stoppedTasks.length === 0 ? "" : stoppedDelegatedTasksNote(stoppedTasks),
         stoppedPullRequestWatches.length === 0
           ? ""
