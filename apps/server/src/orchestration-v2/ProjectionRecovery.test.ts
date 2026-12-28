@@ -2490,56 +2490,58 @@ it.effect.each([
   }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
 
-it.effect("holds what waited for a failed start's retry when that retry is given up", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const threadId = ThreadId.make("retry-given-up");
-    const failed = yield* seedCutTurn(
-      threadId,
-      { status: "failed", restartContinuationOfRunId: RunId.make("run:cut-before") },
-      "server",
-      "user",
-    );
-    const now = yield* DateTime.now;
-    yield* (yield* EventSink.EventSinkV2).write({
-      events: [
-        {
-          id: EventId.make("cut:error"),
-          type: "turn-item.updated",
-          threadId,
-          runId: failed.id,
-          occurredAt: now,
-          payload: {
-            id: TurnItemId.make("item:cut:error"),
+it.effect.each([{ createdBy: "user" }, { createdBy: "agent" }] as const)(
+  "holds the message of a $createdBy that waited for a failed start's retry once that is given up",
+  ({ createdBy }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("retry-given-up");
+      const failed = yield* seedCutTurn(
+        threadId,
+        { status: "failed", restartContinuationOfRunId: RunId.make("run:cut-before") },
+        "server",
+        createdBy,
+      );
+      const now = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("cut:error"),
+            type: "turn-item.updated",
             threadId,
             runId: failed.id,
-            nodeId: failed.rootNodeId,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 9,
-            status: "failed",
-            title: "Provider error",
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            type: "error",
-            failure: {
-              class: "transport_error",
-              message: "still down",
-              code: null,
-              retryable: null,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("item:cut:error"),
+              threadId,
+              runId: failed.id,
+              nodeId: failed.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 9,
+              status: "failed",
+              title: "Provider error",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "error",
+              failure: {
+                class: "transport_error",
+                message: "still down",
+                code: null,
+                retryable: null,
+              },
             },
           },
-        },
-      ],
-    });
-    assert.include(yield* storeResults(), continuation(threadId, failed.id).id);
-    yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: failed.id });
-    const waited = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
-    assert.deepEqual([waited.status, waited.queueHoldCause], ["queued", "provider_failed"]);
-  }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
+        ],
+      });
+      assert.include(yield* storeResults(), continuation(threadId, failed.id).id);
+      yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: failed.id });
+      const waited = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
+      assert.deepEqual([waited.status, waited.queueHoldCause], ["queued", "provider_failed"]);
+    }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
 
 it.effect.each([
