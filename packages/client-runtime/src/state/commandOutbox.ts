@@ -138,10 +138,8 @@ export function applyStoredTriage(
 
 export const CANCELLED_ON_DEVICE = { sequence: 0, cancelledOnDevice: true } as const;
 
-/** A run that is at work or that starts by itself. */
-const isActive = ({ status, queueHeld }: OrchestrationV2Run) =>
-  ["preparing", "starting", "running", "waiting"].includes(status) ||
-  (status === "queued" && queueHeld !== true);
+const isWorking = ({ status }: OrchestrationV2Run) =>
+  ["preparing", "starting", "running", "waiting"].includes(status);
 
 /**
  * What a person did while its environment could not take it: stored on the device, shown at once,
@@ -317,8 +315,10 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   });
 
   /**
-   * The run that a settle has to name, or "changed" when a run started since. The thread list
-   * leaves some runs out, such as an idle compaction, and a server counts those too.
+   * The run that a settle has to name, or "changed" when one started since. The thread list leaves
+   * some runs out, which a server counts: an idle compaction, or what is queued behind a usage
+   * limit. A settle cancels automatic ones among the queued and is refused for a person's, so the
+   * server decides about those.
    */
   const latestRunFor = Effect.fnUntraced(function* (
     { threadId, shown, action }: CommandOutboxEntry,
@@ -333,9 +333,9 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     const shownRun = runs.find((run) => run.id === shown.latestRunId);
     if (shownRun === undefined) return "changed" as const;
     const newer = runs.filter((run) => run.ordinal > shownRun.ordinal);
-    if (newer.some(isActive)) return "changed" as const;
+    if (newer.some(isWorking)) return "changed" as const;
     const latest = newer.reduce((a, b) => (b.ordinal > a.ordinal ? b : a), shownRun);
-    return { id: latest.id, working: isActive(latest) };
+    return { id: latest.id, working: isWorking(latest) };
   });
 
   /**

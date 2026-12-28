@@ -326,6 +326,9 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
           (entry) =>
             entry.environmentId === environmentId &&
             entry.state === "attempted" &&
+            // One without a point from its first attempt, such as an imported entry, can never tell
+            // whether the history is whole. A later point would hide that.
+            entry.cursors.length > 0 &&
             withCursor(entry.cursors, reached) !== entry.cursors,
         )
         .map((entry) => entry.commandId);
