@@ -8449,10 +8449,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     CASE WHEN json_valid(run.payload_json)
                       THEN json_extract(run.payload_json, '$.restartRetryPending') IS 1
                       ELSE 0 END
-                    -- Only a cut run carries that mark; a stored result carries its own.
-                    OR CASE WHEN json_valid(effect.payload_json)
-                      THEN json_extract(effect.payload_json, '$.unsettled') IS 1
-                      ELSE 0 END
+                    -- Only a cut run carries that mark; a stored result carries its own, which an
+                    -- archived thread keeps until it is unarchived.
+                    OR (
+                      CASE WHEN json_valid(effect.payload_json)
+                        THEN json_extract(effect.payload_json, '$.unsettled') IS 1
+                        ELSE 0 END
+                      AND EXISTS (
+                        SELECT 1 FROM orchestration_v2_projection_threads AS thread
+                        WHERE thread.thread_id = run.thread_id AND thread.archived_at IS NULL
+                      )
+                    )
                   )
               `;
             case "runtime":

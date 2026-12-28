@@ -369,6 +369,10 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly error: string;
   }) => Effect.Effect<boolean, EffectOutboxError>;
+  /** The runs whose continuation has a stored result that the thread's queue was not settled on. */
+  readonly listUnsettledRestartContinuations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<RunId>, EffectOutboxError>;
   /** Records that the thread's queue was settled on a continuation's stored result. */
   readonly markRestartContinuationSettled: (
     effectId: string,
@@ -1073,6 +1077,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ),
           ),
       ),
+      listUnsettledRestartContinuations: Effect.fn(
+        "EffectOutbox.listUnsettledRestartContinuations",
+      )((threadId) =>
+        sql<{ readonly run_id: string }>`
+          SELECT json_extract(payload_json, '$.sourceRunId') AS run_id
+          FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId}
+            AND status NOT IN ('pending', 'running')
+            AND effect_type = 'provider-runtime.continue'
+            AND json_extract(payload_json, '$.unsettled') IS 1
+          ORDER BY rowid
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.map((row) => RunId.make(row.run_id))),
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "list-unsettled-continuations", cause }),
+          ),
+        ),
+      ),
       markRestartContinuationSettled: Effect.fn("EffectOutbox.markRestartContinuationSettled")(
         (effectId) =>
           sql`
@@ -1093,7 +1116,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         const cutoff = DateTime.formatIso(
           DateTime.subtractDuration(yield* DateTime.now, SETTLED_EFFECT_RETENTION),
         );
-        // Live continuations retain their preceding intent's cumulative crash budget.
+        // Live continuations retain their preceding intent's cumulative crash budget. An archived
+        // thread's unsettled result is all that says to release its queue once it is unarchived.
         // Separate batch statements release the write lock between batches.
         const deleteBatch = sql<{ readonly effect_id: string }>`
           DELETE FROM orchestration_v2_effect_outbox
@@ -1104,12 +1128,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND completed_at < ${cutoff}
               AND NOT (
                 effect_type = 'provider-runtime.continue'
-                AND EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_runs AS recovery_run
-                  WHERE recovery_run.thread_id = orchestration_v2_effect_outbox.thread_id
-                    AND recovery_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-                    AND json_extract(recovery_run.payload_json, '$.restartContinuationOfRunId') =
-                      json_extract(orchestration_v2_effect_outbox.payload_json, '$.sourceRunId')
+                AND (
+                  EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs AS recovery_run
+                    WHERE recovery_run.thread_id = orchestration_v2_effect_outbox.thread_id
+                      AND recovery_run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                      AND json_extract(recovery_run.payload_json, '$.restartContinuationOfRunId') =
+                        json_extract(orchestration_v2_effect_outbox.payload_json, '$.sourceRunId')
+                  )
+                  OR (
+                    json_extract(payload_json, '$.unsettled') IS 1
+                    AND EXISTS (
+                      SELECT 1 FROM orchestration_v2_projection_threads AS thread
+                      WHERE thread.thread_id = orchestration_v2_effect_outbox.thread_id
+                        AND thread.deleted_at IS NULL
+                    )
+                  )
                 )
               )
             LIMIT ${PRUNE_BATCH_SIZE}

@@ -21005,6 +21005,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    // The locks of the side chats this unarchived are held too. The command has committed, so a
+    // failure must not fail it: the next start settles what is left.
+    for (const { event } of committed.storedEvents) {
+      if (event.type !== "thread.unarchived") continue;
+      const { threadId } = event;
+      yield* effectOutbox.listUnsettledRestartContinuations(threadId).pipe(
+        Effect.flatMap((sourceRunIds) =>
+          Effect.forEach(
+            sourceRunIds,
+            (sourceRunId) => settleRestartContinuationLocked({ threadId, sourceRunId }),
+            { discard: true },
+          ),
+        ),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Failed to settle the queue of an unarchived thread", {
+                threadId,
+                cause,
+              }),
+        ),
+      );
+    }
+
     return {
       sequence: committed.receipt.resultSequence,
       storedEvents: committed.storedEvents,
@@ -21861,17 +21885,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (threadId) =>
             Effect.gen(function* () {
               const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-              for (const run of runs) {
-                const continuation = Option.getOrUndefined(yield* getRestartContinuation(run));
-                if (continuation !== undefined && isPendingRestartContinuation(continuation))
-                  continue;
+              const unsettled = new Set(
+                yield* effectOutbox.listUnsettledRestartContinuations(threadId),
+              );
+              for (const run of runs)
                 if (
-                  run.restartRetryPending === true ||
-                  (continuation?.request.type === "provider-runtime.continue" &&
-                    continuation.request.unsettled === true)
+                  unsettled.has(run.id) ||
+                  (run.restartRetryPending === true && !(yield* awaitsRestartContinuation(run)))
                 )
                   yield* settleRestartContinuation({ threadId, sourceRunId: run.id });
-              }
             }).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Failed to settle a restart continuation during recovery", {
@@ -21964,33 +21986,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* startNextQueuedRun(threadId);
   });
 
-  const settleRestartContinuation = Effect.fn("Orchestrator.settleRestartContinuation")(
+  /** The caller holds the thread's lock. */
+  const settleRestartContinuationLocked = Effect.fnUntraced(
     function* (input: { readonly threadId: ThreadId; readonly sourceRunId: RunId }) {
-      yield* threadDispatch.withLock(
-        input.threadId,
-        Effect.gen(function* () {
-          const thread = yield* projectionStore.getThread(input.threadId);
-          const source = yield* projectionStore.getRun(input.threadId, input.sourceRunId);
-          const clearMark =
-            source?.restartRetryPending === true && thread.deletedAt === null
-              ? restartRetryPendingEvent(source, false).pipe(
-                  Effect.flatMap((event) => writeSystemEvents([event])),
-                )
-              : Effect.void;
-          if (thread.deletedAt === null && thread.archivedAt === null)
-            yield* settleQueueOnContinuation(input.threadId, source).pipe(
-              // Nothing is being retried any more, so Stop must not stay on offer.
-              Effect.tapError(() => clearMark),
-            );
-          // Startup holds the queue again and settles whatever still carries either mark, so both
-          // outlast the queue's start.
-          yield* clearMark;
-          // Archiving left the queue waiting, so startup settles it once the thread is unarchived.
-          if (thread.archivedAt !== null) return;
-          yield* effectOutbox.markRestartContinuationSettled(
-            `effect:restart-continuation:${input.sourceRunId}`,
-          );
-        }),
+      const thread = yield* projectionStore.getThread(input.threadId);
+      const source = yield* projectionStore.getRun(input.threadId, input.sourceRunId);
+      const clearMark =
+        source?.restartRetryPending === true && thread.deletedAt === null
+          ? restartRetryPendingEvent(source, false).pipe(
+              Effect.flatMap((event) => writeSystemEvents([event])),
+            )
+          : Effect.void;
+      if (thread.deletedAt === null && thread.archivedAt === null)
+        yield* settleQueueOnContinuation(input.threadId, source).pipe(
+          // Nothing is being retried any more, so Stop must not stay on offer.
+          Effect.tapError(() => clearMark),
+        );
+      // Startup holds the queue again and settles whatever still carries either mark, so both
+      // outlast the queue's start.
+      yield* clearMark;
+      // Archiving leaves the queue waiting, and unarchiving settles it.
+      if (thread.archivedAt !== null) return;
+      yield* effectOutbox.markRestartContinuationSettled(
+        `effect:restart-continuation:${input.sourceRunId}`,
       );
     },
     (effect, input) =>
@@ -21999,6 +22017,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: input.threadId, cause }),
         ),
       ),
+  );
+
+  const settleRestartContinuation = Effect.fn("Orchestrator.settleRestartContinuation")(
+    (input: { readonly threadId: ThreadId; readonly sourceRunId: RunId }) =>
+      threadDispatch.withLock(input.threadId, settleRestartContinuationLocked(input)),
   );
 
   const noteContinuationRefused = Effect.fn("Orchestrator.noteContinuationRefused")(
