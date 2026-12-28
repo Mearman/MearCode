@@ -810,42 +810,42 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
-  it.effect(
-    "closes an agent of the thread's own that ignores the Stop, then starts its queue",
-    () => {
-      const t = Thread.ref("stored-force-stop-own-agent");
-      const opens = [
-        Story.call(Provider.openSession, { threadId: t }),
-        Story.succeed(Provider.openSession),
-      ];
-      return Story.make({
-        name: "stored-force-stop-own-agent",
-        providers: {
-          claude: {
-            driver: "claudeAgent",
-            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-            scriptOpenSession: true,
-          },
+  it.effect.each([
+    { kind: "of the thread's own", driver: "claudeAgent", serves: false },
+    { kind: "that no other thread uses", driver: "codex", serves: true },
+  ])("closes an agent $kind that ignores the Stop, then starts its queue", ({ driver, serves }) => {
+    const t = Thread.ref("stored-force-stop-own-agent");
+    const opens = [
+      Story.call(Provider.openSession, { threadId: t }),
+      Story.succeed(Provider.openSession),
+    ];
+    return Story.make({
+      name: "stored-force-stop-own-agent",
+      providers: {
+        agent: {
+          driver,
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: serves } },
+          scriptOpenSession: true,
         },
-      })(
-        Story.when(Thread.create(t)),
-        Story.when(Thread.send(t, "first")),
-        ...opens,
-        Story.turnStarts(t, "first"),
-        Story.when(Thread.queue(t, "waiting")),
-        Story.when(Thread.forceStop(t)),
-        Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
-        Story.notCalled(Provider.startTurn),
-        Story.advance("5 seconds"),
-        processEnds(t),
-        // The agent may still work in the old session, so the queued message gets a new one.
-        ...opens,
-        Story.turnStarts(t, /waiting$/),
-        Story.emit(Provider.turnCompleted(t)),
-        Story.runs(t, ["interrupted", "completed"]),
-      );
-    },
-  );
+      },
+    })(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first")),
+      ...opens,
+      Story.turnStarts(t, "first"),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.when(Thread.forceStop(t)),
+      Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+      Story.notCalled(Provider.startTurn),
+      Story.advance("5 seconds"),
+      processEnds(t),
+      // The agent may still work in the old session, so the queued message gets a new one.
+      ...opens,
+      Story.turnStarts(t, /waiting$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["interrupted", "completed"]),
+    );
+  });
 
   it.effect("stops work left on a shared agent before its next turn, after killing another", () => {
     const t = Thread.ref("stored-force-stop-two-agents");
