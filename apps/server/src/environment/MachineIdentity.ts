@@ -49,6 +49,10 @@ export const describeIdentity = (
         capabilities: { ...descriptor.capabilities, machineIdentity: true },
       };
 
+/** The public half as the descriptor spells it. Throws for bytes that are no private key. */
+const publicKeyOf = (privateKey: Uint8Array) =>
+  Base64Url.encode(meshIdentityKeyPairFromPrivateKey(privateKey).publicKey);
+
 /** The stored key's public half, or none if this environment has no key yet. */
 export const read = Effect.fn("MachineIdentity.read")(function* (
   secrets: ServerSecretStore.ServerSecretStore["Service"],
@@ -56,8 +60,7 @@ export const read = Effect.fn("MachineIdentity.read")(function* (
   const stored = yield* secrets.get(PRIVATE_KEY_SECRET);
   if (Option.isNone(stored)) return Option.none<string>();
   return yield* Effect.try({
-    try: () =>
-      Option.some(Base64Url.encode(meshIdentityKeyPairFromPrivateKey(stored.value).publicKey)),
+    try: () => Option.some(publicKeyOf(stored.value)),
     catch: (cause) => new ServerSecretStore.SecretStoreDecodeError({ resource: RESOURCE, cause }),
   });
 });
@@ -75,7 +78,7 @@ const warn =
   <A, R>(effect: Effect.Effect<A, ServerSecretStore.SecretStoreError, R>) =>
     effect.pipe(Effect.tapError((error) => Effect.logWarning(message, { error })));
 const warnUnreadable = warn(
-  "The machine identity key could not be read, so this environment shows none. Restore the file or its permissions; the read is repeated.",
+  "The machine identity key could not be read, so this environment shows none. The read is repeated every minute, and a key that is back is shown. If this machine never had a key, restart the server once this is fixed, since only a start creates one.",
 );
 
 // Not `getOrCreateRandom`, which replaces an empty file: a damaged key is a fault to report, and
@@ -86,26 +89,25 @@ const readOrCreate = Effect.fn("MachineIdentity.readOrCreate")(function* (
   const existing = yield* read(secrets).pipe(warnUnreadable);
   if (Option.isSome(existing)) return existing.value;
   const random = yield* SecureRandom.SecureRandom;
-  const createdHere = yield* random.randomBytes(MESH_IDENTITY_KEY_BYTES).pipe(
+  yield* random.randomBytes(MESH_IDENTITY_KEY_BYTES).pipe(
     Effect.mapError(
       (cause) =>
         new ServerSecretStore.SecretStoreRandomGenerationError({ resource: RESOURCE, cause }),
     ),
-    Effect.flatMap((privateKey) => secrets.create(PRIVATE_KEY_SECRET, privateKey)),
-    Effect.as(true),
+    Effect.tap((privateKey) => secrets.create(PRIVATE_KEY_SECRET, privateKey)),
+    // Before the key is read back, which can fail and would leave its creation untold.
+    Effect.flatMap((privateKey) =>
+      Effect.logInfo("Created the machine identity key.", {
+        fingerprint: meshIdentityFingerprint(publicKeyOf(privateKey)),
+      }),
+    ),
     // Another process may have created one first, and then that one is the identity.
-    Effect.catchIf(ServerSecretStore.isSecretAlreadyExistsError, () => Effect.succeed(false)),
+    Effect.catchIf(ServerSecretStore.isSecretAlreadyExistsError, () => Effect.void),
     warn(
-      "The machine identity key could not be created, so this environment shows none. Make its data folder writable, then restart the server.",
+      "The machine identity key could not be created, so this environment shows none. Restart the server once this is fixed, since only a start creates one.",
     ),
   );
-  const publicKey = yield* readExisting(secrets).pipe(warnUnreadable);
-  if (createdHere) {
-    yield* Effect.logInfo("Created the machine identity key.", {
-      fingerprint: meshIdentityFingerprint(publicKey),
-    });
-  }
-  return publicKey;
+  return yield* readExisting(secrets).pipe(warnUnreadable);
 });
 
 const make = Effect.gen(function* () {
@@ -127,7 +129,7 @@ const make = Effect.gen(function* () {
           ),
         ),
         Effect.tap((publicKey) =>
-          Effect.logInfo("The machine identity key was read again.", {
+          Effect.logInfo("The machine identity key can be read now.", {
             fingerprint: meshIdentityFingerprint(publicKey),
           }),
         ),

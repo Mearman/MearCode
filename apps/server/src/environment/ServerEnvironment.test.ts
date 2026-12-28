@@ -623,55 +623,80 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       }),
   );
 
-  it.effect("logs a new identity key's fingerprint once and a failed creation as one", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-identity-log-" });
-      const logged: Array<string> = [];
-      const layerLog = Logger.layer([
-        Logger.make(({ message }) => void logged.push(NodeUtil.inspect(message, { depth: 4 }))),
-      ]);
-      const aboutKey = () => logged.splice(0).filter((line) => line.includes("identity key"));
+  it.effect(
+    "logs each new identity key once, with its fingerprint, and a failed creation as one",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-identity-log-" });
+        const logged: Array<string> = [];
+        const layerLog = Logger.layer([
+          Logger.make(({ message }) => void logged.push(NodeUtil.inspect(message, { depth: 4 }))),
+        ]);
+        const aboutKey = () => logged.splice(0).filter((line) => line.includes("identity key"));
 
-      const { identityKey } = yield* describeOnce(baseDir).pipe(Effect.provide(layerLog));
-      const creation = aboutKey();
-      expect(creation).toHaveLength(1);
-      expect(creation[0]).toContain("Created the machine identity key");
-      expect(creation[0]).toContain(meshIdentityFingerprint(identityKey ?? ""));
+        const { identityKey } = yield* describeOnce(baseDir).pipe(Effect.provide(layerLog));
+        const creation = aboutKey();
+        expect(creation).toHaveLength(1);
+        expect(creation[0]).toContain("Created the machine identity key");
+        expect(creation[0]).toContain(meshIdentityFingerprint(identityKey ?? ""));
 
-      yield* describeOnce(baseDir).pipe(Effect.provide(layerLog));
-      expect(aboutKey()).toEqual([]);
+        yield* describeOnce(baseDir).pipe(Effect.provide(layerLog));
+        expect(aboutKey()).toEqual([]);
 
-      const layerFull = Layer.succeed(
-        ServerSecretStore.ServerSecretStore,
-        ServerSecretStore.ServerSecretStore.of({
+        const describeWithStore = (
+          store: Pick<ServerSecretStore.ServerSecretStore["Service"], "get" | "create">,
+        ) =>
+          ServerEnvironment.ServerEnvironment.pipe(
+            Effect.flatMap((environment) => environment.getDescriptor),
+            Effect.provide(
+              Layer.fresh(layerEnvironment).pipe(
+                Layer.provide(
+                  Layer.succeed(
+                    ServerSecretStore.ServerSecretStore,
+                    ServerSecretStore.ServerSecretStore.of({
+                      ...store,
+                      set: () => Effect.void,
+                      getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
+                      remove: () => Effect.void,
+                    }),
+                  ),
+                ),
+                Layer.provide(ServerSettings.layerTest()),
+                Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+                Layer.provide(layerLog),
+              ),
+            ),
+          );
+        const failed = yield* describeWithStore({
           get: () => Effect.succeedNone,
-          set: () => Effect.void,
           create: (name) =>
             Effect.fail(
               new ServerSecretStore.SecretStorePersistError({ resource: name, cause: "disk full" }),
             ),
-          getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
-          remove: () => Effect.void,
-        }),
-      );
-      const failed = yield* ServerEnvironment.ServerEnvironment.pipe(
-        Effect.flatMap((environment) => environment.getDescriptor),
-        Effect.provide(
-          Layer.fresh(layerEnvironment).pipe(
-            Layer.provide(layerFull),
-            Layer.provide(ServerSettings.layerTest()),
-            Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
-            Layer.provide(layerLog),
-          ),
-        ),
-      );
-      expect(failed).not.toHaveProperty("identityKey");
-      expect(failed.capabilities.machineIdentity).toBe(true);
-      const failure = aboutKey();
-      expect(failure).toHaveLength(1);
-      expect(failure[0]).toContain("could not be created");
-    }),
+        });
+        expect(failed).not.toHaveProperty("identityKey");
+        expect(failed.capabilities.machineIdentity).toBe(true);
+        const failure = aboutKey();
+        expect(failure).toHaveLength(1);
+        expect(failure[0]).toContain("could not be created");
+
+        let stored: Uint8Array | undefined;
+        const unread = yield* describeWithStore({
+          get: (name) =>
+            stored !== undefined && `${name}.bin` === IDENTITY_KEY_FILE
+              ? Effect.fail(new ServerSecretStore.SecretStoreReadTimeoutError({ resource: name }))
+              : Effect.succeedNone,
+          create: (_name, value) => Effect.sync(() => void (stored = value)),
+        });
+        expect(unread).not.toHaveProperty("identityKey");
+        const [created, unreadable, ...rest] = aboutKey();
+        expect(created).toContain("Created the machine identity key");
+        expect(unreadable).toContain("could not be read");
+        // The loop after a fault only reads, so a machine that never had a key gets none from it.
+        expect(unreadable).toContain("restart the server");
+        expect(rest).toEqual([]);
+      }),
   );
 
   it.effect("names itself from settings and falls back to the machine name", () =>
