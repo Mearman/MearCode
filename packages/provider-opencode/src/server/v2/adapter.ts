@@ -33,7 +33,6 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
-  asksToCompact,
   parseGoalCommand,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -206,7 +205,7 @@ interface ActiveTurn {
   before: string | null | undefined;
   compaction: { readonly nativeId: string; readonly startedAt: DateTime.Utc } | undefined;
   compactions: number;
-  /** Why the turn's latest compaction failed. */
+  /** Why the compaction the user asked for failed. */
   compactionFailure: ReturnType<typeof makeProviderFailure> | undefined;
   todoPlanId: PlanId | undefined;
   retry:
@@ -3771,13 +3770,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           return yield* emitCompaction(state, turn, "completed", event.data.text);
         case "session.compaction.failed": {
           const { type, message, status, response } = event.data.error;
-          turn.compactionFailure = makeProviderFailure({
+          const failure = makeProviderFailure({
             message: readableProviderErrorMessage(message, status, response?.body),
             code: type,
             class: isUsageLimit(event.data.error) ? "usage_limit" : "provider_error",
             resetAt: claudeUsageLimit(message)?.resetAt ?? usageLimitResetAt(response?.body),
           });
-          return yield* emitCompaction(state, turn, "failed", turn.compactionFailure.message);
+          if (event.data.reason === "manual") turn.compactionFailure = failure;
+          return yield* emitCompaction(state, turn, "failed", failure.message);
         }
         case "session.step.started":
           turn.startedSteps += 1;
@@ -3818,7 +3818,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             turn.interrupted
               ? { status: "interrupted" }
               : // An execution that only compacted succeeds although its compaction failed.
-                turn.compactionFailure !== undefined && asksToCompact(turn.input.message)
+                turn.compactionFailure !== undefined
                 ? { status: "failed", failure: turn.compactionFailure }
                 : { status: "completed" },
             { idleID: SessionMessage.ID.fromEvent(event.id), seq: event.durable.seq },
