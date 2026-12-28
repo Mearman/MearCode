@@ -1142,8 +1142,11 @@ const launchEditor = Effect.fn("externalLauncher.launchEditor")(function* (
       target: cwd,
     });
   }
+  // The file can still be opened by itself.
   const projectRoot =
-    input.projectRoot === undefined ? undefined : expandHomePath(input.projectRoot, home);
+    input.projectRoot === undefined || isInUnreadableFolder(input.projectRoot)
+      ? undefined
+      : expandHomePath(input.projectRoot, home);
   const launch = yield* resolveEditorLaunch({ ...input, cwd, projectRoot });
   if (input.editor === "file-manager" && input.reveal === true) {
     const platform = yield* HostProcess.Platform;
