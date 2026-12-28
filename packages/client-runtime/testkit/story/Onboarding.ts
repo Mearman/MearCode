@@ -462,6 +462,13 @@ export const Onboarding = {
     });
   },
 
+  /** Edits the address of the saved route, which keeps its id and its credential. */
+  editAddress(ref: HostRef, httpBaseUrl: string): StoryStep {
+    return doStep(`edit the address of ${ref.environmentId} to ${httpBaseUrl}`, (state) =>
+      state.onboarding().updateBearer({ environmentId: ref.environmentId, httpBaseUrl }),
+    );
+  },
+
   /** Starts pairing without waiting for it, so the story can advance the clock meanwhile. */
   startPairing(ref: HostRef, input: PairingConnectionInput): StoryStep {
     return doStep(`start pairing ${ref.environmentId}`, (state) =>

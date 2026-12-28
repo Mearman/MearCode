@@ -598,6 +598,40 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
     },
   );
 
+  // An edited route keeps the id of the address it was first paired at.
+  for (const [answer, options, edited] of [
+    ["added as a route", {}, "accepted"],
+    ["paired again", { replaceRefusedRoutes: true }, "accepted"],
+    ["paired again", { replaceRefusedRoutes: true }, "refused"],
+  ] as const) {
+    it.effect(`a link to the first address of an edited, ${edited} route is ${answer}`, () => {
+      const first = "https://first-address.example.test";
+      const second = "https://second-address.example.test";
+      const box = Story.Host.define(`env-edited-${edited}-${answer.replaceAll(" ", "-")}`, {
+        label: "Study Box",
+        httpBaseUrl: first,
+        aliasOrigins: [second],
+      });
+
+      return Story.make({ name: `pair-at-an-edited-away-address-${edited}`, hosts: [box] })(
+        Story.Client.pair(box, { host: first, pairingCode: "first-code" }),
+        Onboarding.editAddress(box, second),
+        edited === "refused" && Connection.refuseSignIn(box, second),
+        edited === "refused" && Story.Client.restart(),
+        Story.Client.pair(box, {
+          host: first,
+          pairingCode: "second-code",
+          expectedEnvironmentId: box.environmentId,
+          ...options,
+        }),
+        Onboarding.expectRouteTokens(box, {
+          ...(edited === "accepted" ? { [second]: `access-1-${box.environmentId}` } : {}),
+          [first]: `access-2-${box.environmentId}`,
+        }),
+      );
+    });
+  }
+
   it.effect("a silent saved route holds up the question to it, never a code already sent", () => {
     const silent = "http://192.168.1.94:3773";
     const paired = "https://past-the-silent.example.test";
