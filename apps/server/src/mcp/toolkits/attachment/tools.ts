@@ -10,6 +10,8 @@ import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  orchestratorMcpQueuedSendFields,
+  OrchestratorMcpThreadSendResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -21,6 +23,7 @@ import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const shared = {
@@ -53,7 +56,12 @@ const AttachmentDiscardTool = Tool.make("t3_attachment_discard", {
 }).annotate(Tool.Destructive, true);
 const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
   ...shared,
-  dependencies: [...shared.dependencies, DocumentText.DocumentText, Digest.Digest],
+  dependencies: [
+    ...shared.dependencies,
+    DocumentText.DocumentText,
+    Digest.Digest,
+    ServerSettings.ServerSettingsService,
+  ],
   description:
     "Send attachments to a thread within your mode limits. Retry with the same `clientRequestId`. Success confirms T3 accepted it.",
   parameters: Schema.Struct({
@@ -71,6 +79,9 @@ const AttachmentSendTool = Tool.make("t3_thread_send_attachments", {
     messageId: MessageId,
     runId: RunId,
     status: OrchestrationV2RunStatus,
+    // Optional like the rest: a linked environment on an older release omits it.
+    delivery: Schema.optional(OrchestratorMcpThreadSendResult.fields.delivery),
+    ...orchestratorMcpQueuedSendFields,
   }),
 })
   .annotate(Tool.Destructive, true)

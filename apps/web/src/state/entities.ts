@@ -43,7 +43,9 @@ import { environmentPresentations } from "./presentation";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import {
   allEnvironmentProjectSnapshotsReadyAtom,
+  allEnvironmentShellsAnsweredAtom,
   allEnvironmentShellsBootstrappedAtom,
+  listedEnvironmentIdsAtom,
 } from "./shell";
 import { environmentThreadDetails, environmentThreadShells, threadFamilies } from "./threads";
 import { waitForAtomValue } from "./waitForAtomValue";
@@ -213,6 +215,14 @@ export function usePaletteThreadShells(): ReadonlyArray<EnvironmentThreadShell> 
 
 export function useAllEnvironmentShellsBootstrapped(): boolean {
   return useAtomValue(allEnvironmentShellsBootstrappedAtom);
+}
+
+export function useAllEnvironmentShellsAnswered(): boolean {
+  return useAtomValue(allEnvironmentShellsAnsweredAtom);
+}
+
+export function useListedEnvironmentIds(): ReadonlySet<EnvironmentId> {
+  return useAtomValue(listedEnvironmentIdsAtom);
 }
 
 export function useAllEnvironmentProjectSnapshotsReady(): boolean {

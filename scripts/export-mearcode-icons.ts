@@ -2,6 +2,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- Standalone asset script.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 import sharp from "sharp";
 
@@ -98,6 +99,31 @@ const renderMark = (width: number, height: number, markHeight: number, fill: str
     .png()
     .toBuffer();
 
+const iconComposerColor = (hex: string) =>
+  `srgb:${[1, 3, 5].map((at) => (Number.parseInt(hex.slice(at, at + 2), 16) / 255).toFixed(5)).join(",")},1.00000`;
+
+// The Icon Composer project of a variant: the mark in Assets/text.svg over the variant's colour.
+const composerProject = (name: Variant) => {
+  const project = {
+    fill: { solid: iconComposerColor(VARIANT_BACKGROUND[name]) },
+    groups: [
+      {
+        layers: [
+          {
+            "image-name": "text.svg",
+            name: "Text",
+            position: { scale: 8.5, "translation-in-points": [0, 0] },
+          },
+        ],
+        shadow: { kind: "neutral", opacity: 0.5 },
+        translucency: { enabled: true, value: 0.5 },
+      },
+    ],
+    "supported-platforms": { circles: ["watchOS"], squares: "shared" },
+  };
+  return Buffer.from(`${JSON.stringify(project, null, 2)}\n`);
+};
+
 const renderSolid = (size: number, color: string) =>
   sharp({ create: { width: size, height: size, channels: 4, background: color } })
     .png()
@@ -188,6 +214,10 @@ async function renderReplacedIcons(logo: Buffer): Promise<ReadonlyArray<[string,
       await renderMark(420, 324, 280, "#17171C"),
     ],
   );
+  files.push(
+    ["assets/dev/app-icon.icon/icon.json", composerProject("dev")],
+    ["assets/nightly/app-icon.icon/icon.json", composerProject("nightly")],
+  );
   // The Icon Composer projects and the widget draw the mark from these.
   const composerMark = Buffer.from(markSvg(128, 128, 57, "white", 65 / 128));
   files.push(
@@ -255,7 +285,12 @@ const icoRenditions = (ico: Buffer): ReadonlyArray<Buffer> =>
     return ico.subarray(offset, offset + ico.readUInt32LE(entry + 8));
   });
 
+// Compares parsed JSON, so the repository's formatter may lay the file out its own way.
+const sameJson = (left: Buffer, right: Buffer) =>
+  NodeUtil.isDeepStrictEqual(JSON.parse(left.toString("utf8")), JSON.parse(right.toString("utf8")));
+
 const matches = async (path: string, expected: Buffer, committed: Buffer) => {
+  if (path.endsWith(".json")) return sameJson(committed, expected);
   if (path.endsWith(".svg")) return committed.equals(expected);
   if (!path.endsWith(".ico")) return samePixels(committed, expected);
   const [a, b] = [icoRenditions(committed), icoRenditions(expected)];

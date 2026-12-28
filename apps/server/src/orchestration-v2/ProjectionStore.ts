@@ -80,6 +80,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2ThreadForkSourcePoint,
+  OrchestrationV2RunLiveness,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2RuntimeRequest,
@@ -1659,6 +1660,9 @@ function preserveRunRecordedFields(
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
+    ...(next.queuedBecause === undefined && current.queuedBecause !== undefined
+      ? { queuedBecause: current.queuedBecause }
+      : {}),
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     ...(current.output !== undefined ? { output: current.output } : {}),
   };
@@ -1982,6 +1986,7 @@ type ShellThreadRow = {
   readonly handoff_blocked: number;
   readonly activity_run_status: string | null;
   readonly activity_run_started_at: string | null;
+  readonly activity_run_liveness_json: string | null;
   readonly runless_work_status: string | null;
   readonly runless_work_started_at: string | null;
   readonly last_error: string | null;
@@ -2072,6 +2077,9 @@ const shellIndexLineage = (row: {
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
 });
 
+const decodeRunLiveness = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OrchestrationV2RunLiveness),
+);
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 // Bucket sizes must match the `>> 10` / `>> 26` trigger shifts in 161_TimelineHistoryReadIndexes.ts.
@@ -2992,6 +3000,7 @@ export function threadShellFromProjection(
         : runlessWorkStatus === null
           ? null
           : (runlessWork?.startedAt ?? null),
+    ...(activityRun?.liveness === undefined ? {} : { runLiveness: activityRun.liveness }),
     status: latestRun?.status ?? "idle",
     ...threadErrorSummary(
       latestRootProviderFailure(latestRun, projection.turnItems),
@@ -3179,6 +3188,7 @@ type ShellThreadState = {
   readonly handoffBlocked: boolean;
   readonly activityRunStatus: ShellActivityRunStatus | null;
   readonly activityRunStartedAt: DateTime.Utc | null;
+  readonly runLiveness: OrchestrationV2RunLiveness | undefined;
   readonly lastError: string | null;
   readonly lastErrorClass: OrchestrationV2ThreadShell["lastErrorClass"];
   readonly lastErrorCode: OrchestrationV2ThreadShell["lastErrorCode"];
@@ -3274,6 +3284,7 @@ function shellFromState(input: {
     ...(input.state.handoffBlocked ? { handoffBlocked: true as const } : {}),
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
+    ...(input.state.runLiveness === undefined ? {} : { runLiveness: input.state.runLiveness }),
     status: input.state.latestRunStatus,
     lastError: input.state.lastError,
     lastErrorClass: input.state.lastErrorClass,
@@ -3946,10 +3957,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 payload_json = ${keepRecordedRunOutput(
                   keepRecordedRunField(
                     keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
+                      keepRecordedRunField(
+                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                        "$.restartCancelledBackgroundWork",
+                      ),
+                      "$.explicitQueue",
                     ),
-                    "$.explicitQueue",
+                    "$.queuedBecause",
                   ),
                 )}
             `);
@@ -14641,6 +14655,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 json_extract(activity.payload_json, '$.startedAt'),
                 activity.requested_at
               ) AS activity_run_started_at,
+              json_extract(activity.payload_json, '$.liveness') AS activity_run_liveness_json,
               ${runlessWorkShellColumn("status")} AS runless_work_status,
               ${runlessWorkShellColumn("started_at")} AS runless_work_started_at,
               (
@@ -15630,6 +15645,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return {
         activityRunStatus: runStatus ?? runlessStatus,
         activityRunStartedAt: startedAt === null ? null : DateTime.makeUnsafe(startedAt),
+        runLiveness: Option.getOrUndefined(decodeRunLiveness(row.activity_run_liveness_json)),
       };
     };
 

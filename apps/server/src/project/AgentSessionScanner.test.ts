@@ -32,6 +32,7 @@ import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.t
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
+import * as BlockedPaths from "../process/blockedPaths.ts";
 import * as ScannerFiles from "./ScannerFiles.ts";
 
 interface ScannerTestInput {
@@ -3398,6 +3399,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        startDeadlineMs: 30_000,
+        platform: HostProcess.Platform.defaultValue(),
+        blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));
       const isolated = ScannerFiles.makeFileSystem(client, inProcess);
@@ -3432,6 +3436,170 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("lists a dead path until it answers, and never a slow query on a healthy one", () =>
+    Effect.gen(function* () {
+      const inProcess = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* makeTempDir("t3code-scanner-blocked-");
+      const database = path.join(directory, "state.sqlite");
+      yield* inProcess.writeFile(database, new Uint8Array());
+      const dead = path.join(directory, "dead");
+      yield* makeOpenGate(dead);
+
+      const blockedPaths = BlockedPaths.makeBlockedPaths();
+      const listed = (paths: ReadonlyArray<string>) =>
+        BlockedPaths.changes(blockedPaths).pipe(
+          Stream.filter((blocked) => blocked.map((entry) => entry.path).join() === paths.join()),
+          Stream.runHead,
+          Effect.timeout("30 seconds"),
+        );
+      const client = ScannerFiles.makeHelperClient({
+        executable: process.execPath,
+        isExecutable: false,
+        environment: process.env,
+        startDeadlineMs: 30_000,
+        platform: HostProcess.Platform.defaultValue(),
+        blockedPaths,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(client.close));
+      const giveUpAtOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.provideService(effect, ScannerFiles.AnswerDeadline, Effect.void);
+
+      const query =
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000000) SELECT max(i) AS i FROM n";
+      yield* client
+        .ask(database, "query", { op: "rows", path: database, query, limit: 1 })
+        .pipe(giveUpAtOnce, Effect.exit);
+      yield* client
+        .ask(dead, "readFileString", { op: "readFileString", path: dead })
+        .pipe(giveUpAtOnce, Effect.exit);
+      // The query gave up first, so it would be listed by now.
+      yield* listed([dead]);
+
+      // Still skipped: asking a slow database again would end the helper that others read with.
+      const helper = client.pid();
+      yield* client
+        .ask(database, "query", { op: "rows", path: database, query, limit: 1 })
+        .pipe(
+          Effect.provideService(ScannerFiles.AnswerDeadline, Effect.never),
+          Effect.exit,
+          Effect.timeout("10 seconds"),
+        );
+      expect(client.pid()).toBe(helper);
+
+      yield* inProcess.writeFileString(dead, "answers");
+      yield* listed([]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  /**
+   * A helper program that never answers reads and answers "touch" as a dead mount does. As the
+   * second process, it logs each start and does not get ready while the FIFO `slow` exists, which
+   * it holds open until it ends.
+   */
+  const makeFakeHelper = Effect.fn("AgentSessionScanner.test.makeFakeHelper")(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* makeTempDir("t3code-scanner-fake-");
+    const executable = path.join(directory, "helper.cjs");
+    yield* fileSystem.writeFileString(
+      executable,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const second = process.env.UV_THREADPOOL_SIZE === "64";
+if (second) fs.appendFileSync(__dirname + "/starts", process.pid + "\\n");
+if (second && fs.existsSync(__dirname + "/slow")) {
+  fs.openSync(__dirname + "/slow", "w");
+  setInterval(() => {}, 1000);
+} else {
+  process.on("message", ({ id, request }) => {
+    if (request.op !== "touch") return;
+    process.send({ id, error: { tag: "Unknown", method: "touch", message: "gone", code: "EIO" } });
+  });
+  process.on("disconnect", () => process.exit());
+  process.send({ ready: true });
+}
+`,
+    );
+    yield* fileSystem.chmod(executable, 0o755);
+    const starts = fileSystem
+      .readFileString(path.join(directory, "starts"))
+      .pipe(Effect.map((text) => text.trim().split("\n")));
+    return { executable, slow: path.join(directory, "slow"), starts };
+  });
+
+  it.live("starts another process for the paths when one does not get ready", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { executable, slow, starts } = yield* makeFakeHelper();
+      const blockedPaths = BlockedPaths.makeBlockedPaths();
+      const client = ScannerFiles.makeHelperClient({
+        executable,
+        isExecutable: true,
+        environment: process.env,
+        platform: HostProcess.Platform.defaultValue(),
+        blockedPaths,
+        startDeadlineMs: 2_000,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(client.close));
+      const giveUpOn = (path: string) =>
+        client
+          .ask(path, "readFileString", { op: "readFileString", path })
+          .pipe(Effect.provideService(ScannerFiles.AnswerDeadline, Effect.void), Effect.exit);
+
+      NodeChildProcess.execFileSync("mkfifo", [slow]);
+      yield* giveUpOn("/srv/first");
+      // Ends once nothing holds the FIFO open, so when the process that did not get ready is gone.
+      yield* Effect.promise(() => NodeFS.promises.readFile(slow));
+      yield* fileSystem.remove(slow);
+      yield* giveUpOn("/srv/second");
+      const listed = yield* BlockedPaths.changes(blockedPaths).pipe(
+        Stream.filter((blocked) => blocked.length > 0),
+        Stream.runHead,
+        Effect.timeout("10 seconds"),
+      );
+      expect(Option.getOrThrow(listed).map((blocked) => blocked.path)).toEqual(["/srv/second"]);
+      expect(yield* starts).toHaveLength(2);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(BlockedPaths.RecheckDelay, Effect.never),
+      Effect.provide(NodeServices.layer),
+    ),
+  );
+
+  it.live("asks a path that answers with errors again without another process each time", () => {
+    let rounds = 0;
+    const manyRounds = Deferred.makeUnsafe<void>();
+    return Effect.gen(function* () {
+      const { executable, starts } = yield* makeFakeHelper();
+      const client = ScannerFiles.makeHelperClient({
+        executable,
+        isExecutable: true,
+        environment: process.env,
+        platform: HostProcess.Platform.defaultValue(),
+        blockedPaths: BlockedPaths.makeBlockedPaths(),
+        startDeadlineMs: 20_000,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(client.close));
+      yield* client
+        .ask("/srv/gone", "readFileString", { op: "readFileString", path: "/srv/gone" })
+        .pipe(Effect.provideService(ScannerFiles.AnswerDeadline, Effect.void), Effect.exit);
+      yield* Deferred.await(manyRounds).pipe(Effect.timeout("20 seconds"));
+      expect(yield* starts).toHaveLength(1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(
+        BlockedPaths.RecheckDelay,
+        Effect.suspend(() => {
+          rounds += 1;
+          if (rounds === 5) Deferred.doneUnsafe(manyRounds, Effect.void);
+          return rounds < 5 ? Effect.yieldNow : Effect.never;
+        }),
+      ),
+      Effect.provide(NodeServices.layer),
+    );
+  });
+
   it.live("answers as the file system does, and is replaced after a read that never returns", () =>
     Effect.gen(function* () {
       const inProcess = yield* FileSystem.FileSystem;
@@ -3446,6 +3614,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        startDeadlineMs: 30_000,
+        platform: HostProcess.Platform.defaultValue(),
+        blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
       yield* Effect.addFinalizer(() => Effect.sync(client.close));
       const isolated = ScannerFiles.makeFileSystem(client, inProcess);

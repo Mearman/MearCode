@@ -532,6 +532,7 @@ export const Connection = {
       readonly minConfirmedResumes?: number;
       readonly minAttempt?: number;
       readonly hasRefusedRoutes?: boolean;
+      readonly slow?: boolean;
       readonly failure?: null | {
         readonly tag?: "ConnectionBlockedError" | "ConnectionTransientError";
         readonly reason?: ConnectionBlockedReason | ConnectionTransientReason;
@@ -566,6 +567,7 @@ export const Connection = {
         if (expected.hasRefusedRoutes !== undefined) {
           expect(current.refusedRouteIds.length > 0).toBe(expected.hasRefusedRoutes);
         }
+        if (expected.slow !== undefined) expect(current.slow === true).toBe(expected.slow);
         if (expected.failure === null) {
           expect(current.lastFailure).toBeNull();
         } else if (expected.failure !== undefined) {

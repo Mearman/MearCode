@@ -245,6 +245,8 @@ const layerOrchestration = (
   );
 };
 
+type OrchestrationContext = Context.Context<Layer.Success<ReturnType<typeof layerOrchestration>>>;
+
 /** The box: its real tools on a real /mcp, with uploads, on its own repo. */
 const serveBox = (
   boxRepo: string,
@@ -253,11 +255,17 @@ const serveBox = (
   projects: ReadonlyArray<Project> = [projectAt("project:box", boxRepo)],
   descriptor = box,
   policy?: ManagedPolicySummary,
+  /** Serves an environment that already runs, instead of a new one. */
+  running?: OrchestrationContext,
 ) =>
   Effect.gen(function* () {
     const core = yield* Layer.mergeAll(
       ThreadImportService.layer.pipe(
-        Layer.provideMerge(layerOrchestration("box", boxRepo, captured, undefined, policy)),
+        Layer.provideMerge(
+          running === undefined
+            ? layerOrchestration("box", boxRepo, captured, undefined, policy)
+            : Layer.succeedContext(running),
+        ),
       ),
       VcsProcess.layer,
     ).pipe(
@@ -318,6 +326,7 @@ const serveBox = (
     ).pipe(Effect.provide(Layer.merge(layerCore, layerUploads)));
     return {
       ...served,
+      core,
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
     };
@@ -337,24 +346,33 @@ const makeLaptop = (
   policy?: ManagedPolicySummary,
   // Import arguments the box is too old to know. It names one of them in each refusal.
   unknownToBox: ReadonlyArray<string> = [],
+  /** Moves threads out of an environment that already runs, instead of a new laptop. */
+  running?: { readonly descriptor: typeof laptop; readonly core: OrchestrationContext },
 ) =>
   Effect.gen(function* () {
-    const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+    const here = running?.descriptor ?? laptop;
+    const linking = yield* layerLinkingEnvironment(here).pipe(Layer.build);
     const path = yield* Path.Path;
-    const core = yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn, policy).pipe(
+    const host = yield* ServerSecretStore.layer.pipe(
       Layer.provideMerge(
-        ServerSecretStore.layer.pipe(
-          Layer.provideMerge(
-            ServerConfig.layerTest(
-              process.cwd(),
-              path.join(path.dirname(laptopRepo), "laptop-state"),
-            ),
+        ServerConfig.layerTest(
+          process.cwd(),
+          path.join(
+            path.dirname(laptopRepo),
+            running === undefined ? "laptop-state" : "box-departures",
           ),
         ),
       ),
       Layer.provideMerge(NodeServices.layer),
       Layer.build,
     );
+    const orchestration: OrchestrationContext =
+      running?.core ??
+      (yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn, policy).pipe(
+        Layer.provide(Layer.succeedContext(host)),
+        Layer.build,
+      ));
+    const core = Context.merge(orchestration, host);
     const forwarding =
       lostImportReplies === undefined && unknownToBox.length === 0
         ? PeerForwarding.layer
@@ -467,8 +485,8 @@ const makeLaptop = (
       Layer.provide(seedProjects(laptopProjects)),
       Layer.provide(
         Layer.succeed(ServerEnvironment.ServerEnvironment, {
-          getEnvironmentId: Effect.succeed(laptop.environmentId),
-          getDescriptor: Effect.succeed(laptop),
+          getEnvironmentId: Effect.succeed(here.environmentId),
+          getDescriptor: Effect.succeed(here),
         }),
       ),
       Layer.provide(Layer.succeedContext(linking)),
@@ -481,13 +499,15 @@ const makeLaptop = (
       Layer.provideMerge(NodeServices.layer),
       Layer.fresh,
     );
-    const here = yield* Layer.build(layerHere);
+    const services = yield* Layer.build(layerHere);
     return {
+      // Without `host`, whose folder and secrets are this side's own.
+      core: orchestration,
       links: Context.get(linking, PeerLinks.PeerLinks),
       sink: Context.get(core, EventSink.EventSinkV2),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
-      handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
+      handoff: Context.get(services, ThreadHandoff.ThreadHandoff),
       settings: Context.get(settings, ServerSettings.ServerSettingsService),
     };
   });
@@ -663,6 +683,29 @@ const setQuestion = (
     });
   });
 
+const askingId = ThreadId.make("thread:asks");
+
+/** A question of a thread named `askingId`, on either environment. */
+const questionOn = (environmentId: EnvironmentId, name: string) => ({
+  environmentId,
+  threadId: askingId,
+  requestId: RuntimeRequestId.make(`request:${name}`),
+  title: "Asks",
+});
+
+const setRelayed = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  question: ReturnType<typeof questionOn>,
+  relayed: boolean,
+) =>
+  laptopEnv.orchestrator.dispatch({
+    type: "thread.question-relay.set",
+    commandId: CommandId.make(`command:relay:${question.requestId}:${relayed}`),
+    threadId,
+    question,
+    relayed,
+  });
+
 it.live.each([
   { lost: 0, checkoutRemoved: false, unknownToBox: [] },
   { lost: 2, checkoutRemoved: false, unknownToBox: [] },
@@ -696,29 +739,16 @@ it.live.each([
         yield* seedThread(a, laptopRepo);
 
         // It shows three questions of a thread here and one of a thread on the box.
-        const askingId = ThreadId.make("thread:asks");
         yield* createThread(a, laptopRepo, askingId);
-        const relayed = (environmentId: EnvironmentId, name: string) => ({
-          environmentId,
-          threadId: askingId,
-          requestId: RuntimeRequestId.make(`request:${name}`),
-          title: "Asks",
-        });
-        const open = relayed(laptop.environmentId, "open");
-        const answered = relayed(laptop.environmentId, "answered");
-        const dismissed = relayed(laptop.environmentId, "dismissed");
-        const onTheBox = relayed(box.environmentId, "on-the-box");
+        const open = questionOn(laptop.environmentId, "open");
+        const answered = questionOn(laptop.environmentId, "answered");
+        const dismissed = questionOn(laptop.environmentId, "dismissed");
+        const onTheBox = questionOn(box.environmentId, "on-the-box");
         for (const question of [open, answered, dismissed]) {
           yield* setQuestion(a, askingId, question.requestId, "pending");
         }
         for (const question of [open, answered, dismissed, onTheBox]) {
-          yield* a.orchestrator.dispatch({
-            type: "thread.question-relay.set",
-            commandId: CommandId.make(`command:relay:${question.requestId}`),
-            threadId,
-            question,
-            relayed: true,
-          });
+          yield* setRelayed(a, question, true);
         }
         yield* setQuestion(a, askingId, answered.requestId, "resolved");
         yield* setQuestion(a, askingId, dismissed.requestId, "cancelled");
@@ -817,6 +847,108 @@ it.live.each([
         expect(refused.message).toBe("This thread moved to Box. Continue it there.");
       }),
     ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a question removed or answered while its thread is packed for a move stays behind", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const packaging = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        Deferred.succeed(packaging, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* createThread(a, laptopRepo, askingId);
+      const open = questionOn(laptop.environmentId, "open");
+      const removed = questionOn(laptop.environmentId, "removed");
+      const answered = questionOn(laptop.environmentId, "answered");
+      for (const question of [open, removed, answered]) {
+        yield* setQuestion(a, askingId, question.requestId, "pending");
+        yield* setRelayed(a, question, true);
+      }
+
+      const moving = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(packaging);
+      yield* setRelayed(a, removed, false);
+      yield* setQuestion(a, askingId, answered.requestId, "resolved");
+      yield* Deferred.succeed(resume, undefined);
+      yield* Fiber.join(moving);
+
+      const { thread } = yield* a.orchestrator.getThreadProjection(threadId);
+      if (thread.handoff?.state !== "departed") return expect.unreachable("the thread moved");
+      const there = yield* b.orchestrator.getThreadProjection(thread.handoff.threadId);
+      expect(there.thread.relayedQuestions).toEqual([open]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a thread that moves there and back still shows its open questions", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* createThread(a, laptopRepo, askingId);
+      const open = questionOn(laptop.environmentId, "open");
+      const onTheBox = questionOn(box.environmentId, "on-the-box");
+      yield* setQuestion(a, askingId, open.requestId, "pending");
+      for (const question of [open, onTheBox]) yield* setRelayed(a, question, true);
+
+      yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      const left = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      if (left?.state !== "departed") return expect.unreachable("the thread moved");
+      yield* idle(b.orchestrator, left.threadId);
+
+      // The same two environments, with the box now linked to the laptop on a server of its own.
+      const laptopServer = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+      const served = yield* serveBox(
+        laptopRepo,
+        path.join(root, "laptop-served-state"),
+        turns,
+        [projectAt("project:laptop", laptopRepo)],
+        laptop,
+        undefined,
+        a.core,
+      ).pipe(Effect.provide(laptopServer));
+      const back = yield* makeLaptop(
+        boxRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        [projectAt("project:box", boxRepo)],
+        undefined,
+        undefined,
+        undefined,
+        [],
+        { descriptor: box, core: b.core },
+      );
+      yield* linkTo(back.links, served, "full-access");
+      yield* back.handoff.start({
+        threadId: left.threadId,
+        environmentId: laptop.environmentId,
+      });
+      const returned = (yield* b.orchestrator.getThreadProjection(left.threadId)).thread.handoff;
+      if (returned?.state !== "departed") return expect.unreachable("the thread moved back");
+      const home = yield* a.orchestrator.getThreadProjection(returned.threadId);
+      expect(home.thread.relayedQuestions).toEqual([open, onTheBox]);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a thread whose subagents were stopped moves with their task and their work", () =>

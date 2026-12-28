@@ -1,7 +1,10 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { openingThreadLabel } from "@t3tools/client-runtime/state/opening-thread";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
-import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import {
+  slowConnectionLabel,
+  type EnvironmentConnectionPhase,
+} from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { shownRunStop } from "./shownRunStop";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -1568,7 +1571,10 @@ function ThreadRouteContent(
     savedCopy,
     connectionRetrying ? undefined : 0,
   );
-  const transientStatusLabel = delayedConnectionLabel ?? delayedSyncLabel;
+  const transientStatusLabel =
+    delayedConnectionLabel ??
+    delayedSyncLabel ??
+    slowConnectionLabel(routeEnvironmentRuntime?.connectionSlow, m);
   const openingThread = useOpeningThread(creationState === null ? selectedThreadDetailRef : null);
   const delayedOpening = useDelayedStatus(statusKey, openingThread, SYNCING_SHOW_DELAY_MS);
   const threadStatusLabel =

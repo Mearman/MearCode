@@ -65,6 +65,7 @@ import {
   subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
+import { makeOpenThreadTurn } from "../rpc/loadOrder.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
@@ -393,6 +394,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
+  // Taken before the saved copy loads, or the list would be asked for first.
+  const turn = yield* Effect.acquireRelease(
+    Effect.sync(() => makeOpenThreadTurn(supervisor)),
+    ({ leave }) => Effect.sync(leave),
+  );
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
   const historyController = yield* Effect.serviceOption(
     ThreadHistoryController.ThreadHistoryController,
@@ -1846,8 +1852,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const resumingLive = yield* Ref.make(initialState.status === "live");
   // A cold open tries the socket snapshot once. Any later cold attempt, after a
   // failure or a dropped session, asks HTTP, which also tells a missing thread
-  // apart from a failed load.
-  const socketOpenTried = yield* Ref.make(false);
+  // apart from a failed load. A session that never proved to be this environment's is no try.
+  let socketOpen: { readonly session: RpcSession; verified: boolean } | undefined;
+  const stateScope = yield* Effect.scope;
   const socketOnlyOpen = yield* Ref.make(false);
   const failedSocketOnlyOpen = Effect.gen(function* () {
     return (
@@ -1898,9 +1905,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     subscribeDynamicWithInput(
       ORCHESTRATION_V2_WS_METHODS.subscribeThread,
       Effect.fn("EnvironmentThreadState.makeSubscribeInput")(function* (session) {
+        turn.begin(session);
         yield* startAttempt;
         const deltaRetryDelay = yield* Ref.getAndSet(pendingDeltaResyncDelay, undefined);
         if (deltaRetryDelay !== undefined) {
+          turn.asked();
           yield* setStreamError(new ThreadSyncError());
           yield* Effect.sleep(deltaRetryDelay);
         }
@@ -1909,19 +1918,51 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         // for an event-confirmed deletion, distinct from a cold open that got a 404.
         const recheckDeletion = current.status === "deleted" && httpMisses === 0;
 
-        const config = yield* Effect.option(session.initialConfig);
+        // A server that pages snapshots sends the same bounded window over the
+        // socket, so a cold open can skip the HTTP round trip.
+        const maySocketOpen =
+          !recheckDeletion &&
+          Option.isNone(current.data) &&
+          canLoadHistory &&
+          (socketOpen === undefined || (socketOpen.session !== session && !socketOpen.verified));
+        const descriptorPages = Option.exists(
+          yield* SubscriptionRef.get(supervisor.prepared),
+          ({ descriptor }) => descriptor?.capabilities.threadSnapshotPagination === true,
+        );
+        // A resume needs nothing from the config, and neither does a cold open whose server
+        // names paging on its descriptor.
+        let socketOnly = maySocketOpen && descriptorPages;
+        if (Option.isNone(current.data) && !socketOnly) {
+          turn.awaitConfig();
+          const config = yield* Effect.option(session.initialConfig);
+          // An opening session without a config is replaced, and its successor starts over.
+          if (
+            Option.isNone(config) &&
+            Option.getOrNull(yield* SubscriptionRef.get(supervisor.session)) !== session
+          ) {
+            return yield* Effect.never;
+          }
+          socketOnly =
+            maySocketOpen &&
+            Option.exists(config, (value) => value.threadSnapshotPagination === true);
+        }
         yield* Ref.set(awaitingCompletion, true);
         yield* markSynchronizing(session);
         yield* Ref.set(resumingLive, false);
 
-        // A server that pages snapshots sends the same bounded window over the
-        // socket, so a cold open can skip the HTTP round trip.
-        const socketOnly =
-          !recheckDeletion &&
-          Option.isNone(current.data) &&
-          canLoadHistory &&
-          Option.exists(config, (value) => value.threadSnapshotPagination === true) &&
-          !(yield* Ref.getAndSet(socketOpenTried, true));
+        if (socketOnly) {
+          const attemptedOpen = { session, verified: false };
+          socketOpen = attemptedOpen;
+          yield* session.initialConfig.pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                attemptedOpen.verified = true;
+              }),
+            ),
+            Effect.ignore,
+            Effect.forkIn(stateScope, { startImmediately: true }),
+          );
+        }
         yield* Ref.set(socketOnlyOpen, socketOnly);
 
         if (Option.isNone(current.data) && !socketOnly) {
@@ -1940,6 +1981,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             ),
           );
           const allowDeferredTurns = !(yield* Ref.get(deferTurnsDisabled));
+          turn.asked();
           const httpResult: ThreadSnapshotLoader.ThreadSnapshotLoadResult =
             yield* snapshotLoader.load(
               prepared,
@@ -2052,6 +2094,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }),
         retryExpectedFailureAfter: THREAD_SUBSCRIPTION_RETRY_DELAY,
         resubscribe: Stream.merge(foregroundResubscriptions, Stream.fromQueue(resubscribes)),
+        includeOpeningSession: true,
+        holdUntilVerified: true,
+        onRequest: turn.asked,
       },
     ).pipe(
       Stream.runForEachArray((items) =>
@@ -2073,12 +2118,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               threadId,
             }).pipe(
               Effect.andThen(Ref.set(forceSnapshot, true)),
+              // Nothing here follows a new session during the wait, so nothing may wait for it.
+              Effect.andThen(Effect.sync(turn.leave)),
               Effect.andThen(backOffAfterDefect),
               Effect.andThen(Effect.suspend(followThread)),
             ),
       ),
     );
-  yield* Effect.forkScoped(followThread());
+  yield* followThread().pipe(Effect.ensuring(Effect.sync(turn.leave)), Effect.forkScoped);
 
   return state;
 });

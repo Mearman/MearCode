@@ -1,5 +1,8 @@
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as Story from "../testkit/story/Story.ts";
 
@@ -531,7 +534,8 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
           httpBaseUrl: "http://192.168.1.52:3773",
           bearerToken: "revoked",
         }),
-        Connection.stepUntil(dualDirect, { step: "1 second", maxSteps: 6, phase: "blocked" }),
+        // The silent route may be a slow one, so it gets the longest wait before the refusal is final.
+        Connection.stepUntil(dualDirect, { step: "1 second", maxSteps: 60, phase: "blocked" }),
         Story.Client.awaitPhase(dualDirect, "blocked"),
         Connection.expectState(dualDirect, {
           failure: { tag: "ConnectionBlockedError", reason: "authentication" },
@@ -987,7 +991,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
   );
 
   it.effect(
-    "ignores in-flight wakeups during hung setup, times out at 15s, and cancels cleanly on offline",
+    "ignores in-flight wakeups during hung setup, times out at 10s, and cancels cleanly on offline",
     () => {
       const setupTimeoutBox = Story.Host.define("env-setup-timeout", {
         label: "Setup Timeout",
@@ -1000,7 +1004,8 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         initialCloudAccount: { accountId: "account-1" },
         hosts: [setupTimeoutBox],
       })(
-        Story.Relay.linkHost(setupTimeoutBox),
+        // T3 Connect's listing refreshes as the attempt times out. An online host would retry then.
+        Story.Relay.linkHost(setupTimeoutBox, { status: "offline" }),
         Connection.setOAuthTokenBehavior(setupTimeoutBox, "hang"),
         Story.Client.registerRelay(setupTimeoutBox),
         Story.Client.awaitPhase(setupTimeoutBox, "connecting"),
@@ -1176,6 +1181,128 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
     );
   });
 
+  it.effect("connects to a LAN machine that takes 4s over every answer in one attempt", () => {
+    const lan = "http://192.168.1.77:3773";
+    const box = Story.Host.define("env-slow-lan", { label: "Busy Box", httpBaseUrl: lan });
+
+    return Story.make({ name: "a-busy-lan-machine", hosts: [box] })(
+      Connection.setEndpoint(box, { httpDelay: "4 seconds" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Connection.stepUntil(box, { step: "1 second", maxSteps: 10, connected: true }),
+      Connection.expectState(box, { phase: "connected", generation: 1 }),
+      Connection.expectRouteHealth(box, { failures: {}, lastRouteId: "bearer:lan" }),
+    );
+  });
+
+  it.effect.each([
+    ["refuses connections", { httpNetworkError: true }, 7],
+    ["answers 502", { descriptorStatus: 502 }, 7],
+    // Longer than a second attempt's wait after an answer would be, if that only doubled.
+    ["answers but never opens a socket", { failSocketOpen: true }, 12],
+  ] as const)(
+    "reaches a slow machine behind an address that %s",
+    ([, atDeadAddress, answerSeconds]) => {
+      const lan = "http://192.168.1.78:3773";
+      const tailnet = "http://100.101.102.78:3773";
+      const box = Story.Host.define("env-slow-behind-refused", {
+        label: "Busy Box",
+        httpBaseUrl: lan,
+        aliasOrigins: [tailnet],
+      });
+
+      return Story.make({ name: "a-busy-machine-behind-a-dead-address", hosts: [box] })(
+        Story.Host.configure(box, "no way in at the first address", (host) => {
+          Object.assign(host.endpointBehavior(lan), atDeadAddress);
+        }),
+        Connection.setEndpoint(box, { origin: tailnet, httpDelay: `${answerSeconds} seconds` }),
+        Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+        Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+        Connection.stepUntil(box, { step: "1 second", maxSteps: 90, connected: true }),
+        Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrl: tailnet } }),
+      );
+    },
+  );
+
+  it.effect("retries soon after an attempt that a wake ran into, with every route silent", () => {
+    const lan = "http://192.168.1.79:3773";
+    const tailnet = "http://100.101.102.79:3773";
+    const box = Story.Host.define("env-wake-silent-routes", {
+      label: "Silent Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tailnet],
+    });
+
+    return Story.make({ name: "a-wake-during-a-silent-attempt", hosts: [box] })(
+      Story.Host.setHttpSilent(box, true),
+      Connection.setEndpoint(box, { origin: tailnet, httpSilent: true }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+      Story.do("wake during the third attempt", (state) =>
+        Effect.gen(function* () {
+          const advanceTo = Effect.fnUntraced(function* (phase: string, attempt: number) {
+            for (let step = 0; step < 100; step += 1) {
+              const current = yield* state.currentState(box.environmentId);
+              if (current?.phase === phase && current.attempt === attempt) return current;
+              yield* TestClock.adjust("500 millis");
+            }
+            return yield* Effect.die(`never reached ${phase} ${attempt}`);
+          });
+          yield* advanceTo("connecting", 3);
+          yield* state.platform.emitWakeup("network-changed");
+          const failed = yield* advanceTo("backoff", 3);
+          expect(failed.retryAt! - (yield* Clock.currentTimeMillis)).toBeLessThanOrEqual(2_000);
+        }),
+      ),
+    );
+  });
+
+  it.effect("reaches a route that takes 12s to answer beside one whose session was revoked", () => {
+    const lan = "http://192.168.1.80:3773";
+    const tailnet = "http://100.101.102.80:3773";
+    const box = Story.Host.define("env-slow-beside-refusal", {
+      label: "Busy Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tailnet],
+    });
+
+    return Story.make({ name: "a-slow-route-beside-a-refusal", hosts: [box] })(
+      Connection.refuseSignIn(box, lan),
+      Connection.setEndpoint(box, { origin: tailnet, httpDelay: "12 seconds" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+      Connection.stepUntil(box, { step: "1 second", maxSteps: 90, connected: true }),
+      Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrl: tailnet } }),
+    );
+  });
+
+  it.effect(
+    "reaches a paired route that takes 7s to answer while T3 Connect waits for approval",
+    () => {
+      const relay = "https://approval-beside.example.test";
+      const tailnet = "http://100.101.102.81:3773";
+      const box = Story.Host.define("env-slow-beside-approval", {
+        label: "Busy Box",
+        httpBaseUrl: relay,
+        aliasOrigins: [tailnet],
+        dpopEnabled: true,
+      });
+
+      return Story.make({
+        name: "a-slow-route-beside-an-approval",
+        initialCloudAccount: { accountId: "account-1" },
+        hosts: [box],
+      })(
+        Story.Relay.linkHost(box),
+        Connection.setOAuthTokenBehavior(box, { kind: "approval-pending", traceId: "trace-wait" }),
+        Connection.setEndpoint(box, { origin: tailnet, httpDelay: "7 seconds" }),
+        Story.Client.registerBearer(box, { httpBaseUrl: tailnet, connectionId: "bearer:tailnet" }),
+        Story.Client.registerRelay(box),
+        Connection.stepUntil(box, { step: "1 second", maxSteps: 90, connected: true }),
+        Connection.expectState(box, { phase: "connected", prepared: { httpBaseUrl: tailnet } }),
+      );
+    },
+  );
+
   it.effect("still knows the last route that worked after a restart while offline", () => {
     const box = Story.Host.define("env-last-route-restart", {
       label: "Restarted Box",
@@ -1226,7 +1353,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Connection.expectState(box, { presented: { traceId: "trace-route-refused" } }),
       Connection.expectRouteHealth(box, {
         failures: {
-          "bearer:lan": "endpoint-unavailable",
+          "bearer:lan": "timeout",
           "bearer:tailnet": "transport",
           "bearer:tunnel": "authentication",
         },
