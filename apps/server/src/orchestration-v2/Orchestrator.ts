@@ -3230,6 +3230,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
         readonly latestRunEnded?: boolean;
         readonly userStarted?: boolean;
+        /** Place the holds the ended run calls for, but start nothing. */
+        readonly holdOnly?: boolean;
       },
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) {
@@ -3421,8 +3423,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               payload: joinQueueHold(run, cause),
             })),
         );
-        return { _tag: "held" as const, cause, leftUnheld: unheld.length > 0 };
+        return {
+          _tag: "held" as const,
+          cause,
+          leftUnheld: unheld.length > 0 && options?.holdOnly !== true,
+        };
       }
+      if (options?.holdOnly === true) return { _tag: "ineligible" as const };
       // Move queued ordinals after runs that started while they waited to preserve transcript and checkpoint order.
       // Started runs have prompts; cancelled queued messages do not.
       const newerRunIds = projection.runs
@@ -18485,21 +18492,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
 
-  /**
-   * Whether a cut run's end must not start the queue, because settling a pending continuation does.
-   * A run its provider's exit cut still reaches the queue, which holds what waits behind it.
-   */
-  const cutRunLeavesQueue = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
-    if (run.status !== "cancelled") return false;
-    const own = Option.getOrUndefined(yield* getRestartContinuation(run));
-    if (own === undefined) return false;
-    if (
-      isPendingRestartContinuation(own) &&
-      own.request.type === "provider-runtime.continue" &&
-      own.request.cause === "provider_exit"
-    )
-      return false;
-    return yield* effectOutbox.hasPendingRestartContinuation(run.threadId);
+  /** Whether a cut run or a failed continuation ended while the thread has a continuation pending. */
+  const endedBeforeContinuation = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
+    const continued =
+      run.status === "failed"
+        ? run.restartContinuationOfRunId !== undefined
+        : run.status === "cancelled" && Option.isSome(yield* getRestartContinuation(run));
+    return continued && (yield* effectOutbox.hasPendingRestartContinuation(run.threadId));
   });
 
   const restartBlocksAutoSettlement = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
@@ -21494,9 +21493,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     });
                     if (latestStartedRun(runs)?.id !== run.id) return;
                   }
-                  if (yield* cutRunLeavesQueue(run)) return;
                   yield* startNextQueuedRun(threadId, {
                     endedRunId: run.id,
+                    // Settling the last pending continuation starts the queue.
+                    holdOnly: yield* endedBeforeContinuation(run),
                     ...(run.status === "failed" ? { failedRunId: run.id } : {}),
                   });
                 }),
@@ -21861,11 +21861,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (threadId) =>
             Effect.gen(function* () {
               const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+              const marked: Array<RunId> = [];
+              let newest: { readonly runId: RunId; readonly completedAt: string } | undefined;
               for (const run of runs) {
-                if (run.restartRetryPending !== true || (yield* awaitsRestartContinuation(run)))
+                const continuation = Option.getOrUndefined(yield* getRestartContinuation(run));
+                if (continuation !== undefined && isPendingRestartContinuation(continuation))
                   continue;
-                yield* settleRestartContinuation({ threadId, sourceRunId: run.id });
+                if (run.restartRetryPending === true) marked.push(run.id);
+                const completedAt = continuation?.completedAt;
+                if (completedAt && (newest === undefined || completedAt > newest.completedAt))
+                  newest = { runId: run.id, completedAt };
               }
+              // A run that was not cut carries no mark. Its settlement decides for the whole thread.
+              const unsettled =
+                marked.length > 0 ? marked : newest === undefined ? [] : [newest.runId];
+              for (const sourceRunId of unsettled)
+                yield* settleRestartContinuation({ threadId, sourceRunId });
             }).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Failed to settle a restart continuation during recovery", {
@@ -21928,12 +21939,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const thread = yield* projectionStore.getThread(input.threadId);
           if (thread.deletedAt !== null) return;
           const source = yield* projectionStore.getRun(input.threadId, input.sourceRunId);
-          if (source?.restartRetryPending === true) {
-            yield* writeSystemEvents([yield* restartRetryPendingEvent(source, false)]);
-          }
-          if (thread.archivedAt !== null) return;
+          const clearMark =
+            source?.restartRetryPending === true
+              ? restartRetryPendingEvent(source, false).pipe(
+                  Effect.flatMap((event) => writeSystemEvents([event])),
+                )
+              : Effect.void;
           // Another continuation goes ahead of the queue, and settling the last one releases it.
-          if (yield* effectOutbox.hasPendingRestartContinuation(input.threadId)) return;
+          if (
+            thread.archivedAt !== null ||
+            (yield* effectOutbox.hasPendingRestartContinuation(input.threadId))
+          )
+            return yield* clearMark;
           // Only a turn cut short, or a failed continuation of one, left the queue waiting here.
           // Lost background work queues the same effect for runs that merely ended or failed.
           const cut = (run: OrchestrationV2Run) =>
@@ -21947,8 +21964,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             latest !== null &&
             cut(latest) &&
             (latest.status === "failed" || Option.isSome(yield* getRestartContinuation(latest)));
-          if (latestCut) yield* releaseUnattendedHolds(input.threadId, latest.id);
-          else if (source === undefined || !cut(source)) return;
+          // A continuation of a completed run's lost work holds the queue too when a restart cuts it.
+          const unstartedAfterCompleted =
+            latest?.status === "completed" &&
+            source?.status === "cancelled" &&
+            source.startedAt === null &&
+            source.restartContinuationOfRunId !== undefined;
+          const release = latest !== null && (latestCut || unstartedAfterCompleted);
+          if (release) yield* releaseUnattendedHolds(input.threadId, latest.id);
+          // Startup settles a marked run again, so the mark outlasts the holds it has to release.
+          yield* clearMark;
+          if (!release && (source === undefined || !cut(source))) return;
           yield* startNextQueuedRun(input.threadId);
         }),
       );

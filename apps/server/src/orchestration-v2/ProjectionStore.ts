@@ -8445,9 +8445,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ON run.run_id = substr(effect.effect_id, length('effect:restart-continuation:') + 1)
                 WHERE effect.effect_id GLOB 'effect:restart-continuation:*'
                   AND effect.status NOT IN ('pending', 'running')
-                  AND CASE WHEN json_valid(run.payload_json)
-                    THEN json_extract(run.payload_json, '$.restartRetryPending') IS 1
-                    ELSE 0 END
+                  AND (
+                    CASE WHEN json_valid(run.payload_json)
+                      THEN json_extract(run.payload_json, '$.restartRetryPending') IS 1
+                      ELSE 0 END
+                    -- Only a cut run carries that mark. For any other, settling would have updated
+                    -- a run after the result was stored; recovery's own updates do not count.
+                    OR (
+                      effect.status IN ('succeeded', 'failed')
+                      AND EXISTS (
+                        SELECT 1 FROM orchestration_v2_projection_runs AS held
+                          INDEXED BY orchestration_v2_projection_runs_thread_status_idx
+                        WHERE held.thread_id = run.thread_id AND held.status = 'queued'
+                          AND CASE WHEN json_valid(held.payload_json)
+                            THEN json_extract(held.payload_json, '$.queueHeld') IS 1
+                            ELSE 0 END
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM orchestration_events AS event
+                          INDEXED BY orchestration_events_v2_run_updated_idx
+                        WHERE event.application_event_version = 2
+                          AND event.aggregate_kind = 'thread'
+                          AND event.event_type = 'run.updated'
+                          AND event.stream_id = run.thread_id
+                          AND event.occurred_at > effect.completed_at
+                          AND (event.command_id IS NULL
+                            OR event.command_id NOT GLOB 'command:runtime-reconcile:*')
+                      )
+                    )
+                  )
               `;
             case "runtime":
               return sql`
