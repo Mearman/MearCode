@@ -30,6 +30,7 @@ import {
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProjectMutation } from "@t3tools/contracts/project";
+import { McpGatewaySignOutInput } from "@t3tools/contracts/provider";
 import { ProviderInstanceMutation } from "@t3tools/contracts/providerInstance";
 import { RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import { SecretRequestAnswerInput, SecretStorePastedInput } from "@t3tools/contracts/secretRequest";
@@ -318,6 +319,7 @@ const requiredScopesForSettingsUpdate = (payload: unknown) => {
     : [...new Set([...scopes, AuthProvidersManageScope])];
 };
 
+const decodeGatewaySignOut = Schema.decodeUnknownSync(Schema.toType(McpGatewaySignOutInput));
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
 const decodeAssetCreateUrlInput = Schema.decodeUnknownSync(AssetCreateUrlInput);
 const decodeSecretRequestAnswer = Schema.decodeUnknownSync(SecretRequestAnswerInput);
@@ -360,6 +362,13 @@ const requiredScopesForRpcCall = (
     ];
   }
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
+  // Without what the save needs, the sign-in would be gone and the save refused.
+  if (method === WS_METHODS.mcpGatewaySignOut) {
+    const { forSave } = decodeGatewaySignOut(payload);
+    const forSaveScopes =
+      forSave === undefined ? [] : requiredScopesForServerSettingsPatch(forSave);
+    return [...new Set([AuthProvidersManageScope, ...forSaveScopes])];
+  }
   // These send the credential they are given to a URL the caller names, as a saved setting would.
   if (
     (method === WS_METHODS.deviceSimlockIdentity ||

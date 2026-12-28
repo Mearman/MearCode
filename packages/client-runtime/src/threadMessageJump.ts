@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/global-date -- Clients call this from React handlers and store snapshots, outside an Effect runtime.
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 
+import { provisionalFeedMessageId } from "./state/openingThread.ts";
 import {
   messageFoldRunId,
   threadFeedEntryMatchesSource,
@@ -57,6 +58,8 @@ export function threadMessageJumpStep(input: {
   readonly latestRun: ThreadFeedLatestRun | null;
 }) {
   const { sourceId, feed, presented, latestRun } = input;
+  // The jump would end on a row the thread's detail is about to replace.
+  if (provisionalFeedMessageId(feed) === sourceId) return { _tag: "load" } as const;
   const entry = presented.find((row) => threadFeedEntryMatchesSource(row, sourceId));
   if (entry) return { _tag: "show", entry } as const;
   if (!feed.some((row) => threadFeedEntryMatchesSource(row, sourceId))) {

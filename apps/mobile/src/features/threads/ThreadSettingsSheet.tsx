@@ -103,6 +103,7 @@ import {
 } from "./provider-catalog-refresh";
 import { useBarOverlap, useSearchToolbarInset } from "../../components/ui/useBarInset";
 import type { AppBarSearch } from "../../components/ui/AppBar";
+import { useSaveEnvironmentSettings } from "../settings/useSaveEnvironmentSettings";
 import { ModelRow } from "./ThreadSettingsRows";
 import {
   compatibleRuntimeModeForChoices,
@@ -384,6 +385,7 @@ function ThreadSettingsSessionProvider(
     favorites: legacyFavorites,
   }).favorites;
   const saveSettings = useAtomCommand(serverEnvironment.updateSettings, "model favorites update");
+  const saveFavorite = useSaveEnvironmentSettings();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes the one-time legacy model favorites migration to server settings once per connection
   useEffect(() => {
     if (
@@ -449,14 +451,9 @@ function ThreadSettingsSessionProvider(
     pendingFavorites.current.set(key, pending);
     setRailChoice(rail);
     void Haptics.selectionAsync();
-    const result = await saveSettings({
-      environmentId: environmentId,
-      input: {
-        patch: {
-          setModelFavorites: modelFavoriteChanges(providers, favorites, row, pending.favorite),
-          ...(currentSettings.favorites === null ? { migrateModelPreferences: { favorites } } : {}),
-        },
-      },
+    const result = await saveFavorite(environmentId, {
+      setModelFavorites: modelFavoriteChanges(providers, favorites, row, pending.favorite),
+      ...(currentSettings.favorites === null ? { migrateModelPreferences: { favorites } } : {}),
     });
     if (
       AsyncResult.isSuccess(result) &&

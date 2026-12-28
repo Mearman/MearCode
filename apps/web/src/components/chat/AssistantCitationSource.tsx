@@ -378,6 +378,7 @@ export function AssistantCitationSource({
   request,
   listRef,
   textInFrame = false,
+  provisional = false,
   children,
 }: {
   messageId: MessageId;
@@ -387,6 +388,8 @@ export function AssistantCitationSource({
   listRef: RefObject<LegendListRef | null>;
   /** The text sits in a sandboxed frame, where a quote can be neither found nor called changed. */
   textInFrame?: boolean;
+  /** The text stands in for the message's own and can be cut, so nothing in it can be cited. */
+  provisional?: boolean;
   children: ReactNode;
 }) {
   const m = useMessages();
@@ -404,7 +407,7 @@ export function AssistantCitationSource({
       ref={rootRef}
       tabIndex={-1}
       className="outline-none"
-      data-assistant-citation-source={messageId}
+      data-assistant-citation-source={provisional ? undefined : messageId}
       data-assistant-citation-environment={threadRef?.environmentId}
       data-assistant-citation-thread={threadRef?.threadId}
     >

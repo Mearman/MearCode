@@ -35,6 +35,8 @@ A folder you imported into cannot list, import, or delete sessions from the agen
 - **Not copied**: scheduled tasks, webhooks, workflow runs, guest links, paired devices, linked environments, T3 Connect, provider and MCP sign-ins that MearCode manages, worktrees, and logs. Set these up again if you want them here.
 - **Turned off**: automatic settling, cleanup, pulling, resuming, provider updates, workflows, and guest links. Turn on the ones you want in **Settings**.
 
+An invalid entry in the settings is copied but not used until you correct it in `settings.json`. The command names each one.
+
 A project whose folder is inside T3 Code's data folder keeps its threads, but its folder is not copied. The command names each one. <!-- product-name: keep -->
 
 ## If the import is refused

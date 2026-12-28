@@ -434,6 +434,11 @@ export class SessionStore extends Context.Service<
       SessionCredentialError | ServerAuthInvalidCredentialError | ServerAuthInternalError
     >;
     readonly verify: (token: string) => Effect.Effect<VerifiedSession, SessionCredentialError>;
+    /**
+     * True for a session token or WebSocket ticket that is malformed or badly signed, which is
+     * refused whatever is stored. Reads nothing that is stored.
+     */
+    readonly lacksValidSignature: (token: string) => Effect.Effect<boolean>;
     /** Checks that a session row is still present, unrevoked, and unexpired. */
     readonly verifyActive: (
       sessionId: AuthSessionId,
@@ -831,6 +836,26 @@ const make = Effect.gen(function* () {
     },
   );
 
+  /** The encoded payload of a token this server signed. Reads nothing that is stored. */
+  const openToken = Effect.fnUntraced(function* <Malformed, BadlySigned>(
+    token: string,
+    failures: { readonly malformed: () => Malformed; readonly badlySigned: () => BadlySigned },
+  ) {
+    const [encodedPayload, signature, extra] = token.split(".");
+    if (!encodedPayload || !signature || extra !== undefined) {
+      return yield* Effect.fail(failures.malformed());
+    }
+    if (!(yield* signer.verify(encodedPayload, signature))) {
+      return yield* Effect.fail(failures.badlySigned());
+    }
+    return encodedPayload;
+  });
+
+  const lacksValidSignature: SessionStore["Service"]["lacksValidSignature"] = (token) =>
+    devAuth?.matches(token)
+      ? Effect.succeed(false)
+      : openToken(token, { malformed: () => true, badlySigned: () => true }).pipe(Effect.isFailure);
+
   const verify: SessionStore["Service"]["verify"] = Effect.fn("SessionStore.verify")(
     function* (token) {
       if (devAuth?.matches(token)) {
@@ -869,14 +894,10 @@ const make = Effect.gen(function* () {
           scopes: row.value.scopes,
         } satisfies VerifiedSession;
       }
-      const [encodedPayload, signature, extra] = token.split(".");
-      if (!encodedPayload || !signature || extra !== undefined) {
-        return yield* new MalformedSessionTokenError({});
-      }
-
-      if (!(yield* signer.verify(encodedPayload, signature))) {
-        return yield* new InvalidSessionTokenSignatureError({});
-      }
+      const encodedPayload = yield* openToken(token, {
+        malformed: () => new MalformedSessionTokenError({}),
+        badlySigned: () => new InvalidSessionTokenSignatureError({}),
+      });
 
       const claims = yield* decodeSessionClaims(base64UrlDecodeUtf8(encodedPayload)).pipe(
         Effect.mapError((cause) => new InvalidSessionTokenPayloadError({ cause })),
@@ -999,13 +1020,10 @@ const make = Effect.gen(function* () {
 
   const renew: SessionStore["Service"]["renew"] = Effect.fn("SessionStore.renew")(
     function* (token, input) {
-      const [encodedPayload, signature, extra] = token.split(".");
-      if (!encodedPayload || !signature || extra !== undefined) {
-        return yield* new MalformedSessionTokenError({});
-      }
-      if (!(yield* signer.verify(encodedPayload, signature))) {
-        return yield* new InvalidSessionTokenSignatureError({});
-      }
+      const encodedPayload = yield* openToken(token, {
+        malformed: () => new MalformedSessionTokenError({}),
+        badlySigned: () => new InvalidSessionTokenSignatureError({}),
+      });
       const claims = yield* decodeSessionClaims(base64UrlDecodeUtf8(encodedPayload)).pipe(
         Effect.mapError((cause) => new InvalidSessionTokenPayloadError({ cause })),
       );
@@ -1118,14 +1136,10 @@ const make = Effect.gen(function* () {
   const verifyWebSocketToken: SessionStore["Service"]["verifyWebSocketToken"] = Effect.fn(
     "SessionStore.verifyWebSocketToken",
   )(function* (token) {
-    const [encodedPayload, signature, extra] = token.split(".");
-    if (!encodedPayload || !signature || extra !== undefined) {
-      return yield* new MalformedWebSocketTokenError({});
-    }
-
-    if (!(yield* signer.verify(encodedPayload, signature))) {
-      return yield* new InvalidWebSocketTokenSignatureError({});
-    }
+    const encodedPayload = yield* openToken(token, {
+      malformed: () => new MalformedWebSocketTokenError({}),
+      badlySigned: () => new InvalidWebSocketTokenSignatureError({}),
+    });
 
     const claims = yield* decodeWebSocketClaims(base64UrlDecodeUtf8(encodedPayload)).pipe(
       Effect.mapError((cause) => new InvalidWebSocketTokenPayloadError({ cause })),
@@ -1378,6 +1392,7 @@ const make = Effect.gen(function* () {
     renew,
     extend,
     verify,
+    lacksValidSignature,
     verifyActive,
     issueWebSocketToken,
     verifyWebSocketToken,

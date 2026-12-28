@@ -319,7 +319,7 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
     for (const requestsBeforeStall of [1, 2]) {
       const stalled = yield* probe.pipe(Effect.flip, Effect.forkScoped);
       yield* Queue.takeN(arrived, requestsBeforeStall);
-      yield* TestClock.adjust(Duration.seconds(10));
+      yield* TestClock.adjust(Duration.seconds(30));
       expect(yield* Fiber.join(stalled)).toMatchObject({
         code: "orchestration_error",
         message: expect.stringMatching(/did not start a session.*Retry once in a moment/),

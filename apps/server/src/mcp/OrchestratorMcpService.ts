@@ -1227,6 +1227,7 @@ function listItemFromShell(
     pinned: shell.pinnedAt != null,
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...threadBackgroundWork(shell),
+    ...(shell.runLiveness === undefined ? {} : { liveness: shell.runLiveness }),
     waitingForInput: shell.pendingRuntimeRequest !== null,
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
@@ -1349,6 +1350,7 @@ function threadDetail(
     latestRunId: shell.latestRunId,
     ...(shell.lastErrorClass == null ? {} : { lastErrorClass: shell.lastErrorClass }),
     ...(shell.usageLimitResetAt == null ? {} : { usageLimitResetAt: shell.usageLimitResetAt }),
+    ...(shell.runLiveness === undefined ? {} : { liveness: shell.runLiveness }),
     activeRunId: detailActiveRunId(shell, projection),
     providerInstanceId: projection.thread.modelSelection.instanceId,
     model: projection.thread.modelSelection.model,
@@ -2591,6 +2593,12 @@ const make = Effect.gen(function* () {
         ? terminalTransfers.find((transfer) => transfer.sourcePoint.runId === undefined)
         : undefined);
     const terminalStatus = terminalRun === undefined ? null : taskStatusForRun(terminalRun);
+    const liveness = isTerminalTaskStatus(status)
+      ? undefined
+      : child.runs.findLast(
+          (run) =>
+            run.status === "preparing" || run.status === "starting" || run.status === "running",
+        )?.liveness;
     const resultContextTransferId = resultTransfer?.id ?? null;
     const latestTerminalResultContextTransferId = terminalTransfer?.id ?? null;
     const modelSelection = executionRun?.modelSelection ??
@@ -2638,6 +2646,7 @@ const make = Effect.gen(function* () {
           ? null
           : pendingTaskApproval(child, task.id, childRun),
       waitTimedOut,
+      ...(liveness === undefined ? {} : { liveness }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
