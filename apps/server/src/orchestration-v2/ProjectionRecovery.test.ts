@@ -2379,7 +2379,7 @@ it.effect.each([
 
     yield* setArchived(yield* DateTime.now);
     yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id });
-    const waiting = { stopOffered: false, queued: "queued", unsettled: true };
+    const waiting = { stopOffered: false, queued: "queued" as const, unsettled: true };
     assert.deepEqual(yield* state, waiting);
     yield* restart;
     assert.deepEqual(yield* state, waiting, "a start leaves an archived thread's queue alone");
