@@ -196,11 +196,14 @@ export function instanceDisabledForProject(
  * The provider's latest run stopped on its usage limit and nothing ran after it.
  * With `now` (automatic starts), a run on another provider since does not lift
  * a reported reset still in the future; an unknown reset is lifted, as transient 429s are.
+ * `afterReset` reads the thread's own latest run by the same rule, for a start that nobody has to
+ * continue the thread for.
  */
 export function usageLimitHoldsQueue(
   projection: Pick<QueueWaitProjection, "runs" | "turnItems" | "providerSessions">,
   providerInstanceId: ProviderInstanceId,
   now?: DateTime.Utc,
+  afterReset = false,
 ): boolean {
   let latestSession: OrchestrationV2ThreadProjection["providerSessions"][number] | undefined;
   for (const session of projection.providerSessions) {
@@ -218,7 +221,7 @@ export function usageLimitHoldsQueue(
     latestSession?.lastError ?? null,
   );
   if (limited === null) return false;
-  if (latestExecutedRun(projection.runs)?.id === limited.id) return true;
+  if (!afterReset && latestExecutedRun(projection.runs)?.id === limited.id) return true;
   if (now === undefined) return false;
   const resetAt = latestRootProviderFailure(limited, projection.turnItems)?.resetAt;
   return resetAt != null && Date.parse(resetAt) > DateTime.toEpochMillis(now);
@@ -247,9 +250,14 @@ export function threadQueueBlock(
 export function queueStartBlock(
   projection: QueueWaitProjection,
   run: Pick<OrchestrationV2Run, "providerInstanceId">,
-  facts: Pick<QueueWaitFacts, "now" | "runtimeModeCeiling">,
+  facts: Pick<QueueWaitFacts, "now" | "runtimeModeCeiling"> & {
+    /** The run may start by itself once the limit has reset, without the thread being continued. */
+    readonly afterReset?: true | undefined;
+  },
 ): "usage_limit" | "runtime_mode" | null {
-  if (usageLimitHoldsQueue(projection, run.providerInstanceId, facts.now)) return "usage_limit";
+  if (usageLimitHoldsQueue(projection, run.providerInstanceId, facts.now, facts.afterReset)) {
+    return "usage_limit";
+  }
   return isRuntimeModeAbove(projection.thread.runtimeMode, facts.runtimeModeCeiling)
     ? "runtime_mode"
     : null;

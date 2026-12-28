@@ -13706,6 +13706,8 @@
   "8f978068b714399f": "Steruje bieżącą turą, gdy może ona przyjąć nowe dane. W przeciwnym razie działa jak Kolejkuj, czyli rozpoczyna nową turę, gdy wątek jest bezczynny.",
   "d874c11f939e934c": "Poprzednie uruchomienie pominięto: wciąż czekało w wątku, gdy nadeszła pora następnego.",
   "8422d25fd0265c3a": "Ostatnie uruchomienie pominięto: poprzednie wciąż czekało w wątku.",
+  "5844eb0965d292b1": "Ostatnie uruchomienie pominięto: agent nie przeczytał jeszcze poprzedniego.",
+  "a0005c069cba0cba": "Ostatnie uruchomienie pominięto: wciąż trwała praca w tle z poprzedniego.",
   "d8723a78c19fdc4e": "Pominięto zaplanowane uruchomienie.",
   "7434809c62781474": "W kolejce",
   "bbf04c5214fca9bb": "Dostarczanie",

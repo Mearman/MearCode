@@ -17,7 +17,6 @@ export type TimedOccurrenceChange =
 const KEPT_PER_TASK = 20;
 
 const REPLACED: ScheduledTaskSkipReason = "next_run_due";
-const KEPT_WAITING: ScheduledTaskSkipReason = "previous_run_waiting";
 
 /** Forgets the skipped run a task shows. Run it with the write that starts any run of the task. */
 export const forgetSkipped = Effect.fn("TimedOccurrences.forgetSkipped")(function* (
@@ -36,11 +35,14 @@ export const record = Effect.fn("TimedOccurrences.record")(function* (input: {
   readonly threadId: ThreadId | null;
   readonly messageId: MessageId;
   readonly sentAt: string;
+  readonly prompt: string;
 }) {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
-    INSERT OR REPLACE INTO fork_timed_occurrences (message_id, task_id, thread_id, sent_at)
-    VALUES (${input.messageId}, ${input.taskId}, ${input.threadId}, ${input.sentAt})
+    INSERT OR REPLACE INTO fork_timed_occurrences (message_id, task_id, thread_id, sent_at, prompt)
+    VALUES (
+      ${input.messageId}, ${input.taskId}, ${input.threadId}, ${input.sentAt}, ${input.prompt}
+    )
   `;
   yield* sql`
     DELETE FROM fork_timed_occurrences
@@ -51,18 +53,19 @@ export const record = Effect.fn("TimedOccurrences.record")(function* (input: {
   `;
 });
 
-/** Records a time that sent nothing, because the same prompt from an earlier time still waits. */
-export const recordKeptWaiting = Effect.fn("TimedOccurrences.recordKeptWaiting")(function* (input: {
+/** Records a time that sent nothing because of what an earlier time sent. */
+export const recordNotSent = Effect.fn("TimedOccurrences.recordNotSent")(function* (input: {
   readonly taskId: ScheduledTaskId;
   readonly messageId: MessageId;
   readonly dueAt: string;
-  readonly waiting: MessageId;
+  readonly earlier: MessageId;
+  readonly reason: Exclude<ScheduledTaskSkipReason, "next_run_due">;
 }) {
   const sql = yield* SqlClient.SqlClient;
   yield* forgetSkipped(input.taskId);
   yield* sql`
     INSERT INTO fork_timed_occurrences (message_id, task_id, sent_at, skipped_by, skip_reason)
-    VALUES (${input.messageId}, ${input.taskId}, ${input.dueAt}, ${input.waiting}, ${KEPT_WAITING})
+    VALUES (${input.messageId}, ${input.taskId}, ${input.dueAt}, ${input.earlier}, ${input.reason})
   `;
 });
 
@@ -99,8 +102,15 @@ export const timedAmong = Effect.fn("TimedOccurrences.timedAmong")(function* (
   if (messageIds.length === 0) return new Set<MessageId>();
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<{ readonly message_id: MessageId }>`
-    SELECT message_id FROM fork_timed_occurrences
-    WHERE skipped_by IS NULL AND ${sql.in("message_id", messageIds)}
+    SELECT occurrence.message_id FROM fork_timed_occurrences AS occurrence
+    LEFT JOIN orchestration_v2_projection_messages AS message
+      ON message.message_id = occurrence.message_id
+    WHERE occurrence.skipped_by IS NULL AND ${sql.in("occurrence.message_id", messageIds)}
+      -- A message on its way to the thread is not stored yet.
+      AND (message.message_id IS NULL OR (
+        json_extract(message.payload_json, '$.text') = occurrence.prompt
+        AND json_array_length(message.payload_json, '$.attachments') = 0
+      ))
   `;
   return new Set(rows.map((row) => row.message_id));
 });

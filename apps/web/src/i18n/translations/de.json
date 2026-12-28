@@ -13181,6 +13181,8 @@
   "8f978068b714399f": "Lenkt die aktuelle Runde um, wenn sie neue Eingaben annehmen kann. Andernfalls verhält es sich wie „Einreihen“, das eine neue Runde startet, wenn der Thread inaktiv ist.",
   "d874c11f939e934c": "Die vorherige Ausführung wurde übersprungen: Sie wartete noch im Thread, als die nächste fällig war.",
   "8422d25fd0265c3a": "Die letzte Ausführung wurde übersprungen: Die vorherige wartete noch im Thread.",
+  "5844eb0965d292b1": "Die letzte Ausführung wurde übersprungen: Der Agent hatte die vorherige noch nicht gelesen.",
+  "a0005c069cba0cba": "Die letzte Ausführung wurde übersprungen: Hintergrundarbeit der vorherigen lief noch.",
   "d8723a78c19fdc4e": "Eine geplante Ausführung wurde übersprungen.",
   "7434809c62781474": "In Warteschlange",
   "bbf04c5214fca9bb": "Zustellung",

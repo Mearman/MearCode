@@ -1146,8 +1146,9 @@ export const layer = Layer.effect(
           .filter((message) => message.scheduledTaskId === taskId)
           .map((message) => [message.id, message] as const),
       );
-      if (awaiting.some((run) => taskMessages.has(run.userMessageId))) {
-        return { state: "awaiting" as const };
+      const awaitingRun = awaiting.find((run) => taskMessages.has(run.userMessageId));
+      if (awaitingRun !== undefined) {
+        return { state: "awaiting" as const, messageId: awaitingRun.userMessageId };
       }
       // A webhook delivery or "Run now" that waits is a request of its own, and so is an edited run.
       const timed = yield* TimedOccurrences.timedAmong([...taskMessages.keys()]).pipe(withSql);
@@ -1713,7 +1714,13 @@ export const layer = Layer.effect(
               ),
             ))
           ) {
-            yield* rescheduleMissedRun(active, startedAt, "previous steer still unread");
+            yield* rescheduleMissedRun(
+              active,
+              startedAt,
+              "previous steer still unread",
+              undefined,
+              { earlier: latestTimed, reason: "previous_steer_unread" },
+            );
             return { task: active, threadId: null, dispatchFailed: false };
           }
           const occurrence = yield* unfinishedOccurrence(
@@ -1768,11 +1775,11 @@ export const layer = Layer.effect(
                 startedAt,
                 "previous occurrence still waiting",
                 undefined,
-                occurrence.message.id,
+                { earlier: occurrence.message.id, reason: "previous_run_waiting" },
               );
               // A limit or mode that no longer blocks the thread does not start its queue by itself.
               if (occurrence.idle) {
-                yield* threadManagement.startWaitingRun(threadId).pipe(
+                yield* threadManagement.startWaitingRun(threadId, occurrence.run.id).pipe(
                   Effect.catch((cause) =>
                     Effect.logWarning("Could not start a waiting schedule task run", {
                       taskId: active.id,
@@ -1783,17 +1790,25 @@ export const layer = Layer.effect(
               }
               return { task: active, threadId: null, dispatchFailed: false };
             }
-            // Otherwise this run is sent, and the orchestrator puts it in the waiting one's place.
-            if (steered || occurrence.state === "awaiting") {
+            if (occurrence.state === "awaiting") {
               yield* rescheduleMissedRun(
                 active,
                 startedAt,
-                steered
-                  ? "previous occurrence steered into the running turn"
-                  : "previous occurrence still awaiting background work",
+                "previous occurrence still awaiting background work",
+                undefined,
+                { earlier: occurrence.messageId, reason: "previous_run_background_work" },
               );
               return { task: active, threadId: null, dispatchFailed: false };
             }
+            if (steered) {
+              yield* rescheduleMissedRun(
+                active,
+                startedAt,
+                "previous occurrence steered into the running turn",
+              );
+              return { task: active, threadId: null, dispatchFailed: false };
+            }
+            // This run is sent, and the orchestrator puts it in the waiting one's place.
           }
         }
         // Run now and webhook deliveries are explicit requests, so only timed runs check first.
@@ -1860,6 +1875,7 @@ export const layer = Layer.effect(
                     threadId: boundThreadId,
                     messageId,
                     sentAt: startedAtIso,
+                    prompt: active.prompt,
                   });
                 }
               }),
@@ -2147,8 +2163,8 @@ export const layer = Layer.effect(
       now: DateTime.DateTime,
       reason = "missed",
       runError?: string,
-      /** The message that still waits with the same prompt, when that is why this time is skipped. */
-      waiting?: MessageId,
+      /** Shown on the task: what an earlier time sent, and why that keeps this one from being sent. */
+      skipped?: Pick<Parameters<typeof TimedOccurrences.recordNotSent>[0], "earlier" | "reason">,
     ) {
       const next = nextRunAt(task, now, task.nextRunAt);
       yield* Effect.logInfo("Skipping schedule task run", {
@@ -2179,19 +2195,19 @@ export const layer = Layer.effect(
         RETURNING task_id
       `;
       const updated = yield* (
-        waiting === undefined
+        skipped === undefined
           ? update
           : sql.withTransaction(
               Effect.tap(update, (rows) =>
                 rows.length === 0
                   ? Effect.void
-                  : TimedOccurrences.recordKeptWaiting({
+                  : TimedOccurrences.recordNotSent({
                       taskId: task.id,
                       messageId: MessageId.make(
                         `scheduled-task-message:${directRunFireKey(task.id, now, "scheduled")}`,
                       ),
                       dueAt: iso(now),
-                      waiting,
+                      ...skipped,
                     }).pipe(withSql),
               ),
             )

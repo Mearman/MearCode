@@ -329,7 +329,7 @@ import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -643,9 +643,14 @@ export interface OrchestratorV2DispatchResult {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
-  /** Starts the thread's next unheld run if nothing blocks it any more. Releases no hold. */
+  /**
+   * For a timed run that is due while it waits unheld in an idle thread. Starts the thread's next
+   * run if nothing blocks it any more. After a usage limit has reset it starts the timed run alone,
+   * as in an empty queue: a person's messages wait until the thread goes on. Releases no hold.
+   */
   readonly startWaitingRun: (
     threadId: ThreadId,
+    timedRunId: RunId,
   ) => Effect.Effect<void, OrchestratorProjectionError>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -3216,6 +3221,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
         readonly latestRunEnded?: boolean;
         readonly userStarted?: boolean;
+        /** Start after a usage limit that has reset, also when it ended the thread's latest run. */
+        readonly afterReset?: true;
       },
     ) {
       if (!(yield* projectionStore.canStartQueuedRun(threadId))) {
@@ -3317,6 +3324,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const startBlock = queueStartBlock(projection, queuedRun, {
         now: options?.userStarted === true ? undefined : yield* DateTime.now,
         runtimeModeCeiling: runtimeModeCeiling?.maxRuntimeMode,
+        afterReset: options?.afterReset,
       });
       if (startBlock !== null) {
         return { _tag: "waiting" as const, reason: startBlock };
@@ -3347,6 +3355,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const providerFailed =
         failureClass !== undefined &&
         failureClass !== "validation_error" &&
+        // The check above let this limit pass as reset, so it holds nothing.
+        !(options?.afterReset === true && failureClass === "usage_limit") &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
       if (worktreeMissing || instanceDisabled || providerFailed) {
         // Holding the next fresh occurrence blocks every later tick of the same task.
@@ -22013,8 +22023,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   return OrchestratorV2.of({
     resumeQueuedRuns,
     startWaitingRun: Effect.fn("Orchestrator.startWaitingRun")(
-      function* (threadId: ThreadId) {
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+      function* (threadId: ThreadId, timedRunId: RunId) {
+        yield* threadDispatch.withLock(
+          threadId,
+          Effect.gen(function* () {
+            // A poll can beat the run-end reaction: the ended run's unread steers go first, and its
+            // failure holds the queue as that reaction would.
+            yield* requeueUnreadSteers(threadId);
+            const outcome = yield* startNextQueuedRunOnce(threadId, { latestRunEnded: true });
+            if (outcome._tag === "held" && outcome.leftUnheld) {
+              yield* startNextQueuedRunOnce(threadId);
+            }
+            if (outcome._tag !== "waiting" || outcome.reason !== "usage_limit") return;
+            const { limitRecovery } = yield* projectionStore.getThread(threadId);
+            const now = DateTime.toEpochMillis(yield* DateTime.now);
+            // Automatic resuming continues the cut turn, which a timed run ahead of it would drop.
+            if (
+              limitRecovery?.autoResume === true &&
+              now - Date.parse(limitRecovery.resetAt) < MAX_OVERDUE_ARM_MS
+            ) {
+              return;
+            }
+            yield* startNextQueuedRunOnce(threadId, {
+              latestRunEnded: true,
+              queuedRunId: timedRunId,
+              afterReset: true,
+            });
+          }),
+        );
       },
       (effect, threadId) =>
         effect.pipe(

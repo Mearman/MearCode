@@ -247,7 +247,11 @@ export const ScheduledTaskRunStatus = Schema.Literals(["never", "running", "succ
 export type ScheduledTaskRunStatus = typeof ScheduledTaskRunStatus.Type;
 
 /** Why a timed run was skipped. A closed list here, an open string on the wire. */
-export type ScheduledTaskSkipReason = "next_run_due" | "previous_run_waiting";
+export type ScheduledTaskSkipReason =
+  | "next_run_due"
+  | "previous_run_waiting"
+  | "previous_steer_unread"
+  | "previous_run_background_work";
 
 /** A timed run that never started. `at` is when it was due or sent to its thread's queue. */
 export const ScheduledTaskSkippedRun = Schema.Struct({

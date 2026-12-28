@@ -7774,6 +7774,8 @@
   "8f978068b714399f": "Réoriente le tour en cours lorsqu’il peut recevoir de nouvelles instructions. Sinon, fonctionne comme « File d’attente », qui démarre un nouveau tour lorsque le fil est inactif.",
   "d874c11f939e934c": "L’exécution précédente a été ignorée : elle attendait encore dans le fil quand la suivante devait commencer.",
   "8422d25fd0265c3a": "La dernière exécution a été ignorée : la précédente attendait encore dans le fil.",
+  "5844eb0965d292b1": "La dernière exécution a été ignorée : l’agent n’avait pas encore lu la précédente.",
+  "a0005c069cba0cba": "La dernière exécution a été ignorée : le travail en arrière-plan de la précédente était encore en cours.",
   "d8723a78c19fdc4e": "Une exécution planifiée a été ignorée.",
   "e28153207f21dbf5": "Tous les jours à 02:00",
   "c7ad0565a997b609": "Vérification nocturne des dépendances",

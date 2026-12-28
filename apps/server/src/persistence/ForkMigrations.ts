@@ -74,7 +74,8 @@ const peerSendUploads: ForkMigration = [
 
 // The runs that a task's schedule sent. One with no row was sent some other way, or a person edited
 // it while it waited. `thread_id` is empty for one that made its own thread. `skipped_by` is the message
-// that runs in place of one that was skipped, which may never have been sent.
+// that runs in place of one that was skipped, which may never have been sent. `prompt` is the text sent:
+// stock T3 Code edits a message without touching this table.
 const timedOccurrences: ForkMigration = [
   11,
   "TimedOccurrences",
@@ -86,6 +87,7 @@ const timedOccurrences: ForkMigration = [
         task_id TEXT NOT NULL,
         thread_id TEXT,
         sent_at TEXT NOT NULL,
+        prompt TEXT,
         skipped_by TEXT,
         skip_reason TEXT
       )

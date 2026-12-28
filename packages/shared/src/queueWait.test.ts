@@ -12,6 +12,7 @@ import {
   type QueueWaitFacts,
   type QueueWaitProjection,
   type QueueWaitReason,
+  queueStartBlock,
   releaseQueuedRun,
 } from "./queueWait.ts";
 
@@ -194,6 +195,24 @@ describe("queue wait reason", () => {
       lastWait(projection({ runs: [limited, elsewhere, next], turnItems })).reason;
     expect(reasonOf(run("3"))).toBe("usage_limit");
     expect(reasonOf(run("3", { queueRewinding: true }))).toBe("rewinding");
+  });
+
+  it("lets a timed run past the thread's own limit once that has reset", () => {
+    const limitedBy = (resetAt: string | null) =>
+      projection({
+        runs: [run("1", { status: "failed", rootNodeId: "node:1" }), waiting],
+        turnItems: [{ ...limitFailure, failure: { ...limitFailure.failure, resetAt } }],
+      });
+    const blockAt = (resetAt: string | null, afterReset?: true) =>
+      queueStartBlock(limitedBy(resetAt), waiting, {
+        now: DateTime.makeUnsafe("2026-01-01T12:00:00Z"),
+        runtimeModeCeiling: undefined,
+        afterReset,
+      });
+    expect(blockAt("2026-01-01T11:59:00Z")).toBe("usage_limit");
+    expect(blockAt("2026-01-01T11:59:00Z", true)).toBeNull();
+    expect(blockAt(null, true)).toBeNull();
+    expect(blockAt("2026-01-01T12:01:00Z", true)).toBe("usage_limit");
   });
 
   it("forgets the cause on release", () => {
