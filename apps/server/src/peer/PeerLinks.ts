@@ -123,6 +123,19 @@ type LinkCall =
   | "client-pairing"
   | "thread-read";
 
+/**
+ * How long to wait before a refused request is made once more, which is what tells a peer that
+ * cannot read its sessions for a moment from one that revoked the link.
+ */
+export const RefusalPause = Context.Reference<Duration.Duration>("t3/peer/PeerLinks/RefusalPause", {
+  defaultValue: () => Duration.millis(500),
+});
+
+export interface LinkOptions {
+  /** Runs before the pairing code goes to `origin`, where nothing proves who answers. */
+  readonly beforeUnprovenSignIn?: (origin: string) => Effect.Effect<void>;
+}
+
 /** What the last use of a link came to. */
 interface PeerLinkOutcome {
   /** Null once the peer accepted the link's credential. */
@@ -155,13 +168,17 @@ export class PeerLinks extends Context.Service<
   {
     /** Why links are off here, when a managed policy switches them off; links stay unlinkable. */
     readonly disabled?: string | undefined;
-    readonly link: (input: PeerLinkCreateInput) => Effect.Effect<PeerLink, PeerLinkError>;
+    readonly link: (
+      input: PeerLinkCreateInput,
+      options?: LinkOptions,
+    ) => Effect.Effect<PeerLink, PeerLinkError>;
     /**
      * Links like `link`, except that a machine whose link has not expired is
      * left as it is, with its pairing code unused.
      */
     readonly linkUnlessLinked: (
       input: PeerLinkCreateInput,
+      options?: LinkOptions,
     ) => Effect.Effect<{ readonly link: PeerLink; readonly alreadyLinked: boolean }, PeerLinkError>;
     readonly list: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
@@ -170,11 +187,6 @@ export class PeerLinks extends Context.Service<
     readonly get: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<PeerLink>, PeerLinkError>;
-    /**
-     * The origins among `urls` that linking would send a pairing code to although nothing proves
-     * who answers there. It asks no peer.
-     */
-    readonly unprovenOrigins: (urls: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
     /** Forgets the link here, then asks the peer to end the link's session. */
     readonly unlink: (
       environmentId: EnvironmentId,
@@ -345,6 +357,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const isOwnLoopback = yield* LoopbackHost;
+  const refusalPause = yield* RefusalPause;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const scope = yield* Scope.Scope;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
@@ -490,16 +503,6 @@ const make = Effect.gen(function* () {
       (made) => Effect.promise(() => made.close()),
     );
     return Option.some(httpClientOver(bound.fetch));
-  });
-
-  const unprovenOrigins: PeerLinks["Service"]["unprovenOrigins"] = Effect.fn(
-    "PeerLinks.unprovenOrigins",
-  )(function* (urls) {
-    const readTailnet = yield* Effect.cached(tailnetPeers);
-    const origins = yield* Effect.forEach(urls, (url) => Effect.option(peerOrigin(url)));
-    return yield* Effect.filter(new Set(origins.flatMap(Option.toArray)), (origin) =>
-      provenClient(origin, readTailnet).pipe(Effect.map(Option.isNone), Effect.scoped),
-    );
   });
 
   /** Signs in to the peer's `/mcp` with a pairing code: register, decide, exchange. */
@@ -710,6 +713,7 @@ const make = Effect.gen(function* () {
   const linkWith = Effect.fn("PeerLinks.link")(function* (
     input: PeerLinkCreateInput,
     keepLinked: boolean,
+    options: LinkOptions = {},
   ) {
     if (disabled !== undefined) {
       return yield* new PeerLinkError({ reason: "disabled", message: disabled });
@@ -794,6 +798,7 @@ const make = Effect.gen(function* () {
           message: `${peer.label} does not answer where Tailscale says it is, so no pairing code was sent.`,
         });
       }
+      yield* options.beforeUnprovenSignIn?.(unproven) ?? Effect.void;
       return yield* signIn(unproven, input, clientName, peerHttpClient);
     }).pipe(Effect.scoped);
     const now = yield* DateTime.now;
@@ -857,10 +862,10 @@ const make = Effect.gen(function* () {
     return { link: linked, alreadyLinked: false };
   });
 
-  const link: PeerLinks["Service"]["link"] = (input) =>
-    linkWith(input, false).pipe(Effect.map((result) => result.link));
-  const linkUnlessLinked: PeerLinks["Service"]["linkUnlessLinked"] = (input) =>
-    linkWith(input, true);
+  const link: PeerLinks["Service"]["link"] = (input, options) =>
+    linkWith(input, false, options).pipe(Effect.map((result) => result.link));
+  const linkUnlessLinked: PeerLinks["Service"]["linkUnlessLinked"] = (input, options) =>
+    linkWith(input, true, options);
 
   /** A peer's label follows its machine name, so the link takes the one its own address answers with. */
   const withLabel = (link: PeerLink, label: string) =>
@@ -988,7 +993,7 @@ const make = Effect.gen(function* () {
       );
       const first = yield* ask;
       // A peer that cannot read its sessions for a moment refuses too, so a refusal is asked twice.
-      const outcome = first?.answer === "refused" ? yield* ask : first;
+      const outcome = first?.answer === "refused" ? yield* Effect.delay(ask, refusalPause) : first;
       if (outcome !== undefined) yield* Deferred.succeed(settled, outcome);
     }, Effect.scoped);
 
@@ -1281,7 +1286,6 @@ const make = Effect.gen(function* () {
     list,
     names,
     get,
-    unprovenOrigins,
     unlink,
     resolve,
     secretName,

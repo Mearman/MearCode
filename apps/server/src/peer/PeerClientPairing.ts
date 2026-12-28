@@ -17,6 +17,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -157,6 +158,7 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const httpClient = yield* HttpClient.HttpClient;
+  const refusalPause = yield* PeerLinks.RefusalPause;
 
   /** What this environment's Connections calls the client that asked. */
   const clientLabelOf = (sessionId: AuthSessionId) =>
@@ -228,7 +230,11 @@ const make = Effect.gen(function* () {
       })
       .pipe(
         // Asked twice before it counts as refused, as every call over a link is.
-        Effect.retry({ times: 1, while: isUnauthorized }),
+        Effect.retry({
+          times: 1,
+          schedule: Schedule.spaced(refusalPause),
+          while: isUnauthorized,
+        }),
         Effect.timeout(PeerLinks.PROBE_TIMEOUT),
         Effect.tap(() =>
           links.recordOutcome(environmentId, { error: null, secretName: peer.secretName }),

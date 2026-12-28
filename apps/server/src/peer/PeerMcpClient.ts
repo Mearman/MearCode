@@ -240,6 +240,7 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const refusalPause = yield* PeerLinks.RefusalPause;
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -475,7 +476,7 @@ const make = Effect.gen(function* () {
     // A peer that cannot read its sessions for a moment refuses too. It refuses a call before it
     // runs, so the call itself is what asks again.
     const ask = attempt(input, used).pipe(
-      Effect.catchTags({ PeerLinkRefused: () => attempt(input, used) }),
+      Effect.catchTags({ PeerLinkRefused: () => Effect.delay(attempt(input, used), refusalPause) }),
     );
     let outcome = yield* Effect.result(ask);
     let unknown = Result.isFailure(outcome) && outcomeUnknown(outcome.failure);

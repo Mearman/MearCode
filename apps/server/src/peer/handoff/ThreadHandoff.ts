@@ -308,11 +308,7 @@ const make = Effect.gen(function* () {
         (cause) => new ThreadHandoffError({ reason: "failed", message: cause.message, cause }),
       ),
     );
-  const keepLinkOfMove = Effect.fnUntraced(function* (
-    handoffId: string,
-    secretName: string | undefined,
-  ) {
-    if (secretName === undefined) return;
+  const keepLinkOfMove = Effect.fnUntraced(function* (handoffId: string, secretName: string) {
     yield* sql`
       INSERT INTO fork_handoff_links (handoff_id, secret_name) VALUES (${handoffId}, ${secretName})
     `.pipe(Effect.orDie);
@@ -1617,7 +1613,8 @@ const make = Effect.gen(function* () {
     const link = (yield* links.list.pipe(Effect.orElseSucceed(() => []))).find(
       (candidate) => candidate.environmentId === input.environmentId,
     );
-    if (link === undefined) {
+    // One made only since then is not the link that was accepted.
+    if (link === undefined || acceptedOver === undefined) {
       return yield* new ThreadHandoffError({
         reason: "refused",
         message: "That environment is not linked.",

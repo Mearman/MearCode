@@ -126,6 +126,7 @@ const fromStatus = (status: number, code: string | undefined, label: string) => 
 const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
+  const refusalPause = yield* PeerLinks.RefusalPause;
 
   /**
    * Asks the linked environment for `route` of the thread. The response stays open until the
@@ -193,7 +194,12 @@ const make = Effect.gen(function* () {
       );
     const first = yield* ask;
     // A peer that cannot read its sessions for a moment refuses too, so a refusal is asked twice.
-    const response = first.status === 401 ? yield* ask : first;
+    let response = first;
+    if (first.status === 401) {
+      // Read to its end, or its connection stays taken for as long as the stream is open.
+      yield* first.text.pipe(Effect.timeout(timeout), Effect.ignore);
+      response = yield* Effect.delay(ask, refusalPause);
+    }
     if (response.status !== 200) {
       // A refusal whose body never arrives is still the refusal its status names.
       const refusal = yield* response.json.pipe(

@@ -159,6 +159,14 @@ const parseLinkBatch = (text: string) =>
     ];
   });
 
+/** Says that a pairing code is about to go where nothing proves who answers. */
+const warnOfUnprovenSignIn: PeerLinks.LinkOptions = {
+  beforeUnprovenSignIn: (origin) =>
+    Console.error(
+      `Nothing proves who answers at ${origin}. The pairing code goes to whoever does.`,
+    ),
+};
+
 const linkBatch = Effect.fn("environment.linkBatch")(function* (
   links: PeerLinks.PeerLinks["Service"],
   text: string,
@@ -179,20 +187,25 @@ const linkBatch = Effect.fn("environment.linkBatch")(function* (
             linked: false,
             text: `line ${entry.line}: failed: expected \`<url> <pairing-code>\``,
           })
-        : links.linkUnlessLinked({ url: entry.url, pairingCode: entry.pairingCode, access }).pipe(
-            Effect.map(({ link, alreadyLinked }) => ({
-              linked: true,
-              text: alreadyLinked
-                ? `${linkBatchEntryName(entry)}: already linked as ${link.label} (${link.environmentId}), left as it is`
-                : `${linkBatchEntryName(entry)}: linked ${link.label} (${link.environmentId}) with ${link.access} access`,
-            })),
-            Effect.catch((error) =>
-              Effect.succeed({
-                linked: false,
-                text: `${linkBatchEntryName(entry)}: ${FAILURE_KIND_LABELS[peerLinkFailureKind(error)]}: ${error.message}`,
-              }),
+        : links
+            .linkUnlessLinked(
+              { url: entry.url, pairingCode: entry.pairingCode, access },
+              warnOfUnprovenSignIn,
+            )
+            .pipe(
+              Effect.map(({ link, alreadyLinked }) => ({
+                linked: true,
+                text: alreadyLinked
+                  ? `${linkBatchEntryName(entry)}: already linked as ${link.label} (${link.environmentId}), left as it is`
+                  : `${linkBatchEntryName(entry)}: linked ${link.label} (${link.environmentId}) with ${link.access} access`,
+              })),
+              Effect.catch((error) =>
+                Effect.succeed({
+                  linked: false,
+                  text: `${linkBatchEntryName(entry)}: ${FAILURE_KIND_LABELS[peerLinkFailureKind(error)]}: ${error.message}`,
+                }),
+              ),
             ),
-          ),
     { concurrency: LINK_BATCH_CONCURRENCY },
   );
   const failed = outcomes.filter((outcome) => !outcome.linked).length;
@@ -202,18 +215,6 @@ const linkBatch = Effect.fn("environment.linkBatch")(function* (
   if (failed > 0) {
     return yield* new EnvironmentLinkBatchError({ failed, total: outcomes.length });
   }
-});
-
-/** Says beforehand that a pairing code goes where nothing proves who answers. */
-const warnOfUnprovenAddresses = Effect.fn("environment.warnOfUnprovenAddresses")(function* (
-  links: PeerLinks.PeerLinks["Service"],
-  urls: ReadonlyArray<string>,
-) {
-  const unproven = yield* links.unprovenOrigins(urls);
-  if (unproven.length === 0) return;
-  yield* Console.error(
-    `Nothing proves who answers at ${unproven.join(", ")}. The pairing code goes to whoever does.`,
-  );
 });
 
 const readLinkBatch = Effect.fn("environment.readLinkBatch")(function* (from: string) {
@@ -271,12 +272,7 @@ const environmentLinkCommand = Command.make("link", {
           });
         }
         const text = yield* readLinkBatch(flags.from.value);
-        return yield* runWithPeerLinks(flags, (links) =>
-          warnOfUnprovenAddresses(
-            links,
-            parseLinkBatch(text).map((entry) => entry.url),
-          ).pipe(Effect.andThen(linkBatch(links, text, flags.access))),
-        );
+        return yield* runWithPeerLinks(flags, (links) => linkBatch(links, text, flags.access));
       }
       if (Option.isNone(flags.url) || Option.isNone(flags.pairingCode)) {
         return yield* new EnvironmentLinkUsageError({
@@ -287,13 +283,10 @@ const environmentLinkCommand = Command.make("link", {
       const pairingCode = flags.pairingCode.value;
       return yield* runWithPeerLinks(flags, (links) =>
         Effect.gen(function* () {
-          yield* warnOfUnprovenAddresses(links, [url, ...flags.alternateUrl]);
-          const linked = yield* links.link({
-            url,
-            alternateUrls: flags.alternateUrl,
-            pairingCode,
-            access: flags.access,
-          });
+          const linked = yield* links.link(
+            { url, alternateUrls: flags.alternateUrl, pairingCode, access: flags.access },
+            warnOfUnprovenSignIn,
+          );
           yield* Console.log(
             `Linked ${linked.label} (${linked.environmentId}) with ${linked.access} access, until ${DateTime.formatIso(linked.expiresAt)}.\n`,
           );
