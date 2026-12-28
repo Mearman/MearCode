@@ -7,7 +7,7 @@ const mearcode = { repositoryIdentity: true, machineIdentity: true };
 
 describe("machineFingerprint", () => {
   it.each([
-    ["a stock server", { capabilities: stock }, null],
+    ["a stock server, or one that has not looked yet", { capabilities: stock }, null],
     [
       "a key",
       {
@@ -16,11 +16,11 @@ describe("machineFingerprint", () => {
       },
       { kind: "known", fingerprint: "EH7D-DX5B-KSRG-CYTL-7BKA-I36S-E4NX-X3KL" },
     ],
-    ["a server that could not read its key", { capabilities: mearcode }, { kind: "unreadable" }],
+    ["a server without a key to show", { capabilities: mearcode }, { kind: "unavailable" }],
     [
       "a key that is none",
       { capabilities: mearcode, identityKey: "not a key" },
-      { kind: "unreadable" },
+      { kind: "unavailable" },
     ],
   ])("reads %s", (_name, environment, expected) => {
     expect(machineFingerprint(environment)).toEqual(expected);

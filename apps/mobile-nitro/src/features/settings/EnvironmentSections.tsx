@@ -226,11 +226,12 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
   );
 }
 
-/** The fingerprint a person compares with the one the machine itself shows; a press copies it. */
+/** The fingerprint a person compares with the one the machine itself shows. */
 export function FingerprintSection(props: {
   readonly environment: ExecutionEnvironmentDescriptor;
 }) {
   const m = useMessages();
+  const [copied, setCopied] = useState<string | null>(null);
   const fingerprint = machineFingerprint(props.environment);
   if (fingerprint === null) return null;
   const text = machineFingerprintText(fingerprint, m);
@@ -240,9 +241,17 @@ export function FingerprintSection(props: {
       {...(fingerprint.kind === "known" ? { footer: m(MACHINE_FINGERPRINT_HELP) } : {})}
     >
       {fingerprint.kind === "known" ? (
-        <Pressable onPress={() => copyText(text)}>
+        <>
           <TextBlock title={text} lines={[]} />
-        </Pressable>
+          <ActionRow
+            icon={copied === text ? "checkmark" : "doc.on.doc"}
+            title={copied === text ? m(msg("Copied")) : m(msg("Copy"))}
+            onPress={() => {
+              copyText(text);
+              setCopied(text);
+            }}
+          />
+        </>
       ) : (
         <TextBlock lines={[text]} />
       )}
