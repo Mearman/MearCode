@@ -384,10 +384,10 @@ describe("the step that has to come before the queue can go on", () => {
         3,
       ],
       [
-        "keeps the busy session it moves back to",
+        "takes the conversation from the busy session it moves back to",
         { freshAt: 1 },
         ["own-history", providerInstanceId, "same-history"],
-        2,
+        3,
       ],
     ])("%s", (_, { shared = false, scheduled = false, freshAt = 0 }, instanceIds, started) => {
       const runs = instanceIds.map((instanceId, index) => ({
@@ -443,12 +443,19 @@ describe("the step that has to come before the queue can go on", () => {
       expect(started(own)).toEqual([]);
     });
 
-    it("ends only the session of the fresh message before it", () => {
+    const scheduled = { freshContext: true, scheduled: true };
+    it.each([
+      ["a schedule, then a fresh message", [scheduled, { freshContext: true }], 3],
+      ["a schedule, a reply, then a fresh message", [scheduled, {}, { freshContext: true }], 4],
+      ["a schedule, then a reply", [scheduled, {}], 2],
+    ] satisfies ReadonlyArray<
+      readonly [string, ReadonlyArray<{ freshContext?: true; scheduled?: true }>, number]
+    >)("judges a move to another account by the conversation after %s", (_, first, started) => {
       const base = working(modelSelection);
-      const runs = [modelSelection, modelSelection, sameHistory].map((selection, index) => ({
+      const runs = [...first, {}].map((fields, index) => ({
         ...held(index + 2, "background_work"),
-        modelSelection: selection,
-        ...(index < 2 ? { freshContext: true } : {}),
+        modelSelection: index === first.length ? sameHistory : modelSelection,
+        ...("freshContext" in fields ? { freshContext: true } : {}),
       }));
       const input = projection([ended("completed"), ...runs], {
         thread: base.thread,
@@ -456,6 +463,7 @@ describe("the step that has to come before the queue can go on", () => {
         providerSessions: [
           {
             providerInstanceId,
+            status: "ready",
             capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
           },
         ] as unknown as OrchestrationV2ThreadProjection["providerSessions"],
@@ -465,7 +473,31 @@ describe("the step that has to come before the queue can go on", () => {
           ? { ...message, scheduledTaskId: ScheduledTaskId.make("task") }
           : message,
       );
-      expect(startedBySend({ ...input, messages })).toEqual(["run:2", "run:3"]);
+      expect(startedBySend({ ...input, messages })).toEqual(
+        runs.slice(0, started).map(({ id }) => id),
+      );
+    });
+
+    it("lists work that a live session behind the active one still does", () => {
+      const input = working(sameHistory);
+      const [busy] = input.providerThreads;
+      const active = ProviderThreadId.make("schedule-thread");
+      const providerSessionId = "provider-session";
+      const behind = (status: "ready" | "stopped") => ({
+        ...input,
+        thread: { ...input.thread, activeProviderThreadId: active },
+        providerThreads: [
+          { ...busy, providerSessionId, ownerNodeId: null },
+          { id: active, providerInstanceId, providerSessionId: "other", ownerNodeId: null },
+        ] as unknown as OrchestrationV2ThreadProjection["providerThreads"],
+        providerSessions: [
+          { id: providerSessionId, providerInstanceId, status },
+        ] as unknown as OrchestrationV2ThreadProjection["providerSessions"],
+      });
+      expect(notice(behind("ready"))?.hint).toBe(
+        "Stop the background work or wait for it to finish",
+      );
+      expect(notice(behind("stopped"))?.button).toBe("Resume queue");
     });
 
     it("ends the session that a fresh message following the thread leaves, not the picked one", () => {

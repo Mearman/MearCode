@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { QueueHoldCause } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ThreadShell,
+  QueueHoldCause,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   describeQueueHold,
@@ -249,18 +252,17 @@ describe("Spec: Queue and Holds", () => {
   );
 
   describe("a session that still works beside a newer idle one on the same account", () => {
-    const twoSessions = (name: string) => {
+    const twoSessions = (name: string, work = { running: true }) => {
       const sessions: Array<string> = [];
       const account = {
         driver: "codex",
         continuationKey: "codex:home:/shared",
         capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
         // The first session opened on the account is the busy one.
-        hasPendingBackgroundWork: (id: string) =>
-          Effect.sync(() => {
-            if (sessions.length === 0) sessions.push(id);
-            return sessions[0] === id;
-          }),
+        hasPendingBackgroundWork: (id: string) => {
+          sessions.push(id);
+          return Effect.sync(() => work.running && sessions[0] === id);
+        },
       } as const;
       return Story.make({
         name,
@@ -293,28 +295,32 @@ describe("Spec: Queue and Holds", () => {
       );
     });
 
-    it.effect("holds a message that leaves the account after a fresh run back on it", () => {
-      const story = twoSessions("queue-busy-behind-fresh");
-      const t1 = Thread.ref("busy-behind-fresh");
-      return story(
-        Story.runningTurn(t1, "active"),
-        Story.when(Thread.queue(t1, "own history", { modelSelection: claudeModel })),
-        Story.when(
-          Thread.queue(t1, "start over", { freshContext: true, modelSelection: codexModel }),
-        ),
-        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
-        Story.advance("1 second"),
-        Story.emit(Provider.turnCompleted(t1)),
-        Story.turnStarts(t1, /own history/),
-        Story.advance("1 second"),
-        Story.emit(Provider.turnCompleted(t1)),
-        Story.turnStarts(t1, /start over/),
-        Story.emit(Provider.turnCompleted(t1)),
-        Story.runs(t1, ["completed", "completed", "completed", "queued:held"]),
-      );
-    });
+    it.effect(
+      "starts a message that leaves the account once a fresh run took the conversation from the work",
+      () => {
+        const story = twoSessions("queue-busy-behind-fresh");
+        const t1 = Thread.ref("busy-behind-fresh");
+        return story(
+          Story.runningTurn(t1, "active"),
+          Story.when(Thread.queue(t1, "own history", { modelSelection: claudeModel })),
+          Story.when(
+            Thread.queue(t1, "start over", { freshContext: true, modelSelection: codexModel }),
+          ),
+          Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+          Story.advance("1 second"),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, /own history/),
+          Story.advance("1 second"),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, /start over/),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, /other account/),
+          Story.runs(t1, ["completed", "completed", "completed", "running"]),
+        );
+      },
+    );
 
-    it.effect("holds a message after a fresh run that ends only the schedule's session", () => {
+    it.effect("starts a message after a fresh run that ends only the schedule's session", () => {
       const story = twoSessions("queue-busy-behind-two-fresh");
       const t1 = Thread.ref("busy-behind-two-fresh");
       return story(
@@ -334,15 +340,20 @@ describe("Spec: Queue and Holds", () => {
         Story.emit(Provider.turnCompleted(t1)),
         Story.turnStarts(t1, /start over/),
         Story.emit(Provider.turnCompleted(t1)),
-        Story.runs(t1, ["completed", "completed", "completed", "queued:held"]),
+        Story.turnStarts(t1, /other account/),
+        Story.runs(t1, ["completed", "completed", "completed", "running"]),
       );
     });
 
-    it.effect("refuses to leave the account at once by a switch or a message", () => {
-      const story = twoSessions("queue-busy-behind-direct");
-      const t1 = Thread.ref("busy-behind-direct");
+    it.effect("refuses to leave the account until Stop has ended the older session's work", () => {
+      const work = { running: true };
+      const story = twoSessions("queue-busy-behind-stop", work);
+      const t1 = Thread.ref("busy-behind-stop");
+      const tasks = (p: OrchestrationV2ThreadShell) =>
+        (p.pendingBackgroundTasks ?? []).map(({ taskId }) => taskId);
       return story(
         Story.runningTurn(t1, "active"),
+        Story.emit(Provider.backgroundTasks(t1, [{ taskId: "wakeup", kind: "command" }])),
         Story.advance("1 second"),
         Story.emit(Provider.turnCompleted(t1)),
         Story.when(
@@ -357,7 +368,20 @@ describe("Spec: Queue and Holds", () => {
         Story.rejected("OrchestratorDispatchError", /background agents or commands/),
         Story.when(Thread.send(t1, "other account", { modelSelection: altModel })),
         Story.rejected("OrchestratorDispatchError", /background agents or commands/),
-        Story.runs(t1, ["completed", "completed"]),
+        Story.shell(t1, (shell) => assert.deepEqual(tasks(shell), ["wakeup"])),
+
+        Story.when(Thread.stop(t1)),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        Story.succeed(Provider.interruptTurn),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        Story.projection(t1, () => {
+          work.running = false;
+        }),
+        Story.succeed(Provider.interruptTurn),
+        Story.when(Thread.switchProvider(t1, altModel)),
+        Story.when(Thread.send(t1, "other account")),
+        Story.turnStarts(t1, /other account/),
+        Story.runs(t1, ["completed", "completed", "running"]),
       );
     });
   });
