@@ -198,6 +198,42 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
     ),
   );
 
+  it.live("lets a server that answers while the launch lock is taken shut down", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = userdata.slice(0, -"/userdata".length);
+        const launchDir = `${home}/ssh-launch/key`;
+        const owner = yield* spawnSshLaunchedOwner(userdata);
+        yield* fs.makeDirectory(launchDir, { recursive: true });
+        yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
+        yield* fs.writeFileString(`${launchDir}/pid`, `${owner.pid}\n`);
+        yield* fs.writeFileString(`${launchDir}/starting`, `${owner.pid} 0.0.0 0 timed-out\n`);
+        const runtime = JSON.stringify({
+          version: 1,
+          pid: owner.pid,
+          port: 3999,
+          serverVersion: "0.0.0",
+        });
+        const reclaimed = yield* DesktopHomeOwner.reclaimHomeFromSshServer().pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            writeFileString: (file, contents, options) =>
+              (file === `${home}/ssh-launch/.launch.lock`
+                ? fs.writeFileString(`${userdata}/server-runtime.json`, runtime)
+                : Effect.void
+              ).pipe(Effect.andThen(fs.writeFileString(file, contents, options))),
+          }),
+        );
+        assert.isTrue(reclaimed);
+        if (owner.signalCode === null) {
+          yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+        }
+        assert.strictEqual(owner.signalCode, "SIGTERM");
+      }).pipe(Effect.scoped),
+    ),
+  );
+
   it.live("stops the server that a recorded host wrapper started", () =>
     withTempHome((userdata) =>
       Effect.gen(function* () {
