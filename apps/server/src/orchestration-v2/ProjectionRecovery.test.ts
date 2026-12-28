@@ -2265,7 +2265,8 @@ it.effect.each([
   { end: "died", at: "queue starts", marked: false },
   { end: "died", at: "flag is cleared", marked: true },
   { end: "died", at: "flag is cleared", marked: false },
-  { end: "failed", at: "queue starts", marked: true },
+  // A queue that fails to start fails its message instead, and that settles the continuation.
+  { end: "failed", at: "holds are released", marked: true },
 ] as const)(
   "startup settles a continuation again when its settlement $end before the $at (marked: $marked)",
   ({ end, at, marked }) => {
