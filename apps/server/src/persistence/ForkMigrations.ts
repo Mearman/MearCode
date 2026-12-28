@@ -75,7 +75,7 @@ const peerSendUploads: ForkMigration = [
 // The originals of records that were rebuilt or left out because this build could not read them.
 // AUTOINCREMENT, because the note of each heal takes its identity from an id here.
 const healedRecords: ForkMigration = [
-  8,
+  9,
   "HealedRecords",
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
