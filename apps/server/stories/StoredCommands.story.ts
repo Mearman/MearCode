@@ -931,6 +931,44 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect.each(["a turn", "only background work"] as const)(
+    "keeps a shared agent that never took the stopped prompt while another thread has %s",
+    (has) => {
+      const t = Thread.ref("stored-force-stop-unanswered-start-shared");
+      const other = Thread.ref("stored-force-stop-unanswered-start-shared-other");
+      return Story.make({
+        name: "stored-force-stop-unanswered-start-shared",
+        providers: { codex: { ...codex, scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(other)),
+        Story.when(Thread.send(other, "other work")),
+        Story.call(Provider.openSession, { threadId: other }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(other, "other work"),
+        has === "a turn"
+          ? []
+          : [
+              Story.emit(Provider.backgroundTasks(other, [work])),
+              Story.emit(Provider.turnCompleted(other)),
+            ],
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "first")),
+        Story.call(Provider.startTurn, { threadId: t, text: "first" }),
+        Story.when(Thread.queue(t, "waiting")),
+        Story.when(Thread.forceStop(t)),
+        // Only the stopped thread is let go. Closing the session would end the other one's work.
+        Story.call(Provider.unloadThread, { threadId: t }),
+        Story.succeed(Provider.unloadThread),
+        Story.notCalled(Provider.openSession),
+        Story.turnStarts(t, /waiting$/),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.runs(t, ["interrupted", "completed"]),
+        has === "a turn" ? Story.emit(Provider.turnCompleted(other)) : openWork(other, ["watcher"]),
+        Story.runs(other, ["completed"]),
+      );
+    },
+  );
+
   it.effect("stops work left on a shared agent before its next turn, after killing another", () => {
     const t = Thread.ref("stored-force-stop-two-agents");
     const other = Thread.ref("stored-force-stop-two-agents-other");
