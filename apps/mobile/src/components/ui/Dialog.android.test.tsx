@@ -40,6 +40,15 @@ vi.mock("../../features/settings/appearance/useScaledTextRole", () => ({
 }));
 vi.mock("../../lib/mobileTheme", () => ({ themeColorWithContrast: () => "#ffffff" }));
 
+import type { OutboxNotice } from "@t3tools/client-runtime/state/outbox-notices";
+import { presentOutboxNotices } from "@t3tools/client-runtime/state/outbox-notices";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import * as Effect from "effect/Effect";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource } from "gt-react-native";
+
+import { showOutboxNoticeAlert } from "../../features/threads/outboxNoticeAlert";
 import * as Dialog from "./Dialog.android";
 
 const roots: Root[] = [];
@@ -70,4 +79,57 @@ it("keeps presenting dialogs after an older root's Host unmounts", () => {
   act(() => Dialog.alert("Saved", undefined, [{ text: "OK" }]));
 
   expect(current.container.textContent).toContain("Saved");
+});
+
+// regression: one replaced dialog kept every later notice off the screen until the next start
+it("shows an outbox notice again after the dialog that replaced it, and never replaces one", async () => {
+  const { container } = mountHost();
+  const notice = (id: string): OutboxNotice => ({
+    id,
+    title: `Notice ${id}`,
+    description: "It was not applied.",
+    about: { type: "failed", commandId: CommandId.make(id) },
+  });
+  const closed: Array<string> = [];
+  const registry = AtomRegistry.make();
+  const noticesAtom = Atom.make([notice("one"), notice("two")]).pipe(Atom.keepAlive);
+  const press = (label: string) =>
+    act(async () => {
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === label)!
+        .click();
+    });
+
+  // At launch another service has a dialog up.
+  act(() => Dialog.alert("Permissions have changed", undefined, [{ text: "Later" }]));
+  let stop = () => {};
+  await act(async () => {
+    stop = presentOutboxNotices({
+      registry,
+      noticesAtom,
+      close: {
+        label: "close",
+        run: (_registry, { about }) =>
+          Effect.sync(() => {
+            if (about.type === "failed") closed.push(about.commandId);
+          }),
+      },
+      show: (shown) => showOutboxNoticeAlert(shown, mSource, Dialog.alertWhenFree),
+    });
+  });
+  expect(container.textContent).toContain("Permissions have changed");
+  await press("Later");
+  expect(container.textContent).toContain("Notice one");
+
+  await act(async () => Dialog.alert("Something else", undefined, [{ text: "Close" }]));
+  expect(container.textContent).toContain("Something else");
+  await press("Close");
+  expect(container.textContent).toContain("Notice one");
+  expect(closed).toEqual([]);
+
+  await press("Got it");
+  await vi.waitFor(() => expect(container.textContent).toContain("Notice two"));
+  await press("Got it");
+  await vi.waitFor(() => expect(closed).toEqual(["one", "two"]));
+  stop();
 });

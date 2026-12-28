@@ -466,6 +466,168 @@ it.effect("send answers the question a thread waits on instead of queuing behind
   ),
 );
 
+it.effect("a script can choose the send mode, and list, read and change queued messages", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-queue-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const calls: Array<{ readonly tool: string; readonly args: Record<string, unknown> }> = [];
+    let details: Record<string, unknown> = {};
+    const moved = {
+      environmentId: "environment-2",
+      label: "Other machine",
+      threadId: "thread-2",
+      followed: true,
+      note: "This thread moved.",
+    };
+    const entry = (id: string) => ({ queuedRunId: id, text: `Text of ${id}`, truncated: false });
+    const run = (...args: ReadonlyArray<string>) =>
+      Command.runWith(threadCommand, { version: "0.0.0" })([...args, "--base-dir", baseDir]).pipe(
+        provideToolSession((tool, args) => {
+          calls.push({ tool, args });
+          if (tool === "t3_pending_request") {
+            return Effect.succeed({ structuredContent: { requestIds: [] } });
+          }
+          if (tool === "t3_thread_send") {
+            return Effect.succeed({
+              structuredContent: {
+                threadId,
+                messageId: "message-1",
+                runId,
+                status: "queued",
+                delivery: "queued",
+                ...details,
+              },
+            });
+          }
+          if (tool !== "t3_queue") return Effect.die(`unexpected ${tool} call`);
+          if (args.action === "read") {
+            return Effect.succeed({ structuredContent: { ...entry("run-a"), position: 1, moved } });
+          }
+          if (args.action === "promote_to_steer") {
+            return Effect.succeed({ structuredContent: { delivery: "steered" } });
+          }
+          return Effect.succeed({
+            structuredContent:
+              args.action !== "list"
+                ? { sequence: 7 }
+                : args.cursor === undefined
+                  ? {
+                      // An older server's entry has none of the wait fields.
+                      items: [entry("run-a")],
+                      nextCursor: "1:run-a",
+                    }
+                  : {
+                      items: [
+                        {
+                          // A list leaves out what has its usual value.
+                          queuedRunId: "run-b",
+                          text: "Text of run-b",
+                          position: 2,
+                          waitReason: "held",
+                          holdCause: "stopped",
+                          sender: { kind: "agent", threadId: "thread-2" },
+                        },
+                      ],
+                      nextCursor: null,
+                    },
+          });
+        }),
+      );
+
+    yield* run("send", threadId, "Later");
+    assert.strictEqual(calls.at(-1)?.args.mode, "queue");
+    details = { position: 2, waitReason: "active_run", queuedBecause: "turn_starting" };
+    yield* run("send", threadId, "Now", "--mode", "auto");
+    assert.strictEqual(calls.at(-1)?.args.mode, "auto");
+    assert.strictEqual((yield* TestConsole.logLines).at(-1), "Queued.");
+    assert.match(String((yield* TestConsole.errorLines).at(-1)), /turn_starting/);
+    yield* run("send", threadId, "Now", "--mode", "auto", "--json");
+    assert.include(JSON.parse(String((yield* TestConsole.logLines).at(-1))), details);
+
+    yield* run("queue", "list", threadId, "--json");
+    const listed = JSON.parse(String((yield* TestConsole.logLines).at(-1))) as Array<{
+      queuedRunId: string;
+      sender?: unknown;
+    }>;
+    assert.deepStrictEqual(
+      listed.map((message) => message.queuedRunId),
+      ["run-a", "run-b"],
+    );
+    assert.deepStrictEqual(listed[1]?.sender, { kind: "agent", threadId: "thread-2" });
+    yield* run("queue", "list", threadId);
+    assert.match(String((yield* TestConsole.logLines).at(-1)), /^2 {2}run-b {2}held \(stopped\)/);
+
+    yield* run("queue", "read", threadId, "run-a");
+    assert.deepStrictEqual(calls.at(-1)?.args, { threadId, queuedRunId: "run-a", action: "read" });
+    assert.strictEqual((yield* TestConsole.logLines).at(-1), "Text of run-a");
+    assert.strictEqual((yield* TestConsole.errorLines).at(-1), moved.note);
+    yield* run("queue", "read", threadId, "run-a", "--json");
+    assert.deepStrictEqual(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+      ...entry("run-a"),
+      position: 1,
+      moved,
+    });
+
+    yield* run("queue", "edit", threadId, "run-a", "New text");
+    assert.deepStrictEqual(calls.at(-1)?.args, {
+      threadId,
+      queuedRunId: "run-a",
+      action: "edit",
+      text: "New text",
+    });
+    yield* run("queue", "steer", threadId, "run-a");
+    assert.deepStrictEqual(calls.at(-1)?.args, {
+      threadId,
+      queuedRunId: "run-a",
+      action: "promote_to_steer",
+    });
+    assert.strictEqual((yield* TestConsole.logLines).at(-1), "Steered into the running turn.");
+
+    yield* run("queue", "cancel", threadId, "run-a");
+    assert.deepStrictEqual(calls.at(-1)?.args, {
+      threadId,
+      queuedRunId: "run-a",
+      action: "cancel",
+    });
+    for (const [flags, beforeRunId] of [
+      [["--before", "run-a"], "run-a"],
+      [["--last"], null],
+    ] as const) {
+      yield* run("queue", "move", threadId, "run-b", ...flags);
+      assert.deepStrictEqual(calls.at(-1)?.args, {
+        threadId,
+        queuedRunId: "run-b",
+        action: "reorder",
+        beforeRunId,
+      });
+    }
+    const before = calls.length;
+    for (const flags of [[], ["--before", "run-a", "--last"]]) {
+      const refused = yield* Effect.flip(run("queue", "move", threadId, "run-b", ...flags));
+      assert.match(String(refused), /--before <message> or --last/);
+    }
+    assert.strictEqual(calls.length, before);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
+);
+
 it.effect("list resolves external tracked folders without overriding registered projects", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -1462,6 +1624,7 @@ it.effect.each([
       createdAt: at,
       updatedAt: at,
     };
+    const queued = { position: 2, waitReason: "active_run", queuedBecause: "turn_starting" };
     const session = provideToolSession((tool, args) => {
       if (tool === "t3_pending_request") {
         return Effect.succeed({ structuredContent: { requestIds: [] } });
@@ -1474,6 +1637,7 @@ it.effect.each([
             runId,
             status: "queued",
             delivery: "queued",
+            ...queued,
           },
         });
       }
@@ -1552,6 +1716,23 @@ it.effect.each([
     ]).pipe(session);
 
     assert.strictEqual((yield* TestConsole.logLines).at(-1), `Reply of ${runIds.at(-1)}.`);
+    const details = "position 2, waiting: active_run, not steered: turn_starting";
+    assert.deepStrictEqual(yield* TestConsole.errorLines, [details]);
+
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "send",
+      threadId,
+      "Go on",
+      "--wait",
+      "--json",
+      "--base-dir",
+      baseDir,
+    ]).pipe(session);
+    assert.deepStrictEqual(yield* TestConsole.errorLines, [details, details]);
+    assert.deepInclude(JSON.parse(String((yield* TestConsole.logLines).at(-1))), {
+      status: "completed",
+      sent: { delivery: "queued", ...queued },
+    });
   }).pipe(
     Effect.scoped,
     Effect.provide(

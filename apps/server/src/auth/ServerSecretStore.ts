@@ -1,8 +1,10 @@
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -15,7 +17,15 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
-import { acquireProbeSlot, ProbeSlots } from "../process/probeSlots.ts";
+import {
+  afterCall,
+  type BlockedListing,
+  BlockedPaths,
+  type PlaceState,
+  stateOfExit,
+} from "../process/blockedPaths.ts";
+import { acquireProbeSlot, ProbeSlots, recheckAlone } from "../process/probeSlots.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
 
 /**
@@ -243,6 +253,18 @@ export const make = Effect.gen(function* () {
   // A read stuck in open() keeps its libuv thread after every caller has given up.
   const slots = yield* ProbeSlots;
   const readDeadline = yield* ReadDeadline;
+  const blockedPaths = yield* BlockedPaths;
+  const platform = yield* HostProcess.Platform;
+
+  const stateOfRead = (
+    exit: Exit.Exit<unknown, SecretStoreReadError | SecretStoreReadTimeoutError>,
+  ): PlaceState => {
+    if (Exit.isSuccess(exit)) return "usable";
+    const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+    return failure?._tag === "SecretStoreReadError" && isPlatformError(failure.cause)
+      ? stateOfExit(Exit.fail(failure.cause), platform)
+      : "unknown";
+  };
 
   const readFileAt = (name: string, secretPath: string) =>
     fileSystem.readFile(secretPath).pipe(
@@ -291,9 +313,13 @@ export const make = Effect.gen(function* () {
           if (Deferred.isDoneUnsafe(entry.result)) return release();
           let settled = false;
           let clearOverdue: (() => void) | undefined;
+          let listed: BlockedListing | undefined;
+          const place = { path: secretPath, operation: "read-secret" as const };
           // Other probes stop waiting for a slot while this read is unlikely to give its one back.
           const deadline = yield* armDeadline(() => {
-            if (!settled) clearOverdue = slots.overdue("secret");
+            if (settled) return;
+            clearOverdue = slots.overdue("secret");
+            listed = blockedPaths.report({ ...place, cause: "stalled" });
           });
           const exit = yield* Effect.exit(readFileAt(name, secretPath));
           settled = true;
@@ -301,6 +327,15 @@ export const make = Effect.gen(function* () {
           release();
           yield* Deferred.done(entry.result, exit);
           yield* Fiber.interrupt(deadline);
+          yield* afterCall({
+            place,
+            state: stateOfRead(exit),
+            listed,
+            listsRefusals: true,
+            recheck: recheckAlone(
+              Effect.map(Effect.exit(sharedRead(name, secretPath)), stateOfRead),
+            ),
+          });
         });
         yield* acquireProbeSlot(slots, "secret").pipe(
           Effect.flatMap((release) => read.pipe(Effect.ensuring(Effect.sync(release)))),

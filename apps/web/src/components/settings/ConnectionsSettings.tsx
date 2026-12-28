@@ -49,6 +49,7 @@ import { useAccessEnvironment } from "./useAccessEnvironment";
 import { MachineFingerprintRow } from "./MachineFingerprintRow";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ManagedByOrganization } from "../ManagedPolicy";
+import { BlockedPathNotices } from "./BlockedPathNotices";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { KeychainEncryptionSetting } from "./KeychainEncryptionSetting";
 import { useSearchableSetting } from "./settingsSearch";
@@ -1221,6 +1222,15 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             {accessServerConfig?.managedPolicy ? (
               <div className="px-3 py-2 sm:px-4">
                 <ManagedByOrganization policy={accessServerConfig.managedPolicy} />
+              </div>
+            ) : null}
+            {accessEnvironment?.connection.phase === "connected" &&
+            accessServerConfig?.blockedPaths !== undefined ? (
+              <div className="px-3 py-2 sm:px-4">
+                <BlockedPathNotices
+                  hostLabel={accessEnvironment.label}
+                  serverConfig={accessServerConfig}
+                />
               </div>
             ) : null}
             {canManageLocalBackend ? (

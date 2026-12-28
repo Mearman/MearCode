@@ -47,6 +47,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
+  OrchestrationV2ProviderFailure,
   OrchestrationV2RunStatus,
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItemStatus,
@@ -342,6 +343,10 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  /** Set when the child failed: `summary` is then no answer. Absent from older servers. */
+  failure: Schema.optional(
+    OrchestrationV2ProviderFailure.mapFields(Struct.omit(["verificationUrl"])),
+  ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
@@ -355,6 +360,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),
+  /** Set while the child's active run is quiet or has not started. */
+  liveness: OrchestrationV2ThreadShell.fields.runLiveness,
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
@@ -562,6 +569,8 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
+  /** Set while the active run is quiet or has not started. */
+  liveness: OrchestrationV2ThreadShell.fields.runLiveness,
   /** A question or approval waits on an answer. Absent from linked environments that predate it. */
   waitingForInput: Schema.optional(Schema.Boolean),
   parentThreadId: Schema.NullOr(ThreadId),
@@ -651,6 +660,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   latestRunId: Schema.NullOr(RunId),
   lastErrorClass: OrchestrationV2ThreadShell.fields.lastErrorClass,
   usageLimitResetAt: OrchestrationV2ThreadShell.fields.usageLimitResetAt,
+  /** Set while the active run is quiet or has not started. Nothing stops it because of that. */
+  liveness: OrchestrationV2ThreadShell.fields.runLiveness,
   activeRunId: Schema.NullOr(RunId),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
@@ -730,6 +741,10 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   commandOutput: Schema.optional(Schema.String),
   textTruncated: Schema.Boolean,
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  /** What kind of failure an `error` item is. Its message is the item's text. */
+  failure: Schema.optional(
+    OrchestrationV2ProviderFailure.mapFields(Struct.omit(["message", "verificationUrl"])),
+  ),
   updatedAt: IsoDateTime,
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
@@ -819,6 +834,17 @@ export const orchestratorMcpQueueSendNext = (
     ? `Not delivered yet: the thread is mid-turn and will finish that turn without seeing this. If the turn is waiting for it, or it changes or informs what the turn is doing (a go-ahead, a release, an answer, a contract, a correction), call \`t3_queue\` with ${JSON.stringify({ action: "promote_to_steer", ...promote })} now. Leave it queued only if it is separate, later work. Omit \`mode\` on your next message, so a running turn sees it, unless that one is later work too.`
     : "The thread was idle, so this started at once and `queue` had no effect. Omit `mode` on your next message, unless it is later work: `queue` hides it from a running turn until that turn ends.";
 
+/** With delivery `queued`. Strings, and all optional: a linked environment may run another release. */
+export const orchestratorMcpQueuedSendFields = {
+  /** From 1, counting automatic notices too. Absent once the message left the queue. */
+  position: Schema.optional(PositiveInt),
+  /** Why it has not started, and what holds it, as `t3_queue` lists them. */
+  waitReason: Schema.optional(Schema.String),
+  holdCause: Schema.optional(Schema.String),
+  /** Why it queued instead of joining the running turn. Absent when it was sent to queue: by `mode`, or as a steer or restart that `freshContext` or `outputSchema` turned into one. */
+  queuedBecause: Schema.optional(Schema.String),
+};
+
 export const OrchestratorMcpThreadSendResult = Schema.Struct({
   threadId: ThreadId,
   link: Schema.optional(Schema.String),
@@ -829,6 +855,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
+  ...orchestratorMcpQueuedSendFields,
   next: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
@@ -1024,11 +1051,33 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       }),
     ).check(Schema.isMaxLength(MAX_HANDOFF_SUBAGENT_BRANCHES)),
   ),
+  /**
+   * The agent's own session as a pending upload, or why it did not come. With it the agent goes on
+   * from that session; otherwise it reads `messages`. Only for a server with `threadSessionImport`.
+   */
+  nativeSession: Schema.optional(
+    Schema.Union([
+      Schema.Struct({
+        attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+        driver: ProviderDriverKind,
+        format: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+        version: PositiveInt,
+        sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+        /** The entry a rewound conversation continues from. */
+        headId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+      }),
+      Schema.Struct({ left: TrimmedNonEmptyString.check(Schema.isMaxLength(500)) }),
+    ]),
+  ),
   messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
   continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
 });
 export type OrchestratorMcpThreadImportInput = typeof OrchestratorMcpThreadImportInput.Type;
+
+export type OrchestratorMcpNativeSession = NonNullable<
+  OrchestratorMcpThreadImportInput["nativeSession"]
+>;
 
 /** The message that starts a moved thread's first turn where it landed. */
 export const threadMoveMessageId = (threadId: ThreadId) => MessageId.make(`${threadId}:continue`);

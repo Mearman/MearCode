@@ -1,11 +1,25 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, beforeAll, describe, expect, it, vi } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 
-// A fork's names are read when a module loads, so the global goes in before the imports.
-beforeAll(() => {
-  vi.stubGlobal("__T3CODE_DESKTOP_PRODUCT_NAME__", "Example Fork");
+// A build's names are read when a module loads, so the global goes in before the imports.
+const openBuild = (productName: string | undefined) => {
+  vi.stubGlobal("__T3CODE_DESKTOP_PRODUCT_NAME__", productName);
   vi.resetModules();
-});
+};
+
+const asUpstream = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => openBuild(undefined)),
+    () => effect,
+    () => Effect.sync(() => openBuild("Example Fork")),
+  );
+
+beforeAll(() => openBuild("Example Fork"));
 
 afterAll(() => {
   vi.unstubAllGlobals();
@@ -36,6 +50,33 @@ describe("a fork beside upstream", () => {
     expect(() => assertOwnHome("/home/me/.examplefork", "/home/me")).not.toThrow();
   });
 
+  it.effect("is an environment of its own for the same person", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const environmentId = Effect.gen(function* () {
+        const [{ resolveBaseDir }, { layerTest }, { layerIdentity, ServerEnvironmentIdentity }] =
+          yield* Effect.promise(() =>
+            Promise.all([
+              import("./os-jank.ts"),
+              import("./config.ts"),
+              import("./environment/ServerEnvironment.ts"),
+            ]),
+          );
+        const baseDir = yield* resolveBaseDir(undefined).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+        );
+        return yield* ServerEnvironmentIdentity.pipe(
+          Effect.flatMap(({ getEnvironmentId }) => getEnvironmentId),
+          Effect.provide(layerIdentity.pipe(Layer.provide(layerTest(home, baseDir)))),
+        );
+      });
+      const fork = yield* environmentId;
+      expect(yield* asUpstream(environmentId)).not.toBe(fork);
+      expect(yield* environmentId).toBe(fork);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("alone has a command that copies upstream's data folder", () =>
     Effect.gen(function* () {
       const commandNames = Effect.gen(function* () {
@@ -44,17 +85,7 @@ describe("a fork beside upstream", () => {
         return cli.subcommands.flatMap((group) => group.commands).map(({ name }) => name);
       });
       expect(yield* commandNames).toContain("import");
-
-      vi.stubGlobal("__T3CODE_DESKTOP_PRODUCT_NAME__", undefined);
-      vi.resetModules();
-      expect(yield* commandNames).not.toContain("import");
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          vi.stubGlobal("__T3CODE_DESKTOP_PRODUCT_NAME__", "Example Fork");
-          vi.resetModules();
-        }),
-      ),
-    ),
+      expect(yield* asUpstream(commandNames)).not.toContain("import");
+    }),
   );
 });

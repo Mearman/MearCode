@@ -119,6 +119,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(firstSession.subject).toBe("reusable-dev-token-child");
         expect(secondSession.subject).toBe("reusable-dev-token-child");
         expect((yield* sessions.verify(token)).subject).toBe("reusable-dev-token");
+        expect(yield* sessions.lacksValidSignature(token)).toBe(false);
         const before = yield* serverAuth.listClientSessions(firstSession.sessionId);
         const denied = yield* serverAuth
           .exchangeBootstrapCredentialForAccessToken(token, ["review:write"], requestMetadata)

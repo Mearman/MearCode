@@ -20,11 +20,13 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -639,6 +641,105 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
       assert.equal(
         completedAt ? DateTime.formatIso(completedAt) : completedAt,
         DateTime.formatIso(cancelledAt),
+      );
+    }),
+  );
+
+  it.effect.each([
+    { key: "kill", when: "the agent has ended, by the kill or with its session", ends: true },
+    { key: "stuck", when: "a bounded wait for an agent that does not end", ends: false },
+    // Shows that the order below depends on the wait, and not on when the capture happens to run.
+    { key: "unguarded", when: "the lock, if it does not wait for the agent", ends: true },
+  ])("captures a force-stopped run only after $when", ({ key, ends }) =>
+    Effect.gen(function* () {
+      const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make(`thread:checkpoint-capture-${key}`);
+      const runId = RunId.make(`run:checkpoint-capture-${key}`);
+      const scopeId = CheckpointScopeId.make(`scope:checkpoint-capture-${key}`);
+      const rootNodeId = NodeId.make(`node:checkpoint-capture-${key}-root`);
+      const providerThreadId = ProviderThreadId.make(`provider-thread:checkpoint-capture-${key}`);
+      const baseline = makeCheckpoint(threadId, scopeId, 0, now, {
+        id: CheckpointId.make(`checkpoint:${key}-baseline-0`),
+        nodeId: rootNodeId,
+        ref: CheckpointRef.make(`checkpoint-ref:${key}-baseline-0`),
+      });
+      yield* seedCaptureContext({
+        key,
+        threadId,
+        run: makeRun(threadId, runId, now, {
+          providerThreadId,
+          rootNodeId,
+          status: "interrupted",
+          completedAt: now,
+        }),
+        rootNodeId,
+        scopeId,
+        providerThreadId,
+        now,
+        nodeStatus: "interrupted",
+        readyBaseline: baseline,
+      });
+      const captured = makeCheckpoint(threadId, scopeId, 1, now, {
+        id: CheckpointId.make(`checkpoint:${key}-captured-1`),
+        runId,
+        nodeId: rootNodeId,
+        parentCheckpointId: baseline.id,
+        appRunOrdinal: 1,
+        ref: CheckpointRef.make(`checkpoint-ref:${key}-captured-1`),
+      });
+      const order: Array<string> = [];
+      const layerCapture = Layer.fresh(CheckpointCaptureService.layer).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            Layer.succeed(
+              ThreadCommandExecutor.ThreadCommandExecutor,
+              key === "unguarded"
+                ? { ...threadCommands, awaitAgentEnd: () => Effect.void }
+                : threadCommands,
+            ),
+            decoratedCheckpointServiceLayer({
+              capture: () =>
+                Effect.sync(() => {
+                  order.push("captured");
+                  return captured;
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* CheckpointCaptureService.CheckpointCaptureServiceV2;
+        // Enough for a capture that does not wait to have read the files.
+        const letCaptureRun = Effect.gen(function* () {
+          for (let turn = 0; turn < 200; turn += 1) yield* Effect.yieldNow;
+        });
+        const [capture, agentEnded] = yield* threadCommands.withLock(
+          threadId,
+          Effect.gen(function* () {
+            const capture = yield* Effect.forkChild(service.execute({ threadId, runId, scopeId }));
+            // Nothing holds it yet but the lock.
+            yield* letCaptureRun;
+            order.push("locked");
+            const agentEnded = yield* threadCommands.holdUntilAgentEnds(threadId);
+            // A second Force stop that finds nothing left to end does not end the wait for the first.
+            yield* Effect.flatten(threadCommands.holdUntilAgentEnds(threadId));
+            yield* letCaptureRun;
+            order.push("unlocked");
+            return [capture, agentEnded] as const;
+          }),
+        );
+        yield* letCaptureRun;
+        order.push("waited");
+        yield* ends ? agentEnded : TestClock.adjust(ThreadCommandExecutor.FORCE_STOP_RELEASE_WAIT);
+        yield* Fiber.join(capture);
+      }).pipe(Effect.provide(layerCapture));
+      assert.deepEqual(
+        order,
+        key === "unguarded"
+          ? ["locked", "unlocked", "captured", "waited"]
+          : ["locked", "unlocked", "waited", "captured"],
       );
     }),
   );

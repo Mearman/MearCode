@@ -24,7 +24,7 @@ import * as ThreadCommandQueue from "../src/state/threadCommandQueue.ts";
 import { recordRpcStream } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
 
-const { Shell } = Story;
+const { Connection, Shell } = Story;
 const {
   CACHED_SEQUENCE,
   CURRENT_ORIGIN,
@@ -903,6 +903,36 @@ describe("Spec: Environment Shell Synchronization", () => {
     );
   });
 
+  it.effect("says since when a list that is asked for again has been owed", () => {
+    const box = Shell.familyBox("env-owed-since");
+    const expectOwedSince = (at: number) =>
+      Shell.expectState(box, `owed since ${at}`, (state) => {
+        expect(state.status).toBe("synchronizing");
+        expect(state.owesListSince).toBe(at);
+      });
+    return Story.make({ name: "shell-owed-since", hosts: [box] })(
+      Shell.setClock(NOW),
+      Shell.open(box),
+      Shell.acceptSub(box),
+      expectOwedSince(NOW),
+      Shell.push(box, Shell.snapshot(7), Shell.synced()),
+      Shell.expectLive(box, { sequence: 7 }),
+      Story.advance("60 seconds"),
+      Story.Network.wakeup("application-active"),
+      Shell.acceptSub(box),
+      expectOwedSince(NOW + 60_000),
+      // Asking once more for a list that is still owed gives no more time.
+      Story.advance("1 second"),
+      Story.Network.wakeup("application-active"),
+      Shell.acceptSub(box),
+      expectOwedSince(NOW + 60_000),
+      // An app that was suspended meanwhile starts the time again.
+      Story.Network.wakeup("application-active-long"),
+      Story.settle(),
+      expectOwedSince(NOW + 61_000),
+    );
+  });
+
   it.effect(
     "drops stale buffered throughSequence when application-active wakeup replaces an opening attempt",
     () => {
@@ -1172,6 +1202,47 @@ describe("Spec: Environment Shell Synchronization", () => {
       Shell.expectState(box, "the reopened copy keeps the sync time", (current) => {
         expect(current.lastConfirmedAt).toBe(NOW + HOUR);
       }),
+    );
+  });
+
+  it.effect("adds each history that it syncs with to what an unanswered command keeps", () => {
+    const box = Shell.box("env-shell-cursors");
+    const settled = { eventLogId: "one", sequence: 12 };
+
+    return Story.make({ name: "shell-cursors", hosts: [box] })(
+      Connection.storeAttemptedSettle(box, settled),
+      Shell.open(box),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.snapshot(9, { eventLogId: "two@links" }), Shell.synced()),
+      Shell.expectLive(box, { sequence: 9 }),
+      Connection.expectStoredCursors(box, [[settled, { eventLogId: "two", sequence: 9 }]]),
+      Shell.push(box, Shell.cursor(11)),
+      Shell.awaitSequence(box, 11),
+      Connection.expectStoredCursors(box, [[settled, { eventLogId: "two", sequence: 11 }]]),
+    );
+  });
+
+  it.effect("names the run of replayed changes only once the server has", () => {
+    const box = Shell.box("env-shell-cursor-run");
+    const settled = { eventLogId: "one", sequence: 9 };
+
+    return Story.make({ name: "shell-cursor-run", hosts: [box] })(
+      Shell.setClock(),
+      Shell.open(box),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.snapshot(9, { eventLogId: "one" }), Shell.synced()),
+      Shell.expectLive(box, { sequence: 9 }),
+      Connection.storeAttemptedSettle(box, settled),
+
+      // The server started again, so the change it replays is of a run that it names at the end.
+      Shell.reconnect(box, { minGeneration: 2 }),
+      Shell.acceptSub(box),
+      Shell.push(box, Shell.threadUpdated(10, { title: "Replayed" })),
+      Shell.awaitSequence(box, 10),
+      Connection.expectStoredCursors(box, [[settled]]),
+      Shell.push(box, { kind: "synchronized", throughSequence: 10, eventLogId: "two" }),
+      Shell.expectLive(box, { sequence: 10 }),
+      Connection.expectStoredCursors(box, [[settled, { eventLogId: "two", sequence: 10 }]]),
     );
   });
 

@@ -71,6 +71,10 @@ export const layer: Layer.Layer<
       readonly runId: RunId;
       readonly scopeId: CheckpointScopeId;
     }) {
+      // A Force stop queues this before it ends the agent. Files the agent writes until then belong
+      // to this run. The lock covers the kill, and the wait an agent that ends with its session.
+      yield* threadCommands.withLock(input.threadId, Effect.void);
+      yield* threadCommands.awaitAgentEnd(input.threadId);
       const context = yield* projections.getCheckpointCaptureContext(input.threadId, input, {
         preservedCheckpoints: "baselines",
       });
