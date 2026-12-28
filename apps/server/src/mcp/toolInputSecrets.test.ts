@@ -180,6 +180,86 @@ it("shows only the fields that are known to hold no secret", () => {
   }
 });
 
+const filtered = (value: unknown, others: unknown = value) => ({
+  type: "webhook",
+  signature: { header: "x-signature", encoding: "hex", prefix: "sha256=" },
+  dedupe: { replayKey: "{{body.id}}", coalesceWindowSeconds: 60 },
+  filters: [
+    { path: "headers.x-gitlab-token", op: "equals", value },
+    { path: "query.token", op: "in", value: Array.isArray(others) ? others : [others] },
+    { path: "body.pin", op: "startsWith", value },
+    { path: "body.action", op: "exists" },
+  ],
+});
+const shownFilters = () => {
+  const schedule = filtered("[withheld]");
+  schedule.filters[1]!.value = "[withheld]";
+  return schedule;
+};
+
+it("withholds what a webhook filter compares with", () => {
+  const schedule = filtered("SECRET");
+  for (const tool of ["schedule_task", "update_scheduled_task"]) {
+    for (const [input, shown] of [
+      [{ schedule }, { schedule: shownFilters() }],
+      [{ schedule: JSON.stringify(schedule) }, { schedule: JSON.stringify(shownFilters()) }],
+      [{ schedule: { type: "interval", everyMs: 60_000 } }, undefined],
+      [{ schedule: { type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2] } }, undefined],
+      [
+        {
+          schedule: {
+            type: "webhook",
+            signature: { header: "x-signature", key: "SECRET", secretRef: "SECRET" },
+            filters: "SECRET",
+            token: { value: "SECRET" },
+          },
+        },
+        {
+          schedule: {
+            type: "webhook",
+            signature: { header: "x-signature", key: "[withheld]", secretRef: "[withheld]" },
+            filters: "[withheld]",
+            token: "[withheld]",
+          },
+        },
+      ],
+    ] as const) {
+      assert.deepEqual(withoutToolInputSecrets(tool, input), shown ?? input);
+      assert.deepEqual(
+        withoutToolInputSecrets("mcp__t3-code__tool_call", { name: tool, arguments: input }),
+        { name: tool, arguments: shown ?? input },
+      );
+    }
+  }
+});
+
+it("withholds what a webhook filter compares with in the tasks that a tool answers", () => {
+  const task = {
+    scheduledTaskId: "task-1",
+    title: "Check the filters",
+    prompt: "Say which filters: matched.",
+    schedule: filtered("SECRET"),
+  };
+  const shown = { ...task, schedule: shownFilters() };
+  const answer = (value: unknown) => ({
+    content: [{ type: "text", text: JSON.stringify(value) }],
+    structuredContent: value,
+  });
+  for (const tool of ["schedule_task", "update_scheduled_task", "list_scheduled_tasks"]) {
+    for (const [name, input] of [
+      [`mcp__t3-code__${tool}`, {}],
+      ["tool_call", { name: tool, arguments: {} }],
+    ] as const) {
+      const read = (output: unknown) => withoutToolOutputSecrets(name, input, output);
+      assert.deepEqual(read(answer(task)), answer(shown));
+      assert.deepEqual(read(answer({ tasks: [task] })), answer({ tasks: [shown] }));
+      assert.equal(read(JSON.stringify(task).slice(0, -20)), "[withheld]");
+      const refusal = 'Expected a string at ["schedule"]["filters"][0]["value"]';
+      for (const text of ["Scheduled.", refusal]) assert.equal(read(text), text);
+    }
+  }
+});
+
 it("knows a tool_call by each name that an agent gives it", () => {
   const input = { name: "request_secret", arguments: { value: "SECRET" } };
   const shown = { name: "request_secret", arguments: { value: "[withheld]" } };
@@ -195,6 +275,7 @@ it("knows a tool_call by each name that an agent gives it", () => {
     "t3 code tool_call",
     "Running tool_call",
     "Run tool_call?",
+    "MCP Tool tool_call",
   ]) {
     assert.deepEqual(withoutToolInputSecrets(toolName, input), shown, toolName);
     assert.equal(withoutToolOutputSecrets(toolName, servers, "SECRET"), "[withheld]", toolName);

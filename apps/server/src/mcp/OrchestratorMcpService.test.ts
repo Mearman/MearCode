@@ -3964,6 +3964,52 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
     );
 
+    it.effect("keeps the credentials that a webhook filter compares with to itself", () =>
+      Effect.gen(function* () {
+        const schedule = (
+          token: string,
+        ): Extract<ScheduledTask["schedule"], { type: "webhook" }> => ({
+          type: "webhook",
+          signature: null,
+          filters: [
+            { path: "headers.x-gitlab-token", op: "equals", value: token },
+            { path: "headers.Cookie", op: "equals", value: token },
+            { path: "query.token", op: "in", value: [token] },
+            { path: "body.secret", op: "notEquals", value: token },
+            { path: "headers.x-github-event", op: "equals", value: "push" },
+            { path: "headers.authorization", op: "exists" },
+          ],
+        });
+        const upserted = yield* Ref.make(0);
+        const saved = task({ schedule: schedule("SECRET") });
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(service([saved], null, upserted)),
+        );
+        const create = { projectId, prompt: saved.prompt, schedule: schedule("SECRET") };
+        const update = { scheduledTaskId: saved.id, schedule: schedule("SECRET") };
+        const listed = yield* mcp.listScheduledTasks(supervisedClient, { projectId });
+        for (const summary of [
+          yield* mcp.scheduleTask(supervisedClient, create),
+          yield* mcp.updateScheduledTask(supervisedClient, update),
+          listed.tasks[0],
+        ]) {
+          assert.deepEqual(summary?.schedule, schedule("[withheld]"));
+        }
+        assert.equal(yield* Ref.get(upserted), 2);
+        // What was read cannot be saved over the credential.
+        for (const save of [
+          mcp.scheduleTask(supervisedClient, { ...create, schedule: schedule("[withheld]") }),
+          mcp.updateScheduledTask(supervisedClient, {
+            ...update,
+            schedule: schedule("[withheld]"),
+          }),
+        ]) {
+          assert.equal((yield* Effect.flip(save)).code, "invalid_request");
+        }
+        assert.equal(yield* Ref.get(upserted), 2);
+      }),
+    );
+
     it.effect("checks a bound task against its thread's current modes", () =>
       Effect.gen(function* () {
         const upserted = yield* Ref.make(0);

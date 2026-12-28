@@ -18,6 +18,10 @@ const CREDENTIAL_NAME =
   /^(authorization|proxy-authorization|cookie|set-cookie|x-t3-relay-.*)$|token|secret|signature|key|password|auth|credential|hmac|jwt|assertion/i;
 const REDACTED = "[redacted]";
 
+/** Whether `path`, such as `headers.x-gitlab-token`, names a credential in a request. */
+export const isCredentialPath = (path: string): boolean =>
+  path.split(".").some((name) => CREDENTIAL_NAME.test(name.trim()));
+
 export function redactHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(headers).map(([name, value]) => [

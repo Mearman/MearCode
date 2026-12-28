@@ -94,7 +94,11 @@ const hostile = [
         name: "mcp__t3-code__schedule_task",
         input: {
           prompt: "Triage each delivery",
-          schedule: { type: "webhook", signature: { secret: "SIGNING_SECRET" } },
+          schedule: {
+            type: "webhook",
+            signature: { secret: "SIGNING_SECRET" },
+            filters: [{ path: "headers.x-gitlab-token", op: "equals", value: "FILTER_SECRET" }],
+          },
         },
       },
     ]),
@@ -115,7 +119,17 @@ const hostile = [
       },
     ]),
     said("user", [
-      { type: "tool_result", tool_use_id: "call-5", content: "Scheduled again." },
+      {
+        type: "tool_result",
+        tool_use_id: "call-5",
+        content: [
+          { type: "text", text: "Scheduled again." },
+          {
+            type: "text",
+            text: '{"schedule":{"filters":[{"path":"body.pin","op":"in","value":["FILTER_SECRET"]}]}}',
+          },
+        ],
+      },
       {
         type: "tool_result",
         tool_use_id: "call-6",
@@ -225,6 +239,7 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
         "GOAL",
         "SENDER_SERVER",
         "SIGNING_SECRET",
+        "FILTER_SECRET",
         "SERVER_CREDENTIAL",
         "ENCRYPTED_",
         // Its call has no result left, which the API refuses.

@@ -1,7 +1,7 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { showsToolServers, withoutToolInputSecrets } from "../mcp/toolInputSecrets.ts";
+import { toolOutputRule, withoutToolInputSecrets } from "../mcp/toolInputSecrets.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 
 type Json = Readonly<Record<string, unknown>>;
@@ -67,8 +67,8 @@ const isEncrypted = (value: unknown): boolean =>
 export interface ClaudeToolCalls {
   /** What became of each. One without an entry has no result. */
   readonly results: Map<string, "readable" | "encrypted">;
-  /** Whether what each answered may be read elsewhere. */
-  readonly shown: Map<string, boolean>;
+  /** How what each answered may be read elsewhere. */
+  readonly shown: Map<string, (content: unknown) => unknown>;
 }
 export const noToolCalls = (): ClaudeToolCalls => ({ results: new Map(), shown: new Map() });
 
@@ -81,11 +81,10 @@ export const collectToolCalls = (line: string, { results, shown }: ClaudeToolCal
       results.set(block.tool_use_id, isEncrypted(block) ? "encrypted" : "readable");
     }
     if (isToolCall(block) && typeof block.id === "string") {
-      const hidden =
-        typeof block.name !== "string" ||
-        showsToolServers(block.name, block.input) ||
-        shown.get(block.id) === false;
-      shown.set(block.id, !hidden);
+      const rule =
+        typeof block.name === "string" ? toolOutputRule(block.name, block.input) : () => WITHHELD;
+      const earlier = shown.get(block.id);
+      shown.set(block.id, earlier === undefined ? rule : (content) => rule(earlier(content)));
     }
   }
 };
@@ -113,9 +112,9 @@ const portableBlock = (block: Json, calls: ClaudeToolCalls): ReadonlyArray<Json>
   if (block.type === "text") return [pick(block, ["type", "text"])];
   if (isEncrypted(block)) return [];
   // A result whose call is not in the session cannot be judged.
-  return typeof block.tool_use_id === "string" && calls.shown.get(block.tool_use_id) !== true
-    ? [{ ...block, content: WITHHELD }]
-    : [block];
+  if (typeof block.tool_use_id !== "string") return [block];
+  const rule = calls.shown.get(block.tool_use_id);
+  return [{ ...block, content: rule === undefined ? WITHHELD : rule(block.content) }];
 };
 
 const portableMessage = (record: Json, calls: ClaudeToolCalls) => {

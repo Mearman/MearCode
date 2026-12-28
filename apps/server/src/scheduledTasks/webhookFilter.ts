@@ -1,11 +1,17 @@
-import type { ScheduledTaskWebhookFilter } from "@t3tools/contracts/scheduledTask";
+import type {
+  ScheduledTaskSchedule,
+  ScheduledTaskUpsertSchedule,
+  ScheduledTaskWebhookFilter,
+} from "@t3tools/contracts/scheduledTask";
 
 import {
   hasWebhookWildcard,
+  isCredentialPath,
   isWebhookRawNumber,
   webhookExpressionResolver,
   type WebhookRequest,
 } from "./webhookTemplate.ts";
+import { WITHHELD } from "./webhookUrlToken.ts";
 
 export interface FailedWebhookFilter {
   readonly index: number;
@@ -71,3 +77,26 @@ export function findFailedWebhookFilter(
 export function describeFailedWebhookFilter(failed: FailedWebhookFilter): string {
   return `Filter ${failed.index + 1} (${failed.path}) did not match.`;
 }
+
+/** `schedule` as an agent may read it: a filter on a credential keeps the value to itself. */
+export const withoutFilterCredentials = (schedule: ScheduledTaskSchedule): ScheduledTaskSchedule =>
+  schedule.type !== "webhook" || schedule.filters === undefined
+    ? schedule
+    : {
+        ...schedule,
+        filters: schedule.filters.map((filter) => {
+          if (filter.op === "exists" || !isCredentialPath(filter.path)) return filter;
+          return filter.op === "in"
+            ? { ...filter, value: [WITHHELD] }
+            : { ...filter, value: WITHHELD };
+        }),
+      };
+
+/** Whether `schedule` holds a value as it was read, which would replace the credential itself. */
+export const hasWithheldFilter = (schedule: ScheduledTaskUpsertSchedule | undefined): boolean =>
+  schedule?.type === "webhook" &&
+  (schedule.filters ?? []).some(
+    (filter) =>
+      filter.op !== "exists" &&
+      (filter.op === "in" ? filter.value.includes(WITHHELD) : filter.value === WITHHELD),
+  );

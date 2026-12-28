@@ -208,6 +208,7 @@ import {
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
 import { withoutToolInputSecrets, withoutToolOutputSecrets } from "./toolInputSecrets.ts";
+import { hasWithheldFilter, withoutFilterCredentials } from "../scheduledTasks/webhookFilter.ts";
 import { withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -390,7 +391,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     // A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
     sendMode: scheduledTaskEffectiveSendMode(task),
-    schedule: task.schedule,
+    schedule: withoutFilterCredentials(task.schedule),
     nextRunAt: task.nextRunAt,
     lastRunStatus:
       task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
@@ -2920,6 +2921,16 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const requireFilterValues = (schedule: ScheduledTaskUpsertInput["schedule"] | undefined) =>
+    hasWithheldFilter(schedule)
+      ? Effect.fail(
+          failure(
+            "invalid_request",
+            "A webhook filter has the value [withheld], which stands for a credential that is not shown. Give the real value, or omit `filters` in an update to keep the stored ones.",
+          ),
+        )
+      : Effect.void;
+
   const requireScheduledTaskWithinLimits = Effect.fn(
     "OrchestratorMcpService.requireScheduledTaskWithinLimits",
   )(function* (
@@ -2964,6 +2975,7 @@ const make = Effect.gen(function* () {
 
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
+      yield* requireFilterValues(input.schedule);
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
@@ -3070,6 +3082,7 @@ const make = Effect.gen(function* () {
     ),
     updateScheduledTask: Effect.fn("OrchestratorMcpService.updateScheduledTask")(
       function* (scope, input) {
+        yield* requireFilterValues(input.schedule);
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
