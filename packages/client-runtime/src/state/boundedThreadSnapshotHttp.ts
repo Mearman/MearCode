@@ -100,6 +100,7 @@ export const layer: Layer.Layer<
           signer,
           remoteAuthorization,
           ...(options?.deferTurns === undefined ? {} : { deferTurns: options.deferTurns }),
+          ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
           ...(options?.historyGap === undefined ? {} : { historyGap: options.historyGap }),
         }).pipe(
           Effect.map((bounded): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({

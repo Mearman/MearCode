@@ -334,6 +334,9 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
 // One full connection attempt. A replaced supervisor never gets a session, so the wait must end.
 const BACKGROUND_SAVE_SESSION_WAIT = "90 seconds";
 
+// Slow links are what a page is saved ahead for, and a page cut short has used the link for nothing.
+const BACKGROUND_PAGE_TIMEOUT_MS = 90_000;
+
 export interface SaveLatestPageOptions {
   /**
    * Also saves the page of a thread at work. It is a point in time with its cursor, from which
@@ -390,6 +393,7 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
   yield* awaitLoadTurn(supervisor, session.value, "latest-page");
   const result = yield* services.snapshotLoader.load(prepared.value, threadId, {
     ...(services.historyGap ? { historyGap: true } : {}),
+    timeoutMs: BACKGROUND_PAGE_TIMEOUT_MS,
     ...(options.onBytes === undefined ? {} : { onBytes: options.onBytes }),
   });
   if (result._tag === "unavailable") return { _tag: "unavailable" };

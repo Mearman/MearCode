@@ -54,6 +54,7 @@ export const ThreadPages = {
         const saver = createThreadPageSaverAtom({
           runtime: yield* makeAtomRuntime(state, layerObserved),
           threadsAtom: Atom.make(rows),
+          allThreadsAtom: Atom.make(rows),
           aheadAtom: Atom.make(true),
           shellStatusAtom: () => Atom.make("live" as const),
           requestLoadingAtom: () => Atom.make(false),

@@ -202,6 +202,7 @@ export const installIdleThreadPages = (aheadAtom: Atom.Atom<boolean>) => {
     createThreadPageSaverAtom({
       runtime: connectionAtomRuntime,
       threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+      allThreadsAtom: environmentThreadShells.threadShellsAtom,
       aheadAtom,
       shellStatusAtom: environmentShell.statusAtom,
       requestLoadingAtom: pendingRequestAtoms.readingAtom,

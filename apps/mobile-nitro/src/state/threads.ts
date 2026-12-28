@@ -520,6 +520,7 @@ const saveThreadsAheadAtom = Atom.make(
 const threadPageSaverAtom = createThreadPageSaverAtom({
   runtime: connectionAtomRuntime,
   threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+  allThreadsAtom: environmentThreadShells.threadShellsAtom,
   aheadAtom: saveThreadsAheadAtom,
   shellStatusAtom: environmentShell.statusAtom,
   requestLoadingAtom: pendingRequestAtoms.readingAtom,

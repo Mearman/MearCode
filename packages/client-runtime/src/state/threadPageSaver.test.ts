@@ -65,6 +65,8 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
   readonly stored?: ReadonlyArray<ScopedThreadRef & Partial<SavedThreadCopy>>;
   readonly open?: ReadonlyArray<ScopedThreadRef>;
   readonly unavailable?: ReadonlySet<string>;
+  /** Pages of another size than `PAGE_BYTES`. */
+  readonly bytes?: Readonly<Record<string, number>>;
 }) {
   let views = yield* Queue.unbounded<ThreadPageView>();
   const asked: Array<string> = [];
@@ -92,14 +94,15 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         if (thread === undefined || options.unavailable?.has(ref.threadId)) {
           return { _tag: "unavailable" } as const;
         }
-        saveOptions?.onBytes?.(PAGE_BYTES);
+        const bytes = options.bytes?.[ref.threadId] ?? PAGE_BYTES;
+        saveOptions?.onBytes?.(bytes);
         const run = thread.latestRun;
         if (run?.completedAt === null && saveOptions?.running !== true) {
           return { _tag: "unchanged" } as const;
         }
         const copy = {
           threadId: ref.threadId,
-          bytes: PAGE_BYTES,
+          bytes,
           savedAt: 0,
           runs: run === null ? [] : [{ id: run.runId, finished: run.completedAt !== null }],
           asks: thread.waitingRequestId === undefined ? [] : [thread.waitingRequestId],
@@ -155,7 +158,7 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         ahead: true,
         live: new Set(listed.map((thread) => thread.environmentId)),
         reading: new Set(),
-        unsent: new Set(),
+        kept: new Set(),
         ...change,
       };
       // The test clock waits for all that follows from a timer it lets go off.
@@ -243,6 +246,14 @@ describe("runThreadPageSaver", () => {
       expect((yield* saver.show(listed)).toSorted()).toEqual(["a2", "a3", "a4", "a5", "b"]);
       expect(yield* saver.later(59_999)).toEqual([]);
       expect(yield* saver.later(1)).toEqual(["a1", "a0"]);
+
+      // One that never arrives counts as the largest, since part of it may have.
+      const cut = yield* makeSaver({
+        limits: { linkBytes: 5 * PAGE_BYTES, pageBytes: 2 * PAGE_BYTES },
+        unavailable: new Set(["c", "d"]),
+      });
+      expect(yield* cut.show([row("c", 2), row("d", 1)])).toEqual(["c"]);
+      expect(yield* cut.later(30 * 60_000)).toEqual(["c"]);
     }).pipe(Effect.scoped),
   );
 
@@ -276,8 +287,8 @@ describe("runThreadPageSaver", () => {
         row("read-new", 80),
         row("unread", 70, { unread: true }),
       ];
-      const unsent = new Set([threadKey(ref("unsent"))]);
-      expect(yield* saver.show(listed, { unsent })).toEqual(["unread", "read-new"]);
+      const kept = new Set([threadKey(ref("unsent"))]);
+      expect(yield* saver.show(listed, { kept })).toEqual(["unread", "read-new"]);
       expect(saver.dropped).toEqual(["unlisted", "settled", "read-old"]);
       expect(saver.stored().toSorted()).toEqual([
         "open",
@@ -288,7 +299,23 @@ describe("runThreadPageSaver", () => {
       ]);
 
       yield* saver.restart();
-      expect(yield* saver.show([...listed], { unsent })).toEqual([]);
+      expect(yield* saver.show([...listed], { kept })).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("stops at a page that is too large to stay, and does not try the ones after it", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({
+        limits: { storedBytes: 5 * PAGE_BYTES },
+        bytes: { large: 2 * PAGE_BYTES, next: 2 * PAGE_BYTES },
+      });
+      const listed = [
+        ...many(4, (index) => row(`a${index}`, 10 + index)),
+        row("large", 2),
+        row("next", 1),
+      ];
+      expect(yield* saver.show(listed)).toEqual(["a3", "a2", "a1", "a0", "large"]);
+      expect(saver.stored()).toEqual(["a3", "a2", "a1", "a0"]);
     }).pipe(Effect.scoped),
   );
 

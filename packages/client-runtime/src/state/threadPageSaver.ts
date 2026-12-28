@@ -58,8 +58,8 @@ export interface ThreadPageView {
   readonly live: ReadonlySet<EnvironmentId>;
   /** Machines that are still being asked what a waiting thread asks. That goes first. */
   readonly reading: ReadonlySet<EnvironmentId>;
-  /** Keys of the threads with something on the device that was not delivered. */
-  readonly unsent: ReadonlySet<string>;
+  /** Keys of the threads whose copies stay, whatever they are worth. */
+  readonly kept: ReadonlySet<string>;
 }
 
 /** Lower tiers go first, and within one the newest. */
@@ -176,7 +176,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         const stays =
           // Without its machine's list, nothing says what the copy is worth.
           !isListed ||
-          view?.unsent.has(key) === true ||
+          view?.kept.has(key) === true ||
           threads.isHeld(ref) ||
           (thread !== undefined && waitsForPerson(thread));
         const rank: Rank =
@@ -185,7 +185,9 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       });
     });
 
-  const makeRoom = Effect.fn("ThreadPageSaver.makeRoom")(function* () {
+  /** Returns whether the copy of `added` had to go again. */
+  const makeRoom = Effect.fn("ThreadPageSaver.makeRoom")(function* (added: ScopedThreadRef) {
+    let droppedAdded = false;
     const now = DateTime.formatIso(yield* DateTime.now);
     const ranked = rankedCopies(now);
     let total = ranked.reduce((sum, copy) => sum + copy.bytes, 0);
@@ -193,15 +195,17 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       .flatMap((copy) => (copy.rank === undefined ? [] : [{ ...copy, rank: copy.rank }]))
       .sort((left, right) => before(right.rank, left.rank));
     for (const { ref, key, bytes } of worstFirst) {
-      if (total <= limits.storedBytes) return;
+      if (total <= limits.storedBytes) break;
       const dropped = yield* threads.dropSavedCopy(ref, () => {
         const thread = rows().get(key);
-        return view?.unsent.has(key) !== true && (thread === undefined || !waitsForPerson(thread));
+        return view?.kept.has(key) !== true && (thread === undefined || !waitsForPerson(thread));
       });
       if (!dropped) continue;
       copies.get(ref.environmentId)?.delete(ref.threadId);
       total -= bytes;
+      if (key === threadKey(added)) droppedAdded = true;
     }
+    return droppedAdded;
   });
 
   const nextAhead = (
@@ -274,7 +278,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         const result = yield* threads.saveLatestPage(ref);
         if (result._tag === "saved") {
           copies.get(environmentId)?.set(ref.threadId, result.copy);
-          yield* makeRoom();
+          yield* makeRoom(ref);
         }
         continue;
       }
@@ -295,10 +299,12 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       const key = threadKey(ref);
       const version = versionOf(thread);
       stopped.delete(key);
+      const window = spent.get(environmentId);
+      let counted = false;
       const result = yield* threads.saveLatestPage(ref, {
         running: true,
         onBytes: (bytes) => {
-          const window = spent.get(environmentId);
+          counted = true;
           if (window !== undefined) window.bytes += bytes;
         },
       });
@@ -307,6 +313,8 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         continue;
       }
       if (result._tag === "unavailable") {
+        // A page that was cut short used the link, and nothing says how much of it.
+        if (!counted && window !== undefined) window.bytes += limits.pageBytes;
         const failed = (failures.get(key) ?? 0) + 1;
         failures.set(key, failed);
         if (failed >= UNAVAILABLE_TRIES) done.set(key, version);
@@ -317,7 +325,11 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       done.set(key, version);
       if (result._tag === "saved") {
         copies.get(environmentId)?.set(thread.id, result.copy);
-        yield* makeRoom();
+        // It was larger than most. What comes after it is worth less and would go as well.
+        if (yield* makeRoom(ref)) {
+          pending.delete(environmentId);
+          break;
+        }
       }
     }
   });
@@ -396,17 +408,17 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
 const sameSet = <A>(left: ReadonlySet<A>, right: ReadonlySet<A>) =>
   left.size === right.size && [...left].every((value) => right.has(value));
 
-/**
- * An atom that runs the saver while it is mounted. `unsentThreadsAtom` names the threads whose
- * copies stay whatever they are worth.
- */
+/** An atom that runs the saver while it is mounted. */
 export function createThreadPageSaverAtom<R, E>(input: {
   readonly runtime: Atom.AtomRuntime<EnvironmentThreads.EnvironmentThreads | R, E>;
   readonly threadsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
   readonly aheadAtom: Atom.Atom<boolean>;
   readonly shellStatusAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellStatus>;
   readonly requestLoadingAtom: (ref: ScopedThreadRef) => Atom.Atom<boolean>;
+  /** Keys of the threads with something on the device that was not delivered. */
   readonly unsentThreadsAtom: Atom.Atom<ReadonlySet<string>>;
+  /** Every thread, for those that wait for the person without a row of their own in a list. */
+  readonly allThreadsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
   readonly limits?: ThreadPageLimits;
 }) {
   const environmentIdsAtom = Atom.make(
@@ -437,12 +449,19 @@ export function createThreadPageSaverAtom<R, E>(input: {
         ),
       ),
   ).pipe(Atom.withEquality<ReadonlySet<EnvironmentId>>(sameSet));
+  const keptAtom = Atom.make(
+    (get): ReadonlySet<string> =>
+      new Set([
+        ...get(input.unsentThreadsAtom),
+        ...get(input.allThreadsAtom).filter(waitsForPerson).map(keyOf),
+      ]),
+  ).pipe(Atom.withEquality<ReadonlySet<string>>(sameSet));
   const viewAtom = Atom.make((get): ThreadPageView => ({
     threads: get(input.threadsAtom),
     ahead: get(input.aheadAtom),
     live: get(liveAtom),
     reading: get(readingAtom),
-    unsent: get(input.unsentThreadsAtom),
+    kept: get(keptAtom),
   }));
   return input.runtime
     .atom((get) =>

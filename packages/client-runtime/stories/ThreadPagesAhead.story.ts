@@ -11,7 +11,7 @@ import { v2ThreadShell } from "../src/state/orchestrationV2TestFixtures.ts";
 import type { HostRef } from "../testkit/story/Runner.ts";
 import * as Story from "../testkit/story/Story.ts";
 
-const { Thread, ThreadPages } = Story;
+const { Connection, Thread, ThreadPages } = Story;
 
 const pagedServer = {
   serverConfig: { threadResumeCompletionMarker: true, threadSnapshotPagination: true },
@@ -107,6 +107,19 @@ describe("Spec: threads saved ahead of opening", () => {
       Thread.mount(box, ThreadId.make("running")),
       Thread.acceptSub(box, { match: { afterSequence: 7 } }),
       Thread.expectHost(box, { boundedRequests: 4 }),
+    );
+  });
+
+  it.effect("a page may take longer over a slow link than someone would wait for it", () => {
+    const box = Thread.box("env-slow-link", pagedServer);
+    return Story.make({ name: "slow-link", hosts: [box] })(
+      open(box),
+      Connection.setEndpoint(box, { httpDelay: "60 seconds" }),
+      ThreadPages.start([row(box, "slow", "finished", 1)]),
+      Story.settle(),
+      Story.advance("60 seconds"),
+      ThreadPages.awaitSaved([box, "slow"]),
+      Thread.expectHost(box, { boundedRequests: 1 }),
     );
   });
 
