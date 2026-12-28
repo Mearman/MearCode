@@ -5534,7 +5534,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         // The server stops again before the worker sent the prompt.
         yield* TestClock.adjust("1 second");
         yield* recovery.reconcile("startup");
-        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverThreadWork;
         yield* expectResent;
         assert.deepInclude((yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0], {
           status: "running",

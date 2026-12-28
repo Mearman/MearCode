@@ -84,6 +84,7 @@ import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { userFacingDatabaseErrorMessage } from "./UserFacingErrors.ts";
+import * as SelfSentCompaction from "./SelfSentCompaction.ts";
 
 export interface ProviderEventRoutingState {
   readonly ownedThreadIds: ReadonlySet<ThreadId>;
@@ -1449,6 +1450,12 @@ export const layer: Layer.Layer<
             driver: input.providerThread.driver,
             nativeTurnId: `failed:${input.attempt.id}`,
           });
+        const endsAsDone = (failure: OrchestrationV2ProviderFailure) =>
+          input.idleCompaction === true
+            ? SelfSentCompaction.endsAsDone(projectionStore, input.run, {
+                failureClass: failure.class,
+              })
+            : Effect.succeed(false);
         const compactionFailure = (failure: OrchestrationV2ProviderFailure) =>
           asksToCompact(input.message) ? asCompactionFailure(failure) : failure;
         const makeFailedTerminalEvent = (
@@ -1496,20 +1503,21 @@ export const layer: Layer.Layer<
                 runId: input.run.id,
                 cause,
               });
+              const failure = compactionFailure(
+                makeProviderFailure({
+                  cause: Cause.squash(cause),
+                  message: "Run preparation failed.",
+                  class: "unknown",
+                }),
+              );
               yield* writeFinalRunEvents({
+                endsAsDone: yield* endsAsDone(failure),
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
                 providerThread: yield* loadProviderThread,
                 attempt: input.attempt,
-                terminal: makeFailedTerminalEvent(
-                  makeProviderFailure({
-                    cause: Cause.squash(cause),
-                    message: "Run preparation failed.",
-                    class: "unknown",
-                  }),
-                  input.providerTurnOrdinal * 100 + 1,
-                ),
+                terminal: makeFailedTerminalEvent(failure, input.providerTurnOrdinal * 100 + 1),
                 failureItemPersisted: false,
                 refreshAfterTurn,
                 writeIfRunCurrent: {
@@ -1702,21 +1710,6 @@ export const layer: Layer.Layer<
             ),
           );
 
-        /**
-         * Whether a failed turn was a compaction that nobody asked for. It left the conversation as it
-         * was, and nothing continues it, so what waits behind it goes on. A usage limit would only
-         * stop that too, and a Stop holds it on purpose.
-         */
-        const endsAsDone = (failure: OrchestrationV2ProviderFailure) =>
-          input.idleCompaction !== true || failure.class === "usage_limit"
-            ? Effect.succeed(false)
-            : projectionStore.hasRunInterruptRequest(input.run.threadId, input.run.id).pipe(
-                Effect.map((stopped) => !stopped),
-                Effect.catchCauseIf(
-                  (cause) => !Cause.hasInterruptsOnly(cause),
-                  () => Effect.succeed(false),
-                ),
-              );
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
           terminal: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,

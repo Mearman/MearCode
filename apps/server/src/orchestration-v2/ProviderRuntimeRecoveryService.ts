@@ -7,7 +7,6 @@ import {
   type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import {
-  idleCompactionOf,
   isDelegatedAppThread,
   isProviderNativeSubagentThread,
   isOrchestrationV2WorkActive,
@@ -60,6 +59,7 @@ import {
   continuationRefusedNotice,
   restartContinuationBlockReason,
 } from "./RestartBackgroundNote.ts";
+import * as SelfSentCompaction from "./SelfSentCompaction.ts";
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
   "ProviderRuntimeRecoveryError",
@@ -126,6 +126,16 @@ function nonterminalRuns(projection: ProjectionStore.ProjectionRuntimeRecoverySt
       run.status === "waiting"
     );
   });
+}
+
+/** The turn to continue. A cut compaction is none, but one that never started hides none either. */
+function continuedRun(
+  projection: ProjectionStore.ProjectionRuntimeRecoveryState,
+  now: DateTime.Utc,
+  compactionRunId: RunId | undefined,
+) {
+  const run = restartContinuationRun(projection, now);
+  return run?.id === compactionRunId ? undefined : run;
 }
 
 /** A new worktree is left out: its message must wait for the worktree, so its setup is retried. */
@@ -291,23 +301,37 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  /**
-   * A cut compaction that nobody asked for. Nothing continues it and it left the conversation as it
-   * was, so it ends as done and what waits behind it goes on. A Stop holds that on purpose.
-   */
-  const cutIdleCompaction = Effect.fn("ProviderRuntimeRecoveryService.cutIdleCompaction")(
+  /** The self-sent compaction that the thread's cut run is, where it ends as done. */
+  const cutCompaction = Effect.fnUntraced(function* (
+    projection: ProjectionStore.ProjectionRuntimeRecoveryState,
+  ) {
+    const run = projection.runs.find(
+      (candidate) => candidate.status === "starting" || candidate.status === "running",
+    );
+    return run !== undefined &&
+      (yield* SelfSentCompaction.endsAsDone(projections, run, {
+        stopRequested: restartStopRequested(projections.getThreadRecords, projection.thread, run),
+      }))
+      ? run.id
+      : undefined;
+  });
+
+  /** Whether the queue was about to go on behind a self-sent compaction that had just ended. */
+  const endedCompaction = Effect.fnUntraced(
     function* (projection: ProjectionStore.ProjectionRuntimeRecoveryState) {
-      const run = projection.runs.find(
-        (candidate) => candidate.status === "starting" || candidate.status === "running",
+      if (
+        nonterminalRuns(projection).length > 0 ||
+        !projection.runs.some((run) => run.status === "queued" && run.queueHeld !== true)
+      )
+        return false;
+      const { runs } = yield* projections.getThreadRecords(projection.thread.id, ["runs"], {
+        latestStartedRunOnly: true,
+      });
+      const run = runs[0];
+      return (
+        run?.status === "completed" &&
+        (yield* SelfSentCompaction.isSelfSentCompaction(projections, run))
       );
-      if (run === undefined) return undefined;
-      const message = (yield* projections.getMessagesById(projection.thread.id, [
-        run.userMessageId,
-      ])).get(run.userMessageId);
-      if (message === undefined || idleCompactionOf(message) === undefined) return undefined;
-      return (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run))
-        ? undefined
-        : run.id;
     },
     (effect, projection) =>
       effect.pipe(
@@ -331,11 +355,12 @@ export const make = Effect.gen(function* () {
     ) {
       const now = yield* DateTime.now;
       const projection = yield* rewindUnacceptedRuns(stored);
-      const idleCompactionRunId = yield* cutIdleCompaction(projection);
+      const compactionRunId = yield* cutCompaction(projection);
+      const queueGoesOn = compactionRunId !== undefined || (yield* endedCompaction(projection));
       let runs = [] as Array<OrchestrationV2ThreadProjection["runs"][number]>;
       for (const run of nonterminalRuns(projection)) {
         // Ending it starts its queue, which only a server that stays up can do.
-        if (run.id === idleCompactionRunId && trigger === "shutdown") continue;
+        if (run.id === compactionRunId && trigger === "shutdown") continue;
         if (run.status === "waiting") {
           const checkpointEffects = yield* outbox
             .listByCommandId(CommandId.make(`command:effect:checkpoint.capture:${run.id}`))
@@ -468,7 +493,7 @@ export const make = Effect.gen(function* () {
       };
       const unstartedRuns = runs.filter(
         (run) =>
-          run.id !== idleCompactionRunId &&
+          run.id !== compactionRunId &&
           (run.status === "starting" || preparesExistingWorkspace(run)) &&
           neverStarted(run) &&
           !projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId) &&
@@ -747,7 +772,7 @@ export const make = Effect.gen(function* () {
           runs.push(run);
           continue;
         }
-        if (idleCompactionRunId !== undefined) continue;
+        if (queueGoesOn) continue;
         if (run.queueHeld === true && retryableRuns.length === 0) continue;
         events.push({
           id: yield* allocateEventId(),
@@ -880,10 +905,11 @@ export const make = Effect.gen(function* () {
         }
       }
       const continuationRun =
-        continueAfterRestart && trigger === "startup" && idleCompactionRunId === undefined
-          ? restartContinuationRun(
+        continueAfterRestart && trigger === "startup"
+          ? continuedRun(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
               now,
+              compactionRunId,
             )
           : undefined;
       // A shutdown queues the continuation before it cuts the turn.
@@ -905,7 +931,7 @@ export const make = Effect.gen(function* () {
         // A cancelled run is skipped by the next send. Keep an unbound worktree setup
         // retryable like Stop does, or that send would start in the project checkout.
         const status =
-          run.id === idleCompactionRunId
+          run.id === compactionRunId
             ? "completed"
             : run.status === "preparing" &&
                 run.workspacePreparation?.type === "worktree" &&
@@ -1085,7 +1111,7 @@ export const make = Effect.gen(function* () {
       }
       // A turn held by its thread is never queued for continuing, so it says why here.
       for (const run of continueAfterRestart ? runs : []) {
-        if (run.status !== "running" || run.id === idleCompactionRunId) continue;
+        if (run.status !== "running" || run.id === compactionRunId) continue;
         const reason = restartContinuationBlockReason(projection, run, now, false);
         const message = reason === undefined ? undefined : continuationRefusedNotice(reason);
         if (message === undefined) continue;
@@ -1544,8 +1570,7 @@ export const make = Effect.gen(function* () {
           )
             return;
           const accepted = yield* rewindUnacceptedRuns(projection);
-          if ((yield* cutIdleCompaction(accepted)) !== undefined) return;
-          const run = restartContinuationRun(accepted, yield* DateTime.now);
+          const run = continuedRun(accepted, yield* DateTime.now, yield* cutCompaction(accepted));
           if (!run) return;
           const commandId = CommandId.make(`command:restart-prepare:${run.id}`);
           yield* eventSink.writeWithEffects({

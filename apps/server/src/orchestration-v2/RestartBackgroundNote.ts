@@ -459,7 +459,10 @@ export function cancelledBeforeStart(
   return run.status === "cancelled" && neverStarted(run);
 }
 
-/** Whether a run after the source has run, so the source is no longer the turn to continue. */
+/**
+ * Whether a run after the source has run, so the source is no longer the turn to continue. A run
+ * that ended as done without starting has not.
+ */
 export function newerRunRan(
   runs: ReadonlyArray<OrchestrationV2Run>,
   source: OrchestrationV2Run,
@@ -469,6 +472,7 @@ export function newerRunRan(
       run.id !== source.id &&
       run.status !== "queued" &&
       !cancelledBeforeStart(run) &&
+      !(run.status === "completed" && neverStarted(run)) &&
       runRanAfter(run, source),
   );
 }

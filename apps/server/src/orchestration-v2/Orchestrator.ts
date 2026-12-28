@@ -352,6 +352,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import { openRelayedQuestions } from "./relayedQuestions.ts";
+import * as SelfSentCompaction from "./SelfSentCompaction.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -674,7 +675,7 @@ export interface OrchestratorV2DispatchResult {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
-  readonly recoverDelegatedTasks: Effect.Effect<void>;
+  readonly recoverThreadWork: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
     options?: { readonly sourceRunId?: RunId; readonly completedRunId?: RunId },
@@ -3027,6 +3028,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       code: handoffUnsupported ? "context_handoff_unsupported" : "queued_start_failed",
       class: handoffUnsupported ? "validation_error" : "unknown",
     });
+    const status = (yield* SelfSentCompaction.endsAsDone(projectionStore, queuedRun, {
+      failureClass: failure.class,
+    }))
+      ? ("completed" as const)
+      : ("failed" as const);
     yield* writeSystemEvents([
       ...retainedUserItems.map((item) => {
         const failedItem = {
@@ -3060,7 +3066,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               nodeId: rootNode.id,
               providerInstanceId: queuedRun.providerInstanceId,
               occurredAt: now,
-              payload: { ...attempt, status: "failed" as const, completedAt: now },
+              payload: { ...attempt, status, completedAt: now },
             },
           ]
         : []),
@@ -3074,7 +3080,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               nodeId: rootNode.id,
               providerInstanceId: queuedRun.providerInstanceId,
               occurredAt: now,
-              payload: { ...rootNode, status: "failed" as const, completedAt: now },
+              payload: { ...rootNode, status, completedAt: now },
             },
           ]),
       ...(rootNode === undefined || providerThread === undefined
@@ -3117,7 +3123,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, status: "failed", queuePosition: null, completedAt: now },
+        payload: { ...queuedRun, status, queuePosition: null, completedAt: now },
       },
     ]);
   });
@@ -21833,7 +21839,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     });
 
-  // The committed child state is the recovery record (recoverDelegatedTasks).
+  // The committed child state is the recovery record (recoverThreadWork).
   // Waiting on a busy parent must not block the child's next reaction or steer.
   const parentUpdates = yield* KeyedLock.makeRunner<ThreadId>();
   const parentTaskSyncRetries = yield* FiberSet.make();
@@ -22282,7 +22288,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.forkScoped,
   );
 
-  const recoverDelegatedTasks = Effect.gen(function* () {
+  const recoverThreadWork = Effect.gen(function* () {
     // Settle unread steers first. Stop can discard one without another run update to notify the parent.
     yield* projectionStore.getRecoveryThreadIds("unread-steers").pipe(
       Effect.flatMap((threadIds) =>
@@ -22764,7 +22770,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
-    recoverDelegatedTasks,
+    recoverThreadWork,
     recoverDelegatedTask,
     noteContinuationRefused,
     settleRestartContinuation,

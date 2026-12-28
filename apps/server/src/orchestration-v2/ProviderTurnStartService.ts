@@ -137,6 +137,7 @@ import {
   stoppedDelegatedTasksNote,
   stoppedPullRequestWatchesNote,
 } from "./RestartBackgroundNote.ts";
+import * as SelfSentCompaction from "./SelfSentCompaction.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -157,8 +158,9 @@ class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScr
   }
 }
 
-/** Runs that ended without completing: their provider turn may still project as running. */
-const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+/** Runs whose provider turn may still project as running, a completed one only if it failed. */
+const TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+  "completed",
   "failed",
   "interrupted",
   "cancelled",
@@ -176,7 +178,7 @@ function abandonedProviderTurns(
     if (
       previous.ordinal >= run.ordinal ||
       previous.providerThreadId !== providerThreadId ||
-      !NON_COMPLETING_TERMINAL_RUN_STATUSES.has(previous.status)
+      !TERMINAL_RUN_STATUSES.has(previous.status)
     ) {
       continue;
     }
@@ -770,8 +772,18 @@ export const layer: Layer.Layer<
         readonly beforeWrite?: Effect.Effect<boolean>;
         readonly additionalEvents?: ReadonlyArray<OrchestrationV2DomainEvent>;
       }) {
-        const { run, rootNode, attempt, turnItems, now, status } = input;
+        const { run, rootNode, attempt, turnItems, now } = input;
         const runId = run.id;
+        const failureClass = input.item.type === "error" ? input.item.failure.class : undefined;
+        const status =
+          input.status === "failed" &&
+          (yield* SelfSentCompaction.endsAsDone(
+            projectionStore,
+            run,
+            failureClass === undefined ? {} : { failureClass },
+          ))
+            ? "completed"
+            : input.status;
         const started = input.startedAt === undefined ? {} : { startedAt: input.startedAt };
         const item: OrchestrationV2TurnItem = {
           id: idAllocator.derive.runSignalTurnItem({ runId, signal: input.signal }),
@@ -789,7 +801,9 @@ export const layer: Layer.Layer<
             ) + 1,
           // A notice reports the run's end; it did not fail itself.
           status:
-            status === "starting" || input.item.type === "system_notice" ? "completed" : status,
+            input.status === "starting" || input.item.type === "system_notice"
+              ? "completed"
+              : input.status,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -1754,7 +1768,15 @@ export const layer: Layer.Layer<
       // running when the agent ignored Stop or an interrupt timed out. Every attempt
       // of such a run owns a possible abandoned turn, including attempts a steering
       // restart superseded, and the session cannot be reused until those turns stop.
-      const abandonedTurns = abandonedProviderTurns(projection, run, providerThread.id);
+      // A compaction that ended as done although it failed is one of them. The turn that another
+      // completed run still has open is the provider's own continuation.
+      const abandonedTurns = yield* Effect.filter(
+        abandonedProviderTurns(projection, run, providerThread.id),
+        ({ run: previous }) =>
+          previous.status === "completed"
+            ? SelfSentCompaction.isSelfSentCompaction(projectionStore, previous)
+            : Effect.succeed(true),
+      );
       const abandonedTurn = abandonedTurns.at(-1)?.turn;
       let providerTurns = projection.providerTurns;
       if (abandonedTurn !== undefined) {

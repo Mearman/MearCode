@@ -762,7 +762,6 @@ export function installFakeEnvironment(
   };
 }
 
-/** Answers the oldest unanswered command with the server's rejection. */
 /** Delivers a provider check that changed nothing but its time. */
 export function pushProviderCheck(checkedAt: string): void {
   const providers = baseServerConfig.providers.map((provider) => ({ ...provider, checkedAt }));
@@ -782,6 +781,7 @@ export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
   Effect.runSync(Queue.offer(subscriber, { kind: "event", sequence, event }));
 }
 
+/** Answers the oldest unanswered command with the server's rejection. */
 export async function rejectPendingCommand(message: string): Promise<void> {
   const pending = pendingDispatches.shift();
   if (!pending) throw new Error("No pending command");

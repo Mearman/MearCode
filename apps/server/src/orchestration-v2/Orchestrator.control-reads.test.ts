@@ -1956,7 +1956,7 @@ it.effect("an interrupted task dismisses only its own question, without reading 
       VALUES ('node:obsolete', ${threadId}, ${run.id}, ${rootNode.id}, 'tool_call', 'completed',
         '{"obsolete":true}')`;
 
-    yield* orchestrator.recoverDelegatedTasks;
+    yield* orchestrator.recoverThreadWork;
     const task = yield* projections.getThreadRecords(parentThreadId, ["subagents"]);
     assert.equal(task.subagents[0]?.status, "interrupted");
     const status = (id: string) =>
@@ -2786,7 +2786,7 @@ it.effect("records a new thread and delegates work without reading the parent's 
         },
       ],
     });
-    yield* orchestrator.recoverDelegatedTasks.pipe(recordStatements);
+    yield* orchestrator.recoverThreadWork.pipe(recordStatements);
     const finished = yield* projections.getThreadRecords(parentThreadId, [
       "subagents",
       "nodes",

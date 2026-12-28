@@ -722,7 +722,7 @@ const run = Effect.fn("Story.run")(function* (
         yield* recovery
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
-        if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
+        if (step.trigger === "startup") yield* orchestrator.recoverThreadWork;
         yield* dispatchAll(step.beforeEffects, index);
         return yield* settle;
       }
