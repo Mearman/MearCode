@@ -87,19 +87,23 @@ through `/api/preview/tunnel` on the environment's own origin:
 
 ## States of a server launched over SSH
 
-A recorded server is every process that runs the command its launch started. A host wrapper can
-spawn the server instead of replacing itself, and either can outlive the other, so neither the
-recorded PID nor its children are enough. The server's runtime record is what says that it has
-answered: it is written after the first answer and removed on a clean exit.
+A launch gives its server an ID, `serve --launch-id`, and records it. The recorded server is every
+process with that ID in its arguments. A host wrapper can spawn the server instead of replacing
+itself, and either can outlive the other, so the recorded PID and its children are not enough. Home
+and port are not enough either: after a server is gone, another connection's server can get the same
+ones. A server launched by a release without the ID is the recorded process and those below it.
 
-| State                                                      | Disconnect                            | Launch                                                                                  | Desktop app on the host         |
-| ---------------------------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------- |
-| Starting: no runtime record                                | SIGTERM, then SIGKILL                 | Waits, then leaves it and marks it out of time                                          | Leaves it                       |
-| Out of time: marked, no runtime record                     | SIGTERM, then SIGKILL                 | Waits once more, then replaces it if it has had its time; leaves a newer version        | SIGKILL; leaves a newer version |
-| Upgrading the database: its log says so, no runtime record | SIGTERM only, and fails while it runs | Leaves it                                                                               | Leaves it                       |
-| Answered, in time or late                                  | SIGTERM only, and fails while it runs | Reuses it; a newer app replaces it with SIGTERM, then SIGKILL                           | SIGTERM; leaves a newer version |
-| Answered, now silent                                       | SIGTERM only, and fails while it runs | Waits, then leaves it                                                                   | SIGTERM; leaves a newer version |
-| Closing: runtime record, port refuses                      | SIGTERM only, and fails while it runs | Waits, then SIGKILL and starts another; another connection waits until the home is free | SIGTERM; leaves a newer version |
+The server's runtime record is what says that it has answered: it is written after the first answer
+and removed on a clean exit.
+
+| State                                                      | Disconnect                            | Launch                                                                                                            | Desktop app on the host         |
+| ---------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Starting: no runtime record                                | SIGTERM, then SIGKILL                 | Waits, then leaves it and marks it out of time; a newer app replaces it at once                                   | Leaves it                       |
+| Out of time: marked, no runtime record                     | SIGTERM, then SIGKILL                 | Waits once more, then replaces it if it has had its time; a newer app replaces it at once, an older one leaves it | SIGKILL; leaves a newer version |
+| Upgrading the database: its log says so, no runtime record | SIGTERM only, and fails while it runs | Leaves it; a newer app waits for the upgrade and then replaces it                                                 | Leaves it                       |
+| Answered, in time or late                                  | SIGTERM only, and fails while it runs | Reuses it; a newer app replaces it with SIGTERM, then SIGKILL                                                     | SIGTERM; leaves a newer version |
+| Answered, now silent                                       | SIGTERM only, and fails while it runs | Waits, then leaves it                                                                                             | SIGTERM; leaves a newer version |
+| Closing: runtime record, port refuses                      | SIGTERM only, and fails while it runs | Waits, then SIGKILL and starts another; another connection waits until the home is free                           | SIGTERM; leaves a newer version |
 
 Only a server that has never answered holds no work, so only that one may be killed without time to
 shut down. A server that another desktop launched is left alone by a disconnect and borrowed by a

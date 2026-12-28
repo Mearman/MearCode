@@ -139,8 +139,9 @@ const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* ()
   const servers: Array<{
     readonly pid: number;
     /**
-     * All that run this server's command: a host wrapper can spawn the server instead of replacing
-     * itself, and either can outlive the other.
+     * All that have this launch's ID in their arguments: a host wrapper can spawn the server instead
+     * of replacing itself, and either can outlive the other. Without an ID, from a released app, only
+     * the recorded process.
      */
     readonly processes: ReadonlyArray<number>;
     /** The version of a server that ran out of time to start, "-" when it is not a release. */
@@ -154,12 +155,19 @@ const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* ()
       startPid === pid &&
       state === "timed-out" &&
       !isRunningDatabaseMigrations(yield* read(path.join(key, "server.log")));
-    const command =
-      processes.find((process) => process.pid === Number(pid))?.command ??
-      ` serve --host 127.0.0.1 --port ${yield* read(path.join(key, "port"))} --base-dir ${baseDir}`;
+    const [idPid, id] = (yield* read(path.join(key, "server-id"))).split(" ");
+    const launchId = idPid === pid && id ? ` --launch-id ${id} ` : undefined;
     servers.push({
       pid: Number(pid),
-      processes: processes.flatMap((process) => (process.command === command ? process.pid : [])),
+      processes: processes.flatMap((process) =>
+        (
+          launchId === undefined
+            ? process.pid === Number(pid)
+            : `${process.command} `.includes(launchId)
+        )
+          ? process.pid
+          : [],
+      ),
       timedOutVersion: timedOut ? version : undefined,
     });
   }
