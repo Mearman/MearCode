@@ -1645,7 +1645,7 @@ describe("Spec: Turns cut by a lost provider", () => {
     );
   });
 
-  it.effect("does not start again a continuation whose thread was archived while it started", () => {
+  it.effect("does not retry a continuation whose thread was archived as it started", () => {
     const t1 = Thread.ref("cut-start-archived");
     return story(
       Story.runningTurn(t1, "work"),
