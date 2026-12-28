@@ -55,6 +55,9 @@ import {
   mergeRestartCancelledBackgroundWork,
   latestStartedRun,
   neverStarted,
+  continuationRefusedItem,
+  continuationRefusedNotice,
+  restartContinuationBlockReason,
 } from "./RestartBackgroundNote.ts";
 
 export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRuntimeRecoveryError>()(
@@ -839,6 +842,28 @@ export const make = Effect.gen(function* () {
           });
         }
       }
+      const continuationRun =
+        continueAfterRestart && trigger === "startup"
+          ? restartContinuationRun(
+              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
+              now,
+            )
+          : undefined;
+      // A shutdown queues the continuation before it cuts the turn.
+      const continuationPending = (runId: RunId) =>
+        outbox.get(`effect:restart-continuation:${runId}`).pipe(
+          Effect.map(
+            Option.exists((effect) => effect.status === "pending" || effect.status === "running"),
+          ),
+          Effect.mapError(
+            (cause) =>
+              new ProviderRuntimeRecoveryError({
+                operation: "reconcile",
+                threadId: projection.thread.id,
+                cause,
+              }),
+          ),
+        );
       for (const run of runs) {
         // A cancelled run is skipped by the next send. Keep an unbound worktree setup
         // retryable like Stop does, or that send would start in the project checkout.
@@ -855,7 +880,16 @@ export const make = Effect.gen(function* () {
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...run, status, queuePosition: null, completedAt: now },
+          payload: {
+            ...run,
+            status,
+            queuePosition: null,
+            completedAt: now,
+            ...(status === "cancelled" &&
+            (continuationRun?.id === run.id || (yield* continuationPending(run.id)))
+              ? { restartRetryPending: true as const }
+              : {}),
+          },
         });
         for (const attempt of projection.attempts.filter(
           (candidate) =>
@@ -1008,6 +1042,28 @@ export const make = Effect.gen(function* () {
                   message: detail,
                 }),
           },
+        });
+      }
+      // A turn held by its thread is never queued for continuing, so it says why here.
+      for (const run of continueAfterRestart ? runs : []) {
+        if (run.status !== "running") continue;
+        const reason = restartContinuationBlockReason(projection, run, now, false);
+        const message = reason === undefined ? undefined : continuationRefusedNotice(reason);
+        if (message === undefined) continue;
+        events.push({
+          id: yield* allocateEventId(),
+          type: "turn-item.updated",
+          threadId: projection.thread.id,
+          runId: run.id,
+          ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: continuationRefusedItem({
+            id: ids.derive.runSignalTurnItem({ runId: run.id, signal: "continuation-refused" }),
+            run,
+            message,
+            now,
+          }),
         });
       }
       // Blocking waits die with their turn; let child results wake the parent continuation as async tasks.
@@ -1183,13 +1239,6 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      const continuationRun =
-        continueAfterRestart && trigger === "startup"
-          ? restartContinuationRun(
-              { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
-              now,
-            )
-          : undefined;
       let processLossCount = 1;
       // Normal upgrades must not exhaust an unfinished turn's crash allowance.
       if (

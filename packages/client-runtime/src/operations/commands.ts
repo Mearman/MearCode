@@ -1099,6 +1099,8 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
   // A run named by the caller belongs to the parent, not the rerouted child.
   let runId =
     threadId === input.threadId ? (input.runId ?? (input.turnId as RunId | undefined)) : undefined;
+  // Stop stays pressable while the environment reconnects, for instance after a server restart.
+  if (runId !== undefined) yield* awaitSession();
   if (runId === undefined) {
     const config = yield* getInitialServerConfig();
     if (config.environment.capabilities.threadStop === true) {
@@ -1153,13 +1155,16 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
     }
   }
   if (runId === undefined) return { sequence: 0 };
-  return yield* dispatch({
-    type: "run.interrupt",
-    commandId: yield* allocateCommandId(input),
-    threadId,
-    runId,
-    holdQueue: true,
-  });
+  // The command names its run, so one that arrives late cannot stop a newer turn.
+  return yield* resendAfterSocketLoss(
+    dispatch({
+      type: "run.interrupt",
+      commandId: yield* allocateCommandId(input),
+      threadId,
+      runId,
+      holdQueue: true,
+    }),
+  );
 });
 
 export const respondToThreadApproval = Effect.fn("EnvironmentCommands.respondToThreadApproval")(

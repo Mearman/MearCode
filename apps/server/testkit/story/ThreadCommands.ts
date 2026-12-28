@@ -46,6 +46,8 @@ export interface CommandContext {
 type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>;
 
 interface CommandBuilderBase {
+  /** Delivered as the interrupt tool delivers a Stop for a run that has already ended. */
+  readonly followsRestart?: true;
   readonly _tag: "CommandBuilder";
   readonly label: string;
   readonly threadId: ThreadId;
@@ -467,9 +469,12 @@ export const Thread = {
       readonly holdQueue?: boolean;
       /** The run to name, by its place in `runs` or its id. Defaults to the active run. */
       readonly run?: number | RunId;
+      /** As the interrupt tool names an ended run: also stops the continuation it still owes. */
+      readonly followRestart?: true;
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
+    ...(options.followRestart === true ? { followsRestart: true as const } : {}),
     label: options.run === undefined ? "run.interrupt" : `run.interrupt (${String(options.run)})`,
     threadId,
     build: Effect.fn("Story.Thread.interrupt")(function* (ctx, tid) {
@@ -645,6 +650,19 @@ export const Thread = {
         ...(expectedLatestRunId === undefined ? {} : { expectedLatestRunId }),
       };
     }),
+  }),
+
+  snooze: (threadId: ThreadId, snoozedUntil: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.snooze",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.snooze" as const,
+        commandId: ctx.nextCommandId("snooze"),
+        threadId: tid,
+        snoozedUntil,
+      }),
   }),
 
   autoSettle: (threadId: ThreadId): CommandBuilder => ({
