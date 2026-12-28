@@ -20,7 +20,10 @@ import {
   linkOriginIsFenced,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -813,7 +816,7 @@ it.effect("sets aside in an imported home what it would rebuild elsewhere", () =
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("starts a new conversation in every thread of a session that went", () =>
+it.effect("starts a new conversation with the history once its session went", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make("thread:session");
@@ -825,6 +828,7 @@ it.effect("starts a new conversation in every thread of a session that went", ()
     const run = projection.runs.at(-1);
     assert.equal(run?.ordinal, 2);
     assert.notEqual(run?.providerThreadId, ids.conversation);
+    assert.deepEqual(historyFor(projection, run), WHOLE_HISTORY);
     assert.isTrue((yield* healNotes(threadId))[0]?.message.includes("new agent session"));
 
     // The next session can take the id of the one that went, and a later heal must leave it alone.
@@ -2070,11 +2074,31 @@ it.effect("closes the live agent session before it moves the records of its turn
 const QUEUE_START_RECORDS: ReadonlyArray<StoredRecordName> = [
   "subagents",
   "provider_sessions",
+  "provider_threads",
   "provider_turns",
   "runtime_requests",
   "checkpoint_scopes",
   "context_transfers",
 ];
+
+/** What the new conversation of the run is told of the turns before it. */
+const historyFor = (
+  { contextHandoffs }: Pick<OrchestrationV2ThreadProjection, "contextHandoffs">,
+  run: OrchestrationV2Run | undefined,
+) =>
+  contextHandoffs.flatMap((handoff) =>
+    handoff.targetRunId === run?.id && handoff.toProviderThreadId === run.providerThreadId
+      ? [
+          {
+            strategy: handoff.strategy,
+            told: ["Question 1", "Answer 1"].filter((text) =>
+              JSON.stringify(handoff).includes(text),
+            ),
+          },
+        ]
+      : [],
+  );
+const WHOLE_HISTORY = [{ strategy: "full_thread_summary", told: ["Question 1", "Answer 1"] }];
 
 /** The run of the message that `send` queued behind the thread's first turn. */
 const readQueued = (threadId: ThreadId) =>
@@ -2195,7 +2219,8 @@ it.effect.each([
         Stream.take(1),
         Stream.runDrain,
       );
-      const { runs, attempts, providerThreads } = yield* orchestrator.getThreadProjection(threadId);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const { runs, attempts, providerThreads } = projection;
       const started = runs.find((run) => run.id === queuedId);
       assert.equal(started?.status, "starting", name);
       assert.isTrue(
@@ -2208,6 +2233,11 @@ it.effect.each([
         name,
       );
       assert.equal((yield* originals(threadId, name)).length, 1, name);
+      assert.deepEqual(
+        historyFor(projection, started),
+        storedRecordTable(name).setAside === "conversation" ? WHOLE_HISTORY : [],
+        name,
+      );
     }
   }).pipe(Effect.provide(path === "the turn before it ends" ? layerTest : layerStarting)),
 );
