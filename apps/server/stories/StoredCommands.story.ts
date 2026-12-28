@@ -880,8 +880,8 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.succeed(shared.interruptTurn),
       Story.call(own.interruptTurn, { threadId: t }),
       Story.succeed(own.interruptTurn),
-      Story.call(shared.unloadThread, { threadId: t }),
-      Story.succeed(shared.unloadThread),
+      // The queued message uses the thread by now.
+      Story.notCalled(Provider.unloadThread),
       Story.turnStarts(t, /waiting$/, { provider: shared }),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["completed", "interrupted", "completed"]),
