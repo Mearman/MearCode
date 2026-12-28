@@ -87,7 +87,33 @@ const hostile = [
         },
       },
     },
-    // The subagent's result is not the answer to the call above.
+    said("assistant", [
+      {
+        type: "tool_use",
+        id: "call-3",
+        name: "mcp__t3-code__schedule_task",
+        input: {
+          prompt: "Triage each delivery",
+          schedule: { type: "webhook", signature: { secret: "SIGNING_SECRET" } },
+        },
+      },
+    ]),
+    said("user", [{ type: "tool_result", tool_use_id: "call-3", content: "Scheduled." }]),
+    // What the API encrypts can be neither read nor withheld.
+    said("assistant", [
+      { type: "server_tool_use", id: "call-4", name: "advisor", input: {} },
+      {
+        type: "advisor_tool_result",
+        tool_use_id: "call-4",
+        content: { type: "advisor_redacted_result", encrypted_content: "ENCRYPTED_ADVICE" },
+      },
+      {
+        type: "text",
+        text: "The advice was sound.",
+        citations: [{ type: "web_search_result_location", encrypted_index: "ENCRYPTED_INDEX" }],
+      },
+    ]),
+    // A subagent's result is not the answer to the unfinished call.
     {
       ...said("user", [{ type: "tool_result", tool_use_id: "call-2", content: "SUBAGENT" }]),
       isSidechain: true,
@@ -153,7 +179,14 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
     const saved = path.join(to, "projects", folder!, `${received.nativeThreadId}.jsonl`);
     const imported = yield* fileSystem.readFileString(saved);
     for (const text of [exported, imported]) {
-      for (const kept of ["Which address starts the job?", "I will run it.", "Hurry, please."]) {
+      for (const kept of [
+        "Which address starts the job?",
+        "I will run it.",
+        "Hurry, please.",
+        "Triage each delivery",
+        "Scheduled.",
+        "The advice was sound.",
+      ]) {
         assert.include(text, kept);
       }
       for (const dropped of [
@@ -164,6 +197,10 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
         "UNFINISHED",
         "GOAL",
         "SENDER_SERVER",
+        "SIGNING_SECRET",
+        "ENCRYPTED_",
+        // Its call has no result left, which the API refuses.
+        "server_tool_use",
         "unlimited",
         "cron-1",
         "bypassPermissions",
@@ -293,7 +330,7 @@ it.live("an import refuses a file it cannot use whole and leaves nothing behind"
     const good = `${question}\n${answer}\n${queued}\n`;
     const importing = (
       content: string,
-      options: Partial<{ sha256: string; headId: string }> = {},
+      options: Partial<{ sha256: string; headId: string; maxBytes: number }> = {},
     ) =>
       Effect.gen(function* () {
         const received = path.join(directory, "received.jsonl");
@@ -307,6 +344,17 @@ it.live("an import refuses a file it cannot use whole and leaves nothing behind"
           ...options,
         });
       });
+    // The receiver takes the same things out of a file that a sender did not clean.
+    const raw = yield* importing(`${hostile.join("\n")}\n`, { maxBytes: 100_000 });
+    const [rawFolder] = yield* fileSystem.readDirectory(path.join(to, "projects"));
+    const cleaned = yield* fileSystem.readFileString(
+      path.join(to, "projects", rawFolder!, `${raw.nativeThreadId}.jsonl`),
+    );
+    for (const dropped of ["SIGNING_SECRET", "ENCRYPTED_", TOKEN, "UNFINISHED"]) {
+      assert.notInclude(cleaned, dropped);
+    }
+    yield* raw.undo;
+
     // A session that just fits a move is not over the limit because of the folder it lands in.
     const whole = yield* source.exportSession({ nativeThreadId: SESSION, directory, maxBytes });
     yield* (yield* target.importSession({

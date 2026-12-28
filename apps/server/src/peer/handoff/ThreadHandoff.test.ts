@@ -1115,6 +1115,8 @@ it.live.each([
         const [opened] = there.claude.openedInputs();
         const prompt = encodeJson(there.claude.offers()[0]?.message);
         expect(prompt).toContain("Continue where it left off.");
+        // The history names the folder it had on the laptop.
+        expect(prompt).toContain(projection.thread.worktreePath);
         const notices = projection.turnItems.flatMap((item) =>
           item.type === "system_notice" ? [item.message] : [],
         );
