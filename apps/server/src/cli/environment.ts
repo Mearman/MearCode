@@ -91,10 +91,10 @@ const encodeLinks = Schema.encodeEffect(
 );
 
 const CHECK_LABELS = {
-  accepted: "it accepted this link",
-  refused: "revoked there, link it again",
-  unverified: "answers, not checked: its address does not prove who answers",
-  unchecked: "answers, not checked in time",
+  accepted: "accepted this link just now",
+  refused: "no longer accepts this link: link it again",
+  unverified: "not checked: its address does not prove who answers",
+  unchecked: "not checked: its answer took too long",
 } as const;
 
 const formatLinks = (links: ReadonlyArray<PeerLinkSummary>) =>
@@ -103,7 +103,7 @@ const formatLinks = (links: ReadonlyArray<PeerLinkSummary>) =>
     : `${links
         .map(
           (link) =>
-            `${link.label} (${link.environmentId})\n  ${link.status}${link.check === undefined ? "" : ` (${CHECK_LABELS[link.check]})`}, access ${link.access}, expires ${DateTime.formatIso(link.expiresAt)}\n  ${link.urls.join(", ")}${link.lastError === null ? "" : `\n  last error: ${link.lastError}`}`,
+            `${link.label} (${link.environmentId})\n  ${link.status}, access ${link.access}, expires ${DateTime.formatIso(link.expiresAt)}\n  ${link.urls.join(", ")}${link.check === undefined ? "" : `\n  ${CHECK_LABELS[link.check]}`}${link.lastError === null ? "" : `\n  last error: ${link.lastError}`}`,
         )
         .join("\n\n")}\n`;
 
