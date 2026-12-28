@@ -38,7 +38,14 @@ import {
 import * as Connectivity from "../src/connection/connectivity.ts";
 import * as ConnectionWakeups from "../src/connection/wakeups.ts";
 import * as ClientCapabilities from "../src/platform/capabilities.ts";
+import {
+  CommandOutboxStore,
+  type CommandOutboxStoreShape,
+  makeCommandOutboxStore,
+  memoryCommandOutboxStorage,
+} from "../src/platform/commandOutboxStore.ts";
 import * as Persistence from "../src/platform/persistence.ts";
+import { describeThreadCopy } from "../src/platform/savedThreadCopy.ts";
 import type { SyncStamp } from "../src/platform/syncStamp.ts";
 import * as PlatformConnectionSource from "../src/platform/source.ts";
 import type { AppStateSource } from "../src/rpc/backgroundActivity.ts";
@@ -74,6 +81,7 @@ export interface InMemoryStorage {
   readonly vcsRefsCache: Map<string, VcsListRefsResult>;
   readonly queryCache: Map<string, string>;
   readonly ownedDataCleared: Array<EnvironmentId>;
+  readonly commandOutbox: CommandOutboxStoreShape;
   readonly counters: {
     shellSaves: number;
     serverConfigSaves: number;
@@ -129,6 +137,10 @@ export interface InMemoryStorage {
   readonly makeLayer: () => InMemoryStorageLayer;
 }
 
+/** A stored copy counts as many bytes as its text has characters. */
+const describeSnapshot = ({ projection }: OrchestrationV2ThreadDetailSnapshot) =>
+  describeThreadCopy(projection.thread.id, projection, JSON.stringify(projection).length, 0);
+
 const threadKey = (environmentId: EnvironmentId, threadId: ThreadId) =>
   `${environmentId}::${threadId}`;
 const vcsKey = (environmentId: EnvironmentId, cwd: string) => `${environmentId}::${cwd}`;
@@ -178,6 +190,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
   const vcsRefsCache = new Map<string, VcsListRefsResult>();
   const queryCache = new Map<string, string>();
   const ownedDataCleared: Array<EnvironmentId> = [];
+  const commandOutbox = makeCommandOutboxStore(memoryCommandOutboxStorage());
   const counters = {
     shellSaves: 0,
     serverConfigSaves: 0,
@@ -204,6 +217,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
     vcsRefsCache,
     queryCache,
     ownedDataCleared,
+    commandOutbox,
     counters,
     prRoutingPermissions: [],
     makeLayer: () => {
@@ -453,11 +467,17 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
                 !wanted() ||
                 (sameLog && (stored?.snapshotSequence ?? -1) >= snapshot.snapshotSequence)
               )
-                return false;
+                return Option.none();
               counters.threadSaves += 1;
               threadCache.set(key, snapshot);
-              return true;
+              return Option.some(describeSnapshot(snapshot));
             }),
+          listThreads: (environmentId) =>
+            Effect.sync(() =>
+              [...threadCache]
+                .filter(([key]) => key.startsWith(`${environmentId}::`))
+                .map(([, snapshot]) => describeSnapshot(snapshot)),
+            ),
           removeThread: (environmentId, threadId) =>
             Effect.sync(() => {
               counters.threadRemoves += 1;
@@ -556,6 +576,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
         cacheStore,
         queryStore,
         ownedDataCleanup,
+        Layer.succeed(CommandOutboxStore, commandOutbox),
         prPermissions,
       );
     },

@@ -611,6 +611,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "save-threads-ahead",
+    title: msg("Save threads before you open them"),
+    to: "/settings/chat",
+    searchTerms: [msg("Opening threads"), msg("offline cache preload background data bandwidth")],
+  },
+  {
     id: "tool-call-visibility",
     title: msg("Tool calls in chat"),
     to: "/settings/chat",

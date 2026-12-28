@@ -728,6 +728,35 @@ describe("PiAdapter", () => {
   );
 
   piTest(
+    "names the running subagent a dying Pi process takes",
+    Effect.gen(function* () {
+      const { fake, harness, thread } = yield* openPi();
+      const turn = yield* beginTurn(thread, fake);
+      yield* fake.emitAll(
+        pi.toolStart("call_sub", "subagent", { prompt: "check" }),
+        pi.toolUpdate(
+          "call_sub",
+          "subagent",
+          textResult("working", {
+            details: { results: [{ agent: "scout", task: "check", exitCode: -1 }] },
+          }),
+        ),
+      );
+      yield* awaitSubagent(harness, (subagent) => subagent.status === "running");
+      yield* fake.closeStdout;
+      yield* turn.awaitTerminal();
+      const types = harness.events().map((event) => event.type);
+      assert.deepEqual(
+        harness
+          .eventsOf("background_work.lost")
+          .flatMap((event) => event.tasks.map((task) => [task.kind, task.description])),
+        [["subagent", "scout"]],
+      );
+      assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
+    }),
+  );
+
+  piTest(
     "ends the session as stopped when Pi exits while no turn is running",
     Effect.gen(function* () {
       const { fake, harness } = yield* openPi();
@@ -2692,7 +2721,8 @@ describe("PiAdapter", () => {
       const messageId = yield* turn.steer("Queued behind a tool");
       yield* harness.awaitEventOf("steer.updated", (event) => event.status === "pending");
       yield* fake.closeStdout;
-      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status === "failed" && terminal.runtimeLost, true);
       assert.deepInclude(
         yield* harness.awaitEventOf("steer.updated", (event) => event.status !== "pending"),
         { messageId, status: "cancelled" },

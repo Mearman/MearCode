@@ -3,6 +3,7 @@ import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2SeenThread,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -10,7 +11,7 @@ import * as Effect from "effect/Effect";
 
 import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
-import type { CommandBuilder } from "../testkit/story/ThreadCommands.ts";
+import type { CommandBuilder, CommandContext } from "../testkit/story/ThreadCommands.ts";
 
 const ask = "approval-required" as const;
 const full = "full-access" as const;
@@ -476,10 +477,33 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
 
   it.effect("refuses a settle, and the turn goes on", () => {
     const t = Thread.ref("stored-settle");
+    const settle = Thread.settle(t);
+    const rows: Array<Pick<OrchestrationV2ThreadShell, "latestRunId" | "status">> = [];
+    const look = ({ latestRunId, status }: OrchestrationV2ThreadShell) => {
+      rows.push({ latestRunId, status });
+    };
     return story(
       Story.runningTurn(t, "first"),
-      Story.reconcile("startup", { beforeEffects: [Thread.settle(t)] }),
+      Story.shell(t, look),
+      Story.reconcile("startup", {
+        beforeEffects: [
+          {
+            ...settle,
+            build: (ctx: CommandContext, threadId: ThreadId) =>
+              ctx.orchestrator.getThreadShell(threadId).pipe(
+                Effect.tap((shell) => Effect.sync(() => shell !== null && look(shell))),
+                Effect.orDie,
+                Effect.andThen(settle.build(ctx, threadId, threadId)),
+              ),
+          },
+        ],
+      }),
       Story.rejected("OrchestratorDispatchError", /is still running/),
+      // A snooze is not refused. The device drops it, and a settle too, because the row differs.
+      Story.shell(t, () => {
+        assert.strictEqual(rows.length, 2);
+        assert.notDeepEqual(rows[1], rows[0]);
+      }),
       Story.turnStarts(t, /Continue where you left off/),
       Story.runs(t, ["cancelled", "running"]),
     );
@@ -552,6 +576,41 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect("holds a stored message for the failure when the retry is refused", () => {
+    const t = Thread.ref("stored-retry-refused");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.reconcile("startup", { beforeEffects: [device.stored(Thread.send(t, "stored"))] }),
+      ...continuationRetries(t),
+      Story.runs(t, ["cancelled", "queued", "failed"]),
+      Story.updateSettings({ continueThreadsAfterServerUpdate: false }),
+      Story.advance("1 minute"),
+      Story.runs(t, ["cancelled", "queued:held", "failed"]),
+      Story.shell(t, (shell) => assert.deepEqual(shell.sendState?.holdCauses, ["provider_failed"])),
+    );
+  });
+
+  it.effect("lets a turn that lost its provider go on before a stored message", () => {
+    const t = Thread.ref("stored-after-loss");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      device.looks,
+      Story.emitBeforeEffects(
+        Provider.turnFailed(t, {
+          message: "The agent process exited.",
+          class: "transport_error",
+          runtimeLost: true,
+        }),
+        device.stored(Thread.send(t, "stored")),
+      ),
+      ...continuesThen(t, "stored"),
+      Story.runs(t, ["cancelled", "completed", "completed"]),
+    );
+  });
+
   const work = { taskId: "watcher", kind: "command", description: "Watch the build" } as const;
   const openTasks = ({
     providerThreads,
@@ -569,6 +628,13 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
   // The story's provider outlives the restart, so its session is still there to be ended.
   const processEnds = (t: ThreadId) => [
     Story.call(Provider.interruptTurn, { threadId: t }),
+    Story.succeed(Provider.interruptTurn),
+  ];
+
+  // A prompt sent to an agent that still works would join the turn that the Force stop ended.
+  const stoppedBeforeStart = (t: ThreadId) => [
+    Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+    Story.notCalled(Provider.startTurn),
     Story.succeed(Provider.interruptTurn),
   ];
 
@@ -717,12 +783,295 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     },
   );
 
+  it.effect("captures the stopped turn's files once an agent it could not kill has ended", () => {
+    const t = Thread.ref("stored-force-stop-capture");
+    const order: Array<string> = [];
+    return Story.make({
+      name: "stored-force-stop-capture",
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getCheckpointCaptureContext: (...args) =>
+          Effect.suspend(() => {
+            order.push("captured");
+            return store.getCheckpointCaptureContext(...args);
+          }),
+      }),
+      providers: {
+        codex: {
+          ...codex,
+          onSessionClose: Effect.gen(function* () {
+            // Enough for a capture that does not wait to have read the files.
+            for (let turn = 0; turn < 200; turn += 1) yield* Effect.yieldNow;
+            order.push("agent ended");
+          }),
+        },
+      },
+    })(
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.forceStop(t, { meanwhile: [] })),
+      ...processEnds(t),
+      Story.runs(t, ["interrupted"]),
+      Story.projection(t, () => assert.deepEqual(order, ["agent ended", "captured"])),
+    );
+  });
+
+  it.effect.each(["still runs", "left work behind"] as const)(
+    "tells an agent that another thread uses to stop a turn that %s",
+    (turn) => {
+      const t = Thread.ref("stored-force-stop-shared");
+      const other = Thread.ref("stored-force-stop-shared-other");
+      return story(
+        Story.runningTurn(other, "other work"),
+        Story.runningTurn(t, "first"),
+        ...(turn === "still runs"
+          ? []
+          : [
+              Story.emit(Provider.backgroundTasks(t, [work])),
+              Story.emit(Provider.turnCompleted(t)),
+            ]),
+        Story.when(Thread.forceStop(t)),
+        // Unloading does not stop a turn, so the agent has to be told first.
+        Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+        Story.succeed(Provider.interruptTurn),
+        Story.call(Provider.unloadThread, { threadId: t }),
+        Story.succeed(Provider.unloadThread),
+        Story.emit(Provider.turnCompleted(other)),
+        Story.runs(t, [turn === "still runs" ? "interrupted" : "completed"]),
+        Story.runs(other, ["completed"]),
+      );
+    },
+  );
+
+  it.effect("tells a shared agent to stop what a turn before a fresh context left running", () => {
+    const t = Thread.ref("stored-force-stop-older-thread");
+    const other = Thread.ref("stored-force-stop-older-thread-other");
+    return story(
+      Story.runningTurn(other, "other work"),
+      Story.runningTurn(t, "first"),
+      Story.emit(Provider.commandItem(t, { id: "cmd:dev-server", command: "vp dev" })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "second", { freshContext: true })),
+      Story.turnStarts(t, "second"),
+      Story.when(Thread.forceStop(t)),
+      Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+      Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+      Story.succeed(Provider.interruptTurn),
+      Story.succeed(Provider.interruptTurn),
+      Story.call(Provider.unloadThread, { threadId: t }),
+      Story.succeed(Provider.unloadThread),
+      Story.call(Provider.unloadThread, { threadId: t }),
+      Story.succeed(Provider.unloadThread),
+      Story.emit(Provider.turnCompleted(other)),
+      Story.runs(t, ["completed", "interrupted"]),
+      Story.projection(t, ({ turnItems }) =>
+        assert.equal(turnItems.find((item) => item.id === "cmd:dev-server")?.status, "interrupted"),
+      ),
+    );
+  });
+
+  it.effect.each([
+    { kind: "of the thread's own", driver: "claudeAgent", serves: false },
+    { kind: "that no other thread uses", driver: "codex", serves: true },
+  ])("closes an agent $kind that ignores the Stop, then starts its queue", ({ driver, serves }) => {
+    const t = Thread.ref("stored-force-stop-own-agent");
+    const opens = [
+      Story.call(Provider.openSession, { threadId: t }),
+      Story.succeed(Provider.openSession),
+    ];
+    return Story.make({
+      name: "stored-force-stop-own-agent",
+      providers: {
+        agent: {
+          driver,
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: serves } },
+          scriptOpenSession: true,
+        },
+      },
+    })(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first")),
+      ...opens,
+      Story.turnStarts(t, "first"),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.when(Thread.forceStop(t)),
+      Story.call(Provider.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+      Story.notCalled(Provider.startTurn),
+      Story.advance("5 seconds"),
+      processEnds(t),
+      // The agent may still work in the old session, so the queued message gets a new one.
+      ...opens,
+      Story.turnStarts(t, /waiting$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["interrupted", "completed"]),
+    );
+  });
+
+  it.effect("closes an agent that never took the stopped prompt, then starts its queue", () => {
+    const t = Thread.ref("stored-force-stop-unanswered-start");
+    const opens = [
+      Story.call(Provider.openSession, { threadId: t }),
+      Story.succeed(Provider.openSession),
+    ];
+    return Story.make({
+      name: "stored-force-stop-unanswered-start",
+      providers: { codex: { ...codex, scriptOpenSession: true } },
+    })(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first")),
+      ...opens,
+      // Never answered, so there is no turn that a Force stop could interrupt.
+      Story.call(Provider.startTurn, { threadId: t, text: "first" }),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.when(Thread.forceStop(t)),
+      // The old session may still run the first prompt, so the queued message gets a new one.
+      ...opens,
+      Story.turnStarts(t, /waiting$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["interrupted", "completed"]),
+    );
+  });
+
+  it.effect.each(["a turn", "only background work"] as const)(
+    "keeps a shared agent that never took the stopped prompt while another thread has %s",
+    (has) => {
+      const t = Thread.ref("stored-force-stop-unanswered-start-shared");
+      const other = Thread.ref("stored-force-stop-unanswered-start-shared-other");
+      return Story.make({
+        name: "stored-force-stop-unanswered-start-shared",
+        providers: { codex: { ...codex, scriptOpenSession: true } },
+      })(
+        Story.when(Thread.create(other)),
+        Story.when(Thread.send(other, "other work")),
+        Story.call(Provider.openSession, { threadId: other }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(other, "other work"),
+        has === "a turn"
+          ? []
+          : [
+              Story.emit(Provider.backgroundTasks(other, [work])),
+              Story.emit(Provider.turnCompleted(other)),
+            ],
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "first")),
+        Story.call(Provider.startTurn, { threadId: t, text: "first" }),
+        Story.when(Thread.queue(t, "waiting")),
+        Story.when(Thread.forceStop(t)),
+        // Only the stopped thread is let go. Closing the session would end the other one's work.
+        Story.call(Provider.unloadThread, { threadId: t }),
+        Story.succeed(Provider.unloadThread),
+        Story.notCalled(Provider.openSession),
+        Story.turnStarts(t, /waiting$/),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.runs(t, ["interrupted", "completed"]),
+        has === "a turn" ? Story.emit(Provider.turnCompleted(other)) : openWork(other, ["watcher"]),
+        Story.runs(other, ["completed"]),
+      );
+    },
+  );
+
+  it.effect("stops work left on a shared agent before its next turn, after killing another", () => {
+    const t = Thread.ref("stored-force-stop-two-agents");
+    const other = Thread.ref("stored-force-stop-two-agents-other");
+    const model = (key: string) => ({
+      instanceId: ProviderInstanceId.make(key),
+      model: "test-model",
+    });
+    const story = Story.make({
+      name: "stored-force-stop-two-agents",
+      providers: {
+        codex: { ...codex, hasPendingBackgroundWorkForThread: Effect.succeed(true) },
+        claude: {
+          driver: "claudeAgent",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        },
+      },
+    });
+    const { codex: shared, claude: own } = story.providers;
+    return story(
+      Story.runningTurn(other, "other work"),
+      Story.runningTurn(t, "first"),
+      Story.emit(Provider.commandItem(t, { id: "cmd:dev-server", command: "vp dev" })),
+      // Only a queued message may change the provider while the first one still has work.
+      Story.when(Thread.queue(t, "second", { modelSelection: model("claude") })),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /second$/, { provider: own }),
+      Story.when(Thread.queue(t, "waiting", { modelSelection: model("codex") })),
+      Story.when(Thread.forceStop(t, { kills: true })),
+      Story.call(shared.interruptTurn, { threadId: t, requestRuntimeRestart: true }),
+      Story.notCalled(Provider.startTurn),
+      Story.succeed(shared.interruptTurn),
+      Story.call(own.interruptTurn, { threadId: t }),
+      Story.succeed(own.interruptTurn),
+      // The queued message uses the thread by now.
+      Story.notCalled(Provider.unloadThread),
+      Story.turnStarts(t, /waiting$/, { provider: shared }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["completed", "interrupted", "completed"]),
+    );
+  });
+
+  it.effect("starts the queue of a shared agent's thread that ignores the Stop", () => {
+    const t = Thread.ref("stored-force-stop-ignored");
+    const other = Thread.ref("stored-force-stop-ignored-other");
+    return story(
+      Story.runningTurn(other, "other work"),
+      Story.runningTurn(t, "first"),
+      Story.when(Thread.queue(t, "waiting")),
+      Story.when(Thread.forceStop(t)),
+      Story.call(Provider.interruptTurn, { threadId: t }),
+      Story.notCalled(Provider.startTurn),
+      Story.advance("5 seconds"),
+      // The queued message uses the thread, so it is not unloaded.
+      Story.turnStarts(t, /waiting$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.emit(Provider.turnCompleted(other)),
+      Story.runs(t, ["interrupted", "completed"]),
+    );
+  });
+
+  it.effect(
+    "captures the stopped turn's files once a shared agent has let go of its thread",
+    () => {
+      const t = Thread.ref("stored-force-stop-capture-shared");
+      const other = Thread.ref("stored-force-stop-capture-shared-other");
+      const order: Array<string> = [];
+      return Story.make({
+        name: "stored-force-stop-capture-shared",
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getCheckpointCaptureContext: (...args) =>
+            Effect.suspend(() => {
+              if (args[0] === t) order.push("captured");
+              return store.getCheckpointCaptureContext(...args);
+            }),
+        }),
+        providers: { codex },
+      })(
+        Story.runningTurn(other, "other work"),
+        Story.runningTurn(t, "first"),
+        Story.when(Thread.forceStop(t)),
+        Story.runs(t, ["interrupted"]),
+        Story.call(Provider.interruptTurn, { threadId: t }),
+        Story.succeed(Provider.interruptTurn),
+        Story.call(Provider.unloadThread, { threadId: t }),
+        Story.projection(t, () => {
+          order.push("let go");
+        }),
+        Story.succeed(Provider.unloadThread),
+        Story.projection(t, () => assert.deepEqual(order, ["let go", "captured"])),
+        Story.emit(Provider.turnCompleted(other)),
+        Story.runs(other, ["completed"]),
+      );
+    },
+  );
+
   it.effect("starts the queued message once a Force stop ended the running turn", () => {
     const t = Thread.ref("stored-force-stop-queue");
     return story(
       Story.runningTurn(t, "first"),
       Story.when(Thread.queue(t, "waiting")),
       Story.when(Thread.forceStop(t)),
+      ...stoppedBeforeStart(t),
       Story.turnStarts(t, /waiting$/),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["interrupted", "completed"]),
@@ -757,6 +1106,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
         beforeEffects: [device.stored(Thread.send(t, "stored")), Thread.forceStop(t)],
       }),
       // The message's turn keeps the session.
+      ...stoppedBeforeStart(t),
       Story.turnStarts(t, /stored$/),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["cancelled", "completed"]),

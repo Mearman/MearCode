@@ -617,6 +617,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     DEFAULT_UNIFIED_SETTINGS.openThreadsAtLastUserMessage
       ? [gt`Open threads at your last message`]
       : []),
+    ...(settings.saveThreadsAhead !== DEFAULT_UNIFIED_SETTINGS.saveThreadsAhead
+      ? [gt`Save threads before you open them`]
+      : []),
     ...(settings.screenReaderAnnouncements !== DEFAULT_UNIFIED_SETTINGS.screenReaderAnnouncements
       ? [gt`Screen reader announcements`]
       : []),
@@ -754,6 +757,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       fileLinkOpenTarget: DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget,
       toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
       openThreadsAtLastUserMessage: DEFAULT_UNIFIED_SETTINGS.openThreadsAtLastUserMessage,
+      saveThreadsAhead: DEFAULT_UNIFIED_SETTINGS.saveThreadsAhead,
       screenReaderAnnouncements: DEFAULT_UNIFIED_SETTINGS.screenReaderAnnouncements,
       screenReaderWindowTitle: DEFAULT_UNIFIED_SETTINGS.screenReaderWindowTitle,
       environmentIdentificationMode: DEFAULT_UNIFIED_SETTINGS.environmentIdentificationMode,
@@ -1648,6 +1652,27 @@ export function ChatSettingsPanel() {
                 updateSettings({ openThreadsAtLastUserMessage: Boolean(checked) })
               }
               aria-label={gt`Open threads at your last message`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("save-threads-ahead")}
+          description={gt`Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data.`}
+          resetAction={
+            settings.saveThreadsAhead !== DEFAULT_UNIFIED_SETTINGS.saveThreadsAhead ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset save threads before you open them to default`}
+                onClick={() =>
+                  updateSettings({ saveThreadsAhead: DEFAULT_UNIFIED_SETTINGS.saveThreadsAhead })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.saveThreadsAhead}
+              onCheckedChange={(checked) => updateSettings({ saveThreadsAhead: Boolean(checked) })}
+              aria-label={gt`Save threads before you open them`}
             />
           }
         />
@@ -2695,7 +2720,7 @@ export function MaintenanceSettingsPanel() {
           {...setting("continue-threads-after-server-update")}
           serverScoped
           settingKeys={["continueThreadsAfterServerUpdate"]}
-          description={gt`Automatically resume interrupted threads after an update, crash, or machine restart on the selected environments.`}
+          description={gt`Automatically resume interrupted threads after an update, crash, machine restart, or lost provider connection on the selected environments.`}
           status={
             !configPending && !hasServerTargets
               ? gt`All selected connected environments must support restart continuation.`

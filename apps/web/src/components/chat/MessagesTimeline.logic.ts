@@ -24,6 +24,7 @@ import {
   IDLE_COMPACTION_TITLES,
 } from "@t3tools/client-runtime/user-message";
 import type { CutOffRun } from "@t3tools/client-runtime/state/thread-history-merge";
+import { stoppedRunId } from "@t3tools/client-runtime/work-log/run-folds";
 import type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
 import { renderCodexDirectivesForCopy } from "~/markdown/markdownText";
 import {
@@ -1435,13 +1436,8 @@ function deriveTurnFolds(input: {
   // Interrupt events stay out of turn groups, but a stopped turn ran until its stop landed.
   const stoppedAtByRunId = new Map<RunId, string>();
   for (const entry of input.timelineEntries) {
-    if (
-      entry.kind === "event" &&
-      entry.projectedItem.item.runId !== null &&
-      (entry.projectedItem.item.type === "run_interrupt_request" ||
-        entry.projectedItem.item.type === "run_interrupt_result")
-    ) {
-      const { runId } = entry.projectedItem.item;
+    const runId = entry.kind === "event" ? stoppedRunId(entry.projectedItem.item) : null;
+    if (entry.kind === "event" && runId !== null) {
       interruptedRunIds.add(runId);
       if (entry.projectedItem.item.type === "run_interrupt_result") {
         stoppedAtByRunId.set(

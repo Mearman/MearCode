@@ -1335,6 +1335,7 @@ export const ORCHESTRATOR_REPLAY_FIXTURES: ReadonlyArray<OrchestratorReplayFixtu
           model: "opencode/big-pickle",
         },
         assertOutput: assertOpenCode2ResumeAfterRestartOutput,
+        continueThreadsAfterServerUpdate: false,
       },
     ],
   },

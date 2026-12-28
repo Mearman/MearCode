@@ -222,6 +222,7 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { stoppedRunIds } from "@t3tools/client-runtime/work-log/run-folds";
 import { acknowledgedThreadMessagesAtom } from "../../state/acknowledged-thread-messages";
 import { pendingThreadCreationMessage } from "../../state/pending-thread-creation";
 import {
@@ -566,6 +567,7 @@ function ThreadTimelineFeed(
         feedProps.historyControls?.hasMoreHistory ? timelineVisibleTurnItems[0]?.item : undefined,
         structure?.projection.runs ?? [],
       )}
+      stoppedRunIds={stoppedRunIds(timelineVisibleTurnItems)}
       mergeBackPending={mergeBackPending}
     />
   );

@@ -46,9 +46,19 @@ export interface StoryProviderConfig {
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   readonly idleTimeoutMs?: number;
+  /** Read as each session opens; completing it retires the instance under that session. */
+  readonly retired?: () => Effect.Effect<void>;
+  /** Read at each lookup: false while a settings change rebuilds the instance, or left it without one. */
+  readonly registered?: () => boolean;
+  /** Read at each lookup, which waits for the effect it returns. */
+  readonly lookupHeld?: () => Effect.Effect<void> | undefined;
+  /** Read at each wait for the missing instance. */
+  readonly reconciled?: () => Effect.Effect<void>;
   readonly continuationKey?: string;
   readonly planSelectionTransition?: ProviderAdapter.ProviderAdapter["Service"]["planSelectionTransition"];
   readonly needsOwnTurn?: ProviderAdapter.ProviderAdapter["Service"]["needsOwnTurn"];
+  /** Runs as a session closes, when a provider whose process a Force stop cannot kill ends its agent. */
+  readonly onSessionClose?: Effect.Effect<void>;
   /** Sessions offer background compaction; the stub never expects it to be called. */
   readonly prepareCompaction?: true;
 }
@@ -103,6 +113,9 @@ export const make = (input: {
     instanceId,
     driver,
     getCapabilities: () => Effect.succeed(capabilities),
+    ...(input.config.retired === undefined
+      ? {}
+      : { retired: Effect.suspend(input.config.retired) }),
     planSelectionTransition:
       input.config.planSelectionTransition ??
       (() => Effect.succeed({ type: "apply_on_next_turn" })),
@@ -117,6 +130,9 @@ export const make = (input: {
           model: session.modelSelection.model,
           cwd: session.runtimePolicy.cwd,
         });
+      }
+      if (input.config.onSessionClose !== undefined) {
+        yield* Effect.addFinalizer(() => input.config.onSessionClose!);
       }
       const now = yield* DateTime.now;
       const events = yield* Queue.unbounded<

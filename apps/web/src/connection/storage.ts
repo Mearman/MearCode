@@ -8,6 +8,7 @@ import {
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeCatalogValue,
+  CommandOutboxStore,
   forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
@@ -16,7 +17,6 @@ import {
   setRoutesInCatalog,
   replaceCatalogValue,
   Persistence,
-  ThreadTriageOutboxStore,
   decodeStoredShellRows,
   makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
@@ -24,6 +24,10 @@ import {
   makeStoredThreadSnapshotEncoder,
   makeThreadCacheWriteOrder,
   storedThreadIsOlderThan,
+  decodeSavedThreadCopy,
+  describeStoredThreadCopy,
+  describeThreadCopy,
+  encodeSavedThreadCopy,
   decodeSyncStamp,
   encodeSyncStamp,
 } from "@t3tools/client-runtime/platform";
@@ -55,7 +59,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { projectFaviconCache } from "../assets/projectFaviconCache";
-import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
+import { browserCommandOutboxStore } from "./commandOutboxStore";
 
 const DATABASE_NAME = "t3code:connection-runtime";
 const DATABASE_VERSION = 5;
@@ -172,6 +176,8 @@ const PERSISTENCE_FAILURE = {
   "load-thread": ({ cause }: { cause: string }) => msg`Could not load thread: ${{ cause }}`,
   "save-thread": ({ cause }: { cause: string }) => msg`Could not save thread: ${{ cause }}`,
   "remove-thread": ({ cause }: { cause: string }) => msg`Could not remove thread: ${{ cause }}`,
+  "list-threads": ({ cause }: { cause: string }) =>
+    msg`Could not list the saved threads: ${{ cause }}`,
   "load-sync-stamp": ({ cause }: { cause: string }) => msg`Could not load sync time: ${{ cause }}`,
   "save-sync-stamp": ({ cause }: { cause: string }) => msg`Could not save sync time: ${{ cause }}`,
   "load-server-config": ({ cause }: { cause: string }) =>
@@ -326,6 +332,7 @@ function writeDatabaseValueOnConnection(
   storeName: string,
   key: IDBValidKey,
   value: unknown,
+  beside?: readonly [key: IDBValidKey, value: unknown],
 ) {
   return Effect.callback<void, ConnectionTransientError>((resume) => {
     try {
@@ -337,7 +344,9 @@ function writeDatabaseValueOnConnection(
       transaction.addEventListener("complete", () => {
         resume(Effect.void);
       });
-      transaction.objectStore(storeName).put(value, key);
+      const store = transaction.objectStore(storeName);
+      store.put(value, key);
+      if (beside !== undefined) store.put(beside[1], beside[0]);
     } catch (cause) {
       resume(Effect.fail(catalogError("write", cause)));
     }
@@ -351,6 +360,7 @@ function replaceDatabaseValueOnConnection(
   key: IDBValidKey,
   value: unknown,
   replaces: (stored: unknown) => boolean,
+  beside: readonly [key: IDBValidKey, value: unknown],
 ) {
   return Effect.callback<boolean, ConnectionTransientError>((resume) => {
     try {
@@ -367,6 +377,7 @@ function replaceDatabaseValueOnConnection(
       read.addEventListener("success", () => {
         if (!replaces(read.result)) return;
         store.put(value, key);
+        store.put(beside[1], beside[0]);
         wrote = true;
       });
     } catch (cause) {
@@ -430,6 +441,33 @@ function removeDatabaseValuesInRangeOnConnection(
       resume(Effect.fail(catalogError("remove", cause)));
     }
   }).pipe(Effect.withSpan("web.connectionStorage.removeDatabaseValuesInRange"));
+}
+
+/** Every key in `keys`, and the values in `values`, as one consistent read. */
+function readDatabaseRangesOnConnection(
+  database: IDBDatabase,
+  storeName: string,
+  ranges: { readonly keys: IDBKeyRange; readonly values: IDBKeyRange },
+) {
+  return Effect.callback<
+    { readonly keys: ReadonlyArray<IDBValidKey>; readonly values: ReadonlyArray<unknown> },
+    ConnectionTransientError
+  >((resume) => {
+    try {
+      const transaction = database.transaction(storeName, "readonly");
+      const store = transaction.objectStore(storeName);
+      const keys = store.getAllKeys(ranges.keys);
+      const values = store.getAll(ranges.values);
+      transaction.addEventListener("abort", () => {
+        resume(catalogFailure("read", transaction.error, msg("Unknown IndexedDB read error")));
+      });
+      transaction.addEventListener("complete", () => {
+        resume(Effect.succeed({ keys: keys.result, values: values.result }));
+      });
+    } catch (cause) {
+      resume(Effect.fail(catalogError("read", cause)));
+    }
+  }).pipe(Effect.withSpan("web.connectionStorage.readDatabaseRanges"));
 }
 
 // Mirrors mobile's pull-request cache bounds, per environment.
@@ -508,9 +546,10 @@ function writeDatabaseValue(
   storeName: string,
   key: IDBValidKey,
   value: unknown,
+  beside?: readonly [key: IDBValidKey, value: unknown],
 ) {
   return withDatabase(database, (opened) =>
-    writeDatabaseValueOnConnection(opened, storeName, key, value),
+    writeDatabaseValueOnConnection(opened, storeName, key, value, beside),
   );
 }
 
@@ -557,6 +596,12 @@ const packThread = Effect.fn("web.connectionStorage.packThread")(function* (text
 function threadCacheKey(environmentId: EnvironmentId, threadId: ThreadId) {
   return `${environmentId}:${threadId}`;
 }
+
+// What a copy holds, beside it as its stamp is. The control character keeps the notes in a range of
+// their own inside the environment's, and apart from every thread id.
+const THREAD_NOTE_PREFIX = "\u0000";
+const threadNoteKey = (environmentId: EnvironmentId, threadId: string) =>
+  `${environmentId}:${THREAD_NOTE_PREFIX}${threadId}`;
 
 // Stamps sit beside their copies under keys of their own, so no database upgrade is needed and
 // an older build never reads them. A thread's stamp falls inside its environment's key range.
@@ -1131,9 +1176,25 @@ export const layer = Layer.effectContext(
               }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
               if (!isLatest()) return;
               // An older copy of a thread now too large to keep would paint stale on reopen.
+              const savedAt = yield* Clock.currentTimeMillis;
+              const noteKey = threadNoteKey(environmentId, threadId);
               yield* Option.match(encoded, {
-                onNone: () => removeDatabaseValue(database, THREAD_STORE_NAME, key),
-                onSome: (payload) => writeDatabaseValue(database, THREAD_STORE_NAME, key, payload),
+                onNone: () =>
+                  removeDatabaseValue(database, THREAD_STORE_NAME, key).pipe(
+                    Effect.andThen(removeDatabaseValue(database, THREAD_STORE_NAME, noteKey)),
+                  ),
+                onSome: (payload) =>
+                  writeDatabaseValue(database, THREAD_STORE_NAME, key, payload, [
+                    noteKey,
+                    encodeSavedThreadCopy(
+                      describeThreadCopy(
+                        threadId,
+                        snapshot.projection,
+                        payload.gzip.byteLength,
+                        savedAt,
+                      ),
+                    ),
+                  ]),
               });
             }),
           );
@@ -1146,15 +1207,21 @@ export const layer = Layer.effectContext(
       ),
       saveThreadIfNewer: Effect.fn("storage.saveThreadIfNewer")(
         function* (environmentId, snapshot, wanted) {
-          if (!wanted()) return false;
+          if (!wanted()) return Option.none();
           const threadId = snapshot.projection.thread.id;
           const encoded = yield* encodeStoredThreadSnapshot({
             environmentId,
             threadId,
             snapshot,
           }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
-          if (Option.isNone(encoded)) return false;
-          return yield* withDatabase(database, (opened) =>
+          if (Option.isNone(encoded)) return Option.none();
+          const copy = describeThreadCopy(
+            threadId,
+            snapshot.projection,
+            encoded.value.gzip.byteLength,
+            yield* Clock.currentTimeMillis,
+          );
+          const wrote = yield* withDatabase(database, (opened) =>
             replaceDatabaseValueOnConnection(
               opened,
               THREAD_STORE_NAME,
@@ -1163,13 +1230,71 @@ export const layer = Layer.effectContext(
               (stored) =>
                 wanted() &&
                 storedThreadIsOlderThan(isPackedThread(stored) ? stored.head : stored, snapshot),
+              [threadNoteKey(environmentId, threadId), encodeSavedThreadCopy(copy)],
             ),
           );
+          return wrote ? Option.some(copy) : Option.none();
         },
         Effect.mapError((cause) =>
           cause._tag === "ConnectionPersistenceError"
             ? cause
             : persistenceError("save-thread", cause),
+        ),
+      ),
+      listThreads: Effect.fn("storage.listThreads")(
+        function* (environmentId) {
+          const { keys, values } = yield* withDatabase(database, (opened) =>
+            readDatabaseRangesOnConnection(opened, THREAD_STORE_NAME, {
+              keys: IDBKeyRange.bound(`${environmentId}:`, `${environmentId}:\uffff`),
+              values: IDBKeyRange.bound(
+                threadNoteKey(environmentId, ""),
+                threadNoteKey(environmentId, "\uffff"),
+              ),
+            }),
+          );
+          const notes = new Map(
+            values.flatMap((value) =>
+              Option.match(decodeSavedThreadCopy(value), {
+                onNone: () => [],
+                onSome: (copy) => [[threadCacheKey(environmentId, copy.threadId), copy] as const],
+              }),
+            ),
+          );
+          const copies = yield* Effect.forEach(
+            keys.filter(
+              (key): key is string =>
+                typeof key === "string" &&
+                !key.startsWith(`${environmentId}:${THREAD_NOTE_PREFIX}`) &&
+                !key.endsWith(":stamp"),
+            ),
+            (key) =>
+              Effect.gen(function* () {
+                const noted = notes.get(key);
+                if (noted !== undefined) return [noted];
+                // Saved by a version without notes, so it is read this once.
+                const raw = yield* readDatabaseValue(database, THREAD_STORE_NAME, key);
+                if (typeof raw !== "string" && !isPackedThread(raw)) return [];
+                const copy = describeStoredThreadCopy(
+                  typeof raw === "string" ? raw : yield* unpackThread(raw.gzip),
+                  typeof raw === "string" ? raw.length : raw.gzip.byteLength,
+                  yield* Clock.currentTimeMillis,
+                );
+                if (copy === undefined) return [];
+                yield* writeDatabaseValue(
+                  database,
+                  THREAD_STORE_NAME,
+                  threadNoteKey(environmentId, copy.threadId),
+                  encodeSavedThreadCopy(copy),
+                );
+                return [copy];
+              }),
+          );
+          return copies.flat();
+        },
+        Effect.mapError((cause) =>
+          cause._tag === "ConnectionPersistenceError"
+            ? cause
+            : persistenceError("list-threads", cause),
         ),
       ),
       loadVcsRefs: Effect.fn("Persistence.EnvironmentCacheStore.loadVcsRefs")(
@@ -1249,6 +1374,13 @@ export const layer = Layer.effectContext(
             threadCacheKey(environmentId, threadId),
           ).pipe(
             Effect.andThen(removeDatabaseValue(database, stamp.store, stamp.key)),
+            Effect.andThen(
+              removeDatabaseValue(
+                database,
+                THREAD_STORE_NAME,
+                threadNoteKey(environmentId, threadId),
+              ),
+            ),
             Effect.mapError((cause) => persistenceError("remove-thread", cause)),
           );
         },
@@ -1339,7 +1471,7 @@ export const layer = Layer.effectContext(
       Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
       Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
       Context.add(Persistence.EnvironmentCacheStore, cacheStore),
-      Context.add(ThreadTriageOutboxStore, browserThreadTriageOutboxStore),
+      Context.add(CommandOutboxStore, browserCommandOutboxStore),
       Context.add(EnvironmentQueryStore, queryStore),
     );
   }),

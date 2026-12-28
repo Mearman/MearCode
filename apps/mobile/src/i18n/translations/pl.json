@@ -1836,7 +1836,7 @@
   "09f80834666668e9": "Sprawdzaj aktualizacje dostawców",
   "a3835242b9d3f31e": "Sprawdzaj nowsze wersje zainstalowanych CLI dostawców i pobieraj aktualizacje katalogu modeli. Gdy wyłączone, nowe modele mogą się nie pojawiać.",
   "c215cdcdd8d10f69": "Kontynuuj po ponownym uruchomieniu",
-  "cc219dda86f357ab": "Wznawiaj przerwane wątki po aktualizacji lub ponownym uruchomieniu.",
+  "30d3f4ceed40fa00": "Wznawiaj przerwane wątki po aktualizacji, ponownym uruchomieniu lub utracie połączenia z dostawcą.",
   "ed2b58aa84b4ca1c": "Nie usypiaj, gdy pracują agenci",
   "6422aaf10e826a7a": "Powstrzymuj komputer przed usypianiem, gdy pracują agenci. Zamknięcie pokrywy laptopa nadal go usypia.",
   "b35682794f0edef1": "Połączenia",
@@ -4192,6 +4192,7 @@
   "52e0f2acd8eefc92": "Załączony obraz",
   "a9406cb603a18154": "Załączone obrazy",
   "d18a37db2d462005": ["Plik: ", ["name"]],
+  "9489c97b64ab8060": "Nie udało się zapisać zmiany na tym urządzeniu do późniejszej synchronizacji.",
   "9de35f14a75f98a8": "Masz kontrolę",
   "643c9b87c32198a6": "Agent ma kontrolę",
   "d7e20b83b8345d80": "Inny widz ma kontrolę",
@@ -4450,6 +4451,46 @@
   "87bf9917a9349f91": [["hours"], " godz. ", ["minutes"], " min"],
   "16fdda75ed209332": "Środowisko nie ma sesji.",
   "73697a9ce78c8797": "Środowisko źródłowe nie jest połączone.",
+  "f25d1a5473d68fad": "Usuń",
+  "19aa1f4a37e6cbd0": "Zachowaj",
+  "c7675b0879b1857c": "Wątek zmienił się w międzyczasie, więc tego nie zastosowano.",
+  "ea49a77870c5c534": "Wątku nie ma już na liście.",
+  "6f9d905941d0b9f6": "To mogło już zostać zastosowane, więc nie wysłano tego ponownie.",
+  "9256181b4c24842a": "Uśpienie skończyło się, zanim można je było wysłać.",
+  "62b675d31e7837e4": "Odpowiedź już została udzielona.",
+  "82121de951b57722": "Prośba wygasła.",
+  "b03f2a005144db46": "Tura, której to dotyczyło, już się zakończyła.",
+  "3734eb71d5e82c2f": "Ponowne uruchomienie przerwało turę, której to dotyczyło.",
+  "b744c868948ab41e": "Tura, której to dotyczyło, została zatrzymana.",
+  "a79a822c6ea4eacb": "Środowisko nie zna tury, której to dotyczyło.",
+  "62f7e9ae034428a2": "Wątek przeniesiono do innego środowiska.",
+  "eb580cc177f87929": "To połączenie na to nie pozwala.",
+  "c59425b9597aac40": "Tryb wątku zmienił się w międzyczasie.",
+  "02642eec9cc77ca3": "Wątek został w międzyczasie zatrzymany lub wstrzymany.",
+  "0d862c6b02b86a56": "Wycofano to, zanim dotarło.",
+  "acf47738aaece886": "Środowisko to odrzuciło.",
+  "ac0102b5ec3c6af7": "Wątek nie został dokończony",
+  "1c7ec5b1db103126": ["Wątek „", ["thread"], "” nie został dokończony"],
+  "9ac2f9a486251112": "Wątek nie został uśpiony",
+  "d6a1aa0fc131f430": ["Wątek „", ["thread"], "” nie został uśpiony"],
+  "e5b2930581e7109b": "Zapisana czynność nie została wysłana",
+  "45a7caa9e7f712d9": "Nie można odczytać niektórych zapisanych zmian",
+  "dd3ef166dae18478": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanej na tym urządzeniu, więc jej nie wysłano. Może uda się to w późniejszej wersji."],
+        "few": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."],
+        "many": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."],
+        "other": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."]
+      }
+    ]
+  ],
+  "62f63baa5c1beb19": "Oczekiwanie na synchronizację ze swoim środowiskiem",
+  "48827272758b9af4": "Czeka na synchronizację ze swoim środowiskiem. To urządzenie może wcześniej usunąć zmianę, a okno prywatne robi to przy zamknięciu.",
+  "6624612c3a2fadc3": "Nie zapisano",
+  "a48d029d2923d63a": "Czeka na synchronizację ze swoim środowiskiem. Ta przeglądarka niczego nie zapisuje, więc zmiana przepadnie po zamknięciu tej strony.",
   "a4737907fab5726a": "Folder dla wątków bez projektu nie dotarł jeszcze na to urządzenie. Spróbuj ponownie.",
   "c4b7304c1507325a": [
     [
@@ -7797,6 +7838,7 @@
   "4eee0e126aaba815": "Odrzuć powiadomienie o obudzeniu",
   "2901319785f41e37": ["Porzuć ", ["title"]],
   "acc03b4574ee55a1": "Oczekujące",
+  "2e24961ec7c6c03d": "Może przepaść",
   "8006e6f0f5eca085": ["Otwórz zgłoszenie ", ["key"]],
   "aa39617918698ec0": [["count", "plural", { "few": [["count"], " powiązane zgłoszenia"], "many": [["count"], " powiązanych zgłoszeń"], "one": [["count"], " powiązane zgłoszenie"], "other": [["count"], " powiązanych zgłoszeń"] }]],
   "44cce1ae2a0c6181": "Uporządkuj wątki…",
@@ -9079,5 +9121,7 @@
   "8e4718c779c60cce": "Dokończone",
   "a7f8bfc94f9b610f": "Pokazuje więcej wątków grupy.",
   "6aa6f5c0366f2336": [["label"], ", wszystkie wątki widoczne"],
-  "33312173e5d08a50": [["label"], ", wyświetlane są pracujące wątki"]
+  "33312173e5d08a50": [["label"], ", wyświetlane są pracujące wątki"],
+  "c04f288910b851ca": "Zapisuj wątki przed otwarciem",
+  "e2bf4a2fefae6574": "Przechowuje na tym urządzeniu najnowsze, nieprzeczytane i oczekujące wątki, aby otwierały się od razu i dały się czytać bez połączenia. Zużywa więcej danych."
 }

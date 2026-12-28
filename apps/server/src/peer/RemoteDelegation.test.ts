@@ -138,6 +138,8 @@ interface BoxThread {
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
+  /** The thread there reports a usage limit on the task's run that ends then. */
+  readonly limitedUntil: Ref.Ref<string | null>;
   /** A later run's reply, after the task's own, as a follow-up message would leave. */
   readonly laterReply: Ref.Ref<string | null>;
   /** The reply of the wake for the later run's delegated work. */
@@ -188,6 +190,7 @@ const makeBoxThread = Effect.gen(function* () {
     holdRefill: yield* Ref.make(false),
     beforeNextPage: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     launched: yield* Ref.make<ThreadId | null>(null),
+    limitedUntil: yield* Ref.make<string | null>(null),
     linkOrigin: yield* Ref.make<{ readonly sessionId: string; readonly label: string } | null>(
       null,
     ),
@@ -306,10 +309,18 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const limitedUntil = yield* Ref.get(thread.limitedUntil);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
         ...(linkOrigin === null ? {} : { linkOrigin }),
+        ...(limitedUntil === null
+          ? {}
+          : {
+              latestRunId: runId,
+              lastErrorClass: "usage_limit" as const,
+              usageLimitResetAt: limitedUntil,
+            }),
         ...((yield* Ref.get(thread.workLeft))
           ? { pendingBackgroundTasks: [{ taskId: "dev-server", kind: "command" as const }] }
           : {}),
@@ -1650,6 +1661,8 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
       expect(failed?.result).toBe(
         "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
       );
+      // The child's provider did not fail.
+      expect(failed?.failure).toBeUndefined();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -2229,14 +2242,18 @@ it.effect("reports the failed remote run's error instead of its earlier reply", 
       yield* Ref.set(thread.error, error);
       yield* Ref.set(thread.status, "failed");
       yield* Deferred.succeed(thread.finished, undefined);
+      const result = `${error}\n\nLast assistant message before the run failed:\n\nWorking before the provider failed.`;
+      const failure = { class: "provider_error", message: error };
       expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
         status: "failed",
-        result: error,
+        result,
+        failure,
       });
       const status = yield* a.call("task_status", { taskId: delegated.taskId });
       expect(status.structuredContent).toMatchObject({
         status: "failed",
-        summary: error,
+        summary: result,
+        failure,
         latestTerminalStatus: "failed",
         latestTerminalSummary: null,
       });
@@ -2295,9 +2312,14 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
             yield* Deferred.await(thread.interruptedOnce);
             expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
           } else {
+            const label = "\n\nLast assistant message before the run failed:\n\n";
             expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
               status: "failed",
-              result,
+              result:
+                scenario === "reply-fallback"
+                  ? `The thread in the linked environment failed without an error.${label}${result}`
+                  : `${result}${label}${"discarded history ".repeat(120)}`,
+              failure: { class: scenario === "reply-fallback" ? "unknown" : "provider_error" },
             });
           }
           const pages = reads.filter((read) => read.itemId === undefined && read.limit === 100);
@@ -2310,13 +2332,54 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
           if (scenario === "tail-error") expect(pages).toHaveLength(1);
           const refills = reads.filter((read) => read.itemId !== undefined);
           expect(refills[0]).toMatchObject({ itemId: "selected", textOffset: middle ? 1 : 20_000 });
-          if (scenario !== "cancel-refill") expect(refills).toHaveLength(middle ? 3 : 2);
+          // A reply from before the error, on a page that carries no whole texts, is one more.
+          if (scenario !== "cancel-refill")
+            expect(refills).toHaveLength(
+              { "tail-error": 2, "middle-error": 4, "reply-fallback": 3 }[scenario],
+            );
         }),
       ).pipe(
         Effect.provide(NodeHttpServer.layerTest),
         Effect.provideService(FetchHttpClient.Fetch, fetch),
       );
     }),
+);
+
+it.effect("takes the kind of a failure from the thread when an older peer's items lack it", () =>
+  Effect.gen(function* () {
+    const nativeFetch = yield* FetchHttpClient.Fetch;
+    // Replies carry the page as text and as structured content, so both lose the field.
+    const olderFetch: typeof globalThis.fetch = async (input, init) => {
+      const response = await nativeFetch(input, init);
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      if (!body.includes('"t3_thread_read"')) return response;
+      const text = (await response.text())
+        .replaceAll(/,"failure":\{[^{}]*\}/g, "")
+        .replaceAll(/,\\"failure\\":\{[^{}]*\}/g, "");
+      const headers = new Headers(response.headers);
+      headers.delete("content-length");
+      headers.delete("content-encoding");
+      return new Response(text, { status: response.status, headers });
+    };
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        const delegated = yield* delegateToBox(a);
+        const resetAt = "2026-12-01T10:00:00.000Z";
+        yield* Ref.set(thread.limitedUntil, resetAt);
+        yield* Ref.set(thread.error, "You have used your allowance.");
+        yield* Ref.set(thread.status, "failed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
+          status: "failed",
+          failure: { class: "usage_limit", message: "You have used your allowance.", resetAt },
+        });
+      }),
+    ).pipe(
+      Effect.provide(NodeHttpServer.layerTest),
+      Effect.provideService(FetchHttpClient.Fetch, olderFetch),
+    );
+  }),
 );
 
 const refusals = {
@@ -2451,6 +2514,7 @@ it.effect("fails the task when its thread there is gone, or the link here is", (
       const failed = yield* taskResult(a, gone.taskId);
       expect(failed?.status).toBe("failed");
       expect(failed?.result).toContain("was not found");
+      expect(failed?.failure).toBeUndefined();
 
       // The link is forgotten here while the task runs there.
       yield* Ref.set(thread.gone, false);
@@ -2467,6 +2531,7 @@ it.effect("fails the task when its thread there is gone, or the link here is", (
       const unlinked = yield* taskResult(a, forgotten.taskId);
       expect(unlinked?.status).toBe("failed");
       expect(unlinked?.result).toContain("not linked to");
+      expect(unlinked?.failure).toBeUndefined();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

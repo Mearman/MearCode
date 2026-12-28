@@ -520,13 +520,14 @@ Serves #132, #121 and #55. M2 comes first because the order and budget are chose
 
 - **Closes:** #132.4, #132.5, #55.4, #132.6, #132.7
 - **Blocked by:** L1, L3, O4
-- **Do:** Replace the "stopped working" trigger in `idleThreadPages.ts` with a queue that compares each listed row with the saved copy, for every environment. Allow a one-off page of a running thread to be saved with its cursor. Use `saveLatestPage`, never a subscription. Add a byte budget and eviction to all three stores, and a switch.
+- **Do:** Replace the "stopped working" trigger in `idleThreadPages.ts` with a queue that compares each listed row with the saved copy, for every environment. Allow a one-off page of a running thread to be saved with its cursor. Use `saveLatestPage`, never a subscription. Add a byte budget and eviction to all three stores, and a switch that is off by default.
 - **Accepted when:**
   - Cold start with an empty cache saves already idle, already waiting and running threads, waiting ones first, with no thread subscription. (#132.4, #132.5, #55.4)
   - More threads than the former limit stopping together are all saved, and settled and snoozed ones are saved after the rest. (#132.6)
   - Recent and unread threads on every machine are saved, newest messages first, and bytes stay within the budget on a counted link. (#132.7)
   - Eviction spares the open thread, waiting threads and those with entries in the outbox.
-  - With the switch off, only the pages that were saved before this change are saved.
+  - With the switch off, which is the default, only the pages that were saved before this change are saved, and no copy is removed to make room.
+  - A spent budget holds up neither a thread that waits for the person nor one that just finished.
 - **Fails without it:** Cold-start story with idle rows: without the change nothing is saved.
 - **Surfaces:** Web and desktop, mobile and mobile-nitro, with the logic in `packages/client-runtime`.
 - **Upstream has the gap:** Yes, read from shared source.

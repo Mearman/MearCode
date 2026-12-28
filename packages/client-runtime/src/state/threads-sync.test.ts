@@ -54,6 +54,7 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
+import { describeThreadCopy } from "../platform/savedThreadCopy.ts";
 import type { SyncStamp } from "../platform/syncStamp.ts";
 import {
   ORCHESTRATION_THREAD_CACHE_SCHEMA_VERSION,
@@ -276,8 +277,13 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       ),
     saveThreadIfNewer: (_environmentId, thread, wanted) =>
       wanted()
-        ? Ref.update(backgroundSaves, (current) => [...current, thread]).pipe(Effect.as(true))
-        : Effect.succeed(false),
+        ? Ref.update(backgroundSaves, (current) => [...current, thread]).pipe(
+            Effect.as(
+              Option.some(describeThreadCopy(thread.projection.thread.id, thread.projection, 1, 0)),
+            ),
+          )
+        : Effect.succeedNone,
+    listThreads: () => Effect.succeed([]),
     removeThread: (_environmentId, threadId) =>
       Ref.update(removedThreads, (current) => [...current, threadId]),
     loadSyncStamp: (_environmentId, threadId) =>
