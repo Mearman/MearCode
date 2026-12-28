@@ -1,4 +1,4 @@
-import { NodeId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, NodeId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderFailure,
   OrchestrationV2ThreadProjection,
@@ -68,7 +68,7 @@ const select = (status: "completed" | "failed" | "running", turnItems: ReadonlyA
         providerInstanceId: v2Projection.thread.providerInstanceId,
         modelSelection: v2Projection.thread.modelSelection,
         providerThreadId: null,
-        userMessageId: null,
+        userMessageId: MessageId.make("message"),
         rootNodeId: NodeId.make("root"),
         activeAttemptId: null,
         status,

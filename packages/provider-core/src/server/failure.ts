@@ -458,7 +458,8 @@ export function makeProviderFailure(input: {
   const failureClass = input.class ?? "unknown";
   const kind =
     input.kind ??
-    (requestTooLarge ||
+    // An adapter can pass on this message after having it worded here.
+    (rawMessage === REQUEST_TOO_LARGE_MESSAGE ||
     CONTEXT_TOO_LARGE_CODES.has(code ?? "") ||
     CONTEXT_TOO_LARGE_MESSAGE.test(message)
       ? "context_too_large"
