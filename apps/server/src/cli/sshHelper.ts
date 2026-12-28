@@ -65,7 +65,7 @@ const pickPort = Command.make("pick-port", {
 );
 
 export const probe = (port: number, probeTimeoutMs: number, host = "127.0.0.1") =>
-  new Promise<"ready" | "refused" | "not-ready">((resolve) => {
+  new Promise<"ready" | "refused" | "timeout" | "not-ready">((resolve) => {
     const request = NodeHttp.get(
       { hostname: host, port, path: "/", timeout: probeTimeoutMs },
       (response) => {
@@ -79,31 +79,62 @@ export const probe = (port: number, probeTimeoutMs: number, host = "127.0.0.1") 
     );
     request.once("timeout", () => {
       request.destroy();
-      resolve("not-ready");
+      resolve("timeout");
     });
     request.once("error", (error: NodeJS.ErrnoException) =>
       resolve(error.code === "ECONNREFUSED" ? "refused" : "not-ready"),
     );
   });
 
+/**
+ * Resolves to the exit code the launcher reads: 0 once the server answers, 2 once its port has
+ * refused every connection for `refusedTimeoutMs`, and 1 when it did neither within `timeoutMs`.
+ * Each probe that times out doubles the next one's limit. REMOTE_WAIT_READY_SCRIPT in
+ * packages/ssh is the copy for hosts without the archive.
+ */
+const waitUntilReady = async (input: {
+  readonly port: number;
+  readonly timeoutMs: number;
+  readonly probeTimeoutMs: number;
+  readonly host: string;
+  readonly refusedTimeoutMs: number;
+}): Promise<0 | 1 | 2> => {
+  const start = Date.now();
+  let limitMs = input.probeTimeoutMs;
+  let refusedSince: number | undefined = start;
+  while (true) {
+    const leftMs = start + input.timeoutMs - Date.now();
+    const result = await probe(
+      input.port,
+      Math.min(limitMs, Math.max(leftMs, input.probeTimeoutMs)),
+      input.host,
+    );
+    if (result === "ready") return 0;
+    if (result === "timeout") limitMs *= 2;
+    const now = Date.now();
+    refusedSince = result === "refused" ? (refusedSince ?? now) : undefined;
+    if (refusedSince !== undefined && now - refusedSince >= input.refusedTimeoutMs) return 2;
+    if (now - start >= input.timeoutMs) return 1;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+};
+
 const waitReady = Command.make("wait-ready", {
   port: Argument.Int("port"),
   timeoutMs: Argument.Int("timeout-ms"),
   probeTimeoutMs: Argument.Int("probe-timeout-ms"),
   host: Argument.Literals("host", ["127.0.0.1", "::1"]).pipe(Argument.withDefault("127.0.0.1")),
+  refusedTimeoutMs: Argument.Int("refused-timeout-ms").pipe(Argument.optional),
 }).pipe(
-  Command.withHandler(({ port, timeoutMs, probeTimeoutMs, host }) =>
+  Command.withHandler(({ port, timeoutMs, probeTimeoutMs, host, refusedTimeoutMs }) =>
     Effect.promise(async () => {
-      const deadline = Date.now() + timeoutMs;
-      let refusedOnly = true;
-      while (Date.now() < deadline) {
-        const result = await probe(port, probeTimeoutMs, host);
-        if (result === "ready") return;
-        refusedOnly &&= result === "refused";
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      // The launcher reads 2 as "nothing listens on this port".
-      process.exitCode = refusedOnly ? 2 : 1;
+      process.exitCode = await waitUntilReady({
+        port,
+        timeoutMs,
+        probeTimeoutMs,
+        host,
+        refusedTimeoutMs: Option.getOrElse(refusedTimeoutMs, () => timeoutMs),
+      });
     }),
   ),
 );

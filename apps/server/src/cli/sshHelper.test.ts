@@ -2,9 +2,12 @@
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Command from "effect/cli/Command";
 
-import { keepsRunningServer, probe } from "./sshHelper.ts";
+import { keepsRunningServer, probe, sshHelperCommand } from "./sshHelper.ts";
 
 const runtime = (fields: Record<string, unknown>) =>
   JSON.stringify({ version: 1, pid: 42, port: 3773, ...fields });
@@ -37,3 +40,43 @@ it("treats a response cut off mid-body as not ready", async () => {
     server.close();
   }
 });
+
+it.live.each([
+  { name: "ready", answers: true, exitCode: 0 },
+  { name: "closed once it stops listening", answers: false, exitCode: 2 },
+])("wait-ready outlasts its first limits for a slow listener and reports it $name", (scenario) =>
+  Effect.gen(function* () {
+    const server = NodeHttp.createServer((_request, response) => {
+      setTimeout(() => {
+        if (scenario.answers) {
+          response.end("ok");
+          return;
+        }
+        server.close();
+        server.closeAllConnections();
+      }, 300);
+    });
+    yield* Effect.promise(
+      () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+    );
+    const previousExitCode = process.exitCode;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        process.exitCode = previousExitCode;
+        server.close();
+      }),
+    );
+    const { port } = server.address() as NodeNet.AddressInfo;
+    // The arguments the launch script passes. The listener outlasts both the first probe's limit
+    // (100 ms) and the time allowed for refusals (150 ms).
+    yield* Command.runWith(sshHelperCommand, { version: "0.0.0" })([
+      "wait-ready",
+      String(port),
+      "5000",
+      "100",
+      "127.0.0.1",
+      "150",
+    ]);
+    assert.strictEqual(process.exitCode, scenario.exitCode);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
