@@ -186,6 +186,7 @@ interface RpcBoxContext {
   directSession?: RpcSession.RpcSession | undefined;
   directSocket?: FakeWebSocket | undefined;
   directClosedFiber?: Fiber.Fiber<ConnectionAttemptError, never> | undefined;
+  directLinkSlow?: boolean;
   probeFiber?: Fiber.Fiber<void, ProbeError> | undefined;
   configRecorder?: RpcStreamRecorder<unknown> | undefined;
   configCollectFiber?:
@@ -473,6 +474,16 @@ export const Rpc = {
           Effect.forkScoped({ startImmediately: true }),
           Scope.provide(scope),
         );
+        ctx.directLinkSlow = false;
+        yield* (session.linkSlow ?? Stream.empty).pipe(
+          Stream.runForEach((slow) =>
+            Effect.sync(() => {
+              ctx.directLinkSlow = slow;
+            }),
+          ),
+          Effect.forkScoped({ startImmediately: true }),
+          Scope.provide(scope),
+        );
         if (options.awaitReady !== false) {
           yield* session.ready;
           yield* TestClock.adjust(0);
@@ -497,6 +508,12 @@ export const Rpc = {
   expectDirectOpen(box: HostRef): StoryStep {
     return expectStep(`direct session on ${box.environmentId} remains open`, (state) => {
       expect(getBox(state, box).directClosedFiber?.pollUnsafe()).toBeUndefined();
+    });
+  },
+
+  expectDirectLinkSlow(box: HostRef, expected: boolean): StoryStep {
+    return expectStep(`direct link of ${box.environmentId} slow === ${expected}`, (state) => {
+      expect(getBox(state, box).directLinkSlow).toBe(expected);
     });
   },
 
@@ -553,6 +570,8 @@ export const Rpc = {
       readonly spanName?: string;
       readonly background?: boolean;
       readonly expectFailure?: boolean;
+      /** Interrupts a background probe that has not been answered by then. */
+      readonly giveUpAfter?: Duration.Input;
     },
   ): StoryStep {
     return doStep(
@@ -565,7 +584,11 @@ export const Rpc = {
               ? session.probe
               : session.probe.pipe(Effect.withSpan(options.spanName));
           if (options?.background === true) {
-            getBox(state, box).probeFiber = yield* Effect.forkScoped(effect);
+            getBox(state, box).probeFiber = yield* Effect.forkScoped(
+              options.giveUpAfter === undefined
+                ? effect
+                : effect.pipe(Effect.timeoutOption(options.giveUpAfter), Effect.asVoid),
+            );
           } else if (options?.expectFailure === true) {
             expect(Exit.isFailure(yield* Effect.exit(effect))).toBe(true);
           } else {

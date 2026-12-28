@@ -3,7 +3,7 @@ import {
   deriveToolActivityPresentation,
   mergeToolActivityData,
 } from "@t3tools/shared/toolActivity";
-import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
+import { resolveT3McpToolId, T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import {
   acpChangedPathsOfToolCall,
   mergeAcpChangedPaths,
@@ -929,7 +929,8 @@ export function toolCallVisibleOutputChanged(
 export interface AcpMcpToolCallIdentity {
   readonly server: string;
   readonly tool: string;
-  readonly input?: Record<string, unknown>;
+  /** What the call sent: an object, or its text where that cannot be read as one. */
+  readonly input?: unknown;
 }
 
 const ACP_MCP_FALLBACK_CALL = /(?:^|[\s"'=])acp-mcp-call[\s"']+([A-Za-z0-9_.-]+)(?!\S)/gu;
@@ -952,6 +953,27 @@ function acpMcpFallbackInput(value: string | undefined): Record<string, unknown>
     }
   }
   return undefined;
+}
+
+const acpMcpSentText = (text: string) => acpMcpFallbackInput(text) ?? text;
+
+/**
+ * What an MCP call sent, out of the wrapper that an agent reports it in. Some send the arguments as
+ * JSON text; for a T3 tool, text that cannot be read is given as it is, without the wrapper.
+ */
+export function acpMcpCallInput(identity: AcpMcpToolCallIdentity, rawInput: unknown): unknown {
+  if (identity.input !== undefined) return identity.input;
+  if (!isRecord(rawInput)) return {};
+  // The proxy's own input has `arguments` too, next to the name of the tool it calls.
+  if (identity.tool === T3_MCP_TOOL_CALL_PROXY && typeof rawInput.name === "string") {
+    return rawInput;
+  }
+  const isT3Tool = resolveT3McpToolId(`${identity.server}.${identity.tool}`) !== null;
+  const sent =
+    rawInput.arguments ?? (isT3Tool ? (rawInput.Arguments ?? rawInput.tool_input) : undefined);
+  if (isRecord(sent)) return sent;
+  if (typeof sent !== "string") return rawInput;
+  return acpMcpFallbackInput(sent) ?? (isT3Tool ? sent : rawInput);
 }
 
 // Known T3 inventory gates matches, so server-name separators can stay loose. Kiro titles "@t3-code/<tool>".
@@ -1003,11 +1025,11 @@ function unwrapT3ToolCallProxy(
   ) {
     return identity;
   }
-  const delegatedInput = isRecord(innerRaw?.arguments) ? innerRaw.arguments : {};
+  const sent = innerRaw?.arguments;
   return {
     server: "t3-code",
     tool: delegated,
-    input: delegatedInput,
+    input: isRecord(sent) ? sent : typeof sent === "string" ? acpMcpSentText(sent) : {},
   };
 }
 
@@ -1095,9 +1117,15 @@ export function extractMcpToolCallIdentity(
   const devicePath = typeof rawInput?.path === "string" ? rawInput.path : "";
   if (devicePath.startsWith("xd://") && typeof rawInput?.content === "string") {
     const deviceTool = T3_MCP_TITLE_CALL.exec(devicePath.slice("xd://".length))?.groups?.tool;
-    if (deviceTool !== undefined && T3_MCP_TOOL_NAMES.has(deviceTool)) {
-      const input = acpMcpFallbackInput(rawInput.content);
-      return { server: "t3-code", tool: deviceTool, ...(input === undefined ? {} : { input }) };
+    if (
+      deviceTool !== undefined &&
+      (T3_MCP_TOOL_NAMES.has(deviceTool) || deviceTool === T3_MCP_TOOL_CALL_PROXY)
+    ) {
+      const input = acpMcpSentText(rawInput.content);
+      return unwrapT3ToolCallProxy(
+        { server: "t3-code", tool: deviceTool, input },
+        isRecord(input) ? input : undefined,
+      );
     }
   }
   // Agents may expose MCP tools as shell commands named after the tool (`mcp__t3_code_<tool> args`);
@@ -1132,9 +1160,9 @@ export function extractMcpToolCallIdentity(
       qualified?.[1] &&
       qualified[2] &&
       /^editor_t3_?code_[0-9a-f]{8}$/.test(qualified[1]) &&
-      T3_MCP_TOOL_NAMES.has(qualified[2])
+      (T3_MCP_TOOL_NAMES.has(qualified[2]) || qualified[2] === T3_MCP_TOOL_CALL_PROXY)
     ) {
-      return { server: "t3-code", tool: qualified[2] };
+      return unwrapT3ToolCallProxy({ server: "t3-code", tool: qualified[2] }, rawInput);
     }
     if (qualified?.[1] && qualified[2] && !/^t3[-_ ]?code$/i.test(qualified[1]))
       return { server: qualified[1], tool: qualified[2] };
@@ -1157,7 +1185,9 @@ export function extractMcpToolCallIdentity(
   ];
   for (const command of commands) {
     const identity = acpMcpFallbackCall(command);
-    if (identity !== undefined) return unwrapT3ToolCallProxy(identity, identity.input);
+    if (identity !== undefined) {
+      return unwrapT3ToolCallProxy(identity, isRecord(identity.input) ? identity.input : undefined);
+    }
   }
   return undefined;
 }

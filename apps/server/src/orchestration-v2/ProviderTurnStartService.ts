@@ -30,6 +30,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
@@ -72,6 +73,7 @@ import {
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
+import * as RunLiveness from "./RunLiveness.ts";
 import * as EventSink from "./EventSink.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import {
@@ -122,6 +124,8 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  CONTINUATION_REFUSED_TITLE,
+  continuationRefusedNotice,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
@@ -473,6 +477,7 @@ export const layer: Layer.Layer<
   never,
   | BackgroundCompactionService.BackgroundCompactions
   | DelegateLaunches.DelegateLaunches
+  | RunLiveness.RunActivity
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
   | IdAllocator.IdAllocatorV2
@@ -496,6 +501,7 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
     const launches = yield* DelegateLaunches.DelegateLaunches;
+    const runActivity = yield* RunLiveness.RunActivity;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -748,6 +754,10 @@ export const layer: Layer.Layer<
         readonly item:
           | Pick<Extract<OrchestrationV2TurnItem, { type: "error" }>, "type" | "title" | "failure">
           | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+              "type" | "title" | "level" | "message"
+            >
+          | Pick<
               Extract<OrchestrationV2TurnItem, { type: "compaction" }>,
               "type" | "title" | "driver" | "summary" | "beforeTokenCount" | "afterTokenCount"
             >
@@ -777,7 +787,9 @@ export const layer: Layer.Layer<
               0,
               ...turnItems.filter((item) => item.runId === runId).map((item) => item.ordinal),
             ) + 1,
-          status: status === "starting" ? "completed" : status,
+          // A notice reports the run's end; it did not fail itself.
+          status:
+            status === "starting" || input.item.type === "system_notice" ? "completed" : status,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -1373,6 +1385,42 @@ export const layer: Layer.Layer<
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
           : undefined;
       const providerMessage = unsentResumeMessage ?? message;
+      // A provider can be turned off or removed after a continuation is dispatched, and a disabled
+      // instance still opens a session. This is the check dispatch makes.
+      const refuseDisabledContinuation = Effect.fn(
+        "ProviderTurnStartService.refuseDisabledContinuation",
+      )(function* () {
+        if (run.restartContinuationOfRunId === undefined) return false;
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+        const message = continuationRefusedNotice("instance-disabled");
+        if (
+          message === undefined ||
+          resolveProjectProviderInstanceEnabled(
+            settings,
+            projection.thread.projectId,
+            run.providerInstanceId,
+          )
+        )
+          return false;
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "continuation-refused",
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "system_notice",
+            title: CONTINUATION_REFUSED_TITLE,
+            level: "warning",
+            message,
+          },
+        });
+        return true;
+      });
       const settleStartFailure = Effect.fn("ProviderTurnStartService.settleStartFailure")(
         function* (failed: {
           readonly signal: string;
@@ -1381,6 +1429,8 @@ export const layer: Layer.Layer<
           readonly message?: string;
           readonly code?: string;
         }) {
+          // Turning the provider off is often what failed the start, so say that instead.
+          if (yield* refuseDisabledContinuation()) return;
           yield* writeBeforeStart({
             run,
             rootNode,
@@ -1696,6 +1746,7 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      yield* runActivity.noteStart(run.id, { opening: true });
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );
@@ -1833,6 +1884,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      if (yield* refuseDisabledContinuation()) return;
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -3534,6 +3586,7 @@ export const layer: Layer.Layer<
           }
         }
       }
+      if (yield* refuseDisabledContinuation()) return;
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,
@@ -4050,6 +4103,9 @@ export const layer: Layer.Layer<
           startingRun = run;
         };
         return yield* Effect.gen(function* () {
+          yield* Effect.acquireRelease(runActivity.noteStart(input.runId, {}), () =>
+            runActivity.noteStart(input.runId, null),
+          );
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
           let { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
@@ -4076,7 +4132,10 @@ export const layer: Layer.Layer<
                 run.providerInstanceId,
                 thread.delegatedFrom?.threadId ?? thread.lineage.parentThreadId ?? thread.id,
                 run.activeAttemptId,
-                input.launchSlot,
+                {
+                  ...input.launchSlot,
+                  held: (hold) => runActivity.noteStart(input.runId, { hold }),
+                },
                 run.modelSelection.model,
                 thread.worktreePath === null ? undefined : path.resolve(thread.worktreePath),
               );

@@ -29,7 +29,10 @@ import * as Stream from "effect/Stream";
 import * as DurableDeferred from "effect/workflow/DurableDeferred";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type { PullRequestListCursors } from "@t3tools/contracts/pullRequest";
-import { DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+} from "@t3tools/contracts/settings";
 import {
   type WorkflowRunProgress,
   type WorkflowRunsUpdate,
@@ -1005,7 +1008,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       onSome: (service) =>
         service.getSettings.pipe(
           Effect.map((current) => current.workflowSkippedRunsKept),
-          Effect.orElseSucceed(() => DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT),
+          // The limit is unknown, so none may go that any limit would keep.
+          Effect.orElseSucceed(() => MAX_WORKFLOW_SKIPPED_RUNS_KEPT),
         ),
     });
     yield* store.pruneSkipped(kept, SKIPPED_PRUNE_BATCH);

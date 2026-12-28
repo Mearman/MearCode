@@ -6,6 +6,7 @@ import {
   type ActiveOrder,
   toSortableTimestamp,
 } from "./threadSort.ts";
+import { runLivenessKind } from "./runLiveness.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 
 type WorkingThreadInput = Pick<
@@ -19,10 +20,14 @@ type WorkingThreadInput = Pick<
   | "latestRun"
   | "runtime"
   | "remoteWorking"
+  | "runLiveness"
 >;
 
 export function isThreadWorking(thread: WorkingThreadInput): boolean {
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
+  // Someone has to see these, so they do not stay among the rows that need nothing.
+  const liveness = runLivenessKind(thread);
+  if (liveness === "quiet" || liveness === "not_started") return false;
   return isThreadRunWorking(thread);
 }
 

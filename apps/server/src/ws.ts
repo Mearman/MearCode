@@ -16,6 +16,7 @@ import {
   AuthAccessStreamError,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
+  AuthEnvironmentMaintainScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   EnvironmentAuthorizationError,
@@ -77,6 +78,7 @@ import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetPendingRequestsError,
+  OrchestrationV2ResolveCommandError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
 } from "@t3tools/contracts/orchestrationV2";
@@ -110,6 +112,7 @@ import {
   type ServerConfigStreamEvent,
   type ServerDirectEndpoint,
   type ServerTelemetryStatus,
+  type ServerBlockedPath,
   type ServerUpdateRefusal,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
@@ -187,6 +190,7 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
+import * as BlockedPaths from "./process/blockedPaths.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
@@ -446,6 +450,7 @@ const withLateConfigDiscovery = <E, R>(
   environmentLabel: Effect.Effect<string>,
   scratchRoot: Effect.Effect<Option.Option<string>>,
   refusedUpdatesChanges: Stream.Stream<ReadonlyArray<ServerUpdateRefusal>>,
+  blockedPathsChanges: Stream.Stream<ReadonlyArray<ServerBlockedPath>>,
   options?: { readonly discoveryDeltas?: boolean },
 ) => {
   const discoveryDeltas = options?.discoveryDeltas === true;
@@ -516,8 +521,12 @@ const withLateConfigDiscovery = <E, R>(
     Stream.map((refusals) => ({ type: "refusedUpdatesChanged" as const, refusals })),
   );
 
+  const blockedPathsUpdates = blockedPathsChanges.pipe(
+    Stream.map((blockedPaths) => ({ type: "blockedPathsChanged" as const, blockedPaths })),
+  );
+
   return Stream.merge(
-    Stream.merge(labelledUpdates, refusedUpdates),
+    Stream.merge(labelledUpdates, Stream.merge(refusedUpdates, blockedPathsUpdates)),
     Stream.merge(
       lateEditorConfig,
       Stream.merge(lateRemoteOpenTargets, Stream.merge(lateDirectEndpoints, lateScratchRoot)),
@@ -595,6 +604,16 @@ const withLateConfigDiscovery = <E, R>(
                   ? { version: 1, type: "discoveryUpdated", payload: { refusedUpdates } }
                   : { version: 1, type: "snapshot", config: next },
               ],
+            ];
+          }
+          case "blockedPathsChanged": {
+            const { blockedPaths } = event;
+            const { blockedPaths: previous, ...rest } = current;
+            // The stream starts with the list the snapshot was built from.
+            if (sameJsonValue(previous ?? [], blockedPaths)) return [current, []];
+            return [
+              blockedPaths.length === 0 ? rest : { ...rest, blockedPaths },
+              [{ version: 1, type: "discoveryUpdated", payload: { blockedPaths } }],
             ];
           }
           case "keybindingsUpdated":
@@ -1332,7 +1351,10 @@ const ORCHESTRATION_READ_WS_RPC_TAGS = [
 ] as const;
 export const OrchestrationReadWsRpcGroup = pickServerWsRpcGroup(ORCHESTRATION_READ_WS_RPC_TAGS);
 
-const ORCHESTRATION_DISPATCH_WS_RPC_TAGS = [ORCHESTRATION_V2_WS_METHODS.dispatchCommand] as const;
+const ORCHESTRATION_DISPATCH_WS_RPC_TAGS = [
+  ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+  ORCHESTRATION_V2_WS_METHODS.resolveCommand,
+] as const;
 export const OrchestrationDispatchWsRpcGroup = pickServerWsRpcGroup(
   ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
 );
@@ -2349,6 +2371,10 @@ export const layerServerConfigWsRpc = (options: {
       const deviceHostContext =
         yield* Effect.context<Effect.Services<ReturnType<typeof remoteSshDeviceHosts>>>();
       const canManageProviders = currentSession.scopes.includes(AuthProvidersManageScope);
+      const blockedPathsList = yield* BlockedPaths.BlockedPaths;
+      const canMaintain = currentSession.scopes.includes(AuthEnvironmentMaintainScope);
+      const visibleBlockedPaths = (blocked: ReadonlyArray<BlockedPaths.BlockedPath>) =>
+        BlockedPaths.visibleTo(canMaintain, blocked);
       const withMcpFailures = (
         providers: ReadonlyArray<ServerProvider>,
         failures: Effect.Success<typeof mcpSessions.startupFailures>,
@@ -2432,6 +2458,8 @@ export const layerServerConfigWsRpc = (options: {
               : directEndpoints.resolve()),
         });
 
+        const blockedPaths = visibleBlockedPaths(blockedPathsList.current());
+
         return {
           environment:
             directFileAttachments && environment.capabilities.fileAttachments !== undefined
@@ -2491,6 +2519,7 @@ export const layerServerConfigWsRpc = (options: {
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
           ...(refusedUpdates.length === 0 ? {} : { refusedUpdates }),
+          ...(blockedPaths.length === 0 ? {} : { blockedPaths }),
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
@@ -2689,6 +2718,8 @@ export const layerServerConfigWsRpc = (options: {
         [WS_METHODS.subscribeServerConfig]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
+              // Only for a client that shows the answer, so that others cause no more disk access.
+              if (input.blockedPaths === true) yield* projectService.checkFolders;
               const omitKeybindings = input.omitKeybindings === true;
               const keybindingsOverridesOnly =
                 !omitKeybindings &&
@@ -2908,6 +2939,10 @@ export const layerServerConfigWsRpc = (options: {
                 // Only a server that stages updates in the background can refuse one.
                 serverConfig.environment.capabilities.serverUpdateStaging === true
                   ? SubscriptionRef.changes(refusedUpdatesRef)
+                  : Stream.empty,
+                // Sent only to clients that ask, so others get no message they would ignore.
+                input.blockedPaths === true
+                  ? BlockedPaths.changes(blockedPathsList).pipe(Stream.map(visibleBlockedPaths))
                   : Stream.empty,
                 { discoveryDeltas: input.discoveryDeltas === true },
               );
@@ -3310,7 +3345,25 @@ export const layerOrchestrationDispatchWsRpc = (options: {
           { discard: true },
         ).pipe(Effect.ignore);
       };
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       return OrchestrationDispatchWsRpcGroup.of({
+        [ORCHESTRATION_V2_WS_METHODS.resolveCommand]: (input) =>
+          Effect.annotateCurrentSpan({
+            "orchestration_v2.command_id": input.commandId,
+            "orchestration_v2.thread_id": input.threadId,
+          }).pipe(
+            Effect.andThen(
+              startup.enqueueCommand(threadManagement.resolveCommand(input, currentSession)),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2ResolveCommandError({
+                  commandId: input.commandId,
+                  message: "Failed to read what became of the command.",
+                  cause,
+                }),
+            ),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,

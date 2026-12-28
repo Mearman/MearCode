@@ -13,7 +13,9 @@ import { DialogClose } from "~/components/ui/dialog";
 import { WizardHeader, WizardPanel, WizardSteps, WizardFooter } from "~/components/ui/wizard";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
+import { toastManager } from "~/components/ui/toast";
 import { deviceEnvironment, deviceHostProbeAtom, NO_DEVICE_PROBE_ATOM } from "~/state/device";
+import { formatEnvironmentQueryError } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { cn } from "~/lib/utils";
@@ -186,7 +188,7 @@ export function DeviceSetup(props: {
   const canConfigure = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
   const gt = useGT();
   const m = useMessages();
-  const configure = useAtomCommand(deviceEnvironment.configure);
+  const configure = useAtomCommand(deviceEnvironment.configure, { reportFailure: false });
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
   const [pending, setPending] = useState<"hub" | "check" | "agent" | "complete" | null>(null);
   const [step, setStep] = useState(0);
@@ -207,7 +209,15 @@ export function DeviceSetup(props: {
     const openPanel = startPanelOpen();
     const result = await configure({ environmentId: props.environmentId, input });
     setPending(null);
-    if (kind === "complete" && result._tag === "Success") openPanel(() => props.onComplete?.());
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`The settings could not be saved.`,
+        description: formatEnvironmentQueryError(result.cause, m),
+      });
+      return;
+    }
+    if (kind === "complete") openPanel(() => props.onComplete?.());
   };
 
   return (

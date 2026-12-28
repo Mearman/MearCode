@@ -42,6 +42,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     processLossCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     /** Set when the provider process exited under a live server; absent means a server restart. */
     cause: Schema.optional(Schema.Literal("provider_exit")),
+    /** Set with the stored result, until the thread's queue has been settled on it. */
+    unsettled: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
@@ -218,6 +220,9 @@ const EFFECT_TYPES_BY_LANE: Record<
   return grouped;
 })();
 
+/** The most turns-lane effects the worker runs at once. */
+export const TURNS_LANE_HARD_CAP = 64;
+
 export const lanesForEffects = (
   effects: ReadonlyArray<{
     readonly request: { readonly type: OrchestrationEffectRequestV2["type"] };
@@ -286,6 +291,21 @@ export interface ClaimOptions {
   readonly delegateFilter?: "foreground" | readonly [string, string | null][] | undefined;
 }
 
+export interface StartBlockers {
+  /**
+   * The type of the unfinished effect on the thread that goes first, which can be one this build
+   * does not know.
+   */
+  readonly earlierStep: string | null;
+  /** A worker has taken the start up before, or has it now, so it does not wait for a free one. */
+  readonly attempted: boolean;
+  /** A restart whose old provider turn still runs, so it has not got as far as a usage limit. */
+  readonly stopsOldTurn: boolean;
+  /** A parent agent asked for the run, so it leaves the last free places to others. */
+  readonly delegated: boolean;
+  readonly turnsLaneFull: boolean;
+}
+
 export interface EffectOutboxV2Shape {
   readonly awaitAvailable: (lane: EffectLane) => Effect.Effect<void>;
   /** Wakes up to `count` idle workers in each given lane (every lane by default). */
@@ -306,6 +326,18 @@ export interface EffectOutboxV2Shape {
   readonly hasPendingRestartContinuation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  /** The unsettled continuations of the thread's cut turns, oldest first. */
+  readonly listPendingRestartContinuations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly effectId: string; readonly sourceRunId: RunId }>,
+    EffectOutboxError
+  >;
+  /** What a run's start or restart waits for, while its provider has not been asked for a turn. */
+  readonly startBlockers: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<StartBlockers, EffectOutboxError>;
   /** With a message id, only the steers that deliver that message. */
   readonly listUnsettledSteerEffectIds: (
     threadId: ThreadId,
@@ -367,6 +399,10 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly error: string;
   }) => Effect.Effect<boolean, EffectOutboxError>;
+  /** Records that the thread's queue was settled on a continuation's stored result. */
+  readonly markRestartContinuationSettled: (
+    effectId: string,
+  ) => Effect.Effect<void, EffectOutboxError>;
   readonly pruneSettled: Effect.Effect<number, EffectOutboxError>;
 }
 
@@ -469,6 +505,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         Effect.orElseSucceed(() => EFFECT_LANES),
         Effect.flatMap((lanes) => notifyAvailable(lanes)),
       );
+    /** For a run `r` with its thread `t` and message `m`. */
+    const isDelegated = sql`
+      json_extract(m.payload_json, '$.createdBy') = 'agent'
+      AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+        OR json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL)
+    `;
+    /** A continuation of a turn that was stopped starts nothing once it is due, so nothing waits. */
+    const isStoppedContinuation = (alias: string) => sql`(
+      ${sql(alias)}.effect_type = 'provider-runtime.continue'
+      AND ${sql(alias)}.status = 'pending'
+      AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS stop_request
+          INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+        WHERE stop_request.thread_id = ${sql(alias)}.thread_id
+          AND stop_request.run_id = json_extract(${sql(alias)}.payload_json, '$.sourceRunId')
+          AND stop_request.type = 'run_interrupt_request'
+          AND stop_request.status <> 'cancelled'
+      )
+    )`;
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
@@ -508,9 +563,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                           AND busy.status = 'starting'
                       ))`
                   }
-                  AND json_extract(m.payload_json, '$.createdBy') = 'agent'
-                  AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                    OR json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL)
+                  AND ${isDelegated}
               )`
             : sql`1 = 1`
         }
@@ -567,6 +620,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               candidate.effect_type = 'provider-turn.interrupt'
               AND active.effect_type = 'provider-turn.steer'
             )
+            AND NOT ${isStoppedContinuation("active")}
         )
       `;
 
@@ -582,6 +636,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       Effect.forEach(rows, rowToEffect).pipe(
         Effect.mapError((cause) => new EffectOutboxError({ operation, cause })),
       );
+
+    const unsettledPayload = sql`CASE WHEN effect_type = 'provider-runtime.continue'
+      THEN json_set(payload_json, '$.unsettled', json('true')) ELSE payload_json END`;
 
     const service: EffectOutboxV2Shape = {
       enqueue: Effect.fn("EffectOutbox.enqueue")(
@@ -672,6 +729,74 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ),
           ),
       ),
+      startBlockers: Effect.fn("EffectOutbox.startBlockers")(
+        // The order in which `claimableCandidatePredicate` lets a thread's effects run.
+        (threadId, runId) =>
+          sql<{
+            readonly earlierStep: string | null;
+            readonly attempted: number;
+            readonly stopsOldTurn: number;
+            readonly delegated: number;
+            readonly turnsRunning: number;
+          }>`
+            SELECT
+              (
+                SELECT earlier.effect_type
+                FROM orchestration_v2_effect_outbox AS earlier
+                WHERE own.status = 'pending'
+                  AND earlier.thread_id = own.thread_id
+                  AND earlier.effect_type != 'thread-title.generate'
+                  AND NOT ${isStoppedContinuation("earlier")}
+                  AND (
+                    earlier.status = 'running'
+                    OR (earlier.status = 'pending' AND earlier.rowid < own.rowid)
+                  )
+                ORDER BY earlier.status = 'running' DESC, earlier.rowid
+                LIMIT 1
+              ) AS "earlierStep",
+              (own.status = 'running' OR own.attempt_count > 0) AS "attempted",
+              EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_provider_turns AS old
+                WHERE own.effect_type = 'provider-turn.restart'
+                  AND old.provider_turn_id = json_extract(own.payload_json, '$.providerTurnId')
+                  AND old.status = 'running'
+              ) AS "stopsOldTurn",
+              EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs r
+                JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+                JOIN orchestration_v2_projection_messages m
+                  ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
+                WHERE r.run_id = ${runId} AND ${isDelegated}
+              ) AS "delegated",
+              (
+                SELECT COUNT(*)
+                FROM orchestration_v2_effect_outbox
+                WHERE status = 'running'
+                  AND effect_type IN ${sql.in(EFFECT_TYPES_BY_LANE.turns)}
+              ) AS "turnsRunning"
+            FROM orchestration_v2_effect_outbox AS own
+            WHERE own.thread_id = ${threadId}
+              AND own.status IN ('pending', 'running')
+              AND own.effect_type IN ('provider-turn.start', 'provider-turn.restart')
+              AND json_extract(own.payload_json, '$.runId') = ${runId}
+            LIMIT 1
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.map(([row]) => ({
+              earlierStep: row?.earlierStep ?? null,
+              // Without a row the start has ended, which is no wait either.
+              attempted: row?.attempted !== 0,
+              stopsOldTurn: row?.stopsOldTurn === 1,
+              delegated: row?.delegated === 1,
+              turnsLaneFull: row !== undefined && row.turnsRunning >= TURNS_LANE_HARD_CAP,
+            })),
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "start-blockers", cause }),
+            ),
+          ),
+      ),
       hasPendingRestartContinuation: Effect.fn("EffectOutbox.hasPendingRestartContinuation")(
         (threadId) =>
           sql`
@@ -689,6 +814,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             Effect.mapError(
               (cause) =>
                 new EffectOutboxError({ operation: "has-pending-restart-continuation", cause }),
+            ),
+          ),
+      ),
+      listPendingRestartContinuations: Effect.fn("EffectOutbox.listPendingRestartContinuations")(
+        (threadId) =>
+          sql<{ readonly effect_id: string; readonly source_run_id: string }>`
+            SELECT effect_id, json_extract(payload_json, '$.sourceRunId') AS source_run_id
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type = 'provider-runtime.continue'
+            ORDER BY created_at, effect_id
+          `,
+        (effect) =>
+          effect.pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                effectId: row.effect_id,
+                sourceRunId: RunId.make(row.source_run_id),
+              })),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "list-pending-restart-continuations", cause }),
             ),
           ),
       ),
@@ -975,6 +1124,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'succeeded',
               lease_owner = NULL,
+              payload_json = ${unsettledPayload},
               completed_at = ${now},
               updated_at = ${now},
               last_error = NULL
@@ -1039,6 +1189,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'failed',
               lease_owner = NULL,
+              payload_json = ${unsettledPayload},
               completed_at = ${now},
               updated_at = ${now},
               last_error = ${error}
@@ -1059,6 +1210,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "fail", effectId, cause }),
+            ),
+          ),
+      ),
+      markRestartContinuationSettled: Effect.fn("EffectOutbox.markRestartContinuationSettled")(
+        (effectId) =>
+          sql`
+            UPDATE orchestration_v2_effect_outbox
+            SET payload_json = json_remove(payload_json, '$.unsettled')
+            WHERE effect_id = ${effectId}
+              AND status NOT IN ('pending', 'running')
+              AND json_extract(payload_json, '$.unsettled') IS 1
+          `.pipe(
+            Effect.asVoid,
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "mark-continuation-settled", effectId, cause }),
             ),
           ),
       ),

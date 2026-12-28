@@ -593,6 +593,8 @@ export class DeviceOperationError extends Schema.TaggedError<DeviceOperationErro
       "package_manager_missing",
     ]),
     exitCode: Schema.optional(Schema.Number),
+    /** For `settings_failed`: why the settings could not be read or saved. */
+    detail: Schema.optional(Schema.String),
     cause: Schema.Defect(),
   },
 ) {
@@ -601,7 +603,7 @@ export class DeviceOperationError extends Schema.TaggedError<DeviceOperationErro
       command_failed: `The device command failed${this.exitCode === undefined ? "" : ` (exit code ${this.exitCode})`}.`,
       request_failed: "Could not communicate with device support. Try refreshing devices.",
       invalid_payload: "The device request could not be encoded.",
-      settings_failed: "Could not read or save device settings.",
+      settings_failed: this.detail ?? "Could not read or save device settings.",
       hub_rejected: "The device hub could not complete the request.",
       package_manager_missing:
         "Device support needs npm, which is not on the T3 server's PATH. Install npm (it comes with Node.js from nodejs.org), restart T3 Code, then retry.",

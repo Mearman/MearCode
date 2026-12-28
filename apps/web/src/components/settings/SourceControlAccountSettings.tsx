@@ -10,8 +10,8 @@ import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { environmentProjects } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { sourceControlEnvironment } from "../../state/sourceControl";
+import { useSaveServerSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -264,9 +264,7 @@ export function SourceControlAccountSettings({
   );
   const { label } = definition;
   const { cliName } = credentials;
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: `save ${label} account settings`,
-  });
+  const updateSettings = useSaveServerSettings();
   const [saving, setSaving] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const groups = withSavedRuleHosts(groupHostAccounts(auth.accounts ?? []), hosts);
@@ -597,9 +595,7 @@ export function ProjectSourceControlAccountRow({
   const settings = useEnvironmentSettings(environmentId, (value) =>
     ruled === undefined ? null : readHostCredentialSettings(value, ruled.kind),
   );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: "save repository account",
-  });
+  const updateSettings = useSaveServerSettings();
   const [saving, setSaving] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const writable = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));

@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts/environmentHttp";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -38,7 +39,7 @@ export class RemoteEnvironmentAuthFetchError extends Schema.TaggedError<RemoteEn
   },
 ) {}
 
-class RemoteEnvironmentAuthInvalidJsonError extends Schema.TaggedError<RemoteEnvironmentAuthInvalidJsonError>()(
+export class RemoteEnvironmentAuthInvalidJsonError extends Schema.TaggedError<RemoteEnvironmentAuthInvalidJsonError>()(
   "RemoteEnvironmentAuthInvalidJsonError",
   {
     message: Schema.String,
@@ -259,6 +260,31 @@ export const hedgeIdempotentRequest = <A, E, R>(
         ),
       ),
     ),
+  );
+
+/**
+ * Multiplies how long the descriptor and sign-in requests under it wait for an answer. A machine
+ * under load takes longer than the usual limits, so waiting grows once they have ended in silence.
+ */
+export const RequestPatience = Context.Reference<number>(
+  "@t3tools/client-runtime/rpc/http/RequestPatience",
+  { defaultValue: () => 1 },
+);
+
+/**
+ * For pairing: a person waits for this one machine, and nothing tries again. The sign-in cannot be
+ * sent twice, because the first may have spent the one-time code.
+ */
+export const PAIRING_REQUEST_PATIENCE = 3;
+
+/** `executeEnvironmentHttpRequest` with `timeoutMs` multiplied by `RequestPatience`. */
+export const executePatientEnvironmentHttpRequest = <A, E, R>(
+  requestUrl: string,
+  timeoutMs: number,
+  request: Effect.Effect<A, E, R>,
+): Effect.Effect<A, RemoteEnvironmentRequestError, R> =>
+  Effect.flatMap(RequestPatience, (patience) =>
+    executeEnvironmentHttpRequest(requestUrl, timeoutMs * patience, request),
   );
 
 export const executeEnvironmentHttpRequest = <A, E, R>(

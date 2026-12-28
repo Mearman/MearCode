@@ -112,16 +112,17 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     return .async { @MainActor in
       guard let presenter = topViewController() else { return -1 }
       return await withCheckedContinuation { (continuation: CheckedContinuation<Double, Never>) in
+        let answer = AlertAnswer(continuation, unanswered: -1)
         let alert = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
         for (index, option) in options.enumerated() {
           let action = UIAlertAction(title: option.title, style: .default) { _ in
-            continuation.resume(returning: Double(index))
+            answer.give(Double(index))
           }
           action.setValue(option.selected, forKey: "checked")
           alert.addAction(action)
         }
         alert.addAction(UIAlertAction(title: Self.cancelTitle, style: .cancel) { _ in
-          continuation.resume(returning: -1)
+          answer.give(-1)
         })
         if let popover = alert.popoverPresentationController {
           popover.sourceView = presenter.view
@@ -156,6 +157,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     return .async { @MainActor in
       guard let presenter = topViewController() else { return -1 }
       return await withCheckedContinuation { (continuation: CheckedContinuation<Double, Never>) in
+        let answer = AlertAnswer(continuation, unanswered: -1)
         let alert = UIAlertController(
           title: title, message: message.isEmpty ? nil : message, preferredStyle: .alert)
         let actions = buttons.isEmpty ? [AlertButton(title: Self.okTitle, style: "default")] : buttons
@@ -164,7 +166,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
             button.style == "cancel" ? .cancel : button.style == "destructive" ? .destructive : .default
           alert.addAction(
             UIAlertAction(title: button.title, style: style) { _ in
-              continuation.resume(returning: Double(index))
+              answer.give(Double(index))
             })
         }
         presenter.present(alert, animated: true)
@@ -178,15 +180,16 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     return .async { @MainActor in
       guard let presenter = topViewController() else { return false }
       return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        let answer = AlertAnswer(continuation, unanswered: false)
         let alert = UIAlertController(
           title: title, message: message.isEmpty ? nil : message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: actionTitle.isEmpty ? Self.okTitle : Self.cancelTitle, style: .cancel) { _ in
-          continuation.resume(returning: false)
+          answer.give(false)
         })
         if !actionTitle.isEmpty {
           alert.addAction(
             UIAlertAction(title: actionTitle, style: destructive ? .destructive : .default) { _ in
-              continuation.resume(returning: true)
+              answer.give(true)
             })
         }
         presenter.present(alert, animated: true)
@@ -310,6 +313,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     return .async { @MainActor in
       guard let presenter = topViewController() else { return nil }
       return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+        let answer = AlertAnswer(continuation, unanswered: nil)
         let alert = UIAlertController(
           title: title, message: message.isEmpty ? nil : message, preferredStyle: .alert)
         alert.addTextField { field in
@@ -318,10 +322,10 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
           field.clearButtonMode = .whileEditing
         }
         alert.addAction(UIAlertAction(title: Self.cancelTitle, style: .cancel) { _ in
-          continuation.resume(returning: nil)
+          answer.give(nil)
         })
         let confirm = UIAlertAction(title: confirmTitle, style: .default) { [weak alert] _ in
-          continuation.resume(returning: alert?.textFields?.first?.text ?? "")
+          answer.give(alert?.textFields?.first?.text ?? "")
         }
         alert.addAction(confirm)
         alert.preferredAction = confirm
@@ -336,6 +340,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     return .async { @MainActor in
       guard let presenter = topViewController() else { return nil }
       return await withCheckedContinuation { (continuation: CheckedContinuation<[String]?, Never>) in
+        let answer = AlertAnswer(continuation, unanswered: nil)
         let alert = UIAlertController(
           title: title, message: message.isEmpty ? nil : message, preferredStyle: .alert)
         // Emptied before the alert leaves, so iOS never offers to save a masked value as a password.
@@ -346,7 +351,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
           return values
         }
         let confirm = UIAlertAction(title: confirmTitle, style: .default) { _ in
-          continuation.resume(returning: take())
+          answer.give(take())
         }
         confirm.isEnabled = false
         let validate = UIAction { [weak alert, weak confirm] _ in
@@ -387,7 +392,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
         }
         alert.addAction(UIAlertAction(title: Self.cancelTitle, style: .cancel) { _ in
           _ = take()
-          continuation.resume(returning: nil)
+          answer.give(nil)
         })
         alert.addAction(confirm)
         alert.preferredAction = confirm

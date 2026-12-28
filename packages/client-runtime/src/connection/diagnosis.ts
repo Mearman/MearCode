@@ -3,8 +3,10 @@ import {
   type T3ConnectTroubleshootingSection,
 } from "@t3tools/contracts/environmentHttp";
 import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
+import type { ServerBlockedPath } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 
+import { blockedPathsSummary } from "./blockedPaths.ts";
 import type {
   ConnectionAttemptError,
   ConnectionFailureCause,
@@ -48,6 +50,8 @@ export interface ConnectionDiagnosisInput {
   > | null;
   readonly clientVersion?: string | undefined;
   readonly serverVersion?: string | null | undefined;
+  /** What the host last reported as blocked, which may be why it stopped answering. */
+  readonly blockedPaths?: ReadonlyArray<ServerBlockedPath> | undefined;
 }
 
 interface Located {
@@ -312,9 +316,14 @@ function steps(
     case "server_error":
       return [
         resolve(msg`Retry. If it keeps failing, restart T3 Code on ${{ host }}.`),
-        resolve(
-          msg`If that doesn't help, copy the diagnostics and check T3 Code's log on ${{ host }} for the trace ID.`,
-        ),
+        // An error sent over the socket has no trace ID to look for.
+        ...(failure?.traceId === undefined
+          ? []
+          : [
+              resolve(
+                msg`If that doesn't help, copy the diagnostics and check T3 Code's log on ${{ host }} for the trace ID.`,
+              ),
+            ]),
       ];
     case "tunnel_not_enabled":
       return [
@@ -561,6 +570,10 @@ export function presentConnectionDiagnosis(
   );
   add(resolve(msg("App version")), input.clientVersion);
   add(resolve(msg("Host version")), input.serverVersion);
+  add(
+    resolve(msg("Blocked when last connected")),
+    input.blockedPaths === undefined ? null : blockedPathsSummary(input.blockedPaths, resolve),
+  );
   add(resolve(msg({ context: "diagnostics field label" })`Error`), failure?.detail);
   add(resolve(msg("Trace ID")), failure?.traceId);
 

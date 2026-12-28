@@ -1207,6 +1207,54 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect.each([
+    { name: "pressed while the environment reconnects", dropsFirst: false },
+    { name: "lost to a session close", dropsFirst: true },
+  ])("sends a Stop $name once a session is back", ({ dropsFirst }) =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const healthy = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+      const lost: Array<string> = [];
+      const lossy = {
+        ...healthy.client,
+        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+          Effect.gen(function* () {
+            lost.push(command.commandId);
+            yield* SubscriptionRef.set(supervisor.session, Option.none());
+            return yield* new RpcClientError.RpcClientError({
+              reason: new RpcClientError.RpcClientDefect({
+                message: "socket closed",
+                cause: new Error("socket closed"),
+              }),
+            });
+          }),
+      } as unknown as WsRpcProtocolClient;
+      yield* SubscriptionRef.set(supervisor.state, {
+        ...CONNECTED_STATE,
+        phase: "backoff" as const,
+      });
+      yield* SubscriptionRef.set(
+        supervisor.session,
+        dropsFirst ? Option.some({ ...healthy, client: lossy }) : Option.none(),
+      );
+      const runId = RunId.make("cut-run");
+      const stop = yield* interruptThreadTurn({ threadId: v2ThreadId, runId }).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("5 seconds");
+      expect(commands).toEqual([]);
+
+      yield* SubscriptionRef.set(supervisor.session, Option.some(healthy));
+      yield* Fiber.join(stop);
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toMatchObject({ type: "run.interrupt", runId });
+      // The server answers a repeated command from its receipt.
+      expect(lost).toEqual(dropsFirst ? [commands[0]?.commandId] : []);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect(
     "uses targeted projection field reads for stop, interrupt, revert, and worktree launch",
     () =>

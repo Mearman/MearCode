@@ -902,9 +902,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           startedAt: DateTime.makeUnsafe("2026-10-03T10:06:00Z"),
           restartContinuationOfRunId: cutRunId,
         });
-        yield* seedRuns(continuationRun);
+        const liveness = {
+          state: "not_started",
+          since: "2026-10-03T10:06:00.000Z",
+          phase: "prompt",
+        };
+        yield* seedRuns({ ...continuationRun, liveness });
         const continuing = yield* service.taskStatus(scope, taskId);
         assert.equal(continuing.status, "running");
+        assert.deepEqual(continuing.liveness, liveness);
         assert.isNull(continuing.latestTerminalRunId);
         assert.isNull(continuing.latestTerminalStatus);
 
@@ -917,6 +923,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         awaitsRestart = false;
         const settled = yield* service.taskStatus(scope, taskId);
         assert.equal(settled.status, "cancelled");
+        assert.isUndefined(settled.liveness);
         assert.equal(settled.latestTerminalRunId, continuationRunId);
         assert.equal(settled.latestTerminalStatus, "cancelled");
         assert.equal(yield* Ref.get(dispatched), 1);
@@ -3847,6 +3854,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       saved: ScheduledTask = tasks[0]!,
       /** Stores each keyed create under the id its key derives, as the real service does. */
       created?: Ref.Ref<ReadonlyArray<ScheduledTask>>,
+      schedules?: Ref.Ref<ReadonlyArray<ScheduledTaskUpsertInput["schedule"]>>,
     ) =>
       layerOrchestratorMcp({
         wrapGit: (real) =>
@@ -3886,6 +3894,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 ? Effect.void
                 : Ref.update(upserted, (count) => count + 1)
               ).pipe(
+                Effect.andThen(
+                  schedules === undefined
+                    ? Effect.void
+                    : Ref.update(schedules, (all) => [...all, input.schedule]),
+                ),
                 Effect.andThen(
                   created === undefined || input.commandId === undefined
                     ? Effect.void
@@ -3961,6 +3974,72 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           Effect.provide(service([timer], null, undefined, hook)),
         );
         assert.equal(converted.webhookUrl, undefined);
+      }),
+    );
+
+    it.effect("keeps the credentials that a webhook filter compares with to itself", () =>
+      Effect.gen(function* () {
+        const schedule = (
+          token: string,
+        ): Extract<ScheduledTask["schedule"], { type: "webhook" }> => ({
+          type: "webhook",
+          signature: null,
+          filters: [
+            { path: "headers.x-gitlab-token", op: "equals", value: token },
+            { path: "headers.Cookie", op: "equals", value: token },
+            { path: "query.token", op: "in", value: [token] },
+            { path: "body.secret", op: "notEquals", value: token },
+            { path: "headers.x-github-event", op: "equals", value: "push" },
+            { path: "headers.authorization", op: "exists" },
+          ],
+        });
+        const upserted = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput["schedule"]>>([]);
+        const saved = task({ schedule: schedule("SECRET") });
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(service([saved], null, undefined, saved, undefined, upserted)),
+        );
+        const create = { projectId, prompt: saved.prompt, schedule: schedule("SECRET") };
+        const update = { scheduledTaskId: saved.id, schedule: schedule("[withheld]") };
+        const listed = yield* mcp.listScheduledTasks(supervisedClient, { projectId });
+        for (const summary of [
+          yield* mcp.scheduleTask(supervisedClient, create),
+          yield* mcp.updateScheduledTask(supervisedClient, update),
+          listed.tasks[0],
+        ]) {
+          assert.deepEqual(summary?.schedule, schedule("[withheld]"));
+        }
+        // An update that sends back what it read keeps the credentials.
+        const saves = [schedule("SECRET"), schedule("SECRET")];
+        assert.deepEqual(yield* Ref.get(upserted), saves);
+        const signed = {
+          type: "webhook",
+          signature: { header: "x-signature", encoding: "hex", prefix: "", secret: "[withheld]" },
+        } as const;
+        const unknown = {
+          ...signed,
+          signature: null,
+          filters: [{ path: "body.password", op: "equals", value: "[withheld]" }],
+        } as const;
+        for (const [save, advice] of [
+          [mcp.scheduleTask(supervisedClient, { ...create, schedule: signed }), "omit `secret`"],
+          [
+            mcp.updateScheduledTask(supervisedClient, { ...update, schedule: signed }),
+            "omit `secret`",
+          ],
+          [
+            mcp.scheduleTask(supervisedClient, { ...create, schedule: update.schedule }),
+            "webhook filter",
+          ],
+          [
+            mcp.updateScheduledTask(supervisedClient, { ...update, schedule: unknown }),
+            "webhook filter",
+          ],
+        ] as const) {
+          const error = yield* Effect.flip(save);
+          assert.equal(error.code, "invalid_request");
+          assert.include(error.message, advice);
+        }
+        assert.deepEqual(yield* Ref.get(upserted), saves);
       }),
     );
 
@@ -4823,7 +4902,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       ...shell("thread:a-awake", "project:a", false),
       title: "Re\u0301sume\u0301 parser fix",
     },
-    shell("thread:b-snoozed", "project:b", true, true, true),
+    {
+      ...shell("thread:b-snoozed", "project:b", true, true, true),
+      runLiveness: { state: "quiet", since: "2026-01-01T00:00:00.000Z" },
+    },
     {
       ...shell("thread:a-awaiting-command", "project:a", false),
       activityRunStatus: null,
@@ -4962,6 +5044,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
       assert.deepStrictEqual(
         listed.threads.map((thread) => thread.pinned),
         [false, true],
+      );
+      assert.deepStrictEqual(
+        listed.threads.map((thread) => thread.liveness?.state),
+        [undefined, "quiet"],
       );
       assert.deepStrictEqual(
         listed.threads.map((thread) => [thread.blockedOnThreadWait, thread.pendingBackgroundTasks]),

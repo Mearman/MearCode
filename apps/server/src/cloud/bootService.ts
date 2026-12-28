@@ -394,6 +394,21 @@ const scheduledTaskPath = (path: Path.Path, localAppData: string) =>
 const launchdPlistPath = (path: Path.Path, homeDir: string) =>
   path.join(homeDir, "Library", "LaunchAgents", BOOT_SERVICE_PLIST_FILE);
 
+/** The program the installed launch agent runs, which is what macOS privacy settings name. */
+export const launchAgentProgram = Effect.fn("cloud.boot_service.launch_agent_program")(
+  function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const plist = yield* fs
+      .readFileString(launchdPlistPath(path, yield* HostProcess.HomeDirectory))
+      .pipe(Effect.orElseSucceed(() => ""));
+    const program = /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>/.exec(
+      plist,
+    )?.[1];
+    return program?.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  },
+);
+
 /** A launch agent installed before logs moved to Library appends to the T3 home until repaired. */
 export const installedBootServiceLogPath = Effect.fn("cloud.boot_service.installed_log_path")(
   function* (logsDir: string) {

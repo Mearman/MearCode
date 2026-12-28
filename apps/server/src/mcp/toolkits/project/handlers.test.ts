@@ -1152,6 +1152,7 @@ it.effect.each([
         linked: true,
         handoffImport: HandoffImport.HandoffImport.of({
           destination: (input) => Effect.succeed({ projectId: input.projectId! }),
+          sessionFile: () => Effect.die("no session is sent here"),
           applyBundle: (input) =>
             Effect.suspend(() => {
               fenced.push(input.fenced);

@@ -45,19 +45,43 @@ export function latestRootProviderFailureItem(
   return latest;
 }
 
+/** A failure message without T3's own "retry the turn"; unchanged when it gives no such advice. */
+export function withoutRetryAdviceText(message: string): string {
+  return message.replace(/,? then retry the turn\./gu, ".").replace(/Retry the turn; if/gu, "If");
+}
+
+/** Whether a session error is this failure. A continued turn's failure has lost its retry advice. */
+export function sessionErrorIsFailure(sessionError: string, failureMessage: string): boolean {
+  return sessionError === failureMessage || withoutRetryAdviceText(sessionError) === failureMessage;
+}
+
 export function threadErrorSummary(
   failure: OrchestrationV2ProviderFailure | null,
   sessionError: string | null,
 ) {
   const currentFailure =
-    sessionError !== null && sessionError !== failure?.message ? null : failure;
+    sessionError !== null &&
+    failure !== null &&
+    !sessionErrorIsFailure(sessionError, failure.message)
+      ? null
+      : failure;
   return {
     usageLimitResetAt:
       currentFailure?.class === "usage_limit" ? (currentFailure.resetAt ?? null) : null,
-    lastError: sessionError ?? failure?.message ?? null,
+    lastError: currentFailure?.message ?? sessionError,
     lastErrorClass: currentFailure?.class ?? null,
     lastErrorCode: currentFailure?.code ?? null,
   };
+}
+
+/** A cut turn is continued by T3 or was stopped, so its error does not ask the person to retry it. */
+export function runErrorSummary<Summary extends { readonly lastError: string | null }>(
+  latestRunStatus: OrchestrationV2Run["status"] | "idle" | undefined,
+  summary: Summary,
+): Summary {
+  return latestRunStatus === "cancelled" && summary.lastError !== null
+    ? { ...summary, lastError: withoutRetryAdviceText(summary.lastError) }
+    : summary;
 }
 
 export function latestExecutedRun(

@@ -113,7 +113,8 @@ function IndexDraftLanding() {
       />
     ) : null;
   }
-  // A pending environment cannot prove the workspace is empty.
+  // The hero offers a project and does not say there is none, so it need not wait for a machine
+  // that stays silent.
   return bootstrapped ? <NoProjectsHero /> : null;
 }
 

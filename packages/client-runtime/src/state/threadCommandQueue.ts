@@ -1,9 +1,8 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import {
-  ORCHESTRATION_V2_WS_METHODS,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ThreadShell,
+import type {
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -17,23 +16,18 @@ import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
-import { settleThread, snoozeThread, withCommandDispatch } from "../operations/commands.ts";
+import { withCommandDispatch } from "../operations/commands.ts";
 import type {
-  PendingThreadTriage,
-  PendingThreadTriages,
-  ThreadTriageOutboxStorageError,
-} from "../platform/threadTriageOutboxStore.ts";
-import { request } from "../rpc/client.ts";
+  CommandOutboxContents,
+  CommandOutboxStorageError,
+  OutboxKeeping,
+} from "../platform/commandOutboxStore.ts";
+import type { CommandOutboxEntries, TriageAction } from "../platform/storedAction.ts";
+import { applyStoredTriage, type CANCELLED_ON_DEVICE, makeCommandOutbox } from "./commandOutbox.ts";
 import * as EnvironmentShells from "./environmentShells.ts";
 import { type ShellCommandDispatch, shellCommandHistoryInvalidated } from "./environmentShells.ts";
-import {
-  applyQueuedTriages,
-  type CANCELLED_ON_DEVICE,
-  makeThreadTriageOutbox,
-} from "./threadTriageOutbox.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
 
 /** What a command does to its thread's row; `accepted` once the server has taken it. */
@@ -114,22 +108,41 @@ export class ThreadCommandQueue extends Context.Service<
       effect: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
     /**
-     * Sends a settle or snooze, or keeps it on the device while the environment is unreachable;
-     * it then succeeds with the shell's sequence and shows until it is sent.
+     * Sends a settle or snooze under a new command id. While the environment is unreachable, or
+     * when the reply is lost, it is stored on the device under that id; it then succeeds with the
+     * shell's sequence and shows until it is sent.
      */
     readonly queueWhenOffline: <A extends { readonly sequence: number }, E, R>(
       thread: ScopedThreadRef,
-      action: PendingThreadTriage["action"],
-      send: Effect.Effect<A, E, R>,
-    ) => Effect.Effect<A | { readonly sequence: number }, E | ThreadTriageOutboxStorageError, R>;
+      action: TriageAction,
+      send: (commandId: CommandId) => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A | { readonly sequence: number }, E | CommandOutboxStorageError, R>;
     /** Undoes a settle or snooze; one still on the device is dropped without asking the server. */
     readonly cancelQueued: <A extends { readonly sequence: number }, E, R>(
       thread: ScopedThreadRef,
-      cancels: PendingThreadTriage["action"]["type"],
+      cancels: TriageAction["type"],
       send: Effect.Effect<A, E, R>,
-    ) => Effect.Effect<A | typeof CANCELLED_ON_DEVICE, E | ThreadTriageOutboxStorageError, R>;
-    /** The environment's changes kept on the device, then each change. */
-    readonly queued: (environmentId: EnvironmentId) => Stream.Stream<PendingThreadTriages>;
+    ) => Effect.Effect<A | typeof CANCELLED_ON_DEVICE, E | CommandOutboxStorageError, R>;
+    /** The environment's settles and snoozes kept on the device, then each change. */
+    readonly queued: (environmentId: EnvironmentId) => Stream.Stream<CommandOutboxEntries>;
+    /** All that is stored on the device, for every environment, then each change. */
+    readonly stored: Stream.Stream<CommandOutboxContents>;
+    /** What is stored for the thread in the order it was made, then each change. */
+    readonly storedFor: (thread: ScopedThreadRef) => Stream.Stream<CommandOutboxEntries>;
+    /**
+     * Takes back an entry that was never attempted, whatever its kind. False, with the entry kept,
+     * for one that the server may have.
+     */
+    readonly discard: (commandId: CommandId) => Effect.Effect<boolean, CommandOutboxStorageError>;
+    /** Removes a failed entry whose notice the person closed. */
+    readonly dismiss: (commandId: CommandId) => Effect.Effect<boolean, CommandOutboxStorageError>;
+    /** Applies what the person chose for stored entries that this version cannot read. */
+    readonly settleUnreadable: (
+      ids: ReadonlyArray<string>,
+      choice: "keep" | "delete",
+    ) => Effect.Effect<void, CommandOutboxStorageError>;
+    /** How long the device keeps what is stored, then each change. */
+    readonly keeping: Stream.Stream<OutboxKeeping>;
     /** The environment's updates its shell may not reflect yet, then each change. */
     readonly pending: (
       environmentId: EnvironmentId,
@@ -144,7 +157,6 @@ export class ThreadCommandQueue extends Context.Service<
 const make = Effect.gen(function* () {
   const shells = yield* EnvironmentShells.EnvironmentShells;
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-  const random = yield* SecureRandom.SecureRandom;
   // Watches that outlive their command: each forgets an accepted update once the shell has it.
   const confirmations = yield* FiberSet.make();
   const lanes = new Map<string, { readonly semaphore: Semaphore.Semaphore; users: number }>();
@@ -263,32 +275,11 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const outbox = yield* makeThreadTriageOutbox({
+  const outbox = yield* makeCommandOutbox({
     shells,
+    registry,
     runInLane: serial,
-    send: ({ environmentId, threadId, commandId, action }) => {
-      const thread = { environmentId, threadId };
-      const [update, operation] =
-        action.type === "settle"
-          ? [ThreadShellUpdates.settle, settleThread({ threadId, commandId })]
-          : [
-              ThreadShellUpdates.snooze(action),
-              snoozeThread({ threadId, commandId, snoozedUntil: action.snoozedUntil }),
-            ];
-      return optimistic(
-        thread,
-        update,
-        registry.run(
-          environmentId,
-          Effect.provideService(operation, SecureRandom.SecureRandom, random),
-        ),
-      );
-    },
-    readFamily: ({ environmentId, threadId }) =>
-      registry.run(
-        environmentId,
-        request(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, { threadId }),
-      ),
+    show: optimistic,
   });
 
   const pending = (environmentId: EnvironmentId) =>
@@ -303,6 +294,12 @@ const make = Effect.gen(function* () {
     queueWhenOffline: outbox.queueWhenOffline,
     cancelQueued: outbox.cancelQueued,
     queued: outbox.queued,
+    stored: outbox.stored,
+    storedFor: outbox.entriesOf,
+    discard: outbox.discard,
+    dismiss: outbox.dismiss,
+    settleUnreadable: outbox.settleUnreadable,
+    keeping: outbox.keeping,
     pending,
     snapshots: (environmentId) =>
       shells.changes(environmentId).pipe(
@@ -313,7 +310,7 @@ const make = Effect.gen(function* () {
         Stream.map(([[snapshot, queued], updates]) =>
           snapshot === null
             ? Option.none()
-            : Option.some(applyPendingThreadUpdates(applyQueuedTriages(snapshot, queued), updates)),
+            : Option.some(applyPendingThreadUpdates(applyStoredTriage(snapshot, queued), updates)),
         ),
       ),
   });

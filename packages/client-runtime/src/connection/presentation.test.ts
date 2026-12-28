@@ -158,4 +158,13 @@ describe("connection presentation", () => {
     );
     expect(connectionStatusTitle(awaitingApproval)).toBe("Waiting for approval");
   });
+
+  it("shows a slow link as connected and slow", () => {
+    const slow = presentConnectionState(supervisorState({ phase: "connected", slow: true }));
+    expect(slow).toEqual({ phase: "connected", error: null, traceId: null, slow: true });
+    expect(connectionStatusText(slow)).toBe("Slow connection");
+    expect(presentConnectionState(supervisorState({ phase: "connected" }))).not.toHaveProperty(
+      "slow",
+    );
+  });
 });

@@ -505,7 +505,7 @@ const STEER_TOOL_GRACE_MS = 3_000;
 const STEER_MOVE_RETRY_WINDOW = "15 seconds";
 // How long a Stop waits for the CLI to exit before the user is offered Force stop.
 const CLAUDE_STOP_CONFIRM_TIMEOUT_MS = 10_000;
-// A wake turn waits at most this long for the CLI to apply a changed model selection.
+// How long a turn, steer or settings change waits for the CLI to take new options or leave plan mode.
 const CLAUDE_LIVE_SELECTION_TIMEOUT_MS = 10_000;
 // Matches the stderr tail the SDK keeps for a CLI it spawns itself.
 const CLAUDE_STDERR_TAIL_LENGTH = 2_048;
@@ -965,9 +965,15 @@ class ClaudeMcpRegistrationTimeoutError extends Schema.TaggedError<ClaudeMcpRegi
 
 export class ClaudeBackgroundWorkBlocksQueryReplacementError extends Schema.TaggedError<ClaudeBackgroundWorkBlocksQueryReplacementError>()(
   "ClaudeBackgroundWorkBlocksQueryReplacementError",
-  {},
+  {
+    /** The process has to be replaced because it stopped answering, not because of a change. */
+    unanswered: Schema.optional(Schema.Literal(true)),
+  },
 ) {
   override get message(): string {
+    if (this.unanswered) {
+      return "Claude stopped answering, and restarting it would cancel its background or scheduled work. Send the message again later, or press Stop first to restart Claude without that work.";
+    }
     return "Claude has background or scheduled work that this model or setting change would cancel. Wait for it to finish, or press Stop, then send the message again.";
   }
 }
@@ -4986,6 +4992,8 @@ const claudeSessionCronTask = (cron: SessionCronSummary): OrchestrationV2Pending
 // Claude Code jitters one-shot wakeups early but never before the requested time, which is at
 // most 60 s before the minute-rounded scheduledFor it reports; the rest is slack.
 const CLAUDE_SCHEDULED_WAKEUP_EARLY_FIRE_MARGIN_MS = 120_000;
+// A silent process that is this late with a wakeup is not going to fire it.
+const CLAUDE_SCHEDULED_WAKEUP_LATE_FIRE_MARGIN_MS = 60_000;
 
 // The CLI answers a control request such as setModel with a replayed local-command user frame.
 // It belongs to no turn, so on an idle session it is not the start of a wake.
@@ -9109,6 +9117,39 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
         });
 
+        // Work whose outcome had not reached the agent when its process went away.
+        const backgroundTasksLostWithProcess = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          dropWakes: boolean,
+        ) {
+          // A buffered outcome still reaches the agent through the wake already requested.
+          const buffered = dropWakes
+            ? undefined
+            : (yield* Ref.get(wakeBuffers)).get(nativeThreadId);
+          const reported = new Set(
+            buffered?.messages.flatMap((message) =>
+              message.type === "system" && message.subtype === "task_notification"
+                ? [message.task_id]
+                : [],
+            ),
+          );
+          const roster = rosterForNativeThread(
+            yield* Ref.get(pendingBackgroundTasksByNativeThread),
+            nativeThreadId,
+          );
+          const wakeRequested = (yield* Ref.get(requestedContinuations)).has(nativeThreadId);
+          return [
+            ...claudePendingBackgroundTasksFromRoster(
+              roster,
+              taskIdSetForNativeThread(
+                yield* Ref.get(awaitedBackgroundTasksByNativeThread),
+                nativeThreadId,
+              ),
+            ),
+            ...(yield* owedWakeTasksForNativeThread(nativeThreadId)),
+          ].filter((task) => !(wakeRequested && reported.has(task.taskId)));
+        });
+
         // The SDK emits no initial roster; reset roster and wake eligibility when opening a live query.
         const resetBackgroundTaskStateForNativeThreadProcess = Effect.fnUntraced(function* (
           nativeThreadId: string,
@@ -9144,19 +9185,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             bufferedTaskNotificationIds.has(taskId),
           );
           // Idle outcomes reach Claude only through a wake; a requested one still delivers its buffer.
-          const wakeRequested = (yield* Ref.get(requestedContinuations)).has(nativeThreadId);
           const lostBackgroundTasks =
             options?.exitedUnexpectedly === true
-              ? [
-                  ...claudePendingBackgroundTasksFromRoster(
-                    roster,
-                    taskIdSetForNativeThread(
-                      yield* Ref.get(awaitedBackgroundTasksByNativeThread),
-                      nativeThreadId,
-                    ),
-                  ),
-                  ...(yield* owedWakeTasksForNativeThread(nativeThreadId)),
-                ].filter((task) => !(wakeRequested && bufferedTaskNotificationIds.has(task.taskId)))
+              ? yield* backgroundTasksLostWithProcess(nativeThreadId, options.dropWakes === true)
               : [];
           if (options?.dropWakes) yield* clearWakeStateForNativeThread(nativeThreadId);
           scheduledWakeupsByNativeThread.delete(nativeThreadId);
@@ -12052,6 +12083,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             readonly accountResetAt?: string | null | undefined;
           };
           readonly promptDropped?: boolean;
+          /** The CLI process exited under the turn. */
+          readonly runtimeLost?: true;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
@@ -12315,6 +12348,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   ),
                   status: input.status,
                   failure: input.failure ?? makeProviderFailure({ class: "provider_error" }),
+                  ...(input.runtimeLost === undefined ? {} : { runtimeLost: input.runtimeLost }),
                   ...(input.modelCooldown && { modelCooldown: input.modelCooldown }),
                   ...(providerRetry === undefined
                     ? {}
@@ -12634,6 +12668,42 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const subagents = yield* Ref.get(sessionSubagentsByTaskId);
           const buffered = (yield* Ref.get(wakeBuffers)).get(closedQuery.nativeThreadId)?.messages;
           if (current === context) {
+            // Said before the turn ends, which clears the roster and starts the continuation.
+            const appThreadId = context.input.providerThread.appThreadId;
+            if (!interrupted && appThreadId !== null) {
+              const tasks = [
+                ...(yield* backgroundTasksLostWithProcess(closedQuery.nativeThreadId, false)),
+              ];
+              for (const [taskId, subagent] of subagents) {
+                if (
+                  subagent.task.status === "running" &&
+                  !closedQuery.subagentsFromEarlierProcesses.has(subagent) &&
+                  !tasks.some((task) => task.taskId === taskId) &&
+                  !buffered?.some(
+                    (message) =>
+                      message.type === "system" &&
+                      message.subtype === "task_notification" &&
+                      message.task_id === taskId,
+                  )
+                ) {
+                  const description = subagent.task.title ?? subagent.task.prompt;
+                  tasks.push({
+                    taskId,
+                    kind: "subagent",
+                    ...(description ? { description } : {}),
+                  });
+                }
+              }
+              if (tasks.length > 0) {
+                yield* emitProviderEvent({
+                  type: "background_work.lost",
+                  driver: CLAUDE_PROVIDER,
+                  threadId: appThreadId,
+                  providerThreadId: context.input.providerThread.id,
+                  tasks,
+                });
+              }
+            }
             yield* finalizeActiveTurn({
               context,
               status: interrupted ? "interrupted" : "failed",
@@ -12642,6 +12712,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ...(interrupted
                 ? {}
                 : {
+                    runtimeLost: true as const,
                     failure: makeProviderFailure({
                       cause: cause === undefined ? undefined : Cause.squash(cause),
                       ...(cause === undefined ? {} : claudeProcessExitFailure(cause)),
@@ -16657,9 +16728,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         );
 
         /** Work that is not in the task roster and ends with the process all the same. */
-        const holdsScheduledWork = Effect.fnUntraced(function* (nativeThreadId: string) {
+        const holdsScheduledWork = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          unanswered = false,
+        ) {
+          const wakeupAt = scheduledWakeupsByNativeThread.get(nativeThreadId);
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
           return (
-            scheduledWakeupsByNativeThread.has(nativeThreadId) ||
+            (wakeupAt !== undefined &&
+              !(unanswered && now > wakeupAt + CLAUDE_SCHEDULED_WAKEUP_LATE_FIRE_MARGIN_MS)) ||
             sessionCronsByNativeThread.has(nativeThreadId) ||
             heldTurnNotificationsByNativeThread.has(nativeThreadId) ||
             (yield* owedWakeTasksForNativeThread(nativeThreadId)).length > 0
@@ -16689,7 +16766,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Effect.andThen(
               live.query.applyFlagSettings(claudeLiveSelectionFlagSettings(selection)),
             ),
-            Effect.tapError(() =>
+            // Also when a time limit interrupts it: Claude can have taken what it did not answer.
+            Effect.onError(() =>
               Effect.sync(() => {
                 live.selection = { ...live.selection, queryIdentity: "" };
                 autoCompactThresholds.delete(live.nativeThreadId);
@@ -16705,30 +16783,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const applySelectionLive = (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
-        ) => selectionApplyLock.withPermits(1)(applySelectionLiveUnlocked(live, selection));
+        ) =>
+          selectionApplyLock.withPermits(1)(
+            applySelectionLiveUnlocked(live, selection).pipe(
+              // Every turn start waits for the lock, so a process that stopped answering must not
+              // keep it. The cleared identity makes the next turn retry or replace the process.
+              Effect.timeout(CLAUDE_LIVE_SELECTION_TIMEOUT_MS),
+              Effect.catchTags({
+                TimeoutError: (cause) =>
+                  Effect.fail(
+                    new ClaudeAgentSdkQueryRunnerError({ method: "applySelection", cause }),
+                  ),
+              }),
+            ),
+          );
 
         // Runs while a wake may be in flight; a failed or unanswered apply must not cost it.
-        // The cleared identity makes the next turn retry.
         const applySelectionBeforeWake = (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
         ) =>
           applySelectionLive(live, selection).pipe(
-            Effect.timeoutOrElse({
-              duration: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
-              orElse: () =>
-                Effect.sync(() => {
-                  live.selection = { ...live.selection, queryIdentity: "" };
-                  autoCompactThresholds.delete(live.nativeThreadId);
-                }).pipe(
-                  Effect.andThen(
-                    Effect.logWarning("orchestration-v2.claude-live-selection-timeout", {
-                      nativeThreadId: live.nativeThreadId,
-                      timeoutMs: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
-                    }),
-                  ),
-                ),
-            }),
             Effect.catch((cause) =>
               Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),
             ),
@@ -16913,18 +16988,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               (canApplyClaudeSelectionLive(existing.selection, compiledSelection) &&
                 (existing.selection.apiModelId === compiledSelection.apiModelId ||
                   existing.openedPermissionMode === queryPolicy.permissionMode)));
+          let unanswered = false;
           // Switching off the gateway revokes the CLI's URLs without changing the configured commands.
           if (
             canReuse &&
             existing.selection.queryIdentity !== compiledSelection.queryIdentity &&
             !existing.query.lostStdioRoute?.()
           ) {
-            // Claude Code refuses some switches, such as to a model the organization restricts.
+            // Claude Code refuses some switches, such as to a model the organization restricts, and
+            // a process that stopped answering takes none.
             // The replacement process starts on the pick, and Claude Code settles the model there.
             yield* applySelectionLive(existing, compiledSelection).pipe(
               Effect.catchTags({
-                ClaudeAgentSdkQueryRunnerError: (cause) =>
-                  Effect.logWarning("orchestration-v2.claude-live-selection-refused", { cause }),
+                ClaudeAgentSdkQueryRunnerError: (cause) => {
+                  unanswered = Cause.isTimeoutError(cause.cause);
+                  return Effect.logWarning("orchestration-v2.claude-live-selection-refused", {
+                    cause,
+                  });
+                },
               }),
             );
           }
@@ -16937,7 +17018,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // A denied ExitPlanMode leaves Claude in plan mode. Restore only from plan:
             // Auto/default may reflect a policy restriction that forbids restoring bypass.
             if (existing.permissionMode === "plan" && existing.openedPermissionMode !== "plan") {
-              existing.permissionMode = yield* existing.query
+              const restored = yield* existing.query
                 .setPermissionMode(existing.openedPermissionMode)
                 .pipe(
                   Effect.as(existing.openedPermissionMode),
@@ -16949,9 +17030,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                             .pipe(Effect.as("default" as const))
                         : Effect.fail(error),
                   }),
+                  Effect.timeoutOption(CLAUDE_LIVE_SELECTION_TIMEOUT_MS),
                 );
+              if (Option.isSome(restored)) existing.permissionMode = restored.value;
+              else unanswered = true;
             }
             if (
+              !unanswered &&
               (yield* Ref.get(queryContext)) === existing &&
               !hasClaudeQueryEnded(existing) &&
               !existing.query.lostStdioRoute?.()
@@ -16968,11 +17053,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               existing.lastTurn?.input.threadId === turnInput.threadId) &&
             !hasClaudeQueryEnded(existing) &&
             ((yield* liveProcessRunsBackgroundWork(existing)) ||
-              ((existing.query.lostStdioRoute?.() ||
+              ((unanswered ||
+                existing.query.lostStdioRoute?.() ||
                 existing.mcpToolsFingerprint !== mcpSession?.tools?.fingerprint) &&
-                (yield* holdsScheduledWork(existing.nativeThreadId))))
+                (yield* holdsScheduledWork(existing.nativeThreadId, unanswered))))
           ) {
-            return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
+            return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError(
+              unanswered ? { unanswered } : {},
+            );
           }
 
           if (reuseLaunchSettings) {

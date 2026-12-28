@@ -45,6 +45,7 @@ export function useConnectionDiagnosis(
       via: relayOnly ? "relay" : "direct",
       clientVersion: Constants.expoConfig?.version,
       serverVersion: presentation.serverConfig?.environment.serverVersion,
+      blockedPaths: presentation.serverConfig?.blockedPaths,
     },
     messages,
   );

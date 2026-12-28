@@ -318,6 +318,30 @@ it.effect("skips a project command's pre-commit write when a thread command owns
       })
       .pipe(Effect.flip);
     assert.isFalse(wrote);
+
+    // A withdrawal is about a thread's command, so it leaves the id to the project's.
+    const withdrawnId = CommandId.make("withdrawn-command");
+    yield* sink.resolveCommand(
+      {
+        commandId: withdrawnId,
+        threadId: ThreadId.make("thread"),
+        sent: { type: "command", commandType: "message.dispatch" },
+        cursors: [],
+        withdraw: true,
+      },
+      { scopes: [] },
+    );
+    const { committed } = yield* sink.commitProjectCommand({
+      commandId: withdrawnId,
+      projectId,
+      commandType: "project.create",
+      acceptedAt: now,
+      event: planned.success,
+      beforeCommit: Effect.sync(() => {
+        wrote = true;
+      }),
+    });
+    assert.isTrue(committed && wrote);
   }).pipe(Effect.provide(Layer.fresh(layerTest))),
 );
 

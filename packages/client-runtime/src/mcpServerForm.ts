@@ -378,8 +378,8 @@ export function draftConfig(
 /**
  * Saves a draft that `draftProblem` accepts. T3's sign-in belongs to the server's address: a new one
  * would strand the old grant, out of reach of Sign out and Remove, and moving back would revive it.
- * So it goes first. The result is null, with nothing saved, when the server is removed meanwhile:
- * saving would add it back.
+ * So it goes first, unless the environment would refuse the save. The result is null, with nothing
+ * saved, when the server is removed meanwhile: saving would add it back.
  */
 export async function saveServerDraft(
   mode: McpServerFormMode,
@@ -413,6 +413,17 @@ export async function saveServerDraft(
   const setsStartup = canSetStartup && draft.kind === "stdio" && draft.eager !== draft.openedEager;
   const projectId = mode.kind === "edit" ? mode.projectId : undefined;
   const previous = mode.kind === "edit" ? mode.config.transport : undefined;
+  const patch =
+    projectId === undefined
+      ? {
+          ...saveMcpServerPatch(name, config, undefined),
+          ...(setsStartup ? { setMcpServerEager: { name, eager: draft.eager } } : {}),
+        }
+      : saveMcpServerPatch(
+          name,
+          setsStartup ? { ...config, eager: draft.eager } : config,
+          projectId,
+        );
   if (
     previous?.type === "http" &&
     (config.transport.type !== "http" || config.transport.url !== previous.url)
@@ -420,20 +431,10 @@ export async function saveServerDraft(
     const result = await signOut({
       server: name,
       ...(projectId === undefined ? {} : { removingFrom: projectId }),
+      forSave: patch,
     });
     if (result._tag === "Failure") return { name, config, result };
     if (!hasServer(name)) return { name, config, result: null };
   }
-  if (projectId !== undefined) {
-    const server = setsStartup ? { ...config, eager: draft.eager } : config;
-    return { name, config, result: await save(saveMcpServerPatch(name, server, projectId)) };
-  }
-  return {
-    name,
-    config,
-    result: await save({
-      mcpServers: { [name]: config },
-      ...(setsStartup ? { setMcpServerEager: { name, eager: draft.eager } } : {}),
-    }),
-  };
+  return { name, config, result: await save(patch) };
 }

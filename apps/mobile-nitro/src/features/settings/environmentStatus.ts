@@ -71,6 +71,7 @@ export function connectionDiagnosis(
       via: relayOnly ? "relay" : "direct",
       clientVersion: t3Platform().appVersion(),
       serverVersion: presentation.serverConfig?.environment.serverVersion,
+      blockedPaths: presentation.serverConfig?.blockedPaths,
     },
     resolve,
   );

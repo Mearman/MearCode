@@ -33,6 +33,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadReference,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
@@ -60,10 +61,12 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
   derivePendingBackgroundWork,
+  pendingBackgroundTurnItems,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -90,6 +93,7 @@ import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { latestBackgroundTurns } from "./latestBackgroundTurns.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { isToolOutputExpired, projectTurnItemForDetail } from "./WireProjection.ts";
@@ -234,6 +238,22 @@ export interface ThreadManagementSendInput {
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
+
+/** How an accepted message reached its thread, from the item dispatch wrote for it (null while it is queued). */
+export const sentMessageDelivery = (
+  item: Pick<
+    Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
+    "inputIntent"
+  > | null,
+  mode: ThreadManagementSendInput["mode"],
+): ThreadManagementSendResult["delivery"] =>
+  item === null || item.inputIntent === "queued_turn"
+    ? "queued"
+    : item.inputIntent === "turn_start"
+      ? "started"
+      : mode === "restart"
+        ? "restarted"
+        : "steered";
 
 export interface ThreadManagementSendResult {
   readonly dispatch: Orchestrator.OrchestratorV2DispatchResult;
@@ -535,6 +555,7 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getDelegatedTaskState: Orchestrator.OrchestratorV2["Service"]["getDelegatedTaskState"];
+  readonly resolveCommand: Orchestrator.OrchestratorV2["Service"]["resolveCommand"];
   readonly getPendingRequestRecords: Orchestrator.OrchestratorV2["Service"]["getPendingRequestRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
@@ -630,7 +651,11 @@ export interface ThreadManagementServiceShape {
     readonly projectId: ProjectId;
     readonly instanceId: ProviderInstanceId;
   }) => Effect.Effect<boolean>;
-  /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
+  /**
+   * Receipt replays start no work; skip enablement checks with the same command id so settings cannot
+   * reject accepted retries. False for a withdrawn id: its receipt gives way to a command that the
+   * withdrawal was not about.
+   */
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   /** Only accepted commands made a message and a run; dispatch replays a rejected one. */
   readonly hasAcceptedReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
@@ -696,6 +721,8 @@ export interface ThreadManagementServiceShape {
   >;
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
+  readonly noteContinuationRefused: Orchestrator.OrchestratorV2["Service"]["noteContinuationRefused"];
+  readonly settleRestartContinuation: Orchestrator.OrchestratorV2["Service"]["settleRestartContinuation"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
   readonly recoveredQuestionPending: Orchestrator.OrchestratorV2["Service"]["recoveredQuestionPending"];
@@ -782,7 +809,11 @@ const waitWindowDecides = (
 };
 const AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
-const FORCE_STOP_RELEASE_WAIT = "10 seconds";
+/**
+ * An agent that ignored Stop may ignore this one too. Half of `FORCE_STOP_RELEASE_WAIT`, so what
+ * follows, a detach or a close, starts before the thread's next turn does.
+ */
+const FORCE_STOP_INTERRUPT_WAIT = "5 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
 
@@ -807,12 +838,23 @@ const make = Effect.gen(function* () {
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
+  const hasReceipt: ThreadManagementServiceShape["hasReceipt"] = (commandId) =>
+    receipts.getByCommandId(commandId).pipe(
+      Effect.orElseSucceed(() => Option.none()),
+      Effect.flatMap((receipt) =>
+        Option.isNone(receipt)
+          ? Effect.succeed(false)
+          : receipt.value.status === "accepted"
+            ? Effect.succeed(true)
+            : Effect.map(orchestrator.wasWithdrawn(commandId), (withdrawn) => !withdrawn),
+      ),
+    );
+
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
-      receipts.getByCommandId(input.commandId).pipe(
-        Effect.orElseSucceed(() => Option.none()),
-        Effect.flatMap((receipt) =>
-          Option.isSome(receipt)
+      hasReceipt(input.commandId).pipe(
+        Effect.flatMap((replays) =>
+          replays
             ? Effect.void
             : serverSettings.getSettings.pipe(
                 Effect.orDie,
@@ -836,12 +878,6 @@ const make = Effect.gen(function* () {
           resolveProjectProviderInstanceEnabled(current, input.projectId, input.instanceId),
         ),
       );
-
-  const hasReceipt: ThreadManagementServiceShape["hasReceipt"] = (commandId) =>
-    receipts.getByCommandId(commandId).pipe(
-      Effect.orElseSucceed(() => Option.none()),
-      Effect.map(Option.isSome),
-    );
 
   const hasAcceptedReceipt: ThreadManagementServiceShape["hasAcceptedReceipt"] = (commandId) =>
     receipts.getByCommandId(commandId).pipe(
@@ -1196,6 +1232,7 @@ const make = Effect.gen(function* () {
       ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
       dispatchMode,
       ...(deliveryIntent === "auto" || deliveryIntent === "steer" ? { deliveryIntent } : {}),
+      ...(mode === "steer" && deliveryIntent === "auto" ? { steerRequested: true as const } : {}),
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
@@ -1239,13 +1276,7 @@ const make = Effect.gen(function* () {
       );
     const delivery: ThreadManagementSendResult["delivery"] = restartedAsNextTurn
       ? "restarted"
-      : turnItem === null || turnItem.inputIntent === "queued_turn"
-        ? "queued"
-        : turnItem.inputIntent === "turn_start"
-          ? "started"
-          : mode === "restart"
-            ? "restarted"
-            : "steered";
+      : sentMessageDelivery(turnItem, mode);
     // Dispatch writes a steer as completed at once; only a provider's later completion is a read.
     const read =
       delivery !== "steered" || turnItem === null
@@ -2178,7 +2209,28 @@ const make = Effect.gen(function* () {
         runId: explicitRun.id,
       });
     }
-    if (interruptibleRun === undefined) return { type: "no_active_run" } as const;
+    if (interruptibleRun === undefined) {
+      const { runs } = yield* getProjectThreadRecords(input, ["runs"]);
+      // A cut turn has ended, but its continuation is still to come.
+      // Queued messages, and any cancelled before starting, come after the cut turn.
+      const cut = latestRun({
+        runs: runs.filter((run) => run.status !== "queued" && !cancelledBeforeStart(run)),
+      });
+      if (cut !== undefined && (yield* orchestrator.restartContinuationPending(cut))) {
+        const { run, dispatch } = yield* orchestrator.interruptRunFollowingRestart({
+          type: "run.interrupt",
+          threadId: input.threadId,
+          commandId: input.commandId,
+          runId: cut.id,
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+          ...(input.stoppedBy === undefined ? {} : { stoppedBy: input.stoppedBy }),
+        });
+        if (dispatch !== undefined) {
+          return { type: "interrupt_requested", run, dispatch } as const;
+        }
+      }
+      return { type: "no_active_run" } as const;
+    }
     return yield* requestStop(interruptibleRun, {
       type: "run.interrupt",
       commandId: input.commandId,
@@ -2189,13 +2241,222 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** Whether the session can serve several threads. Its agent is never killed for one of them. */
+  const isSharedSession = (providerSessionId: ProviderSessionId) =>
+    sessions.get(providerSessionId, { touchActivity: false }).pipe(
+      Effect.map(
+        Option.exists(
+          (session) =>
+            session.providerSession.capabilities.sessions.supportsMultipleProviderThreadsPerSession,
+        ),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+
+  /** Ends the sessions of a force-stopped thread, or detaches it from those that others use. */
+  const endForceStoppedSessions = Effect.fn("ThreadManagementService.endForceStoppedSessions")(
+    function* ({
+      threadId,
+      providerThreads,
+      sessionIds,
+      throughRunOrdinal,
+      stoppedTurns,
+      startingSessionId,
+      endedByKill,
+      ending,
+    }: {
+      readonly threadId: ThreadId;
+      readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+      readonly sessionIds: ReadonlySet<ProviderSessionId>;
+      readonly throughRunOrdinal: number;
+      /** What the Force stop ended, one turn per provider thread. An agent may still work on it. */
+      readonly stoppedTurns: ReadonlyArray<
+        Pick<ProviderAdapter.ProviderAdapterInterruptInput, "providerThread" | "providerTurnId">
+      >;
+      /**
+       * The session of a stopped run that had no provider turn yet. Its agent may have the prompt,
+       * or still get to it, and there is no turn to interrupt.
+       */
+      readonly startingSessionId: ProviderSessionId | undefined;
+      /** Whether the kill ended every agent that could work on what was stopped. */
+      readonly endedByKill: boolean;
+      /** Collects what is ending the sessions, which can outlast this effect. */
+      readonly ending: Array<Fiber.Fiber<unknown, unknown>>;
+    }) {
+      const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
+        providerThread.appThreadId === threadId ? [providerThread.id] : [],
+      );
+      // Settling the target can promote a queued follow-up onto the same session; that run is
+      // not Force stop's to end. Only a newer run bound to a provider thread on this session
+      // counts. An unreadable thread counts as one, so its sessions are kept.
+      const laterRunActive = (providerSessionId: ProviderSessionId) =>
+        orchestrator
+          .getThreadRecords(threadId, ["runs", "providerThreads"], {
+            runStatuses: ACTIVE_RUN_STATUSES,
+          })
+          .pipe(
+            Effect.map(({ runs, providerThreads }) => {
+              const onSession = new Set(
+                providerThreads.flatMap((providerThread) =>
+                  providerThread.providerSessionId === providerSessionId ? [providerThread.id] : [],
+                ),
+              );
+              return runs.some(
+                (run) =>
+                  run.ordinal > throughRunOrdinal &&
+                  isActiveRun(run) &&
+                  run.providerThreadId !== null &&
+                  onSession.has(run.providerThreadId),
+              );
+            }),
+            Effect.orElseSucceed(() => true),
+          );
+      const inBackground = (effect: Effect.Effect<void>) =>
+        effect.pipe(
+          Effect.forkIn(layerScope),
+          Effect.tap((fiber) => Effect.sync(() => ending.push(fiber))),
+        );
+      // The turns are stored as ended already, which tells the agent nothing. This interrupts them.
+      // Succeeds with whether nothing of what was stopped can still run in the session.
+      const interruptStoppedTurns = Effect.fn("ThreadManagementService.interruptStoppedTurns")(
+        function* (providerSessionId: ProviderSessionId) {
+          const session = yield* sessions.get(providerSessionId);
+          if (endedByKill || Option.isNone(session)) return true;
+          const stopped = yield* Effect.forEach(
+            stoppedTurns.filter(
+              (turn) => turn.providerThread.providerSessionId === providerSessionId,
+            ),
+            (turn) =>
+              session.value.interruptTurn({ ...turn, requestRuntimeRestart: true }).pipe(
+                Effect.timeout(FORCE_STOP_INTERRUPT_WAIT),
+                Effect.as(true),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", {
+                    threadId,
+                    providerSessionId,
+                    providerTurnId: turn.providerTurnId,
+                    cause,
+                  }).pipe(Effect.as(false)),
+                ),
+              ),
+            { concurrency: "unbounded" },
+          );
+          return providerSessionId !== startingSessionId && !stopped.includes(false);
+        },
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", {
+            threadId,
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+      const release = (providerSessionId: ProviderSessionId, keepIf: Effect.Effect<boolean>) =>
+        sessions.releaseUnlessBusy({
+          providerSessionId,
+          ownProviderThreadIds,
+          throughRunOrdinal,
+          keepIf,
+          retireProcess: true,
+          reason: "manual_shutdown",
+          detail: FORCE_STOP_REASON,
+        });
+      // Closes a session whose agent is not known to have stopped, as it may still work. A later run
+      // of the thread waits for this before it starts its turn, and can open a new session. An agent
+      // that another thread works on by then is left running, as closing it would end that work too.
+      const stopOrClose = Effect.fnUntraced(function* (providerSessionId: ProviderSessionId) {
+        if (yield* interruptStoppedTurns(providerSessionId)) return;
+        yield* release(
+          providerSessionId,
+          Effect.map(
+            sessions.otherWorkingThreads({ providerSessionId, threadId }),
+            (others) => others.length > 0,
+          ),
+        );
+      });
+      const stopKeptSession = (providerSessionId: ProviderSessionId) =>
+        inBackground(
+          stopOrClose(providerSessionId).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.force-stop-close-failed", { threadId, cause }),
+            ),
+          ),
+        );
+      const detach = (providerSessionId: ProviderSessionId) =>
+        inBackground(
+          Effect.gen(function* () {
+            yield* stopOrClose(providerSessionId);
+            // A detach would interrupt the turn of a run that uses the session by now.
+            if (yield* laterRunActive(providerSessionId)) return;
+            yield* sessions.detach({ providerSessionId, threadId, detail: FORCE_STOP_REASON });
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.force-stop-detach-failed", {
+                threadId,
+                cause,
+              }),
+            ),
+          ),
+        );
+      let shared = false;
+      const sharedWith = new Set<ThreadId>();
+      const releases: Array<{
+        readonly providerSessionId: ProviderSessionId;
+        readonly fiber: Fiber.Fiber<boolean, ProviderSessionManager.ProviderSessionManagerV2Error>;
+      }> = [];
+      for (const providerSessionId of sessionIds) {
+        if (!(yield* sessions.isLive(providerSessionId))) continue;
+        // Decided just before teardown, so the reply matches what happens to the process.
+        const others = yield* sessions.otherWorkingThreads({
+          providerSessionId,
+          threadId,
+        });
+        for (const threadId of others) sharedWith.add(threadId);
+        if (others.length > 0) {
+          shared = true;
+          yield* detach(providerSessionId);
+          continue;
+        }
+        // The session manager re-checks atomically with turn starts and keeps a session a
+        // sibling began using in the meantime.
+        // A promoted follow-up may not have marked its turn busy yet.
+        const fiber = yield* release(providerSessionId, laterRunActive(providerSessionId)).pipe(
+          Effect.forkIn(layerScope),
+        );
+        ending.push(fiber);
+        releases.push({ providerSessionId, fiber });
+      }
+      // Teardown waits on the provider's own exit paths; past this bound it keeps going on its own.
+      let releasing = false;
+      // Side by side, so that a session that hangs does not delay the interrupt in another one.
+      yield* Effect.forEach(
+        releases,
+        Effect.fnUntraced(function* ({ providerSessionId, fiber }) {
+          const released = yield* Fiber.join(fiber).pipe(
+            Effect.timeoutOption(ThreadCommandExecutor.FORCE_STOP_RELEASE_WAIT),
+          );
+          if (Option.isNone(released)) {
+            releasing = true;
+          } else if (!released.value) {
+            if (yield* laterRunActive(providerSessionId)) {
+              yield* stopKeptSession(providerSessionId);
+            } else {
+              shared = true;
+              yield* detach(providerSessionId);
+            }
+          }
+        }),
+        { concurrency: "unbounded", discard: true },
+      );
+      return { shared, releasing, sharedWithThreadIds: [...sharedWith] };
+    },
+  );
+
   const forceStopThread: ThreadManagementServiceShape["forceStopThread"] = Effect.fn(
     "ThreadManagementService.forceStopThread",
   )(
     function* (input) {
-      // Under the thread lock no new run can be created between the check and the kill. The
-      // settlement below dispatches, which takes that lock itself, so it runs after release.
-      const { providerThreads, providerTurn, target, killed } = yield* threadDispatch.withLock(
+      // Under the thread lock no new run can be created between the check and the kill.
+      const { killed, sessionsEnded } = yield* threadDispatch.withLock(
         input.threadId,
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
@@ -2242,137 +2503,139 @@ const make = Effect.gen(function* () {
                 })).providerTurns.findLast(
                   (turn) => !isActiveRun(target) || turn.status === "running",
                 );
-          // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
-          const killed = yield* agentScope.kill(input.threadId);
-          return { providerThreads: records.providerThreads, providerTurn, target, killed };
+          // Work left on other provider threads, such as before a fresh context, ends too.
+          const { turnItems } = yield* orchestrator.getThreadRecords(
+            input.threadId,
+            ["turnItems"],
+            {
+              turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+              turnItemStatuses: ["pending", "running", "waiting"],
+            },
+          );
+          // `records` has only the runs that a Stop acts on, and older ones can own these items.
+          const { runs: itemRuns } = yield* orchestrator.getThreadRecords(
+            input.threadId,
+            ["runs"],
+            { runIds: turnItems.flatMap((item) => (item.runId === null ? [] : [item.runId])) },
+          );
+          const backgroundItems = pendingBackgroundTurnItems({ turnItems, runs: itemRuns });
+          const { providerTurns: backgroundTurns } = yield* orchestrator.getThreadRecords(
+            input.threadId,
+            ["providerTurns"],
+            {
+              providerTurnIds: backgroundItems.flatMap((item) =>
+                item.providerTurnId === null ? [] : [item.providerTurnId],
+              ),
+            },
+          );
+          const stoppedTurns = [
+            ...(providerTurn === undefined ? [] : [providerTurn]),
+            ...latestBackgroundTurns({
+              items: backgroundItems,
+              turns: backgroundTurns,
+              runs: itemRuns,
+              exceptProviderThreadId: providerTurn?.providerThreadId,
+            }),
+          ].flatMap((turn) => {
+            const providerThread = records.providerThreads.find(
+              (candidate) => candidate.id === turn.providerThreadId,
+            );
+            return providerThread === undefined
+              ? []
+              : [{ providerThread, providerTurnId: turn.id }];
+          });
+          const startingSessionId =
+            target !== undefined && isActiveRun(target) && providerTurn === undefined
+              ? (records.providerThreads.find(({ id }) => id === target.providerThreadId)
+                  ?.providerSessionId ?? undefined)
+              : undefined;
+          const command = {
+            commandId: CommandId.make(
+              `server:force-stop:${input.threadId}:${yield* Clock.currentTimeMillis}`,
+            ),
+            threadId: input.threadId,
+            reason: FORCE_STOP_REASON,
+          };
+          return yield* Effect.gen(function* () {
+            const agentEnded = yield* threadDispatch.holdUntilAgentEnds(input.threadId);
+            const sessionIds = new Set(
+              records.providerThreads.flatMap((providerThread) =>
+                providerThread.appThreadId === input.threadId &&
+                providerThread.providerSessionId !== null
+                  ? [providerThread.providerSessionId]
+                  : [],
+              ),
+            );
+            // Read before the kill, which can end a session. Another session of the thread, one that
+            // is being released, or a shared one can have an agent that the kill does not reach.
+            const [onlySessionId, ...otherSessionIds] = sessionIds;
+            const killReachesEveryAgent =
+              onlySessionId !== undefined &&
+              otherSessionIds.length === 0 &&
+              (yield* sessions.isLive(onlySessionId)) &&
+              !(yield* isSharedSession(onlySessionId));
+            const killed = yield* orchestrator
+              .forceStop({
+                command: { ...command, type: "run.interrupt" },
+                // A run that already ended may still hold background work; settling it is a no-op otherwise.
+                settle:
+                  providerTurn !== undefined
+                    ? {
+                        ...command,
+                        type: "thread.background-work.settle",
+                        providerThreadId: providerTurn.providerThreadId,
+                        providerTurnId: providerTurn.id,
+                        forceStop: true,
+                      }
+                    : target !== undefined && isActiveRun(target)
+                      ? {
+                          ...command,
+                          type: "run.interrupt",
+                          runId: target.id,
+                          allowAlreadySettled: true,
+                        }
+                      : undefined,
+                // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
+                kill: agentScope.kill(input.threadId),
+              })
+              .pipe(Effect.onError(() => agentEnded));
+            const endedByKill = killed && killReachesEveryAgent;
+            if (endedByKill) yield* agentEnded;
+            // In the background, as closing a session can need the lock held here.
+            const ending: Array<Fiber.Fiber<unknown, unknown>> = [];
+            const sessionsEnded = yield* endForceStoppedSessions({
+              threadId: input.threadId,
+              providerThreads: records.providerThreads,
+              sessionIds,
+              throughRunOrdinal: target?.ordinal ?? 0,
+              stoppedTurns,
+              startingSessionId,
+              endedByKill,
+              ending,
+            }).pipe(Effect.forkIn(layerScope));
+            yield* Fiber.await(sessionsEnded).pipe(
+              Effect.andThen(Effect.suspend(() => Fiber.awaitAll(ending))),
+              // A session that something else already releases is not live, and its agent may be.
+              Effect.andThen(
+                Effect.forEach(sessionIds, sessions.awaitReleases, {
+                  concurrency: "unbounded",
+                  discard: true,
+                }),
+              ),
+              Effect.ensuring(agentEnded),
+              Effect.forkIn(layerScope),
+            );
+            return { killed, sessionsEnded };
+          }).pipe(
+            // A client that goes away after the kill must not leave the sessions open.
+            Effect.uninterruptible,
+          );
         }),
       );
-      const sessionIds = new Set(
-        providerThreads.flatMap((providerThread) =>
-          providerThread.appThreadId === input.threadId && providerThread.providerSessionId !== null
-            ? [providerThread.providerSessionId]
-            : [],
-        ),
-      );
-      // A run that already ended may still hold background work; settling it is a no-op otherwise.
-      const run = target;
-      if (run !== undefined) {
-        const active = isActiveRun(run);
-        const commandId = CommandId.make(
-          `server:force-stop:${run.id}:${yield* Clock.currentTimeMillis}`,
-        );
-        yield* providerTurn === undefined && !active
-          ? Effect.void
-          : providerTurn === undefined
-            ? orchestrator.dispatch({
-                type: "run.interrupt",
-                commandId,
-                threadId: input.threadId,
-                runId: run.id,
-                reason: FORCE_STOP_REASON,
-                allowAlreadySettled: true,
-              })
-            : orchestrator.dispatch({
-                type: "thread.background-work.settle",
-                commandId,
-                threadId: input.threadId,
-                providerThreadId: providerTurn.providerThreadId,
-                providerTurnId: providerTurn.id,
-                reason: FORCE_STOP_REASON,
-              });
-      }
-      const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
-        providerThread.appThreadId === input.threadId ? [providerThread.id] : [],
-      );
-      // Settling the target can promote a queued follow-up onto the same session; that run is
-      // not Force stop's to end. Only a newer run bound to a provider thread on this session
-      // counts. An unreadable thread counts as one, so its sessions are kept.
-      const throughRunOrdinal = target?.ordinal ?? 0;
-      const laterRunActive = (providerSessionId: ProviderSessionId) =>
-        orchestrator
-          .getThreadRecords(input.threadId, ["runs", "providerThreads"], {
-            runStatuses: ACTIVE_RUN_STATUSES,
-          })
-          .pipe(
-            Effect.map(({ runs, providerThreads }) => {
-              const onSession = new Set(
-                providerThreads.flatMap((providerThread) =>
-                  providerThread.providerSessionId === providerSessionId ? [providerThread.id] : [],
-                ),
-              );
-              return runs.some(
-                (run) =>
-                  run.ordinal > throughRunOrdinal &&
-                  isActiveRun(run) &&
-                  run.providerThreadId !== null &&
-                  onSession.has(run.providerThreadId),
-              );
-            }),
-            Effect.orElseSucceed(() => true),
-          );
-      const detach = (providerSessionId: ProviderSessionId) =>
-        sessions
-          .detach({ providerSessionId, threadId: input.threadId, detail: FORCE_STOP_REASON })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("orchestration-v2.force-stop-detach-failed", {
-                threadId: input.threadId,
-                cause,
-              }),
-            ),
-            Effect.forkIn(layerScope),
-          );
-      let shared = false;
-      const sharedWith = new Set<ThreadId>();
-      const releases: Array<{
-        readonly providerSessionId: ProviderSessionId;
-        readonly fiber: Fiber.Fiber<boolean, ProviderSessionManager.ProviderSessionManagerV2Error>;
-      }> = [];
-      for (const providerSessionId of sessionIds) {
-        if (!(yield* sessions.isLive(providerSessionId))) continue;
-        // Decided just before teardown, so the reply matches what happens to the process.
-        const others = yield* sessions.otherWorkingThreads({
-          providerSessionId,
-          threadId: input.threadId,
-        });
-        for (const threadId of others) sharedWith.add(threadId);
-        if (others.length > 0) {
-          shared = true;
-          yield* detach(providerSessionId);
-          continue;
-        }
-        // The session manager re-checks atomically with turn starts and keeps a session a
-        // sibling began using in the meantime.
-        const fiber = yield* sessions
-          .releaseUnlessBusy({
-            providerSessionId,
-            ownProviderThreadIds,
-            throughRunOrdinal,
-            // A promoted follow-up may not have marked its turn busy yet.
-            keepIf: laterRunActive(providerSessionId),
-            retireProcess: true,
-            reason: "manual_shutdown",
-            detail: FORCE_STOP_REASON,
-          })
-          .pipe(Effect.forkIn(layerScope));
-        releases.push({ providerSessionId, fiber });
-      }
-      // Teardown waits on the provider's own exit paths; past this bound it keeps going on its own.
-      let releasing = false;
-      for (const release of releases) {
-        const released = yield* Fiber.join(release.fiber).pipe(
-          Effect.timeoutOption(FORCE_STOP_RELEASE_WAIT),
-        );
-        if (Option.isNone(released)) {
-          releasing = true;
-        } else if (!released.value && !(yield* laterRunActive(release.providerSessionId))) {
-          shared = true;
-          yield* detach(release.providerSessionId);
-        }
-      }
+      const { shared, releasing, sharedWithThreadIds } = yield* Fiber.join(sessionsEnded);
       return {
         outcome: killed ? "killed" : shared ? "shared" : releasing ? "releasing" : "released",
-        sharedWithThreadIds: [...sharedWith],
+        sharedWithThreadIds,
       } as const;
     },
     (effect, input) =>
@@ -2767,6 +3030,7 @@ const make = Effect.gen(function* () {
       );
     }),
     dispatch,
+    resolveCommand: orchestrator.resolveCommand,
     getThreadHistoryPage: Effect.fn("ThreadManagementService.getThreadHistoryPage")(
       function* (threadId, cursor, throughEntryId, conversationOnly, workMode, throughStart) {
         yield* ensureProjectionTranscript(threadId);
@@ -2906,6 +3170,8 @@ const make = Effect.gen(function* () {
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
+    noteContinuationRefused: orchestrator.noteContinuationRefused,
+    settleRestartContinuation: orchestrator.settleRestartContinuation,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
     recoveredQuestionPending: orchestrator.recoveredQuestionPending,

@@ -5,6 +5,7 @@ import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
 import { projectedSubagentsToRuntime } from "@t3tools/client-runtime/state/subagentRuntime";
 import { use, type ReactNode } from "react";
+import { useFormatUpcoming } from "../../hooks/useFormatUpcoming";
 import { useThreadShell, useProject } from "../../state/entities";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
@@ -36,6 +37,7 @@ import {
 import {
   formatSubagentDisplayTitle,
   subagentCardDetail,
+  subagentFailureText,
 } from "@t3tools/client-runtime/state/subagent-display";
 import type { ThreadId, EnvironmentId, NodeId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -446,6 +448,7 @@ export function SubagentNotificationLink(props: {
       driver={agent.driver}
       title={formatSubagentDisplayTitle(agent.title ?? gt`Subagent`)}
       result={agent.result}
+      failure={agent.failure}
       progress={agent.progress}
       startedAt={agent.startedAt}
       completedAt={agent.completedAt}
@@ -491,6 +494,7 @@ export function SubagentTurnItemLink({
       driver={item.driver}
       title={formatSubagentDisplayTitle(item.title || background?.fallbackTitle || gt`Subagent`)}
       result={item.result}
+      failure={item.failure}
       progress={item.progress}
       startedAt={item.startedAt}
       completedAt={item.completedAt}
@@ -519,6 +523,7 @@ function SubagentTimelineLink(props: {
   readonly driver: ProviderDriverKind;
   readonly title: string;
   readonly result: string | null;
+  readonly failure: OrchestrationV2Subagent["failure"];
   readonly progress: string | undefined;
   readonly status: OrchestrationV2TurnItem["status"];
   readonly startedAt: DateTime.Utc | null;
@@ -565,7 +570,10 @@ function SubagentTimelineLink(props: {
   const result = (agent?.result ?? props.result)?.trim();
   const progress = (agent?.progress ?? props.progress)?.trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
-  const rawDetail = settled ? result || progress : progress || result;
+  const failure = agent?.failure ?? props.failure;
+  const upcoming = useFormatUpcoming();
+  const failureText = subagentFailureText({ status: status ?? liveStatus, failure }, m, upcoming);
+  const rawDetail = failureText ?? (settled ? result || progress : progress || result);
   const detail = subagentCardDetail(rawDetail || props.background?.prompt.slice(0, 500));
   const failed = status === "failed";
   const timing = {
@@ -590,6 +598,7 @@ function SubagentTimelineLink(props: {
       modelSelection={agent?.modelSelection}
       status={liveStatus}
       result={agent?.result ?? props.result}
+      failure={failure}
       progress={agent?.progress ?? props.progress}
     />
   );
@@ -792,6 +801,7 @@ function SubagentTimelineTooltip(
       elapsed={props.elapsed}
       status={props.status}
       result={props.result}
+      failure={props.failure}
       progress={props.progress}
       parentThread={parent}
       childThread={child}

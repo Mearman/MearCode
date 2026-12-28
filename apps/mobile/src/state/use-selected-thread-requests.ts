@@ -49,7 +49,7 @@ import {
 import { mayDecide } from "@t3tools/client-runtime/state/threads";
 import * as Atom from "effect/reactivity/Atom";
 
-import { environmentThreadDetails, threadEnvironment } from "./threads";
+import { threadEnvironment } from "./threads";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -116,7 +116,7 @@ function pruneResolvedRequestDrafts(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   pendingRequestIds: ReadonlyArray<RuntimeRequestId>,
-  unansweredRequestIds: ReadonlyArray<RuntimeRequestId> = [],
+  unansweredRequestIds: ReadonlyArray<RuntimeRequestId>,
 ): void {
   const drafts = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
   const prunedDrafts = pruneResolvedUserInputDrafts(
@@ -128,18 +128,36 @@ function pruneResolvedRequestDrafts(
   if (prunedDrafts !== drafts) appAtomRegistry.set(userInputDraftsByRequestKeyAtom, prunedDrafts);
 
   const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
-  const attachmentDrafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
-  const counts = { ...appAtomRegistry.get(questionAttachmentPreparationAtom) };
-  let changed = false;
   const resolved = resolvedQuestionDraftKeys(
-    new Set([...Object.keys(attachmentDrafts), ...Object.keys(counts)]),
+    attachmentDraftKeys(prefix),
     prefix,
     pendingRequestIds,
   );
   const discard = new Set(resolvedQuestionDraftKeys(resolved, prefix, unansweredRequestIds));
   const threadKey = scopedThreadKey(environmentId, threadId);
-  for (const key of resolved) {
-    resolveQuestionImagePreparations(key, discard.has(key) ? null : threadKey);
+  clearAttachmentDrafts(prefix, resolved, (key) => (discard.has(key) ? null : threadKey));
+}
+
+/** Every question of a thread that holds attachments or is still preparing them. */
+function attachmentDraftKeys(prefix: string): ReadonlyArray<string> {
+  const keys = new Set([
+    ...Object.keys(appAtomRegistry.get(questionAttachmentDraftsAtom(prefix))),
+    ...Object.keys(appAtomRegistry.get(questionAttachmentPreparationAtom)),
+  ]);
+  return [...keys].filter((key) => key.startsWith(prefix));
+}
+
+/** `destination` is the draft that takes what a question is still preparing; null drops it. */
+function clearAttachmentDrafts(
+  prefix: string,
+  keys: ReadonlyArray<string>,
+  destination: (key: string) => string | null,
+): void {
+  const attachmentDrafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
+  const counts = { ...appAtomRegistry.get(questionAttachmentPreparationAtom) };
+  let changed = false;
+  for (const key of keys) {
+    resolveQuestionImagePreparations(key, destination(key));
     if (attachmentDrafts[key]) clearComposerDraft(key);
     if (key in counts) {
       delete counts[key];
@@ -194,24 +212,22 @@ onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unanswer
 
 /**
  * Drops `answeredRequestId`'s drafts as soon as the server accepts the
- * response, before the projection push that resolves it lands.
+ * response, before the projection push that resolves it lands. The pending list
+ * can lack a request that did not load, so no other request's drafts are touched.
  */
 function collectAnsweredRequestDrafts(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   answeredRequestId: RuntimeRequestId,
 ) {
-  const current = appAtomRegistry.get(
-    environmentThreadDetails.pendingRequestsAtom({ environmentId, threadId }),
-  );
-  // Missing detail is not resolution.
-  if (current === null) return;
-  pruneResolvedRequestDrafts(
-    environmentId,
-    threadId,
-    [...current.approvals, ...current.userInputs]
-      .map((request) => request.requestId)
-      .filter((requestId) => requestId !== answeredRequestId),
+  clearUserInputDraft(userInputDraftKey(environmentId, threadId, answeredRequestId));
+  const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
+  const keys = attachmentDraftKeys(prefix);
+  const others = new Set(resolvedQuestionDraftKeys(keys, prefix, [answeredRequestId]));
+  clearAttachmentDrafts(
+    prefix,
+    keys.filter((key) => !others.has(key)),
+    () => null,
   );
 }
 

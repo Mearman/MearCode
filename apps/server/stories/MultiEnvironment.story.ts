@@ -7,6 +7,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { assert, describe, it } from "@effect/vitest";
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_VERSION,
+} from "@t3tools/contracts/environment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -15,6 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -24,6 +29,8 @@ import * as Layer from "effect/Layer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
+import { CLOUD_HOST_REQUEST_SECRET } from "../src/cloud/config.ts";
+import { LocalHostRequest } from "../src/cloud/HostEnrollment.ts";
 import { makeLink } from "../testkit/topology/Link.ts";
 import * as Topology from "../testkit/topology/Topology.ts";
 
@@ -183,6 +190,18 @@ describe("a link", () => {
   );
 });
 
+/** Sends a request line as it is, which a URL would normalise, and waits for what comes back. */
+const ask = Effect.fnUntraced(function* (
+  origin: string,
+  target: string,
+  headers: ReadonlyArray<string>,
+) {
+  const { socket, reads } = yield* connect(origin);
+  const lines = [`${target} HTTP/1.1`, "Host: 127.0.0.1", "Content-Length: 0", ...headers];
+  socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+  return yield* Queue.take(reads).pipe(Effect.forkScoped);
+});
+
 const stateOf = Effect.fnUntraced(function* (pid: number) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const ps = yield* spawner.spawn(ChildProcess.make("ps", ["-o", "stat=", "-p", String(pid)]));
@@ -192,6 +211,8 @@ const stateOf = Effect.fnUntraced(function* (pid: number) {
 const decodePairing = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ credential: Schema.String })),
 );
+
+const encodeHostRequest = Schema.encodeEffect(Schema.fromJsonString(LocalHostRequest));
 
 // Suspending needs a signal that Windows does not have.
 const isWindows = HostProcess.Platform.defaultValue() === "win32";
@@ -331,6 +352,68 @@ describe("a topology", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live.skipIf(isWindows)("starts, pairs and links while T3 Connect does not answer", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const relay = yield* makeLink(undefined);
+      const asked = yield* Deferred.make<void>();
+      yield* relay.setMiddle(({ bytes }) => {
+        Deferred.doneUnsafe(asked, Effect.void);
+        return bytes;
+      });
+      const relayUrl = relay.url.replace("http:", "https:");
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-topology-connect-" });
+      const secrets = path.join(baseDir, "userdata", "secrets");
+      yield* fs.makeDirectory(secrets, { recursive: true });
+      // An open request to join an account makes the server call the relay as it starts.
+      yield* fs.writeFileString(
+        path.join(secrets, `${CLOUD_HOST_REQUEST_SECRET}.bin`),
+        yield* encodeHostRequest({
+          requestId: "request",
+          relayUrl,
+          hostKeyThumbprint: "thumbprint",
+          maskedAddress: "m***@example.com",
+          status: "pending",
+          expiresAt: "2999-01-01T00:00:00.000Z",
+          lastError: null,
+        }),
+      );
+
+      const { desktop } = (yield* Topology.make({ desktop: { baseDir, relayUrl } })).environments;
+      // A start that waited for the relay would have given a request up before it was ready.
+      assert.strictEqual((yield* relay.counts).closed, 0);
+      yield* Deferred.await(asked);
+      const { laptop } = (yield* Topology.make({ laptop: {} })).environments;
+      const client = yield* desktop.client({});
+      yield* client.api.projects.mutate({
+        headers: client.headers,
+        payload: {
+          type: "project.create",
+          commandId: CommandId.make("create-local"),
+          projectId: ProjectId.make("local"),
+          title: "Local",
+          workspaceRoot: desktop.workspace,
+        },
+      });
+      const { projects } = yield* client.api.projects.snapshot({ headers: client.headers });
+      assert.deepStrictEqual(
+        projects.map(({ title }) => title),
+        ["Local"],
+      );
+      const pairing = yield* decodePairing(
+        yield* desktop.cli(["auth", "pairing", "create", "--json"]),
+      );
+      yield* laptop.cli([
+        "environment",
+        "link",
+        desktop.origin,
+        "--pairing-code",
+        pairing.credential,
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live.skipIf(isWindows)("starts again after a kill, and on an earlier database", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -394,6 +477,140 @@ describe("a server that is still starting", () => {
 
       yield* starting.releaseStartup;
       assert.strictEqual((yield* Fiber.join(gated)).status, 200);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
+    ),
+  );
+
+  it.live.skipIf(isWindows)("refuses a token it never signed while its startup is held", () =>
+    Effect.gen(function* () {
+      const { environments } = yield* Topology.make({ starting: { holdStartup: true } });
+      const { starting } = environments;
+      const http = yield* HttpClient.HttpClient;
+      const { api, headers: signed } = yield* starting.client({});
+      const forge = (token: string) => `${token.split(".")[0]}.${"A".repeat(43)}`;
+      const badlySigned = forge(signed.authorization);
+      // Only a server that takes commands issues a ticket, so it starts once before the held start.
+      yield* starting.releaseStartup;
+      const issued = yield* api.auth.webSocketTicketFor({
+        headers: signed,
+        params: { use: "rpc" },
+      });
+      const signedTicket = Redacted.value(issued.ticket);
+      yield* starting.kill;
+      yield* starting.holdNextStart;
+      yield* starting.start;
+      // Issued by the command line while the server runs, which hears of it from the first request.
+      const { headers: unseen } = yield* starting.client({});
+      const projects = `${starting.origin}/api/projects`;
+      const session = `${starting.origin}/api/auth/session`;
+      const answered = <A, E, R>(what: string, request: Effect.Effect<A, E, R>) =>
+        request.pipe(
+          Effect.timeoutOrElse({
+            duration: "60 seconds",
+            orElse: () => Effect.die(`${what} waited for the held startup`),
+          }),
+        );
+
+      // Asked first, and left waiting: a token this server signed is judged from its row, and
+      // neither a request without a token nor a route that needs none is a refusal.
+      const accepted = yield* http.get(projects, { headers: unseen }).pipe(Effect.forkScoped);
+      const anonymous = yield* http.get(session).pipe(Effect.forkScoped);
+      const open = yield* http
+        .get(`${starting.origin}/.well-known/oauth-protected-resource`, {
+          headers: { authorization: badlySigned },
+        })
+        .pipe(Effect.forkScoped);
+      // None of these reaches a route that refuses, although each looks like one that does: the
+      // router ends a path at a ";", and matches no long parameter and no malformed escape.
+      const disguises = [
+        { target: "POST /oauth/token;/../../api/projects/mutate", answer: /^HTTP\/1\.1 4(00|15) / },
+        {
+          target: "GET /.well-known/oauth-protected-resource;/../t3/environment",
+          answer: /^HTTP\/1\.1 200 /,
+        },
+        { target: "GET /api/voice/synthesis/a;/models", answer: /^HTTP\/1\.1 404 / },
+        {
+          target: `GET /api/orchestration/threads/${"a".repeat(513)}`,
+          answer: /^HTTP\/1\.1 404 /,
+        },
+        { target: "GET /api/orchestration/threads/%ZZ", answer: /^HTTP\/1\.1 404 / },
+      ];
+      const disguised = yield* Effect.forEach(disguises, ({ target }) =>
+        ask(starting.origin, target, ["Authorization: Bearer malformed"]),
+      );
+      const socketUrl = `/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`;
+      const upgrades = yield* Effect.forEach(
+        [
+          { target: `${socketUrl}&wsTicket=${signedTicket}`, headers: [] },
+          { target: socketUrl, headers: [`Authorization: ${signed.authorization}`] },
+        ],
+        ({ target, headers }) =>
+          ask(starting.origin, `GET ${target}`, [
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Sec-WebSocket-Version: 13",
+            "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==",
+            ...headers,
+          ]),
+      );
+
+      for (const authorization of ["Bearer malformed", badlySigned]) {
+        const headers = { authorization };
+        const refused = yield* answered("a refusal", http.get(projects, { headers }));
+        assert.strictEqual(refused.status, 401);
+        const ticket = yield* answered(
+          "a ticket refusal",
+          http.post(`${starting.origin}/api/auth/websocket-ticket/rpc`, { headers }),
+        );
+        assert.strictEqual(ticket.status, 401);
+        const state = yield* answered("a session state", http.get(session, { headers }));
+        assert.propertyVal(yield* state.json, "authenticated", false);
+      }
+      // The router takes these for a route that refuses: a parameter within the server's own limit,
+      // a path that ends at its ";", and a HEAD, which it serves as a GET.
+      const malformed = { headers: { authorization: "Bearer malformed" } };
+      for (const request of [
+        http.get(`${starting.origin}/api/orchestration/threads/${"a".repeat(512)}`, malformed),
+        http.get(`${projects};x`, malformed),
+        http.head(projects, malformed),
+      ]) {
+        assert.strictEqual((yield* answered("a refusal", request)).status, 401);
+      }
+      const described = yield* answered(
+        "the description",
+        http.head(`${starting.origin}/.well-known/t3/environment`),
+      );
+      assert.strictEqual(described.status, 200);
+      const { auth } = yield* answered(
+        "a session state",
+        api.auth.session({ headers: { authorization: badlySigned } }),
+      );
+      const refusedSockets: ReadonlyArray<{ query: string; headers: Record<string, string> }> = [
+        { query: "&wsTicket=malformed", headers: {} },
+        { query: `&wsTicket=${forge(signedTicket)}`, headers: {} },
+        { query: "", headers: { authorization: badlySigned } },
+        { query: "", headers: { cookie: `${auth.sessionCookieName}=malformed` } },
+      ];
+      for (const { query, headers } of refusedSockets) {
+        const socket = yield* answered(
+          "a socket refusal",
+          http.get(`${starting.origin}${socketUrl}${query}`, { headers }),
+        );
+        assert.strictEqual(socket.status, 401);
+      }
+      for (const waiting of [accepted, anonymous, open]) assert.isUndefined(waiting.pollUnsafe());
+      for (const waiting of [...disguised, ...upgrades]) assert.isUndefined(waiting.pollUnsafe());
+
+      yield* starting.releaseStartup;
+      for (const waiting of [accepted, anonymous, open]) {
+        assert.strictEqual((yield* Fiber.join(waiting)).status, 200);
+      }
+      for (const [index, { target, answer }] of disguises.entries()) {
+        assert.match(yield* Fiber.join(disguised[index]!), answer, target);
+      }
+      for (const waiting of upgrades) assert.match(yield* Fiber.join(waiting), /^HTTP\/1\.1 101 /);
     }).pipe(
       Effect.scoped,
       Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),

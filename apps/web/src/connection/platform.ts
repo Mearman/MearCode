@@ -69,7 +69,6 @@ import {
 } from "./desktopLocal";
 import { readBlockedRequest } from "./requestBlock";
 import * as ConnectionStorage from "./storage";
-import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 import { clientPresentationMetadata } from "./clientMetadata";
 import { translatableDetail } from "@t3tools/client-runtime/errors";
 
@@ -935,11 +934,7 @@ const layerEnvironmentOwnedDataCleanup = Layer.succeed(
       return Effect.sync(() => {
         clearComposerDraftsEnvironment(environmentId);
         clearIssueCommentDraftsEnvironment(appAtomRegistry, environmentId);
-      }).pipe(
-        Effect.andThen(
-          Effect.ignore(browserThreadTriageOutboxStore.clearEnvironment(environmentId)),
-        ),
-      );
+      });
     }),
   }),
 );

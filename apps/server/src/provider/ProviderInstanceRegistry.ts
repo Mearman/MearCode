@@ -44,6 +44,11 @@ export class ProviderInstanceRegistry extends Context.Service<
     ) => Effect.Effect<ProviderInstance | undefined>;
     readonly listInstances: Effect.Effect<ReadonlyArray<ProviderInstance>>;
     readonly listUnavailable: Effect.Effect<ReadonlyArray<ServerProvider>>;
+    /**
+     * Waits while a configured instance is missing and a change in progress may still add it. Has no
+     * time limit of its own. Absent on a registry whose instances never change.
+     */
+    readonly awaitInstance?: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
     /** streamChanges subscribes on consumption; use subscribeChanges before forking to avoid missing the next publish. */
     readonly streamChanges: Stream.Stream<void>;
     readonly subscribeChanges: Effect.Effect<PubSub.Subscription<void>, never, Scope.Scope>;
@@ -857,13 +862,16 @@ export const makeProviderInstanceRegistry = Effect.fn(
       Effect.provideContext(driverContext),
     ),
   );
-  const startupReferences = yield* Effect.filter(Object.entries(input.configMap), ([, entry]) =>
+  const startupTargets = yield* Effect.filter(Object.entries(input.configMap), ([, entry]) =>
     secretReferencesOf(driversById, entry).length > 0
       ? isEntryEnabled(driversById, entry)
       : Effect.succeed(false),
-  ).pipe(
-    Effect.map((targets) => targets.flatMap(([, entry]) => secretReferencesOf(driversById, entry))),
   );
+  const startupReferences = startupTargets.flatMap(([, entry]) =>
+    secretReferencesOf(driversById, entry),
+  );
+  const startupInstanceIds = new Set(startupTargets.map(([rawInstanceId]) => rawInstanceId));
+  const startupSecretsApplied = yield* Deferred.make<void>();
   if (startupReferences.length > 0) {
     // The read waits outside the lock so other mutations are not held for a vault prompt; a
     // configuration saved meanwhile has already reconciled itself.
@@ -875,8 +883,28 @@ export const makeProviderInstanceRegistry = Effect.fn(
           if (current === input.configMap) yield* reconcileWithR(current);
         }),
       );
-    }).pipe(Effect.provideContext(driverContext), Effect.forkScoped);
+    }).pipe(
+      Effect.provideContext(driverContext),
+      Effect.ensuring(Deferred.succeed(startupSecretsApplied, undefined)),
+      Effect.forkScoped,
+    );
   }
+
+  const awaitInstance = Effect.fn("ProviderInstanceRegistry.awaitInstance")(function* (
+    instanceId: ProviderInstanceId,
+  ) {
+    const available = Effect.gen(function* () {
+      const changed = yield* PubSub.subscribe(changes);
+      while (!(yield* Ref.get(entries)).has(instanceId)) yield* PubSub.take(changed);
+    }).pipe(Effect.scoped);
+    const configured = Object.hasOwn(yield* Ref.get(configMapRef), instanceId);
+    if (!configured || (yield* Ref.get(entries)).has(instanceId)) return;
+    // The startup read runs outside the lock, so holding the lock does not show that it ended.
+    const changesEnded = (
+      startupInstanceIds.has(instanceId) ? Deferred.await(startupSecretsApplied) : Effect.void
+    ).pipe(Effect.andThen(semaphore.withPermits(1)(Effect.void)));
+    yield* Effect.raceFirst(available, changesEnded);
+  });
 
   const registry: ProviderInstanceRegistry["Service"] = {
     getInstance: (id) => Ref.get(entries).pipe(Effect.map((map) => map.get(id)?.instance)),
@@ -889,6 +917,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
     listUnavailable: Ref.get(unavailable).pipe(
       Effect.map((map) => Array.from(map.values()) as ReadonlyArray<ServerProvider>),
     ),
+    awaitInstance,
     get streamChanges() {
       return Stream.fromPubSub(changes);
     },
