@@ -21,9 +21,10 @@ import * as Effect from "effect/Effect";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";
-import { onTestFinished, vi } from "vite-plus/test";
+import { beforeEach, onTestFinished, vi } from "vite-plus/test";
 
 const outboxFiles = vi.hoisted(() => new Map<string, string | Error>());
+const queueDirectory = vi.hoisted(() => ({ exists: true }));
 
 vi.mock("expo-file-system", () => {
   // Records of the queue before the shared outbox are keyed by their bare name, any other file by
@@ -32,13 +33,20 @@ vi.mock("expo-file-system", () => {
 
   class Directory {
     readonly path: string;
-    readonly exists = true;
+
+    get exists() {
+      return this.path !== QUEUE_DIRECTORY || queueDirectory.exists;
+    }
 
     constructor(...parts: ReadonlyArray<string | Directory>) {
       this.path = parts.map((part) => (typeof part === "string" ? part : part.path)).join("/");
     }
 
     create() {}
+
+    delete() {
+      if (this.path === QUEUE_DIRECTORY) queueDirectory.exists = false;
+    }
 
     list() {
       return this.path === QUEUE_DIRECTORY
@@ -229,6 +237,10 @@ const storedByOldVersions = () => {
 };
 
 describe("thread outbox", () => {
+  beforeEach(() => {
+    queueDirectory.exists = true;
+  });
+
   it("keeps what every released version stored, and lets none of it steer or restart a run", async () => {
     onTestFinished(() => outboxFiles.clear());
     const stored = storedByOldVersions();
@@ -311,6 +323,25 @@ describe("thread outbox", () => {
       });
     }),
   );
+
+  it("holds back cleanup while the outbox itself cannot be read", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    outboxFiles.set("/documents/command-outbox.json", "{ cut off");
+    await expect((await startApp()).load()).resolves.toMatchObject({
+      messages: [],
+      errors: [{ operation: "read-message" }],
+    });
+  });
+
+  it("removes the old directory once it is empty", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    outboxFiles.set("odd.json", "{");
+    await (await startApp()).load();
+    expect(queueDirectory.exists).toBe(true);
+    outboxFiles.delete("odd.json");
+    await (await startApp()).load();
+    expect(queueDirectory.exists).toBe(false);
+  });
 
   it.each(["read", "json", "schema"] as const)(
     "recovers usable messages without permitting cleanup after a record %s failure",

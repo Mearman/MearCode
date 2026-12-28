@@ -71,8 +71,16 @@ async function oldMessageFiles(): Promise<ReadonlyArray<OldMessageFile>> {
   const { Directory, File, Paths } = await import("expo-file-system");
   const directory = new Directory(Paths.document, OLD_DIRECTORY);
   if (!directory.exists) return [];
-  return directory
-    .list()
+  const entries = directory.list();
+  if (entries.length === 0) {
+    try {
+      directory.delete();
+    } catch (cause) {
+      // An empty directory does no harm, and the messages must load.
+      console.warn("[thread-outbox] could not remove the old directory", cause);
+    }
+  }
+  return entries
     .filter((entry) => entry instanceof File)
     .filter(({ name }) => name.endsWith(".json"));
 }
