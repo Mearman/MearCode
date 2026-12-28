@@ -3261,6 +3261,7 @@ export default function ChatView(props: ChatViewProps) {
   const runLivenessBanner = useRunLivenessBannerItem(activeThreadShell, timestampFormat);
   const contextFailureBanner = useContextFailureBannerItem({
     thread: activeThreadShell,
+    providers: providerStatuses,
     onStartFresh: freshSessionCommandAvailable ? armFreshSessionStable : undefined,
     onStartThread: poppedOut ? undefined : handleNewThreadInActiveProjectStable,
   });

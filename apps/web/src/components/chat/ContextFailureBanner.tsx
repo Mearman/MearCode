@@ -9,11 +9,11 @@ import {
 import { runRecoveryFailure } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { msg, useMessages } from "gt-react";
 import { Minimize2Icon } from "lucide-react";
 import { useState } from "react";
 
-import { environmentPresentations } from "../../state/presentation";
 import { runRecovery } from "../../state/runRecovery";
 import { useEnvironmentScope } from "../../state/session";
 import { useThreadStructureValue } from "../../state/entities";
@@ -24,19 +24,20 @@ import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 /** The notice above the composer for a thread whose context is too large or did not compact. */
 export function useContextFailureBannerItem(input: {
   readonly thread: EnvironmentThreadShell | null;
+  /** Those of the thread's own environment. */
+  readonly providers: ReadonlyArray<ServerProvider>;
   /** Undefined where a fresh session cannot be armed. */
   readonly onStartFresh: (() => void) | undefined;
   /** Undefined where the window is pinned to its thread. */
   readonly onStartThread: (() => void) | undefined;
 }): ComposerBannerStackItem | null {
-  const { thread, onStartFresh, onStartThread } = input;
+  const { thread, providers, onStartFresh, onStartThread } = input;
   const m = useMessages();
   const [pending, setPending] = useState(false);
   const dismissed = useAtomValue(dismissedContextFailuresAtom);
   const setDismissed = useAtomSet(dismissedContextFailuresAtom);
   const threadRef = thread === null ? null : scopeThreadRef(thread.environmentId, thread.id);
   const failure = useThreadStructureValue(threadRef, selectContextFailure);
-  const providers = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
   const canOperate = useEnvironmentScope(
     thread?.environmentId ?? null,
     AuthOrchestrationOperateScope,
@@ -46,9 +47,9 @@ export function useContextFailureBannerItem(input: {
   }
   const choices = contextFailureChoices({
     failure,
-    slashCommands: providers
-      .get(thread.environmentId)
-      ?.find((provider) => provider.instanceId === thread.modelSelection.instanceId)?.slashCommands,
+    slashCommands: providers.find(
+      (provider) => provider.instanceId === thread.modelSelection.instanceId,
+    )?.slashCommands,
     freshContext: onStartFresh !== undefined,
     canOperate,
   });
