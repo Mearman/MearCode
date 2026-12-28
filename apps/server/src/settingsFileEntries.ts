@@ -20,6 +20,7 @@ import {
   ResponseStreamingMode,
   ServerSettings,
 } from "@t3tools/contracts/settings";
+import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import { UsageModelFilter } from "@t3tools/contracts/usage";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -29,7 +30,12 @@ import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
-import { keepsSecretAddress } from "./settingsSecrets.ts";
+import {
+  keepsSecretAddress,
+  PROVIDER_SECRET_SHAPES,
+  type SecretFieldShapes,
+  SOURCE_CONTROL_SECRET_SHAPES,
+} from "./settingsSecrets.ts";
 
 type EntryPath = ReadonlyArray<string | number>;
 
@@ -104,6 +110,8 @@ export const WAITING_PROJECT_SETTINGS = "projectSettingsWaiting";
 /** Only in the file: by instance id, what the `providers` migration still has to do for a skipped instance. */
 const WAITING_PROVIDERS = "providerSettingsWaiting";
 
+const readDriver = Schema.decodeUnknownOption(ProviderDriverKind);
+
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   Predicate.isObject(value) && !Array.isArray(value);
 
@@ -169,6 +177,68 @@ const OLD_PROJECT_MAPS: ReadonlyMap<unknown, keyof ProjectSettingsOverrides> = n
   ["projectAutoPullOverrides", "defaultAutoPull"],
   ["projectScriptOverrides", "defaultProjectScripts"],
 ] as const);
+
+/** Whether there is no value anywhere in `raw` that a save could lose. */
+const holdsNothing = (raw: unknown): boolean =>
+  raw === null ||
+  raw === "" ||
+  (Array.isArray(raw)
+    ? raw.every(holdsNothing)
+    : isPlainRecord(raw) && Object.values(raw).every(holdsNothing));
+
+/**
+ * Whether the server cannot keep `value` as a secret: it is no text and no reference, and in a
+ * record by host one entry is neither, or two entries are for one host.
+ */
+function isUnreadableSecret(value: unknown, shape: "value" | "record"): boolean {
+  if (typeof value === "string" || isSecretReference(value) || holdsNothing(value ?? null)) {
+    return false;
+  }
+  if (shape === "value" || !isPlainRecord(value)) return true;
+  const held = Object.entries(value).filter(([, entry]) => !holdsNothing(entry));
+  return (
+    held.some(([, entry]) => typeof entry !== "string" && !isSecretReference(entry)) ||
+    new Set(held.map(([host]) => host.trim().toLowerCase())).size < held.length
+  );
+}
+
+const unreadableSecrets = (
+  settings: unknown,
+  shapes: SecretFieldShapes = new Map(),
+): ReadonlyArray<string> =>
+  [...shapes].flatMap(([field, shape]) =>
+    isUnreadableSecret(getPath(settings, [field]), shape) ? [field] : [],
+  );
+
+/**
+ * Where a secret has a type the server cannot keep, in the settings whose schema leaves what they
+ * hold to a driver. Such a value has to be skipped here: storing the secrets would erase it.
+ */
+export function unreadableSecretPaths(file: unknown): ReadonlyArray<EntryPath> {
+  const entries = (setting: string) => {
+    const map = getPath(file, [setting]);
+    return isPlainRecord(map) ? Object.entries(map) : [];
+  };
+  return [
+    ...entries("providerInstances").flatMap(([id, instance]) => {
+      const driver = Option.getOrUndefined(readDriver(getPath(instance, ["driver"])));
+      const shapes = driver === undefined ? undefined : PROVIDER_SECRET_SHAPES.get(driver);
+      return unreadableSecrets(getPath(instance, ["config"]), shapes).map((field) => [
+        "providerInstances",
+        id,
+        "config",
+        field,
+      ]);
+    }),
+    ...entries("sourceControlHosts").flatMap(([kind, host]) =>
+      unreadableSecrets(host, SOURCE_CONTROL_SECRET_SHAPES.get(kind)).map((field) => [
+        "sourceControlHosts",
+        kind,
+        field,
+      ]),
+    ),
+  ];
+}
 
 /** The setting, map member or list item of `file` an issue at `path` is in. */
 function entryAt(file: unknown, path: EntryPath): EntryPath | undefined {
@@ -237,7 +307,6 @@ function withReadKeys(original: unknown): {
 }
 
 const isMcpServerName = Schema.is(McpServerName);
-const readDriver = Schema.decodeUnknownOption(ProviderDriverKind);
 
 /** What an entry reads as when its absence would inherit or default to something less strict. */
 function standInFor(
@@ -384,6 +453,47 @@ function moveOldProjectEntries(
 }
 
 /**
+ * Does the `providers` migration for old settings with a secret the server cannot keep, so that
+ * they are skipped, named and kept as the provider instance they belong in. An instance with a
+ * config of its own is left alone, as in that migration.
+ */
+function moveUnreadableProviders(file: unknown): {
+  readonly file: unknown;
+  readonly moved: ReadonlyArray<MovedEntry>;
+} {
+  const moved: Array<MovedEntry> = [];
+  let next = file;
+  const recordAt = (path: EntryPath) => {
+    const value = getPath(file, path);
+    return isPlainRecord(value) ? value : undefined;
+  };
+  const instances = getPath(file, ["providerInstances"]);
+  if (instances !== undefined && !isPlainRecord(instances)) return { file, moved };
+  for (const [id, shapes] of PROVIDER_SECRET_SHAPES) {
+    const waiting = recordAt([WAITING_PROVIDERS, id]);
+    const { enabled, ...config } = { ...recordAt(["providers", id]), ...waiting };
+    const instance = getPath(instances, [id]);
+    const isOpen =
+      instance === undefined ||
+      (getPath(instance, ["driver"]) === id && !isIn(instance, ["config"]));
+    if (!isOpen || unreadableSecrets(config, shapes).length === 0) continue;
+    const to = ["providerInstances", id];
+    next = setPath(next, to, {
+      ...(isPlainRecord(instance)
+        ? instance
+        : { driver: id, ...(enabled === undefined ? {} : { enabled }) }),
+      config,
+    });
+    if (isIn(next, ["providers", id])) next = setPath(next, ["providers", id], undefined);
+    // What waits also says that the instance may have to be turned on again.
+    if (waiting !== undefined) next = setPath(next, [WAITING_PROVIDERS, id], {});
+    const isInWaiting = unreadableSecrets(waiting, shapes).length > 0;
+    moved.push({ from: [isInWaiting ? WAITING_PROVIDERS : "providers", id], to });
+  }
+  return { file: next, moved };
+}
+
+/**
  * Takes out of a parsed settings file the entries that do not decode, so the others still load.
  * `issuePaths` decodes a candidate and returns where it failed. An entry whose absence would grant
  * more than it may have allowed reads as its `restrictive` value instead. A failure that is in no
@@ -405,7 +515,10 @@ export function skipUndecodableEntries(
 } {
   const { file: read, aside } = withReadKeys(original);
   const applied = applyWaitingProjectSettings(read);
-  const { file, moved } = moveOldProjectEntries(applied, issuePaths(applied));
+  const projects = moveOldProjectEntries(applied, issuePaths(applied));
+  const providers = moveUnreadableProviders(projects.file);
+  const { file } = providers;
+  const moved = [...projects.moved, ...providers.moved];
   const skipped = new Map<string, { readonly path: EntryPath; readonly standIn: unknown }>();
   const removedFrom = (list: EntryPath) =>
     new Set(
@@ -503,7 +616,8 @@ type LegacyBlock = Readonly<Record<string, unknown>> | undefined;
 /**
  * Splits the legacy blocks into what the migrations at load may move now and what has to wait,
  * because the entry it belongs in was skipped: writing there would replace the user's value.
- * `resumed` is what waited for provider instances that are corrected now, by instance id.
+ * `resumed` is what waited for provider instances that are corrected now, by instance id. An old
+ * source control block with a secret the server cannot keep is `invalid`, and waits where it is.
  */
 export function holdBlockedMigrations(
   legacy: {
@@ -521,10 +635,19 @@ export function holdBlockedMigrations(
     readonly github: LegacyBlock;
   };
   readonly waiting: ReadonlyArray<WaitingEntry>;
+  readonly invalid: ReadonlyArray<WaitingEntry>;
 } {
   const waiting: Array<WaitingEntry> = [];
+  const invalid: Array<WaitingEntry> = [];
   const host = (kind: "bitbucket" | "github") => {
     const target = ["sourceControlHosts", kind];
+    if (
+      !isIn(file, target) &&
+      unreadableSecrets(legacy[kind], SOURCE_CONTROL_SECRET_SHAPES.get(kind)).length > 0
+    ) {
+      invalid.push({ path: [kind], raw: legacy[kind], target });
+      return undefined;
+    }
     if (legacy[kind] === undefined || !isBlocked(skipped, target)) return legacy[kind];
     waiting.push({ path: [kind], raw: legacy[kind], target });
     return undefined;
@@ -533,14 +656,20 @@ export function holdBlockedMigrations(
     waiting.push({ path: [block, id], raw, target: ["providerInstances", id] });
   };
 
+  let { providers } = legacy;
+  const isMapBlocked = isBlocked(skipped, ["providerInstances"]);
   const stored = getPath(file, [WAITING_PROVIDERS]);
-  const resumed = Object.entries(isPlainRecord(stored) ? stored : {}).filter(([id, raw]) => {
+  // What waits was read before the old block that is there now, which only adds what it lacks.
+  const held = Object.entries(isPlainRecord(stored) ? stored : {}).map(([id, raw]) => {
+    const old = isMapBlocked ? undefined : getPath(providers, [id]);
+    return [id, isPlainRecord(old) && isPlainRecord(raw) ? { ...old, ...raw } : raw] as const;
+  });
+  const resumed = held.filter(([id, raw]) => {
     if (!isBlocked(skipped, ["providerInstances", id])) return true;
     waitFor(WAITING_PROVIDERS, id, raw);
     return false;
   });
-  let { providers } = legacy;
-  if (providers !== undefined && isBlocked(skipped, ["providerInstances"])) {
+  if (providers !== undefined && isMapBlocked) {
     // Which instances there are is unknown, so the block stays, and an empty one still has a use.
     const entries = Object.entries(providers);
     for (const [kind, raw] of entries.length > 0 ? entries : [["cursor", {}] as const]) {
@@ -553,9 +682,14 @@ export function holdBlockedMigrations(
         setting === "providerInstances" && typeof id === "string" ? [id] : [],
       ),
     );
+    const waits = new Set(held.map(([id]) => id));
     // Without old settings of its own, an instance may still have to be turned on again.
-    for (const id of blocked) waitFor(WAITING_PROVIDERS, id, getPath(providers, [id]) ?? {});
-    providers = Object.fromEntries(Object.entries(providers).filter(([id]) => !blocked.has(id)));
+    for (const id of blocked) {
+      if (!waits.has(id)) waitFor(WAITING_PROVIDERS, id, getPath(providers, [id]) ?? {});
+    }
+    providers = Object.fromEntries(
+      Object.entries(providers).filter(([id]) => !blocked.has(id) && !waits.has(id)),
+    );
   }
   return {
     legacy: {
@@ -565,6 +699,7 @@ export function holdBlockedMigrations(
       github: host("github"),
     },
     waiting,
+    invalid,
   };
 }
 
@@ -717,14 +852,6 @@ export function restoreSkippedEntries(
         : tree;
     }, withEntries);
 }
-
-/** Whether there is no value anywhere in `raw` that a save could lose. */
-const holdsNothing = (raw: unknown): boolean =>
-  raw === null ||
-  raw === "" ||
-  (Array.isArray(raw)
-    ? raw.every(holdsNothing)
-    : isPlainRecord(raw) && Object.values(raw).every(holdsNothing));
 
 const isSingleValue = (value: unknown) =>
   typeof value === "string" || typeof value === "number" || typeof value === "boolean";

@@ -55,7 +55,11 @@ import {
   mergeWaitingProviderSettings,
   PersistedServerSettings,
 } from "./settingsFileEntries.ts";
-import { SECRET_REDACTED } from "./settingsSecrets.ts";
+import {
+  PROVIDER_SECRET_SHAPES,
+  SECRET_REDACTED,
+  SOURCE_CONTROL_SECRET_SHAPES,
+} from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
 import { deriveProviderInstanceConfigMap } from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -4213,6 +4217,212 @@ it.effect.each<{
     assert.equal(yield* file.text, before);
     if (secret !== undefined) assert.deepEqual(yield* secrets.get(secret), Option.some(stored));
   }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+const wrongSecrets = [123456, true, ["made-up"], { provider: 5, reference: "made-up" }];
+const secretSettings = [
+  ...[...PROVIDER_SECRET_SHAPES].flatMap(([driver, shapes]) =>
+    [...shapes].map(([field, shape]) => ({
+      name: `providerInstances.${driver}`,
+      field,
+      shape,
+      fileWith: (value: unknown) => ({
+        providerInstances: { [driver]: { driver, enabled: true, config: { [field]: value } } },
+      }),
+    })),
+  ),
+  ...[...SOURCE_CONTROL_SECRET_SHAPES].flatMap(([kind, shapes]) =>
+    [...shapes].map(([field, shape]) => ({
+      name: `sourceControlHosts.${kind}`,
+      field,
+      shape,
+      fileWith: (value: unknown) => ({ sourceControlHosts: { [kind]: { [field]: value } } }),
+    })),
+  ),
+];
+
+it("the schemas have secret fields of both shapes, for providers and for source control", () => {
+  assert.includeMembers(
+    secretSettings.map(({ name, field, shape }) => `${name}.${field}: ${shape}`),
+    [
+      "providerInstances.opencode.serverPassword: value",
+      "providerInstances.antigravity.apiKey: value",
+      "sourceControlHosts.github.tokens: record",
+    ],
+  );
+});
+
+it.effect.each(secretSettings)(
+  "a secret of a wrong type in $name, $field, is kept, named and shown to nobody",
+  ({ name, shape, fileWith }) =>
+    Effect.gen(function* () {
+      const file = yield* settingsFile;
+      const values =
+        shape === "value"
+          ? [...wrongSecrets, { "example.com": "made-up" }]
+          : [
+              ...wrongSecrets,
+              { "example.com": 123456, "other.example.com": "made-up" },
+              // One secret store entry would hold both.
+              { "Example.com": "made-up", "example.com": "made-up too" },
+            ];
+      for (const value of values) {
+        const written = fileWith(value);
+        yield* file.write(written);
+        assert.deepEqual(yield* skippedSettingsEntries, [name]);
+        const settings = yield* file.save(`changed ${JSON.stringify(value).length}`);
+        const [setting = "", id = ""] = name.split(".");
+        const saved = yield* file.read;
+        assert.deepEqual(saved[setting], Object.entries(written)[0]?.[1]);
+        assert.notInclude(JSON.stringify(settings), "made-up");
+        assert.notInclude(JSON.stringify(settings), "123456");
+        if (setting === "providerInstances") {
+          assert.isFalse(settings.providerInstances[ProviderInstanceId.make(id)]?.enabled);
+        }
+      }
+      // A valid secret is stored, and one that holds nothing makes nothing invalid.
+      for (const value of [shape === "value" ? "valid" : { "example.com": "valid" }, null, {}]) {
+        yield* file.write(fileWith(value));
+        yield* file.save("valid");
+        assert.deepEqual(yield* skippedSettingsEntries, []);
+      }
+    }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect.each([
+  { label: "the old block", block: "providers", instance: undefined },
+  { label: "the old block of a saved instance", block: "providers", instance: { enabled: true } },
+  { label: "settings that wait", block: "providerSettingsWaiting", instance: undefined },
+])("a provider secret of a wrong type in $label is kept until it is corrected", (row) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const opencode = ProviderInstanceId.make("opencode");
+    const config = { serverUrl: "https://example.com", serverPassword: 123456 };
+    yield* file.write({
+      [row.block]: { opencode: { enabled: true, ...config } },
+      ...(row.instance && {
+        providerInstances: { opencode: { driver: "opencode", ...row.instance } },
+      }),
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, [`${row.block}.opencode`]);
+    const loaded = yield* file.save("changed");
+    assert.isFalse(loaded.providerInstances[opencode]?.enabled);
+    const saved = yield* file.read;
+    assert.deepEqual(saved.providerInstances.opencode, {
+      driver: "opencode",
+      enabled: true,
+      config,
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, ["providerInstances.opencode"]);
+    // Even an empty one would run its migration, for every provider, once more.
+    assert.isUndefined(saved.providers);
+    const text = yield* file.text;
+    yield* file.service.updateSettings({}, () => false);
+    assert.equal(yield* file.text, text);
+
+    yield* file.write(JSON.parse(text.replace("123456", '"123456"')));
+    const corrected = yield* file.save("corrected");
+    assert.deepEqual<unknown>(corrected.providerInstances[opencode], {
+      driver: "opencode",
+      enabled: true,
+      config: { ...config, serverPassword: "123456" },
+    });
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("settings that wait outlast an old block with a secret of a wrong type", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write({
+      providers: { opencode: { serverPassword: 123456, serverUrl: "https://old.example.com" } },
+      providerSettingsWaiting: { opencode: { serverUrl: "https://example.com" } },
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, ["providers.opencode"]);
+    yield* file.save("changed");
+    yield* file.write(JSON.parse((yield* file.text).replace("123456", '"123456"')));
+    const corrected = yield* file.save("corrected");
+    assert.deepEqual<unknown>(
+      corrected.providerInstances[ProviderInstanceId.make("opencode")]?.config,
+      { serverPassword: "123456", serverUrl: "https://example.com" },
+    );
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("an old source control block with a secret of a wrong type waits to be corrected", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const stored = new TextEncoder().encode("stored");
+    const oldName = `github-token-${encodeName("github.com")}`;
+    yield* secrets.set(oldName, stored);
+    const github = { tokens: { "github.com": SECRET_REDACTED, "example.com": 123456 } };
+    yield* file.write({ github, bitbucket: { apiToken: 123456 } });
+    assert.sameMembers(yield* skippedSettingsEntries, ["github", "bitbucket"]);
+    yield* file.save("changed");
+    const saved = yield* file.read;
+    assert.deepEqual([saved.github, saved.bitbucket], [github, { apiToken: 123456 }]);
+    const refused = yield* Effect.flip(
+      file.service.updateSettings({ sourceControlHosts: { github: { tokens: {} } } }),
+    );
+    assert.deepEqual(refused.invalidEntries, ["github"]);
+
+    yield* file.write(JSON.parse((yield* file.text).replaceAll("123456", '"made-up"')));
+    yield* file.save("corrected");
+    const corrected = yield* file.read;
+    assert.isUndefined(corrected.github);
+    assert.deepEqual(corrected.sourceControlHosts.github.tokens, {
+      "github.com": SECRET_REDACTED,
+      "example.com": SECRET_REDACTED,
+    });
+    const newName = sourceControlHostSecretName({
+      kind: "github",
+      field: "tokens",
+      serverHost: "github.com",
+    });
+    assert.deepEqual(yield* secrets.get(newName), Option.some(stored));
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect.each([
+  { label: "a provider", instances: { codex: { driver: "codex", accentColor: 5 } } },
+  { label: "the map of providers", instances: [1] },
+])("settings that wait for $label outlast an old block for it", ({ instances }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const waiting = { codex: { homePath: "/waiting" }, cursor: { binaryPath: "/waiting" } };
+    for (const providers of [
+      {},
+      { opencode: {} },
+      { codex: {} },
+      { codex: { homePath: "/old", binaryPath: "/old" }, cursor: { apiEndpoint: "/old" } },
+    ]) {
+      yield* file.write({
+        providers,
+        providerSettingsWaiting: waiting,
+        providerInstances: instances,
+      });
+      yield* file.save("changed");
+      yield* file.save("changed again");
+      const saved = yield* file.read;
+      assert.equal(saved.providerSettingsWaiting.codex.homePath, "/waiting");
+      const readable = Array.isArray(saved.providerInstances) ? {} : saved.providerInstances;
+      yield* file.write({
+        ...saved,
+        providerInstances: { ...readable, codex: { driver: "codex" } },
+      });
+      const corrected = yield* file.save("corrected");
+      // What waits was read first. The old block only adds what it lacks.
+      const { homePath: _old, ...added } = { homePath: "", ...providers.codex };
+      assert.deepEqual<unknown>(corrected.providerInstances[codexInstance]?.config, {
+        ...added,
+        ...waiting.codex,
+      });
+      assert.deepEqual<unknown>(
+        corrected.providerInstances[ProviderInstanceId.make("cursor")]?.config,
+        { ...providers.cursor, ...waiting.cursor },
+      );
+    }
+  }).pipe(Effect.provide(layerSettingsFile)),
 );
 
 it.effect("a device host with another id is added beside an invalid one", () =>

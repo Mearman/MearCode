@@ -98,6 +98,7 @@ import {
   restoreSkippedEntries,
   skipUndecodableEntries,
   type SkippedEntry,
+  unreadableSecretPaths,
   type WaitingEntry,
   waitingProjectSetting,
   withoutDeletedProjects,
@@ -838,6 +839,7 @@ function decodeParsedSettingsFile(
     (candidate) => [
       ...issuePathsOf(decode(candidate)),
       ...issuePathsOf(decodeLegacyProviderSettingsExit(candidate)),
+      ...unreadableSecretPaths(candidate),
     ],
     // As the file has it, in milliseconds: zero turns automatic fetches off.
     { ...RESTRICTIVE_SETTINGS, automaticGitFetchInterval: 0 },
@@ -852,8 +854,8 @@ function decodeParsedSettingsFile(
     settings: providers.settings,
     legacy: blocked.legacy,
     failure: undefined,
-    skipped,
-    skippedNames: names,
+    skipped: [...skipped, ...blocked.invalid],
+    skippedNames: [...names, ...blocked.invalid.map(({ path }) => entryName(path))],
     // Values a save puts back too, though nothing is wrong with them.
     held: [...waiting, ...blocked.waiting, ...providers.kept, ...derivedFromSkipped(file, skipped)],
     moved,
@@ -1433,11 +1435,12 @@ const make = Effect.gen(function* () {
     const hasLegacyProviders = legacyProviders !== undefined || resumedProviders !== undefined;
     if (hasLegacyProviders) {
       const history = yield* readProviderHistory;
-      if (legacyProviders !== undefined) {
-        settings = migrateLegacyProviderSettings(settings, legacyProviders, false, history);
-      }
+      // First, or the other would add an instance without the settings that waited for it.
       if (resumedProviders !== undefined) {
         settings = migrateLegacyProviderSettings(settings, resumedProviders, true, history);
+      }
+      if (legacyProviders !== undefined) {
+        settings = migrateLegacyProviderSettings(settings, legacyProviders, false, history);
       }
     }
     const loaded = migrateProviderDisplayNames(normalizeProviderInstances(settings), skipped);
