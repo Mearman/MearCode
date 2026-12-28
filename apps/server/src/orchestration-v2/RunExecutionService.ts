@@ -232,33 +232,6 @@ function streamedThreadId(event: ProviderAdapter.ProviderAdapterEvent): ThreadId
   return null;
 }
 
-/**
- * Ends a run as done although its compaction failed: the conversation is as it was, and what waits
- * behind the run can go on. The failure's row stays. A usage limit still fails it, since what waits
- * would only meet the same limit.
- */
-function withoutFailedCompaction(terminal: ProviderTerminalEvent): ProviderTerminalEvent {
-  if (
-    terminal.status !== "failed" ||
-    terminal.promptDropped === true ||
-    // A turn lost with its provider is unfinished, and is continued where that is on.
-    terminal.runtimeLost === true ||
-    asCompactionFailure(terminal.failure).kind === undefined
-  ) {
-    return terminal;
-  }
-  return {
-    type: terminal.type,
-    driver: terminal.driver,
-    providerThreadId: terminal.providerThreadId,
-    providerTurnId: terminal.providerTurnId,
-    runOrdinal: terminal.runOrdinal,
-    status: "completed",
-    failure: null,
-    threadDisposition: terminal.threadDisposition,
-  };
-}
-
 function childTurnsContinue(terminal: ProviderTerminalEvent): boolean {
   return (
     (terminal.status === "failed" || terminal.status === "interrupted") &&
@@ -838,7 +811,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterError
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
-  /** The message is a `/compact` that nobody asked for, so its failure must hold nothing back. */
+  /** The message is a `/compact` that nobody asked for, so nothing waits for it however it ends. */
   readonly idleCompaction?: true;
   /** Joins the write that stores the provider's turn, which then waits until the prompt is taken. */
   readonly onPromptAccepted?: Effect.Effect<
@@ -975,6 +948,8 @@ export const layer: Layer.Layer<
         readonly refreshAfterTurn: Effect.Effect<void>;
         // Settles the run as cut by the loss of its provider, to be continued, instead of failed.
         readonly cut?: LossCut;
+        // Settles the run as done although the turn failed. The failure's row is written as ever.
+        readonly endsAsDone?: boolean;
         readonly writeIfRunCurrent?: {
           readonly activeAttemptId: RunAttemptId;
           readonly expectedStatus: OrchestrationV2Run["status"];
@@ -982,7 +957,12 @@ export const layer: Layer.Layer<
         };
       }) {
         const completedAt = input.completedAt ?? (yield* DateTime.now);
-        const persistedStatus = input.cut === undefined ? input.terminal.status : "cancelled";
+        const persistedStatus =
+          input.cut !== undefined
+            ? "cancelled"
+            : input.endsAsDone === true
+              ? "completed"
+              : input.terminal.status;
         const abandonedProviderTurn =
           input.cut === undefined
             ? input.abandonedProviderTurn
@@ -1469,6 +1449,8 @@ export const layer: Layer.Layer<
             driver: input.providerThread.driver,
             nativeTurnId: `failed:${input.attempt.id}`,
           });
+        const compactionFailure = (failure: OrchestrationV2ProviderFailure) =>
+          asksToCompact(input.message) ? asCompactionFailure(failure) : failure;
         const makeFailedTerminalEvent = (
           failure: OrchestrationV2ProviderFailure,
           failureItemOrdinal: number,
@@ -1720,6 +1702,21 @@ export const layer: Layer.Layer<
             ),
           );
 
+        /**
+         * Whether a failed turn was a compaction that nobody asked for. It left the conversation as it
+         * was, and nothing continues it, so what waits behind it goes on. A usage limit would only
+         * stop that too, and a Stop holds it on purpose.
+         */
+        const endsAsDone = (failure: OrchestrationV2ProviderFailure) =>
+          input.idleCompaction !== true || failure.class === "usage_limit"
+            ? Effect.succeed(false)
+            : projectionStore.hasRunInterruptRequest(input.run.threadId, input.run.id).pipe(
+                Effect.map((stopped) => !stopped),
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  () => Effect.succeed(false),
+                ),
+              );
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
           terminal: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,
@@ -1742,8 +1739,12 @@ export const layer: Layer.Layer<
                 input.loadDroppedInlineHandoffs !== undefined
                   ? yield* input.loadDroppedInlineHandoffs()
                   : undefined;
+              const done =
+                settledTerminal.status === "failed" && (yield* endsAsDone(settledTerminal.failure));
               const cut =
-                settledTerminal.status === "failed" && settledTerminal.runtimeLost === true
+                input.idleCompaction !== true &&
+                settledTerminal.status === "failed" &&
+                settledTerminal.runtimeLost === true
                   ? yield* lossCut(
                       yield* Ref.get(latestRootProviderTurn),
                       settledTerminal.promptDropped === true,
@@ -1751,6 +1752,7 @@ export const layer: Layer.Layer<
                   : undefined;
               return yield* writeFinalRunEvents({
                 ...(cut === undefined ? {} : { cut }),
+                endsAsDone: done,
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
@@ -1799,9 +1801,7 @@ export const layer: Layer.Layer<
           // as a stored Stop request, so a racing Stop stays authoritative.
           const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
           if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
-            yield* writeTerminal(
-              input.idleCompaction === true ? withoutFailedCompaction(terminal) : terminal,
-            );
+            yield* writeTerminal(terminal);
           }
           if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {
             yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
@@ -2879,11 +2879,22 @@ export const layer: Layer.Layer<
                         ),
                       )
                     : [];
+                  const failure = compactionFailure(
+                    makeProviderFailure({
+                      cause: squashed,
+                      message:
+                        knownProviderFailureMessage(squashed) ??
+                        userFacingDatabaseErrorMessage(squashed),
+                      class: "unknown",
+                    }),
+                  );
+                  const done = yield* endsAsDone(failure);
                   const cut =
-                    runtimeLost ||
-                    (isRunExecutionIngestError(squashed) &&
-                      isProviderEventStreamError(squashed.cause) &&
-                      squashed.cause.sessionEnded === true)
+                    input.idleCompaction !== true &&
+                    (runtimeLost ||
+                      (isRunExecutionIngestError(squashed) &&
+                        isProviderEventStreamError(squashed.cause) &&
+                        squashed.cause.sessionEnded === true))
                       ? yield* lossCut(rootProviderTurn, droppedPrompt)
                       : undefined;
                   let nextRetryWarningAt = completedAt;
@@ -2901,22 +2912,14 @@ export const layer: Layer.Layer<
                       openRunOwnedSubagents: openSubagents,
                       ...(snapshot === null ? {} : { abandonedProviderTurn: snapshot }),
                       ...(cut === undefined || snapshot === null ? {} : { cut }),
+                      endsAsDone: done,
                       ...(recoveredHandoffs === undefined
                         ? {}
                         : { restoredHandoffs: recoveredHandoffs }),
                       lostToolCalls,
                       completedAt,
                       terminal: {
-                        ...makeFailedTerminalEvent(
-                          makeProviderFailure({
-                            cause: squashed,
-                            message:
-                              knownProviderFailureMessage(squashed) ??
-                              userFacingDatabaseErrorMessage(squashed),
-                            class: "unknown",
-                          }),
-                          latestItemOrdinal + 1,
-                        ),
+                        ...makeFailedTerminalEvent(failure, latestItemOrdinal + 1),
                         ...(droppedPrompt ? { promptDropped: true as const } : {}),
                       },
                       failureItemPersisted: false,
@@ -3038,8 +3041,6 @@ export const layer: Layer.Layer<
         const compact =
           input.message.attachments.length === 0 &&
           input.message.text.trim().toLowerCase() === "/compact";
-        const startFailure = (failure: OrchestrationV2ProviderFailure) =>
-          asksToCompact(input.message) ? asCompactionFailure(failure) : failure;
         const { message: _message, ...resumeInput } = turnInput;
         const startTurn =
           input.resume === true
@@ -3104,8 +3105,14 @@ export const layer: Layer.Layer<
               Effect.forkDetach,
             ),
           ),
-          Effect.catchCause((cause) =>
-            Effect.logError("orchestration V2 provider turn start failed", {
+          Effect.catchCause((cause) => {
+            const failure = compactionFailure(
+              makeProviderFailure({
+                cause: Cause.squash(cause),
+                class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+              }),
+            );
+            return Effect.logError("orchestration V2 provider turn start failed", {
               runId: input.run.id,
               cause,
             }).pipe(
@@ -3115,9 +3122,10 @@ export const layer: Layer.Layer<
               Effect.flatMap((providerThread) =>
                 Ref.get(latestTurnItemOrdinal).pipe(
                   Effect.flatMap((latestItemOrdinal) =>
-                    Ref.get(openRunOwnedSubagents).pipe(
-                      Effect.flatMap((openSubagents) =>
+                    Effect.all([Ref.get(openRunOwnedSubagents), endsAsDone(failure)]).pipe(
+                      Effect.flatMap(([openSubagents, done]) =>
                         writeFinalRunEvents({
+                          endsAsDone: done,
                           run: input.run,
                           rootNode: input.rootNode,
                           checkpointScope: input.checkpointScope,
@@ -3128,15 +3136,7 @@ export const layer: Layer.Layer<
                             expectedStatus: "running",
                           },
                           openRunOwnedSubagents: openSubagents,
-                          terminal: makeFailedTerminalEvent(
-                            startFailure(
-                              makeProviderFailure({
-                                cause: Cause.squash(cause),
-                                class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                              }),
-                            ),
-                            latestItemOrdinal + 1,
-                          ),
+                          terminal: makeFailedTerminalEvent(failure, latestItemOrdinal + 1),
                           failureItemPersisted: false,
                           refreshAfterTurn,
                         }),
@@ -3153,8 +3153,8 @@ export const layer: Layer.Layer<
                     cause: { start: cause, write: writeCause },
                   }),
               ),
-            ),
-          ),
+            );
+          }),
         );
       }),
     } satisfies RunExecutionServiceV2Shape);
