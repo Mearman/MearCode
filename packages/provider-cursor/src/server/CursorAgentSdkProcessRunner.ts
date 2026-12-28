@@ -84,6 +84,7 @@ function workerExitError(method: string, exitCode: number | undefined, stderr: s
       detail,
       trimmedStderr.length > 0 ? { cause: new Error(trimmedStderr) } : undefined,
     ),
+    workerExited: true,
   });
 }
 

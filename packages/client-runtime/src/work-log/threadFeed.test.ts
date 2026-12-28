@@ -22,6 +22,7 @@ import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/provi
 import { v2Projection } from "../state/orchestrationV2TestFixtures.ts";
 import { mergeOlderHistoryIntoProjection } from "../state/threadHistoryMerge.ts";
 import { summarizeToolGroup } from "./presentation.ts";
+import { stoppedRunIds } from "./runFolds.ts";
 import { threadMessageJumpStep } from "../threadMessageJump.ts";
 import { getQuestionAnswerHistory } from "./userInput.ts";
 import * as DateTime from "effect/DateTime";
@@ -855,6 +856,178 @@ describe("buildThreadFeed", () => {
       (entry) => entry.type === "run-fold",
     );
     expect(fold).toMatchObject({ label: "Worked for 1s", createdAt: "2026-06-20T00:00:02.000Z" });
+  });
+
+  // A turn cut by a lost provider is recorded cancelled, and nobody stopped it.
+  it("does not say a cancelled run was stopped by the person", () => {
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(command(), 1),
+      projected(assistantMessage(), 2),
+    ]);
+    const fold = deriveThreadFeedPresentation(
+      feed,
+      {
+        runId,
+        status: "cancelled",
+        startedAt: "2026-06-20T00:00:01.000Z",
+        completedAt: "2026-06-20T00:00:03.000Z",
+      },
+      new Set(),
+    ).find((entry) => entry.type === "run-fold");
+    expect(fold).toMatchObject({ label: "Worked for 2s" });
+  });
+
+  it("says the person stopped a run when a Stop is on record", () => {
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(command(), 1),
+      projected(
+        {
+          ...base("item-stopped", "2026-06-20T00:00:03.000Z", 2),
+          type: "run_interrupt_result",
+          message: "",
+        },
+        2,
+      ),
+    ]);
+    const fold = deriveThreadFeedPresentation(
+      feed,
+      // A stopped run stays itemised while it is the latest, so a newer one folds it.
+      {
+        runId: RunId.make("run-2"),
+        status: "completed",
+        startedAt: "2026-06-20T00:00:04.000Z",
+        completedAt: "2026-06-20T00:00:05.000Z",
+      },
+      new Set(),
+    ).find((entry) => entry.type === "run-fold");
+    expect(fold).toMatchObject({ label: "You stopped after 2s" });
+  });
+
+  it("shows a cut run's Stop in the thread while it is the latest run", () => {
+    const feed = buildThreadFeed([
+      projected(userMessage(), 0),
+      projected(command(), 1),
+      projected(
+        {
+          ...base("item-cut", "2026-06-20T00:00:03.000Z", 2),
+          type: "system_notice",
+          title: "Server shut down",
+          message: "Cancelled because the server shut down.",
+        },
+        2,
+      ),
+      projected(
+        {
+          ...base("item-stopped", "2026-06-20T00:00:03.000Z", 3),
+          type: "run_interrupt_result",
+          status: "interrupted",
+          message: "Stopped by user",
+        },
+        3,
+      ),
+    ]);
+    const rows = deriveThreadFeedPresentation(
+      feed,
+      {
+        runId,
+        status: "cancelled",
+        startedAt: "2026-06-20T00:00:01.000Z",
+        completedAt: "2026-06-20T00:00:03.000Z",
+      },
+      new Set(),
+    );
+    expect(
+      rows.flatMap((entry) =>
+        entry.type === "activity-group"
+          ? entry.activities.map((activity) => activity.projectedItem.item.type)
+          : [entry.type],
+      ),
+    ).toEqual(["message", "command_execution", "system_notice", "run_interrupt_result"]);
+  });
+
+  // A Stop that lands after a lost provider cut the turn has nothing to interrupt.
+  describe("a Stop recorded only as its request", () => {
+    const rows = [
+      projected(userMessage(), 0),
+      projected(command(), 1),
+      projected(assistantMessage(), 2),
+    ];
+    const stop = projected(
+      {
+        ...base("item-stop", "2026-06-20T00:00:09.000Z", 3),
+        type: "run_interrupt_request",
+        message: "Stopped by the user.",
+      },
+      3,
+    );
+    const cut: ThreadFeedLatestRun = {
+      runId,
+      status: "cancelled",
+      startedAt: "2026-06-20T00:00:01.000Z",
+      completedAt: "2026-06-20T00:00:03.000Z",
+    };
+    const foldOf = (
+      items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+      latestRun: ThreadFeedLatestRun,
+      cache = createThreadFeedCache(),
+    ) =>
+      deriveThreadFeedPresentation(
+        buildThreadFeed(items, { cache }),
+        latestRun,
+        new Set(),
+        new Set(),
+        null,
+        false,
+        cache,
+        {
+          toolCallVisibility: "showAll",
+          revealedMessageId: null,
+          stoppedRunIds: stoppedRunIds(items),
+        },
+      ).find((entry) => entry.type === "run-fold");
+
+    it("says the person stopped the run once a newer one folds it", () => {
+      const newer: ThreadFeedLatestRun = {
+        ...cut,
+        runId: RunId.make("run-2"),
+        status: "completed",
+      };
+      expect(foldOf([...rows, stop], newer)).toMatchObject({ label: "You stopped after 2s" });
+    });
+
+    it("unfolds the latest run when its Stop arrives", () => {
+      const cache = createThreadFeedCache();
+      expect(foldOf(rows, cut, cache)).toMatchObject({ label: "Worked for 2s" });
+      expect(foldOf([...rows, stop], cut, cache)).toBeUndefined();
+    });
+
+    it("ignores a withdrawn Stop", () => {
+      const withdrawn = { ...stop, item: { ...stop.item, status: "cancelled" as const } };
+      expect(foldOf([...rows, withdrawn], cut)).toMatchObject({ label: "Worked for 2s" });
+    });
+  });
+
+  it("shows why a turn was not continued on the notice itself", () => {
+    const message = "Not continued: it was stopped. The turn was cut short.";
+    const [group] = buildThreadFeed([
+      projected(
+        {
+          ...base("item-notice", "2026-06-20T00:00:02.000Z", 1),
+          type: "system_notice",
+          title: "Not continued",
+          level: "warning",
+          message,
+        },
+        0,
+      ),
+    ]);
+    if (group?.type !== "activity-group") throw new Error("expected an activity group");
+    const [row] = group.activities;
+    expect(workEntryRowLabel(row!.workEntry)).toBe(message);
+    expect(row!.getFullDetail()).toBe(message);
+    expect(row!.getCopyText()).toBe(message);
   });
 
   it("keeps async answers in question history instead of user bubbles", () => {

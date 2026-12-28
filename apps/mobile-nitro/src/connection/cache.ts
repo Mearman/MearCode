@@ -78,6 +78,7 @@ const THREAD_OPTIONAL_DATE_KEYS = [
   "latestRunRequestedAt",
   "latestRunStartedAt",
   "latestRunCompletedAt",
+  "latestRunGivenUpAt",
   "activityRunStartedAt",
   "latestUserMessageAt",
   "latestUserAuthoredMessageAt",

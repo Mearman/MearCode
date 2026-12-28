@@ -494,7 +494,9 @@ const nativeGoal = (status: "active" | "paused" | "complete") => ({
   reason: "Checked proof.txt",
 });
 
-type ReplayOpts = Parameters<typeof openCode2ReplayAdapter>[1];
+type ReplayOpts = Parameters<typeof openCode2ReplayAdapter>[1] & {
+  readonly continueLostTurns?: boolean;
+};
 type ResumedOpts = ReplayOpts & {
   readonly version?: "2.2.1" | "2.2.5" | "2.2.6";
   readonly shellRecovery?: ReadonlyArray<ProviderReplayEntry>;
@@ -515,6 +517,7 @@ const openHarness = Effect.fn("openHarness")(function* (
     providerSessionId,
     modelSelection: bigPickle,
     runtimePolicy: policy(),
+    continueLostTurns: () => Effect.succeed(opts?.continueLostTurns ?? false),
   });
 });
 
@@ -692,6 +695,8 @@ const reconnected = (
   asst: Record<string, unknown> = {},
   steers: ReadonlyArray<string> = [],
   inventory: ReadonlyArray<ProviderReplayEntry> = [],
+  // Newest first, written after the execution that ended.
+  later: ReadonlyArray<unknown> = [],
 ): ReadonlyArray<ProviderReplayEntry> => [
   { type: "runtime_exit", status: "success" },
   out("event.subscribe"),
@@ -699,6 +704,7 @@ const reconnected = (
   ...activeSeq(active),
   ...msgList(
     [
+      ...later,
       ...(ended ? [idleMsg("msg_idle_gap", ended, 3)] : []),
       {
         id: "msg_assistant_gap",
@@ -1057,6 +1063,35 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         external: true,
       });
       yield* thread.startTurn("hi");
+    }),
+  );
+
+  it.effect("reports the background shell a dead server took", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq(),
+          execStart(),
+          ...toolOk(
+            "call-shell",
+            "shell",
+            { command: "echo retained", background: true },
+            [{ type: "text", text: "Launched" }],
+            { shellID: "sh_lost" },
+          ),
+          ...shellOut("retained\n", 9),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...req("session.active", undefined, { status: 401, body: { message: "Unavailable" } }),
+        ],
+        { external: false },
+      );
+      yield* thread.startTurn("hi");
+      const lost = yield* harness.awaitEventOf("background_work.lost");
+      assert.include(
+        lost.tasks.map((task) => task.taskId),
+        "sh_lost",
+      );
     }),
   );
 
@@ -2981,6 +3016,737 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect.each([
+    { name: "an external server", external: true, continueLostTurns: true, lost: true },
+    { name: "its own server", external: false, continueLostTurns: true, lost: true },
+    {
+      name: "a server with continuation off",
+      external: true,
+      continueLostTurns: false,
+      lost: false,
+    },
+  ])("ends a turn that $name forgot across a reconnect", ({ external, continueLostTurns, lost }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          ...reconnected({}),
+          // Nothing is left running, and the server is asked before the turn is called lost.
+          ...(lost ? [...interruptSeq(SESSION, false), ...activeSeq()] : []),
+        ],
+        { external, continueLostTurns },
+      );
+      const terminal = (yield* thread.turn("hi")).terminal;
+      assert.equal(terminal.status, lost ? "failed" : "interrupted");
+      assert.equal(
+        terminal.status === "failed" ? terminal.runtimeLost : undefined,
+        lost ? true : undefined,
+      );
+    }),
+  );
+
+  it.effect.each([
+    { name: "cut", later: [], continueLostTurns: true, status: "failed", lost: true },
+    {
+      name: "answered",
+      later: [idleMsg("msg_idle_steer", "succeeded", 6)],
+      continueLostTurns: true,
+      status: "completed",
+      lost: false,
+    },
+    {
+      name: "cut with continuation off",
+      later: [],
+      continueLostTurns: false,
+      status: "completed",
+      lost: false,
+    },
+  ])(
+    "judges a steer's execution, not the one before it, when it was $name during a disconnect",
+    ({ later, continueLostTurns, status, lost }) =>
+      Effect.gen(function* () {
+        const { thread } = yield* openResumed(
+          [
+            ...promptSeq("<any>", PROMPT_ID),
+            ...reconnected(
+              {},
+              "succeeded",
+              {},
+              [],
+              [],
+              [
+                ...later,
+                {
+                  id: "msg_assistant_steer",
+                  time: { created: 5 },
+                  type: "assistant",
+                  agent: "build",
+                  model: defaultModel,
+                  content: [{ type: "text", text: "Half an ans" }],
+                },
+                userMsg("msg_user_steer", "steered", 4),
+              ],
+            ),
+            ...(lost ? [...interruptSeq(SESSION, false), ...activeSeq()] : []),
+          ],
+          { external: true, continueLostTurns },
+        );
+        const terminal = (yield* thread.turn("hi")).terminal;
+        assert.equal(terminal.status, status);
+        assert.equal(
+          terminal.status === "failed" ? terminal.runtimeLost : undefined,
+          lost ? true : undefined,
+        );
+      }),
+  );
+
+  // One reconnect attempt whose history never saw the turn end, and what the stop then finds.
+  const unendedAttempt = (
+    ended: "succeeded" | undefined,
+    later: ReadonlyArray<unknown>,
+    stillActive: boolean,
+  ) => [
+    ...reconnected({}, ended, {}, [], [], later).slice(2),
+    ...interruptSeq(SESSION, false),
+    ...activeSeq(stillActive ? { [SESSION]: { type: "running" } } : {}),
+  ];
+  const steerAfterMarker = [
+    {
+      id: "msg_assistant_steer",
+      time: { created: 5 },
+      type: "assistant",
+      agent: "build",
+      model: defaultModel,
+      content: [{ type: "text", text: "Half an ans" }],
+    },
+    userMsg("msg_user_steer", "steered", 4),
+  ];
+
+  it.effect("leaves another thread running while one turn's stop is unconfirmed", () =>
+    Effect.gen(function* () {
+      const OTHER = "ses_f148ca2deffeOtherSession000";
+      const reads = yield* Queue.unbounded<void>();
+      const stillRunning = { [SESSION]: { type: "running" }, [OTHER]: { type: "running" } };
+      const { harness, thread } = yield* openResumed(
+        [
+          ...reqData(
+            "session.get",
+            { sessionID: OTHER },
+            sessionInfo({ id: OTHER, permissions: externalT3Rules }),
+          ),
+          ...openRequests([], [], OTHER),
+          ...promptSeq("<any>", PROMPT_ID),
+          ...req("session.instructions.entry.put", {
+            sessionID: OTHER,
+            key: "t3-code",
+            value: "<any>",
+          }),
+          ...promptSeq("<any>", "msg_recorded_turn_b", OTHER),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq({ [OTHER]: { type: "running" } }),
+          ...msgList([userMsg(PROMPT_ID, "hi")], { limit: "50" }),
+          ...req(
+            "message.list",
+            { sessionID: OTHER, order: "desc", limit: "50" },
+            { data: [userMsg("msg_recorded_turn_b", "hi")], cursor: {} },
+          ),
+          ...openRequests([], [], OTHER),
+          ...interruptSeq(SESSION, false),
+          ...activeSeq(stillRunning),
+          execOk(OTHER),
+          ...Array.from({ length: 4 }, () => [
+            ...interruptSeq(SESSION, false),
+            ...activeSeq({ [SESSION]: { type: "running" } }),
+          ]).flat(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path === "/api/session/active"
+              ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const other = yield* harness.ensureThread({
+        threadId,
+        existingProviderThread: {
+          ...thread.currentProviderThread(),
+          id: ProviderThreadId.make("provider-thread:opencode2-adapter:other"),
+          nativeThreadRef: { driver: OPENCODE_PROVIDER, nativeId: OTHER, strength: "strong" },
+        },
+      });
+      const lost = yield* thread.startTurn("hi");
+      const healthy = yield* other.startTurn("hi");
+      // Settles while the other turn's stop is still being asked about.
+      assert.equal((yield* healthy.awaitTerminal()).status, "completed");
+      // The reconnect's snapshot and the first stop confirmation.
+      yield* Queue.take(reads);
+      yield* Queue.take(reads);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reads);
+      }
+      const terminal = yield* lost.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.isUndefined(terminal.runtimeLost);
+      assert.include(terminal.failure.message, "may still be");
+    }),
+  );
+
+  it.effect("asks two hanging stops at once, without holding up a live thread", () =>
+    Effect.gen(function* () {
+      const SECOND = "ses_f148ca2deffeOtherSession000";
+      const THIRD = "ses_f148ca2deffeThirdSession000";
+      const interrupts = yield* Queue.unbounded<void>();
+      const joining = (sid: string) => [
+        ...reqData(
+          "session.get",
+          { sessionID: sid },
+          sessionInfo({ id: sid, permissions: externalT3Rules }),
+        ),
+        ...openRequests([], [], sid),
+      ];
+      const prompting = (sid: string, id: string) => [
+        ...req("session.instructions.entry.put", {
+          sessionID: sid,
+          key: "t3-code",
+          value: "<any>",
+        }),
+        ...promptSeq("<any>", id, sid),
+      ];
+      const unanswered = (sid: string, id: string) =>
+        req(
+          "message.list",
+          { sessionID: sid, order: "desc", limit: "50" },
+          { data: [userMsg(id, "hi")], cursor: {} },
+        );
+      const stops = () => [...interruptSeq(SESSION, false), ...interruptSeq(SECOND, false)];
+      const { harness, thread } = yield* openResumed(
+        [
+          ...joining(SECOND),
+          ...joining(THIRD),
+          ...promptSeq("<any>", PROMPT_ID),
+          ...prompting(SECOND, "msg_recorded_turn_b"),
+          ...prompting(THIRD, "msg_recorded_turn_c"),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq({ [THIRD]: { type: "running" } }),
+          ...msgList([userMsg(PROMPT_ID, "hi")], { limit: "50" }),
+          ...unanswered(SECOND, "msg_recorded_turn_b"),
+          ...unanswered(THIRD, "msg_recorded_turn_c"),
+          ...openRequests([], [], THIRD),
+          ...stops(),
+          execOk(THIRD),
+          // Each round passes 12 seconds, so the stream says something or it is taken as dead.
+          ...Array.from({ length: 4 }, (_, round) => [
+            ev("server.heartbeat", {}, `round ${round}`),
+            ...stops(),
+          ]).flat(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          // Neither stop is ever answered.
+          beforeResponse: (path) =>
+            path.endsWith("/interrupt")
+              ? Queue.offer(interrupts, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void,
+        },
+      );
+      const join = (sid: string, name: string) =>
+        harness.ensureThread({
+          threadId,
+          existingProviderThread: {
+            ...thread.currentProviderThread(),
+            id: ProviderThreadId.make(`provider-thread:opencode2-adapter:${name}`),
+            nativeThreadRef: { driver: OPENCODE_PROVIDER, nativeId: sid, strength: "strong" },
+          },
+        });
+      const second = yield* join(SECOND, "second");
+      const third = yield* join(THIRD, "third");
+      const lost = [yield* thread.startTurn("hi"), yield* second.startTurn("hi")];
+      const healthy = yield* third.startTurn("hi");
+      // No time has passed: both stops are out and the third thread has gone on.
+      assert.equal((yield* healthy.awaitTerminal()).status, "completed");
+      yield* Queue.take(interrupts);
+      yield* Queue.take(interrupts);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("10 seconds");
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(interrupts);
+        yield* Queue.take(interrupts);
+      }
+      yield* TestClock.adjust("10 seconds");
+      for (const turn of lost) {
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        if (terminal.status !== "failed") return;
+        assert.include(terminal.failure.message, "may still be");
+      }
+    }),
+  );
+
+  it.effect("does not complete a turn past its marker when its goal pauses mid-stop", () =>
+    Effect.gen(function* () {
+      const interrupts = yield* Queue.unbounded<void>();
+      const goalRead = () => req("rpc.call", "<any>", { output: nativeGoal("active") });
+      const { harness, thread } = yield* openResumed(
+        [
+          ...commandSeq("goal", "Write proof.txt"),
+          ...activeSeq({ [SESSION]: { type: "running" } }),
+          goalEv(nativeGoal("active")),
+          execOk(),
+          ...goalRead(),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...goalRead(),
+          ...emptyShells,
+          ...activeSeq(),
+          ...msgList(
+            [
+              userMsg("msg_later", "more", 4),
+              idleMsg("msg_idle_gap", "succeeded", 3),
+              userMsg(PROMPT_ID, "Write proof.txt"),
+            ],
+            { limit: "50" },
+          ),
+          ...interruptSeq(SESSION, false),
+          goalEv(nativeGoal("paused")),
+          ...Array.from({ length: 4 }, (_, round) => [
+            ev("server.heartbeat", {}, `round ${round}`),
+            ...interruptSeq(SESSION, false),
+          ]).flat(),
+        ],
+        {
+          version: "2.2.5",
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path.endsWith("/interrupt")
+              ? Queue.offer(interrupts, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void,
+        },
+      );
+      const turn = yield* thread.startTurn("/goal Write proof.txt");
+      yield* Queue.take(interrupts);
+      yield* harness.awaitEventOf(
+        "provider_thread.updated",
+        (e) => e.providerThread.goal?.status === "paused",
+      );
+      const ended = yield* turn.awaitTerminal().pipe(Effect.forkChild);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("10 seconds");
+        yield* TestClock.adjust("2 seconds");
+        // A turn that ended early asks no more, and must fail on its status, not hang.
+        yield* Effect.raceFirst(Queue.take(interrupts), Fiber.join(ended));
+      }
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* Fiber.join(ended)).status, "failed");
+    }),
+  );
+
+  it.effect("ends a turn the user stops while its stop is unconfirmed", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<void>();
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...unendedAttempt(undefined, [], true),
+          ...interruptSeq(SESSION, true),
+          ...interruptSeq(SESSION, false),
+          ...activeSeq(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path === "/api/session/active"
+              ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      yield* Queue.take(reads);
+      yield* Queue.take(reads);
+      // The server takes the Stop but never says the turn ended.
+      yield* turn.interrupt();
+      yield* TestClock.adjust("2 seconds");
+      assert.equal((yield* turn.awaitTerminal()).status, "interrupted");
+    }),
+  );
+
+  it.effect("is not ended by the interrupt that asks it to stop", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<void>();
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...unendedAttempt(undefined, [], true),
+          execInt(),
+          ...interruptSeq(SESSION, false),
+          ...activeSeq(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path === "/api/session/active"
+              ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      yield* Queue.take(reads);
+      yield* Queue.take(reads);
+      yield* TestClock.adjust("2 seconds");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.isTrue(terminal.runtimeLost);
+    }),
+  );
+
+  it.effect("asks once per tick after the stream drops again with a stop unconfirmed", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<void>();
+      const running = () => activeSeq({ [SESSION]: { type: "running" } });
+      const drop: ReadonlyArray<ProviderReplayEntry> = [
+        { type: "runtime_exit", status: "success" },
+        out("event.subscribe"),
+        ...unendedAttempt(undefined, [], true),
+      ];
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          ...drop,
+          ...drop,
+          // A confirmer left over from the first drop would ask here too and run out of frames.
+          ...Array.from({ length: 4 }, () => [
+            ...interruptSeq(SESSION, false),
+            ...running(),
+          ]).flat(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) =>
+            path === "/api/session/active"
+              ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      for (let read = 0; read < 4; read += 1) yield* Queue.take(reads);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reads);
+      }
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.isUndefined(terminal.runtimeLost);
+      assert.include(terminal.failure.message, "may still be");
+    }),
+  );
+
+  it.effect("does not take a refused Stop for a confirmed one", () =>
+    Effect.gen(function* () {
+      const reads = yield* Queue.unbounded<void>();
+      const answer = yield* Deferred.make<void>();
+      let stops = 0;
+      const running = () => activeSeq({ [SESSION]: { type: "running" } });
+      const { thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...unendedAttempt(undefined, [], true),
+          ...interruptSeq(SESSION, false),
+          ...Array.from({ length: 4 }, () => [
+            ...interruptSeq(SESSION, false),
+            ...running(),
+          ]).flat(),
+        ],
+        {
+          external: true,
+          continueLostTurns: true,
+          beforeResponse: (path) => {
+            if (path === "/api/session/active") {
+              return Queue.offer(reads, undefined).pipe(Effect.asVoid);
+            }
+            // The second interrupt is the user's, held while the confirmer asks.
+            return path.endsWith("/interrupt") && ++stops === 2
+              ? Deferred.await(answer)
+              : Effect.void;
+          },
+        },
+      );
+      const turn = yield* thread.startTurn("hi");
+      yield* Queue.take(reads);
+      yield* Queue.take(reads);
+      const stop = yield* turn.interrupt().pipe(Effect.exit, Effect.forkChild);
+      for (let attempt = 1; attempt < 5; attempt += 1) {
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reads);
+        if (attempt === 1) {
+          yield* Deferred.succeed(answer, undefined);
+          assert.isTrue(Exit.isFailure(yield* Fiber.join(stop)));
+        }
+      }
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.isUndefined(terminal.runtimeLost);
+    }),
+  );
+
+  it.effect.each(
+    [
+      { name: "an unfinished turn", ended: undefined, later: [] },
+      { name: "a turn past its marker", ended: "succeeded" as const, later: steerAfterMarker },
+    ].flatMap((turn) => [
+      { ...turn, confirmedAt: 2, outcome: "cuts" },
+      { ...turn, confirmedAt: undefined, outcome: "fails without continuing" },
+    ]),
+  )(
+    "asks again for a stop it cannot confirm, then $outcome $name",
+    ({ ended, later, confirmedAt }) =>
+      Effect.gen(function* () {
+        const reads = yield* Queue.unbounded<void>();
+        const attempts = confirmedAt ?? 5;
+        const { thread } = yield* openResumed(
+          [
+            ...promptSeq("<any>", PROMPT_ID),
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...unendedAttempt(ended, later, confirmedAt !== 1),
+            // Only the stop is asked about again.
+            ...Array.from({ length: attempts - 1 }, (_, index) => [
+              ...interruptSeq(SESSION, false),
+              ...activeSeq(index + 2 === confirmedAt ? {} : { [SESSION]: { type: "running" } }),
+            ]).flat(),
+          ],
+          {
+            external: true,
+            continueLostTurns: true,
+            beforeResponse: (path) =>
+              path === "/api/session/active"
+                ? Queue.offer(reads, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          },
+        );
+        const turn = yield* thread.startTurn("hi");
+        // The reconnect also reads what is active before it asks about the stop.
+        yield* Queue.take(reads);
+        for (let attempt = 1; attempt < attempts; attempt += 1) {
+          yield* Queue.take(reads);
+          yield* TestClock.adjust("2 seconds");
+        }
+        const terminal = yield* turn.awaitTerminal();
+        assert.equal(terminal.status, "failed");
+        if (terminal.status !== "failed") return;
+        assert.equal(terminal.runtimeLost, confirmedAt === undefined ? undefined : true);
+        if (confirmedAt === undefined) assert.include(terminal.failure.message, "may still be");
+      }),
+  );
+
+  it.effect("names the subagent a forgotten turn took before the turn ends", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...promptSeq("<any>", PROMPT_ID),
+          execStart(),
+          ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+          returnedRunning(),
+          execStart(CHILD),
+          ...reconnected({}),
+          ...interruptSeq(SESSION, false),
+          ...interruptSeq(CHILD, false),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      yield* thread.startTurn("hi");
+      yield* harness.awaitEventOf("turn.terminal");
+      assert.deepEqual(
+        harness
+          .eventsOf("background_work.lost")
+          .flatMap((event) => event.tasks.map((task) => task.description)),
+        ["Sleep"],
+      );
+      const types = harness.events().map((event) => event.type);
+      assert.isBelow(types.indexOf("background_work.lost"), types.indexOf("turn.terminal"));
+    }),
+  );
+
+  it.effect.each([
+    { name: "died with the server", ends: [], status: "interrupted", lost: ["Sleep"] },
+    {
+      name: "finished while disconnected",
+      ends: [idleMsg("msg_idle_child", "succeeded", 3)],
+      status: "completed",
+      lost: [],
+    },
+  ])(
+    "after a reconnect under a finished turn, records a background subagent that $name",
+    ({ ends, status, lost }) =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openResumed(
+          [
+            ...promptSeq("<any>", PROMPT_ID),
+            execStart(),
+            ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+            returnedRunning(),
+            ev("session.inbox.enqueued", {
+              sessionID: CHILD,
+              inboxID: "msg_child_prompt",
+              item: { type: "user", delivery: "steer", payload: { text: "look" } },
+            }),
+            execStart(CHILD),
+            execOk(),
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...activeSeq(),
+            ...msgList([...ends, userMsg("msg_child_prompt", "look")], {
+              sessionID: CHILD,
+              limit: "50",
+            }),
+          ],
+          { external: true, continueLostTurns: true },
+        );
+        assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+        yield* harness.awaitEventOf(
+          "subagent.updated",
+          (event) => event.subagent.status === status,
+        );
+        assert.deepEqual(
+          harness
+            .eventsOf("background_work.lost")
+            .flatMap((event) => event.tasks.map((task) => task.description)),
+          lost,
+        );
+      }),
+  );
+
+  const childDone = [idleMsg("msg_idle_child", "succeeded", 3)];
+  // A background child running under the prompted turn when the stream drops.
+  const childRunning = [
+    ...promptSeq("<any>", PROMPT_ID),
+    execStart(),
+    ...subagentStart(SESSION, "call-background", CHILD, "Sleep"),
+    returnedRunning(),
+    ev("session.inbox.enqueued", {
+      sessionID: CHILD,
+      inboxID: "msg_child_prompt",
+      item: { type: "user", delivery: "steer", payload: { text: "look" } },
+    }),
+    execStart(CHILD),
+  ];
+  const childHistory = (ends: ReadonlyArray<unknown>) =>
+    msgList([...ends, userMsg("msg_child_prompt", "look")], { sessionID: CHILD, limit: "50" });
+  const lostNames = (harness: AdapterHarness.AdapterHarness) =>
+    harness
+      .eventsOf("background_work.lost")
+      .flatMap((event) => event.tasks.map((task) => task.description));
+  const parentReadFails = req(
+    "message.list",
+    { sessionID: SESSION, order: "desc", limit: "50" },
+    { status: 503, body: { message: "Unavailable" } },
+  );
+
+  it.effect.each([
+    { name: "died with the server", ends: [], status: "interrupted" },
+    { name: "finished while disconnected", ends: childDone, status: "completed" },
+  ])(
+    "after a reconnect that has to be retried, keeps how a background subagent that $name ended",
+    ({ ends, status }) =>
+      Effect.gen(function* () {
+        const reconnects = yield* Queue.unbounded<void>();
+        const { harness, thread } = yield* openResumed(
+          [
+            ...childRunning,
+            { type: "runtime_exit", status: "success" },
+            out("event.subscribe"),
+            ...activeSeq(),
+            ...childHistory(ends),
+            ...parentReadFails,
+            out("event.subscribe"),
+            ...reconnected({}, "succeeded").slice(2),
+          ],
+          {
+            external: true,
+            continueLostTurns: true,
+            beforeResponse: (path) =>
+              path === "/api/session/active"
+                ? Queue.offer(reconnects, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          },
+        );
+        const turn = yield* thread.startTurn("hi");
+        yield* Queue.take(reconnects);
+        yield* TestClock.adjust("2 seconds");
+        yield* Queue.take(reconnects);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        yield* harness.awaitEventOf(
+          "subagent.updated",
+          (event) => event.subagent.status === status,
+        );
+        assert.deepEqual(lostNames(harness), ends.length === 0 ? ["Sleep"] : []);
+      }),
+  );
+
+  it.effect("records a subagent that finished before the drop, its report unread", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...childRunning,
+          execOk(CHILD),
+          execOk(),
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      assert.equal((yield* thread.turn("hi")).terminal.status, "completed");
+      yield* harness.awaitEventOf(
+        "subagent.updated",
+        (event) => event.subagent.status === "completed",
+      );
+      assert.deepEqual(lostNames(harness), []);
+    }),
+  );
+
+  it.effect("does not name a finished subagent as lost with its cut parent", () =>
+    Effect.gen(function* () {
+      const { harness, thread } = yield* openResumed(
+        [
+          ...childRunning,
+          { type: "runtime_exit", status: "success" },
+          out("event.subscribe"),
+          ...activeSeq(),
+          ...childHistory(childDone),
+          ...reconnected({}).slice(4),
+          ...interruptSeq(SESSION, false),
+          ...interruptSeq(CHILD, false),
+          ...activeSeq(),
+        ],
+        { external: true, continueLostTurns: true },
+      );
+      const terminal = (yield* thread.turn("hi")).terminal;
+      assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, true);
+      assert.equal(harness.eventsOf("subagent.updated").at(-1)?.subagent.status, "completed");
+      assert.deepEqual(lostNames(harness), []);
+    }),
+  );
+
   it.effect("shows a tool aborted during disconnect as interrupted, as the live stream does", () =>
     Effect.gen(function* () {
       const { harness, thread } = yield* openResumed([
@@ -3189,10 +3955,46 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
   );
 
   it.effect.each([
-    { name: "external 503s", external: true, status: 503, tries: 5 },
-    { name: "owned 401", external: false, status: 401, tries: 1 },
-  ])("bounds recovery on $name", ({ external, status, tries }) =>
+    {
+      name: "external 503s",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: req(
+        "session.interrupt",
+        { sessionID: SESSION },
+        { status: 503, body: { message: "Unavailable" } },
+      ),
+      runtimeLost: undefined,
+    },
+    {
+      name: "external 503s with the turn then confirmed stopped",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: [...interruptSeq(), ...activeSeq()],
+      runtimeLost: true,
+    },
+    {
+      name: "external 503s with the turn still running",
+      external: true,
+      status: 503,
+      tries: 5,
+      afterwards: [...interruptSeq(), ...activeSeq({ [SESSION]: { type: "running" } })],
+      runtimeLost: undefined,
+    },
+    {
+      name: "external 503s with continuation off",
+      external: true,
+      status: 503,
+      tries: 5,
+      continueLostTurns: false,
+      runtimeLost: undefined,
+    },
+    { name: "owned 401", external: false, status: 401, tries: 1, runtimeLost: true },
+  ])("bounds recovery on $name", (row) =>
     Effect.gen(function* () {
+      const { external, status, tries, afterwards, runtimeLost } = row;
       const q = yield* Queue.unbounded<void>();
       const { thread } = yield* openResumed(
         [
@@ -3202,9 +4004,11 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             out("event.subscribe"),
             ...req("session.active", undefined, { status, body: { message: "Unavailable" } }),
           ]).flat(),
+          ...(afterwards ?? []),
         ],
         {
           external,
+          continueLostTurns: row.continueLostTurns ?? true,
           beforeResponse: (p) =>
             p === "/api/session/active"
               ? Queue.offer(q, undefined).pipe(Effect.asVoid)
@@ -3218,7 +4022,15 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         yield* TestClock.adjust("2 seconds");
       }
       yield* Queue.take(q);
-      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      const terminal = yield* turn.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      // An external server may still be running the turn, so continuing could run it twice.
+      assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, runtimeLost);
+      if (external && runtimeLost === undefined) {
+        const message = terminal.status === "failed" ? terminal.failure.message : "";
+        if (row.continueLostTurns === false) assert.notInclude(message, "may still be running");
+        else assert.include(message, "may still be running");
+      }
     }),
   );
 

@@ -1,8 +1,10 @@
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
-import { defineSecretProviderDriver } from "@t3tools/secret-provider-core/server/driver";
+import {
+  defineSecretProviderDriver,
+  SECRET_READ_LIMIT,
+} from "@t3tools/secret-provider-core/server/driver";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -11,8 +13,6 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import { definition, type OnePasswordAccount } from "../shared/definition.ts";
 
 const ONE_PASSWORD_BINARY = "op";
-// Bounds a read long enough to reach for a fingerprint reader, short enough not to wedge a rebuild.
-const READ_TIMEOUT = Duration.seconds(45);
 
 // `--cache=false` skips the `op daemon`, which hangs on prompts a background server cannot show.
 const runOnePassword = Effect.fn("OnePasswordDriver.runOnePassword")(function* (
@@ -110,7 +110,7 @@ export const driver = defineSecretProviderDriver({
         { discard: true },
       );
       return values;
-    }).pipe(Effect.timeoutOption(READ_TIMEOUT));
+    }).pipe(Effect.timeoutOption(SECRET_READ_LIMIT));
     if (Option.isSome(outcome)) return outcome.value;
     yield* Effect.logWarning("1Password did not answer in time", {
       references: references.length,
