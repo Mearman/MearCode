@@ -97,9 +97,7 @@ it.effect("moves the chats that the version before stored into the shared outbox
     const { disk, failing, start } = device(chats);
     // Killed after the shared outbox was written and before the old file was removed.
     failing.add("remove");
-    expect((yield* Effect.exit(Effect.tryPromise(() => start().chats.load())))._tag).toBe(
-      "Failure",
-    );
+    yield* Effect.promise(() => expect(start().chats.load()).rejects.toThrow());
     expect(disk.has(OLD_FILE)).toBe(true);
     failing.clear();
 
@@ -118,9 +116,7 @@ it.effect("keeps the old file while the shared outbox cannot be written", () =>
   Effect.gen(function* () {
     const { failing, start } = device(chats);
     failing.add("write");
-    expect((yield* Effect.exit(Effect.tryPromise(() => start().chats.load())))._tag).toBe(
-      "Failure",
-    );
+    yield* Effect.promise(() => expect(start().chats.load()).rejects.toThrow());
     failing.clear();
     expect(yield* Effect.promise(() => start().chats.load())).toEqual(chats);
   }),

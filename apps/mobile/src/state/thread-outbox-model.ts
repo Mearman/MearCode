@@ -30,7 +30,10 @@ import {
   shouldRetryThreadOutboxDelivery,
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
+import type { CommandOutboxEntry, StoredUnsentMessage } from "@t3tools/client-runtime/platform";
+import { unsentMessageOf } from "@t3tools/client-runtime/platform";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
 
 export {
@@ -83,6 +86,20 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   sourceDraftKey: Schema.optional(Schema.String),
   createdAt: IsoDateTime,
 });
+
+/** What the shared outbox has no field for and keeps as it is. */
+const LocalMessageSchema = QueuedThreadMessageSchema.mapFields(
+  Struct.pick([
+    "restoreToDraft",
+    "attachments",
+    "compactBeforeSend",
+    "freshContext",
+    "creation",
+    "sourceDraftKey",
+  ]),
+);
+const decodeLocalMessage = Schema.decodeUnknownSync(LocalMessageSchema);
+const encodeLocalMessage = Schema.encodeUnknownSync(LocalMessageSchema);
 
 const decodeStoredQueuedThreadMessage = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
 const encodeStoredQueuedThreadMessage = Schema.encodeUnknownSync(QueuedThreadMessageSchema);
@@ -187,9 +204,45 @@ export function encodeQueuedThreadMessage(message: QueuedThreadMessage): unknown
   });
 }
 
+/**
+ * The message as it is sent after it waited. Without a mode the server queues it behind the active
+ * run. "auto", "steer" and "restart" name no run, so they could change one never shown here.
+ */
+export function waitedThreadMessage(message: QueuedThreadMessage): QueuedThreadMessage {
+  const { dispatchMode, ...waited } = message;
+  return dispatchMode === undefined || dispatchMode === "auto"
+    ? waited
+    : { ...waited, dispatchMode: "queue" };
+}
+
 export function decodeQueuedThreadMessage(value: unknown): QueuedThreadMessage {
   const { schemaVersion: _, ...message } = decodeStoredQueuedThreadMessage(value);
-  return message;
+  return waitedThreadMessage(message);
+}
+
+export function storedThreadMessage(message: QueuedThreadMessage): StoredUnsentMessage {
+  return {
+    type:
+      message.creation !== undefined
+        ? "new-thread-draft"
+        : waitedThreadMessage(message).dispatchMode === "queue"
+          ? "queued-message"
+          : "message",
+    message,
+    local: encodeLocalMessage(message),
+  };
+}
+
+/** Undefined for an entry that is no message. Throws for a message that cannot be read. */
+export function threadMessageOfEntry(entry: CommandOutboxEntry): QueuedThreadMessage | undefined {
+  const stored = unsentMessageOf(entry);
+  if (stored === undefined) return undefined;
+  const { failure: _, ...message } = stored.message;
+  return {
+    ...message,
+    ...decodeLocalMessage(stored.local),
+    ...(stored.type === "queued-message" ? { dispatchMode: "queue" as const } : {}),
+  };
 }
 
 export function groupQueuedThreadMessages(

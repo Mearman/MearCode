@@ -1,14 +1,23 @@
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type CommandOutboxStoreShape,
+  encodeUnsentMessage,
+  unsentMessageEntry,
+} from "@t3tools/client-runtime/platform";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { writeFileAtomically } from "../lib/atomic-file";
+import { mobileCommandOutboxStore } from "./command-outbox-storage";
 import {
   decodeQueuedThreadMessage,
-  encodeQueuedThreadMessage,
   type QueuedThreadMessage,
+  storedThreadMessage,
+  threadMessageOfEntry,
 } from "./thread-outbox-model";
 
-const THREAD_OUTBOX_DIRECTORY = "thread-outbox";
+/** Where versions before the shared outbox kept one file for each message. */
+const OLD_DIRECTORY = "thread-outbox";
 
 const inFlightWrites = new Set<Promise<void>>();
 
@@ -52,97 +61,149 @@ export interface ThreadOutboxStorage {
   readonly remove: (message: QueuedThreadMessage) => Promise<void>;
 }
 
-function messageFileName(messageId: MessageId): string {
-  return `${encodeURIComponent(messageId)}.json`;
+async function oldMessageFiles() {
+  const { Directory, File, Paths } = await import("expo-file-system");
+  const directory = new Directory(Paths.document, OLD_DIRECTORY);
+  if (!directory.exists) return [];
+  return directory.list().filter((entry) => entry instanceof File && entry.name.endsWith(".json"));
 }
 
-async function getOutboxDirectory() {
-  const { Directory, Paths } = await import("expo-file-system");
-  const directory = new Directory(Paths.document, THREAD_OUTBOX_DIRECTORY);
-  directory.create({ idempotent: true, intermediates: true });
-  return directory;
-}
+/** The queue's messages among the entries of the outbox that all stored actions share. */
+export function createThreadOutboxStorage(store: CommandOutboxStoreShape): ThreadOutboxStorage {
+  const update = (change: Parameters<CommandOutboxStoreShape["update"]>[0]) =>
+    Effect.runPromise(store.update(change));
+  const isStoredAs = (message: QueuedThreadMessage) => {
+    const id = message.messageId;
+    return (entry: Parameters<typeof threadMessageOfEntry>[0]) =>
+      entry.local !== undefined && "messageId" in entry.action && entry.action.messageId === id;
+  };
 
-async function getMessageFile(messageId: MessageId) {
-  const { File } = await import("expo-file-system");
-  return new File(await getOutboxDirectory(), messageFileName(messageId));
-}
-
-export const expoThreadOutboxStorage: ThreadOutboxStorage = {
-  load: async () => {
-    const messages: QueuedThreadMessage[] = [];
-    const errors: ThreadOutboxStorageError[] = [];
-    try {
-      const { File } = await import("expo-file-system");
-      const directory = await getOutboxDirectory();
-
-      for (const entry of directory.list()) {
-        if (!(entry instanceof File) || !entry.name.endsWith(".json")) {
-          continue;
-        }
-        try {
-          messages.push(decodeQueuedThreadMessage(JSON.parse(await entry.text()) as unknown));
-        } catch (cause) {
-          errors.push(
-            new ThreadOutboxStorageError({
-              operation: "read-message",
-              environmentId: null,
-              threadId: null,
-              messageId: null,
-              fileName: entry.name,
-              cause,
-            }),
-          );
-        }
-      }
-    } catch (cause) {
-      throw new ThreadOutboxStorageError({
-        operation: "load",
-        environmentId: null,
-        threadId: null,
-        messageId: null,
-        fileName: null,
-        cause,
-      });
-    }
-    return { messages, errors };
-  },
-  write: async (message) => {
-    const fileName = messageFileName(message.messageId);
-    try {
-      await trackInFlightWrite(
-        (async () => {
-          const file = await getMessageFile(message.messageId);
-          await writeFileAtomically(file, JSON.stringify(encodeQueuedThreadMessage(message)));
-        })(),
+  /**
+   * Moves the old files into the outbox, and leaves one that cannot be read where it is. A file is
+   * removed only once its message is stored. Returns the messages whose file could not be removed:
+   * they have to wait, because a file that outlives its message would bring it back.
+   */
+  const importOldFiles = async (errors: Array<ThreadOutboxStorageError>) => {
+    const failed = (fileName: string, operation: "read-message" | "remove", cause: unknown) =>
+      errors.push(
+        new ThreadOutboxStorageError({
+          operation,
+          environmentId: null,
+          threadId: null,
+          messageId: null,
+          fileName,
+          cause,
+        }),
       );
-    } catch (cause) {
-      throw new ThreadOutboxStorageError({
-        operation: "write",
-        environmentId: message.environmentId,
-        threadId: message.threadId,
-        messageId: message.messageId,
-        fileName,
-        cause,
-      });
-    }
-  },
-  remove: async (message) => {
-    const fileName = messageFileName(message.messageId);
-    try {
-      const file = await getMessageFile(message.messageId);
-      if (file.exists) {
-        file.delete();
+    const readable: Array<{
+      readonly file: Awaited<ReturnType<typeof oldMessageFiles>>[number];
+      readonly messageId: MessageId;
+      readonly raw: unknown;
+    }> = [];
+    for (const file of await oldMessageFiles()) {
+      try {
+        const message = decodeQueuedThreadMessage(JSON.parse(await file.text()));
+        const raw = Option.getOrThrow(encodeUnsentMessage(storedThreadMessage(message)));
+        readable.push({ file, messageId: message.messageId, raw });
+      } catch (cause) {
+        failed(file.name, "read-message", cause);
       }
-    } catch (cause) {
-      throw new ThreadOutboxStorageError({
-        operation: "remove",
-        environmentId: message.environmentId,
-        threadId: message.threadId,
-        messageId: message.messageId,
-        fileName,
-        cause,
-      });
     }
-  },
-};
+    await Effect.runPromise(store.importEntries(readable.map(({ raw }) => raw)));
+    const waiting = new Set<MessageId>();
+    for (const { file, messageId } of readable) {
+      try {
+        file.delete();
+      } catch (cause) {
+        waiting.add(messageId);
+        failed(file.name, "remove", cause);
+      }
+    }
+    return waiting;
+  };
+
+  return {
+    load: async () => {
+      const messages: Array<QueuedThreadMessage> = [];
+      const errors: Array<ThreadOutboxStorageError> = [];
+      const unreadable = (messageId: MessageId | null, cause: unknown) =>
+        errors.push(
+          new ThreadOutboxStorageError({
+            operation: "read-message",
+            environmentId: null,
+            threadId: null,
+            messageId,
+            fileName: null,
+            cause,
+          }),
+        );
+      try {
+        const waiting = await importOldFiles(errors);
+        const stored = await update((entries) => entries);
+        for (const entry of stored.entries) {
+          try {
+            const message = threadMessageOfEntry(entry);
+            if (message !== undefined && !waiting.has(message.messageId)) messages.push(message);
+          } catch (cause) {
+            unreadable("messageId" in entry.action ? entry.action.messageId : null, cause);
+          }
+        }
+        for (const { id, hasLocal } of stored.unreadable) {
+          // It can own attachment files, which are not to be cleaned up.
+          if (hasLocal) unreadable(null, new Error(`The stored entry ${id} cannot be read.`));
+        }
+      } catch (cause) {
+        throw new ThreadOutboxStorageError({
+          operation: "load",
+          environmentId: null,
+          threadId: null,
+          messageId: null,
+          fileName: null,
+          cause,
+        });
+      }
+      return { messages, errors };
+    },
+    write: async (message) => {
+      try {
+        const next = unsentMessageEntry(storedThreadMessage(message));
+        const isMessage = isStoredAs(message);
+        await trackInFlightWrite(
+          update((entries) =>
+            entries.some(isMessage)
+              ? entries.map((entry) => (isMessage(entry) ? next : entry))
+              : [...entries, next],
+          ).then(() => undefined),
+        );
+      } catch (cause) {
+        throw new ThreadOutboxStorageError({
+          operation: "write",
+          environmentId: message.environmentId,
+          threadId: message.threadId,
+          messageId: message.messageId,
+          fileName: null,
+          cause,
+        });
+      }
+    },
+    remove: async (message) => {
+      try {
+        const isMessage = isStoredAs(message);
+        await update((entries) =>
+          entries.some(isMessage) ? entries.filter((entry) => !isMessage(entry)) : entries,
+        );
+      } catch (cause) {
+        throw new ThreadOutboxStorageError({
+          operation: "remove",
+          environmentId: message.environmentId,
+          threadId: message.threadId,
+          messageId: message.messageId,
+          fileName: null,
+          cause,
+        });
+      }
+    },
+  };
+}
+
+export const expoThreadOutboxStorage = createThreadOutboxStorage(mobileCommandOutboxStore);
