@@ -259,6 +259,9 @@ function withStopNotice(
   return notice === undefined ? text : `${text}\n\n${notice.message}`;
 }
 
+/** Clients hide a result that opens with "Child task ended with status", and this has text to show. */
+const FAILED_WITHOUT_ERROR = "The child task failed without reporting an error.";
+
 /** A failed task's result: the failure, then what the child had written, marked as such. */
 export function failedTaskText(message: string, writtenBefore: string | undefined): string {
   return writtenBefore === undefined
@@ -417,7 +420,7 @@ function resultOfRun(
           projection,
           run,
           run.status === "failed"
-            ? failedTaskText(ended, report)
+            ? failedTaskText(FAILED_WITHOUT_ERROR, report)
             : (report ??
                 (run.status === "completed"
                   ? "Child task completed without an assistant result."
@@ -438,7 +441,7 @@ function resultOfRun(
       failure?.type === "error"
         ? failure.failure
         : run.status === "failed"
-          ? unclassifiedTaskFailure(ended)
+          ? unclassifiedTaskFailure(FAILED_WITHOUT_ERROR)
           : null,
     replyBeforeFailureId: reportBeforeFailure === undefined ? null : (turnItem?.id ?? null),
   };

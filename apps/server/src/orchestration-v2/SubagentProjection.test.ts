@@ -424,6 +424,7 @@ it("marks the last reply of a failed run that recorded no error", () => {
   };
   const result = subagentResultForRun(ended, { ...run, status: "failed" });
   assert.equal(result.failure?.class, "unknown");
+  assert.equal(result.failure?.message, "The child task failed without reporting an error.");
   assert.equal(
     result.text,
     `${result.failure?.message}\n\nLast assistant message before the run failed:\n\nAll steps passed.`,

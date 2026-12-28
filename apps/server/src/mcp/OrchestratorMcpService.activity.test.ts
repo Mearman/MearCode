@@ -2450,6 +2450,13 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           [whole, gaveUp],
           [whole, gaveUp],
         ),
+        // The page says nothing of the failure, so the reply on it could pass for the answer.
+        failedWithoutError: yield* deliveryAfter(
+          "failed-without-error",
+          "failed",
+          [whole],
+          [whole],
+        ),
         cutReplyAfterError: yield* deliveryAfter(
           "cut-reply-after-error",
           "failed",
@@ -2465,6 +2472,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         cutReplyBeforeError: "pending",
         absentReplyBeforeError: "pending",
         wholeReplyBeforeError: "acknowledged",
+        failedWithoutError: "pending",
         cutReplyAfterError: "acknowledged",
       });
     }),

@@ -805,9 +805,8 @@ const make = Effect.gen(function* () {
         taskId,
         status,
         result,
-        ...(status === "failed"
-          ? { failure: answer?.failure ?? unclassifiedTaskFailure(boundedFailureMessage(result)) }
-          : {}),
+        // Without an answer the link or the follower failed, and not the child.
+        ...(answer?.failure === undefined ? {} : { failure: answer.failure }),
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),

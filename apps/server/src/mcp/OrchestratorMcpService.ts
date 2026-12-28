@@ -974,6 +974,8 @@ function pageShowsRunResult(
   // Provider turns only name the model in the result's text, which is not compared.
   const result = subagentResultForRun({ ...child, providerTurns: [] }, run);
   if (result.messageId === null && result.turnItemId === null) return false;
+  // A failed run without an error: its page shows a reply, and nothing that says it failed.
+  if (result.failure !== null && result.messageId !== null) return false;
 
   const ownRows = rows.flatMap(({ sourceThreadId, item }, index) =>
     sourceThreadId === child.thread.id ? [{ item, shown: items[index] }] : [],

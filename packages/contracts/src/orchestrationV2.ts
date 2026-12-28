@@ -4584,7 +4584,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     taskId: NodeId,
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
-    /** Set with status `failed`. */
+    /** Set when the child's run failed there, and not when the link to it did. */
     failure: Schema.optional(OrchestrationV2ProviderFailure),
     executedModel: Schema.optional(Schema.String),
     remoteResultRunId: Schema.optional(RunId),
