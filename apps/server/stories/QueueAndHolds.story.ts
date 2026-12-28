@@ -91,6 +91,112 @@ describe("Spec: Queue and Holds", () => {
     },
   );
 
+  // However it ends, the conversation is as it was, so the message it was sent for goes on.
+  describe.each([true, false])(
+    "a compaction sent for a message, continuing lost turns: %s",
+    (on) => {
+      const story = Story.make({
+        name: `lost-idle-compaction-${on ? "on" : "off"}`,
+        continueThreadsAfterServerUpdate: on,
+      });
+      const sent = (thread: ReturnType<typeof Thread.ref>) => [
+        Story.runningTurn(thread, "hello"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "/compact", { idleCompaction: "onReturn" })),
+        Story.call(Provider.compactThread, { threadId: thread, text: "/compact" }),
+      ];
+      const compacting = (thread: ReturnType<typeof Thread.ref>) => [
+        ...sent(thread),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.when(Thread.queue(thread, "go on")),
+      ];
+      const goesOn = (thread: ReturnType<typeof Thread.ref>) => [
+        Story.turnStarts(thread, "go on"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed", "completed", "completed"]),
+        Story.projection(thread, (p) => {
+          assert.lengthOf(
+            p.turnItems.filter((item) => item.type === "error"),
+            1,
+          );
+        }),
+      ];
+
+      it.effect("a lost provider that its adapter reports holds nothing back", () => {
+        const t1 = Thread.ref("compaction-runtime-lost");
+        return story(
+          ...compacting(t1),
+          Story.emit(
+            Provider.turnFailed(t1, {
+              message: "The agent process exited.",
+              class: "transport_error",
+              runtimeLost: true,
+            }),
+          ),
+          ...goesOn(t1),
+        );
+      });
+
+      it.effect("a lost provider that ends its stream holds nothing back", () => {
+        const t1 = Thread.ref("compaction-stream-failed");
+        return story(
+          ...compacting(t1),
+          Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+          ...goesOn(t1),
+        );
+      });
+
+      it.effect("one that does not start holds nothing back", () => {
+        const t1 = Thread.ref("compaction-not-started");
+        return story(
+          ...sent(t1),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.fail(Provider.compactThread, Provider.startError("session busy")),
+          ...goesOn(t1),
+        );
+      });
+
+      it.effect.each(["transport_error", "permission_error"] as const)(
+        "a %s holds nothing back",
+        (failureClass) => {
+          const t1 = Thread.ref(`compaction-${failureClass}`);
+          return story(
+            ...compacting(t1),
+            Story.emit(
+              Provider.turnFailed(t1, {
+                message: "Could not reach the provider.",
+                class: failureClass,
+                runEndsAs: "completed",
+              }),
+            ),
+            ...goesOn(t1),
+          );
+        },
+      );
+
+      it.effect("a Stop still holds the message when the provider then goes away", () => {
+        const t1 = Thread.ref("compaction-stopped");
+        return story(
+          ...compacting(t1),
+          Story.when(Thread.stop(t1)),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.succeed(Provider.interruptTurn),
+          Story.emit(
+            Provider.turnFailed(t1, {
+              message: "The agent process exited.",
+              class: "transport_error",
+              runtimeLost: true,
+            }),
+          ),
+          Story.runs(t1, ["completed", "failed", "queued:held"]),
+        );
+      });
+    },
+  );
+
   it.effect("releases held agent messages once a later run completes, not the user's", () => {
     const story = Story.make({ name: "queue-release-held-agent" });
     const t1 = Thread.ref("held-agent");
