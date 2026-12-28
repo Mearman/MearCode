@@ -1,0 +1,449 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import * as Atom from "effect/reactivity/Atom";
+
+import type { SavedThreadCopy } from "../platform/savedThreadCopy.ts";
+import { THREAD_CACHE_MAX_JSON_LENGTH } from "../platform/threadCacheEncoding.ts";
+import { parseThreadKey, threadKey } from "./entities.ts";
+import * as EnvironmentThreads from "./environmentThreads.ts";
+import { threadsThatWentIdle, type SeenThread } from "./idleThreadPages.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
+import type { EnvironmentShellStatus } from "./shell.ts";
+import { threadHasUnseenCompletion } from "./threadListLayout.ts";
+import { effectiveSnoozed } from "./threadSettled.ts";
+
+const MIB = 1024 * 1024;
+
+/** What saving ahead may use of each machine's link, and of the device. */
+export interface ThreadPageLimits {
+  /** Decompressed bytes that one machine is asked for in each window. */
+  readonly linkBytes: number;
+  readonly linkWindowMs: number;
+  /**
+   * Kept free for a page that is asked for, since its size is known only once it is here. A page
+   * larger than this cannot be saved anyway.
+   */
+  readonly pageBytes: number;
+  /** What the saved copies of all machines may take, as they are stored. */
+  readonly storedBytes: number;
+}
+
+export const THREAD_PAGE_LIMITS: ThreadPageLimits = {
+  linkBytes: 32 * MIB,
+  linkWindowMs: 60 * 60_000,
+  pageBytes: THREAD_CACHE_MAX_JSON_LENGTH,
+  storedBytes: 64 * MIB,
+};
+
+const UNAVAILABLE_RETRY_MS = 30_000;
+const UNAVAILABLE_TRIES = 3;
+
+/** What the saver goes by, read together. */
+export interface ThreadPageView {
+  /** The rows a thread list can show: no archived rows and no subagents shown under a parent. */
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  /** The device's setting. False until it has been read. */
+  readonly ahead: boolean;
+  /** Machines whose list is current. */
+  readonly live: ReadonlySet<EnvironmentId>;
+  /** Machines that are still being asked what a waiting thread asks. That goes first. */
+  readonly reading: ReadonlySet<EnvironmentId>;
+  /** Keys of the threads with something on the device that was not delivered. */
+  readonly unsent: ReadonlySet<string>;
+}
+
+/** Lower tiers go first, and within one the newest. */
+type Rank = readonly [tier: number, at: number];
+
+const Tier = { Waiting: 0, Unread: 1, Recent: 2, PutAway: 3, Unlisted: 4 } as const;
+
+const before = (left: Rank, right: Rank) => left[0] - right[0] || right[1] - left[1];
+
+const keyOf = (thread: EnvironmentThreadShell) =>
+  threadKey({ environmentId: thread.environmentId, threadId: thread.id });
+
+const waitsForPerson = (thread: EnvironmentThreadShell) =>
+  thread.waitingRequestId !== undefined ||
+  thread.hasPendingApprovals ||
+  thread.hasPendingUserInput ||
+  thread.pendingSubagentRequest != null;
+
+const msOf = (time: string | null | undefined) => (time == null ? 0 : Date.parse(time) || 0);
+
+function rankOf(thread: EnvironmentThreadShell, now: string): Rank {
+  const at = Math.max(msOf(thread.latestUserMessageAt), msOf(thread.latestRun?.completedAt));
+  if (waitsForPerson(thread)) return [Tier.Waiting, at];
+  if (thread.settledOverride === "settled" || effectiveSnoozed(thread, { now })) {
+    return [Tier.PutAway, at];
+  }
+  return [threadHasUnseenCompletion(thread) ? Tier.Unread : Tier.Recent, at];
+}
+
+/**
+ * What a row says of the thread's newest page. A running thread keeps one version through all it
+ * streams, so its page is fetched once for each run and request and not with every change.
+ */
+const versionOf = (thread: EnvironmentThreadShell) =>
+  JSON.stringify([
+    thread.latestRun?.runId ?? null,
+    (thread.latestRun?.completedAt ?? null) !== null,
+    thread.waitingRequestIds ?? thread.waitingRequestId ?? null,
+  ]);
+
+/** Whether a saved copy holds the run and the request that the row names. */
+function savedCopyIsCurrent(
+  copy: Pick<SavedThreadCopy, "runs" | "asks">,
+  thread: Pick<EnvironmentThreadShell, "latestRun" | "waitingRequestId">,
+): boolean {
+  const run = thread.latestRun;
+  if (run !== null) {
+    const saved = copy.runs.find(({ id }) => id === run.runId);
+    if (saved === undefined || (run.completedAt !== null && !saved.finished)) return false;
+  }
+  return thread.waitingRequestId === undefined || copy.asks.includes(thread.waitingRequestId);
+}
+
+const isEmpty = (thread: EnvironmentThreadShell) =>
+  thread.latestRun === null && thread.itemCount === 0;
+
+/**
+ * Saves the listed threads' newest pages before anyone opens them, one page at a time per machine:
+ * those that wait for the person, unread ones, recent ones, then settled and snoozed ones, each
+ * with the newest message first. Copies are removed in the opposite order once they take more than
+ * `storedBytes`, and a thread that would be the next to go is not fetched, so nothing is removed
+ * and fetched in turns.
+ *
+ * With `ahead` off it saves only a thread that it sees stop working.
+ */
+export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E, R>(
+  views: Stream.Stream<ThreadPageView, E, R>,
+  limits: ThreadPageLimits = THREAD_PAGE_LIMITS,
+) {
+  const threads = yield* EnvironmentThreads.EnvironmentThreads;
+  const scope = yield* Effect.scope;
+
+  let view: ThreadPageView | undefined;
+  let indexed: ThreadPageView["threads"] = [];
+  let rowIndex: ReadonlyMap<string, EnvironmentThreadShell> = new Map();
+  /** The rows by key, built only when asked for: streaming replaces a row many times a second. */
+  const rows = () => {
+    if (view !== undefined && view.threads !== indexed) {
+      indexed = view.threads;
+      rowIndex = new Map(indexed.map((thread) => [keyOf(thread), thread]));
+    }
+    return rowIndex;
+  };
+  /** Ends every wait when the setting changes. */
+  let switched = Deferred.makeUnsafe<void>();
+  const pause = (ms: number) =>
+    Effect.suspend(() => Effect.raceFirst(Effect.sleep(ms), Deferred.await(switched)));
+  let seen: ReadonlyMap<string, SeenThread> = new Map();
+  const versions = new Map<string, string>();
+  /** The version of each row that was dealt with, also where nothing could be saved. */
+  const done = new Map<string, string>();
+  /** Threads that stopped working since their page was saved, though the row may look the same. */
+  const stopped = new Set<string>();
+  /** With `ahead` off, the pages still to save. */
+  const idle = new Map<EnvironmentId, ScopedThreadRef[]>();
+  const copies = new Map<EnvironmentId, Map<string, SavedThreadCopy>>();
+  const spent = new Map<EnvironmentId, { from: number; bytes: number }>();
+  /** Tries that got no answer. Forgotten when the machine comes back. */
+  const failures = new Map<string, number>();
+  const pending = new Set<EnvironmentId>();
+  const working = new Set<EnvironmentId>();
+
+  const listCopies = Effect.fn("ThreadPageSaver.listCopies")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const listed = yield* threads.savedCopies(environmentId);
+    copies.set(environmentId, new Map(listed.map((copy) => [copy.threadId, copy])));
+  });
+
+  /** Every stored copy with its thread's place in the order; undefined for one that must stay. */
+  const rankedCopies = (now: string) =>
+    [...copies].flatMap(([environmentId, saved]) => {
+      const isListed = view?.threads.some((thread) => thread.environmentId === environmentId);
+      return [...saved.values()].map((copy) => {
+        const ref = { environmentId, threadId: copy.threadId };
+        const key = threadKey(ref);
+        const thread = rows().get(key);
+        const stays =
+          // Without its machine's list, nothing says what the copy is worth.
+          !isListed ||
+          view?.unsent.has(key) === true ||
+          threads.isHeld(ref) ||
+          (thread !== undefined && waitsForPerson(thread));
+        const rank: Rank =
+          thread === undefined ? [Tier.Unlisted, copy.savedAt] : rankOf(thread, now);
+        return { ref, key, bytes: copy.bytes, rank: stays ? undefined : rank };
+      });
+    });
+
+  const makeRoom = Effect.fn("ThreadPageSaver.makeRoom")(function* () {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const ranked = rankedCopies(now);
+    let total = ranked.reduce((sum, copy) => sum + copy.bytes, 0);
+    const worstFirst = ranked
+      .flatMap((copy) => (copy.rank === undefined ? [] : [{ ...copy, rank: copy.rank }]))
+      .sort((left, right) => before(right.rank, left.rank));
+    for (const { ref, key, bytes } of worstFirst) {
+      if (total <= limits.storedBytes) return;
+      const dropped = yield* threads.dropSavedCopy(ref, () => {
+        const thread = rows().get(key);
+        return view?.unsent.has(key) !== true && (thread === undefined || !waitsForPerson(thread));
+      });
+      if (!dropped) continue;
+      copies.get(ref.environmentId)?.delete(ref.threadId);
+      total -= bytes;
+    }
+  });
+
+  const nextAhead = (
+    environmentId: EnvironmentId,
+    held: ReadonlySet<string>,
+    now: string,
+  ): EnvironmentThreadShell | undefined => {
+    const saved = copies.get(environmentId);
+    const [next] = [...rows()]
+      .filter(([key, thread]) => {
+        if (thread.environmentId !== environmentId || isEmpty(thread)) return false;
+        if (held.has(key) || threads.isHeld({ environmentId, threadId: thread.id })) return false;
+        if (stopped.has(key)) return true;
+        if (done.get(key) === versions.get(key)) return false;
+        const copy = saved?.get(thread.id);
+        return copy === undefined || !savedCopyIsCurrent(copy, thread);
+      })
+      .map(([key, thread]) => ({ key, thread, rank: rankOf(thread, now) }))
+      .sort((left, right) => before(left.rank, right.rank));
+    if (next === undefined) return undefined;
+    const ranked = rankedCopies(now);
+    const own = ranked.find(({ key }) => key === next.key);
+    const typical = ranked.reduce((sum, { bytes }) => sum + bytes, 0) / Math.max(1, ranked.length);
+    const kept = ranked.reduce(
+      (sum, copy) =>
+        copy.key !== next.key && (copy.rank === undefined || before(copy.rank, next.rank) <= 0)
+          ? sum + copy.bytes
+          : sum,
+      0,
+    );
+    // The rest rank lower still, so none of them has room either.
+    return kept + (own?.bytes ?? typical) <= limits.storedBytes ? next.thread : undefined;
+  };
+
+  /** The time until the machine may be asked for another page; 0 when it may be now. */
+  const budgetWait = (environmentId: EnvironmentId, nowMs: number) => {
+    const window = spent.get(environmentId);
+    if (window === undefined || nowMs - window.from >= limits.linkWindowMs) {
+      spent.set(environmentId, { from: nowMs, bytes: 0 });
+      return 0;
+    }
+    return window.bytes + limits.pageBytes <= limits.linkBytes
+      ? 0
+      : window.from + limits.linkWindowMs - nowMs;
+  };
+
+  const mayStart = (environmentId: EnvironmentId) =>
+    view?.ahead !== true
+      ? (idle.get(environmentId)?.length ?? 0) > 0
+      : view.live.has(environmentId) &&
+        !view.reading.has(environmentId) &&
+        pending.has(environmentId);
+
+  const work = Effect.fn("ThreadPageSaver.work")(function* (environmentId: EnvironmentId) {
+    yield* listCopies(environmentId);
+    const machines = new Set(view?.threads.map((thread) => thread.environmentId));
+    // The copies of a machine that was removed are gone, and no longer take any room.
+    for (const other of copies.keys()) if (!machines.has(other)) copies.delete(other);
+    yield* Effect.forEach(
+      machines,
+      (other) => (copies.has(other) ? Effect.void : listCopies(other)),
+      { discard: true },
+    );
+    const held = new Set<string>();
+    while (mayStart(environmentId)) {
+      if (view?.ahead !== true) {
+        const ref = idle.get(environmentId)?.shift();
+        if (ref === undefined) continue;
+        stopped.delete(threadKey(ref));
+        const result = yield* threads.saveLatestPage(ref);
+        if (result._tag === "saved") {
+          copies.get(environmentId)?.set(ref.threadId, result.copy);
+          yield* makeRoom();
+        }
+        continue;
+      }
+      const nowMs = yield* Clock.currentTimeMillis;
+      const thread = nextAhead(environmentId, held, DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
+      if (thread === undefined) {
+        pending.delete(environmentId);
+        break;
+      }
+      const wait = budgetWait(environmentId, nowMs);
+      if (wait > 0) {
+        yield* pause(wait);
+        // Readers have saved pages of their own meanwhile.
+        yield* listCopies(environmentId);
+        continue;
+      }
+      const ref = { environmentId, threadId: thread.id };
+      const key = threadKey(ref);
+      const version = versionOf(thread);
+      stopped.delete(key);
+      const result = yield* threads.saveLatestPage(ref, {
+        running: true,
+        onBytes: (bytes) => {
+          const window = spent.get(environmentId);
+          if (window !== undefined) window.bytes += bytes;
+        },
+      });
+      if (result._tag === "held") {
+        held.add(key);
+        continue;
+      }
+      if (result._tag === "unavailable") {
+        const failed = (failures.get(key) ?? 0) + 1;
+        failures.set(key, failed);
+        if (failed >= UNAVAILABLE_TRIES) done.set(key, version);
+        yield* pause(UNAVAILABLE_RETRY_MS);
+        continue;
+      }
+      failures.delete(key);
+      done.set(key, version);
+      if (result._tag === "saved") {
+        copies.get(environmentId)?.set(thread.id, result.copy);
+        yield* makeRoom();
+      }
+    }
+  });
+
+  const start = (environmentId: EnvironmentId): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (working.has(environmentId) || !mayStart(environmentId)) return Effect.void;
+      working.add(environmentId);
+      return work(environmentId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Stopped saving a machine's threads ahead.", cause).pipe(
+            Effect.andThen(Effect.sync(() => pending.delete(environmentId))),
+          ),
+        ),
+        Effect.ensuring(Effect.sync(() => working.delete(environmentId))),
+        // What changed as it ended found it still working.
+        Effect.andThen(Effect.suspend(() => start(environmentId))),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
+    });
+
+  yield* Stream.runForEach(views, (next) =>
+    Effect.gen(function* () {
+      const previous = view;
+      view = next;
+      if (next.threads !== previous?.threads) {
+        // Streaming changes one row at a time, and one that kept its object was looked at before.
+        const changed = next.threads.filter((thread, index) => thread !== previous?.threads[index]);
+        const now = DateTime.formatIso(yield* DateTime.now);
+        const went = threadsThatWentIdle(seen, changed, now);
+        seen = went.seen;
+        for (const ref of went.stopped) {
+          stopped.add(threadKey(ref));
+          pending.add(ref.environmentId);
+        }
+        if (!next.ahead) {
+          for (const ref of went.idle) {
+            const queued = idle.get(ref.environmentId) ?? [];
+            idle.set(ref.environmentId, [...queued, ref]);
+          }
+        }
+        for (const thread of changed) {
+          const key = keyOf(thread);
+          const version = versionOf(thread);
+          if (versions.get(key) === version) continue;
+          versions.set(key, version);
+          failures.delete(key);
+          pending.add(thread.environmentId);
+        }
+      }
+      if (next.ahead) idle.clear();
+      if (previous !== undefined && next.ahead !== previous.ahead) {
+        const waits = switched;
+        switched = Deferred.makeUnsafe<void>();
+        yield* Deferred.succeed(waits, undefined);
+      }
+      for (const environmentId of new Set(next.threads.map((thread) => thread.environmentId))) {
+        const joined = next.live.has(environmentId) && previous?.live.has(environmentId) !== true;
+        if (joined) {
+          for (const key of failures.keys()) {
+            if (parseThreadKey(key).environmentId !== environmentId) continue;
+            failures.delete(key);
+            done.delete(key);
+          }
+        }
+        if (joined || (next.ahead && previous?.ahead !== true)) {
+          pending.add(environmentId);
+        }
+        yield* start(environmentId);
+      }
+    }),
+  );
+});
+
+const sameSet = <A>(left: ReadonlySet<A>, right: ReadonlySet<A>) =>
+  left.size === right.size && [...left].every((value) => right.has(value));
+
+/**
+ * An atom that runs the saver while it is mounted. `unsentThreadsAtom` names the threads whose
+ * copies stay whatever they are worth.
+ */
+export function createThreadPageSaverAtom<R, E>(input: {
+  readonly runtime: Atom.AtomRuntime<EnvironmentThreads.EnvironmentThreads | R, E>;
+  readonly threadsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+  readonly aheadAtom: Atom.Atom<boolean>;
+  readonly shellStatusAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellStatus>;
+  readonly requestLoadingAtom: (ref: ScopedThreadRef) => Atom.Atom<boolean>;
+  readonly unsentThreadsAtom: Atom.Atom<ReadonlySet<string>>;
+  readonly limits?: ThreadPageLimits;
+}) {
+  const environmentIdsAtom = Atom.make(
+    (get): ReadonlySet<EnvironmentId> =>
+      new Set(get(input.threadsAtom).map((thread) => thread.environmentId)),
+  ).pipe(Atom.withEquality(sameSet));
+  const liveAtom = Atom.make(
+    (get): ReadonlySet<EnvironmentId> =>
+      new Set(
+        [...get(environmentIdsAtom)].filter(
+          (environmentId) => get(input.shellStatusAtom(environmentId)) === "live",
+        ),
+      ),
+  ).pipe(Atom.withEquality(sameSet));
+  const readingAtom = Atom.make(
+    (get): ReadonlySet<EnvironmentId> =>
+      new Set(
+        get(input.threadsAtom).flatMap((thread) =>
+          thread.waitingRequestKey !== undefined &&
+          get(
+            input.requestLoadingAtom({
+              environmentId: thread.environmentId,
+              threadId: thread.id,
+            }),
+          )
+            ? [thread.environmentId]
+            : [],
+        ),
+      ),
+  ).pipe(Atom.withEquality(sameSet));
+  const viewAtom = Atom.make((get): ThreadPageView => ({
+    threads: get(input.threadsAtom),
+    ahead: get(input.aheadAtom),
+    live: get(liveAtom),
+    reading: get(readingAtom),
+    unsent: get(input.unsentThreadsAtom),
+  }));
+  return input.runtime
+    .atom((get) => runThreadPageSaver(get.stream(viewAtom), input.limits))
+    .pipe(Atom.withLabel("environment-thread-page-saver"));
+}

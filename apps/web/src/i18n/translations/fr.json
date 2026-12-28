@@ -13374,5 +13374,10 @@
   "0308bab3285da649": "Reportés",
   "8e4718c779c60cce": "Clos",
   "092cb92302c2d8ee": ["Impossible de charger l’heure de synchronisation : ", ["cause"]],
-  "190699330e80b587": ["Impossible d’enregistrer l’heure de synchronisation : ", ["cause"]]
+  "190699330e80b587": ["Impossible d’enregistrer l’heure de synchronisation : ", ["cause"]],
+  "c04f288910b851ca": "Enregistrer les fils avant de les ouvrir",
+  "19ae55f7d7f4334e": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Désactivez cette option pour consommer moins de données.",
+  "ac2f19c5b8c88927": "Rétablir la valeur par défaut pour enregistrer les fils avant de les ouvrir",
+  "4e4c0f3d211a6a77": "hors ligne cache préchargement arrière-plan données bande passante",
+  "755a9fb6e4a22de6": ["Impossible de lister les fils enregistrés : ", ["cause"]]
 }

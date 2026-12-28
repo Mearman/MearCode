@@ -93,7 +93,10 @@ describe("searchSettings", () => {
     expect(ids("confirmations")).toEqual(
       expect.arrayContaining(["unpin-confirmation", "terminal-close-confirmation"]),
     );
-    expect(ids("opening threads")).toEqual(["open-threads-at-last-user-message"]);
+    expect(ids("opening threads")).toEqual([
+      "open-threads-at-last-user-message",
+      "save-threads-ahead",
+    ]);
     expect(ids("checkouts")).toContain("project-overview");
   });
 

@@ -9,24 +9,26 @@ import {
   startPendingRequestLoader,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
-  startIdleThreadPageSaver,
+  createThreadPageSaverAtom,
   createOlderSettledThreadAtoms,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   pendingThreadCreationOutcomesAtom,
   selectThreadCreationDetail,
 } from "./pending-thread-creation";
+import { mobilePreferencesAtom } from "./preferences";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
@@ -182,22 +184,37 @@ export function startOpeningEnvironmentThread(environmentId: EnvironmentId, thre
   setTimeout(release, OPENING_THREAD_HOLD_MS);
 }
 
+const saveThreadsAheadAtom = Atom.make((get): boolean => {
+  const preferences = get(mobilePreferencesAtom);
+  return AsyncResult.isSuccess(preferences) && preferences.value.saveThreadsAhead !== false;
+});
+
+/** Threads with a message or another change on the device that was not delivered. */
+const unsentThreadsAtom = Atom.make(
+  (get): ReadonlySet<string> =>
+    new Set([
+      ...get(threadEnvironment.storedThreadKeysAtom),
+      ...Object.values(get(threadOutboxManager.queuedMessagesByThreadKeyAtom)).flatMap((queue) =>
+        queue.map((message) => threadKey(message)),
+      ),
+    ]),
+);
+
+const threadPageSaverAtom = createThreadPageSaverAtom({
+  runtime: connectionAtomRuntime,
+  threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+  aheadAtom: saveThreadsAheadAtom,
+  shellStatusAtom: environmentShell.statusAtom,
+  requestLoadingAtom: pendingRequestAtoms.readingAtom,
+  unsentThreadsAtom,
+});
+
 /**
- * Saves each listed thread's latest page as it stops working, and reads what each waiting thread
- * asks, whatever screen shows.
+ * Saves the listed threads' newest pages before they are opened, and reads what each waiting
+ * thread asks, whatever screen shows.
  */
 export const installIdleThreadPages = () => {
-  const stopPages = startIdleThreadPageSaver({
-    registry: appAtomRegistry,
-    threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
-    save: ({ environmentId, threadId }) =>
-      void runAtomCommand(
-        appAtomRegistry,
-        threadEnvironment.saveLatestPage,
-        { environmentId, input: { threadId } },
-        { reportFailure: false },
-      ),
-  });
+  const stopPages = appAtomRegistry.mount(threadPageSaverAtom);
   const stopRequests = startPendingRequestLoader({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.threadShellsAtom,

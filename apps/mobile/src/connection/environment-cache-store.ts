@@ -1,7 +1,11 @@
 import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
   COMPACT_THREAD_CACHE_SCHEMA_VERSION,
+  decodeSavedThreadCopy,
   decodeSyncStamp,
+  describeStoredThreadCopy,
+  describeThreadCopy,
+  encodeSavedThreadCopy,
   encodeSyncStamp,
   decodeStoredThreadSnapshot,
   Persistence,
@@ -9,6 +13,7 @@ import {
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
   makeThreadCacheWriteOrder,
+  type SavedThreadCopy,
   storedThreadIsOlderThan,
   yieldToHostTimer,
 } from "@t3tools/client-runtime/platform";
@@ -16,6 +21,7 @@ import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { VcsListRefsResult } from "@t3tools/contracts/git";
 import { ServerConfig, ServerProviders } from "@t3tools/contracts/server";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -34,6 +40,7 @@ const yieldToScrollIdle = yieldToHostTimer.pipe(Effect.andThen(waitUntilScrollId
 const SERVER_CONFIG_CACHE_SCHEMA_VERSION = 1;
 const VCS_REFS_CACHE_SCHEMA_VERSION = 1;
 const SYNC_STAMP_SCHEMA_VERSION = 1;
+const THREAD_NOTE_SCHEMA_VERSION = 1;
 
 /**
  * Stamps sit under the kinds of the copies they belong to: an older build's storage screen
@@ -43,6 +50,9 @@ const syncStampRow = (threadId: string | null) =>
   threadId === null
     ? ({ kind: "shell", cacheKey: "stamp" } as const)
     : ({ kind: "thread", cacheKey: `${threadId}:stamp` } as const);
+
+/** What a saved copy holds, under its kind for the same reason. */
+const threadNoteKey = (threadId: string) => `${threadId}:note`;
 
 const StoredServerConfig = Schema.Struct({
   schemaVersion: Schema.Literal(SERVER_CONFIG_CACHE_SCHEMA_VERSION),
@@ -172,6 +182,14 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       Effect.flatMap((text) => Effect.transposeOption(Option.map(text, packThread))),
     );
   const threadWriteOrder = makeThreadCacheWriteOrder();
+  const saveNote = (environmentId: EnvironmentId, copy: SavedThreadCopy) =>
+    database.saveCache(
+      environmentId,
+      "thread",
+      threadNoteKey(copy.threadId),
+      THREAD_NOTE_SCHEMA_VERSION,
+      encodeSavedThreadCopy(copy),
+    );
   return Persistence.EnvironmentCacheStore.of({
     loadShell: Effect.fn("MobileEnvironmentCache.loadShell")((environmentId) =>
       loadDecodedCache({
@@ -248,15 +266,33 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
           if (!isLatest()) return;
           // An older copy of a thread now too large to keep would paint stale on reopen.
           yield* Option.match(payload, {
-            onNone: () => database.removeCache(environmentId, "thread", threadId),
+            onNone: () =>
+              database
+                .removeCache(environmentId, "thread", threadId)
+                .pipe(
+                  Effect.andThen(
+                    database.removeCache(environmentId, "thread", threadNoteKey(threadId)),
+                  ),
+                ),
             onSome: (encoded) =>
-              database.saveCache(
-                environmentId,
-                "thread",
-                threadId,
-                COMPACT_THREAD_CACHE_SCHEMA_VERSION,
-                encoded,
-              ),
+              Effect.gen(function* () {
+                yield* database.saveCache(
+                  environmentId,
+                  "thread",
+                  threadId,
+                  COMPACT_THREAD_CACHE_SCHEMA_VERSION,
+                  encoded,
+                );
+                yield* saveNote(
+                  environmentId,
+                  describeThreadCopy(
+                    threadId,
+                    snapshot.projection,
+                    encoded.length,
+                    yield* Clock.currentTimeMillis,
+                  ),
+                );
+              }),
           }).pipe(Effect.mapError(mapDatabaseError("save-thread")));
         }),
       );
@@ -265,19 +301,25 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       function* (environmentId, snapshot, wanted) {
         const threadId = snapshot.projection.thread.id;
         yield* waitUntilScrollIdle;
-        if (!wanted()) return false;
+        if (!wanted()) return Option.none();
         const payload = yield* encodeStoredThreadSnapshot({
           environmentId,
           threadId,
           snapshot,
         }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
-        if (Option.isNone(payload)) return false;
+        if (Option.isNone(payload)) return Option.none();
         const stored = yield* database
           .loadCache(environmentId, "thread", threadId)
           .pipe(Effect.mapError(mapDatabaseError("save-thread")));
         // This app is the store's only writer, and `wanted` rules out its own readers.
         if (!wanted() || !storedThreadIsOlderThan(Option.getOrUndefined(stored), snapshot))
-          return false;
+          return Option.none();
+        const copy = describeThreadCopy(
+          threadId,
+          snapshot.projection,
+          payload.value.length,
+          yield* Clock.currentTimeMillis,
+        );
         yield* database
           .saveCache(
             environmentId,
@@ -286,9 +328,38 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
             COMPACT_THREAD_CACHE_SCHEMA_VERSION,
             payload.value,
           )
-          .pipe(Effect.mapError(mapDatabaseError("save-thread")));
-        return true;
+          .pipe(
+            Effect.andThen(saveNote(environmentId, copy)),
+            Effect.mapError(mapDatabaseError("save-thread")),
+          );
+        return Option.some(copy);
       },
+    ),
+    listThreads: Effect.fn("MobileEnvironmentCache.listThreads")(
+      function* (environmentId) {
+        const rows = yield* database.listThreadCache(environmentId);
+        const copies = yield* Effect.forEach(rows, (row) =>
+          Effect.gen(function* () {
+            const noted = decodeSavedThreadCopy(row.note);
+            if (Option.isSome(noted)) return [{ ...noted.value, bytes: row.payloadBytes }];
+            // Saved by a version without notes, so it is read this once.
+            const text = yield* database.loadCache(environmentId, "thread", row.cacheKey);
+            yield* yieldToScrollIdle;
+            const copy = Option.isNone(text)
+              ? undefined
+              : describeStoredThreadCopy(
+                  text.value,
+                  row.payloadBytes,
+                  yield* Clock.currentTimeMillis,
+                );
+            if (copy === undefined) return [];
+            yield* saveNote(environmentId, copy);
+            return [copy];
+          }),
+        );
+        return copies.flat();
+      },
+      Effect.mapError(mapDatabaseError("list-threads")),
     ),
     removeThread: Effect.fn("MobileEnvironmentCache.removeThread")((environmentId, threadId) => {
       threadWriteOrder.removeThread(environmentId, threadId);
@@ -297,6 +368,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         .removeCache(environmentId, "thread", threadId)
         .pipe(
           Effect.andThen(database.removeCache(environmentId, stamp.kind, stamp.cacheKey)),
+          Effect.andThen(database.removeCache(environmentId, "thread", threadNoteKey(threadId))),
           Effect.mapError(mapDatabaseError("remove-thread")),
         );
     }),

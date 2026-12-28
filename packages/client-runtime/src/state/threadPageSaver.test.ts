@@ -1,0 +1,338 @@
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import type { SavedThreadCopy } from "../platform/savedThreadCopy.ts";
+import { threadKey } from "./entities.ts";
+import * as EnvironmentThreads from "./environmentThreads.ts";
+import { presentThreadShell, type EnvironmentThreadShell } from "./models.ts";
+import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import {
+  runThreadPageSaver,
+  THREAD_PAGE_LIMITS,
+  type ThreadPageLimits,
+  type ThreadPageView,
+} from "./threadPageSaver.ts";
+
+const machineA = EnvironmentId.make("machine-a");
+const machineB = EnvironmentId.make("machine-b");
+const at = (minute: number) =>
+  DateTime.makeUnsafe(Date.UTC(2026, 5, 20, 1 + Math.floor(minute / 60), minute % 60));
+
+interface RowOptions {
+  readonly machine?: EnvironmentId;
+  readonly running?: boolean;
+  readonly unread?: boolean;
+  readonly asks?: RuntimeRequestId;
+  readonly change?: Partial<OrchestrationV2ThreadShell>;
+}
+
+/** A listed row whose newest message is from `minute`. */
+const row = (id: string, minute: number, options: RowOptions = {}): EnvironmentThreadShell => {
+  const active = options.running === true || options.asks !== undefined;
+  const runId = RunId.make(`run-${id}`);
+  return presentThreadShell(options.machine ?? machineA, {
+    ...v2ThreadShell,
+    id: ThreadId.make(id),
+    status: active ? "running" : "completed",
+    latestRunId: runId,
+    activeRunId: active ? runId : null,
+    activityRunStatus: active ? "running" : null,
+    latestRunCompletedAt: active ? null : at(minute),
+    latestUserMessageAt: at(minute),
+    itemCount: 1,
+    lastVisitedAt: options.unread === true ? at(0) : at(600),
+    pendingRuntimeRequest:
+      options.asks === undefined
+        ? null
+        : { id: options.asks, kind: "command", createdAt: at(minute) },
+    ...options.change,
+  });
+};
+
+const settled = { change: { settledOverride: "settled" } } as const;
+const PAGE_BYTES = 100;
+
+/** Machines and a store that answer at once; `asked` is each page that was fetched, in order. */
+const makeSaver = Effect.fn("makeSaver")(function* (options: {
+  readonly limits?: Partial<ThreadPageLimits>;
+  readonly stored?: ReadonlyArray<ScopedThreadRef & Partial<SavedThreadCopy>>;
+  readonly open?: ReadonlyArray<ScopedThreadRef>;
+  readonly unavailable?: ReadonlySet<string>;
+}) {
+  let views = yield* Queue.unbounded<ThreadPageView>();
+  const asked: Array<string> = [];
+  const dropped: Array<string> = [];
+  const rows = new Map<string, EnvironmentThreadShell>();
+  const open = new Set(options.open?.map(threadKey));
+  const store = new Map(
+    options.stored?.map(({ environmentId, threadId, ...note }) => [
+      threadKey({ environmentId, threadId }),
+      {
+        environmentId,
+        copy: { threadId, bytes: PAGE_BYTES, savedAt: 0, runs: [], asks: [], ...note },
+      },
+    ]),
+  );
+  const threads = EnvironmentThreads.EnvironmentThreads.of({
+    changes: () => Stream.die("the saver never subscribes"),
+    loadEarlier: () => Effect.die("unused"),
+    reconcilePendingWork: () => Effect.die("unused"),
+    forget: () => Effect.die("unused"),
+    saveLatestPage: (ref, saveOptions) =>
+      Effect.gen(function* () {
+        // The answer comes after a turn, as over a link.
+        yield* Effect.yieldNow;
+        const key = threadKey(ref);
+        if (open.has(key)) return { _tag: "held" } as const;
+        const thread = rows.get(key);
+        asked.push(ref.threadId);
+        if (thread === undefined || options.unavailable?.has(ref.threadId)) {
+          return { _tag: "unavailable" } as const;
+        }
+        saveOptions?.onBytes?.(PAGE_BYTES);
+        const run = thread.latestRun;
+        if (run?.completedAt === null && saveOptions?.running !== true) {
+          return { _tag: "unchanged" } as const;
+        }
+        const copy = {
+          threadId: ref.threadId,
+          bytes: PAGE_BYTES,
+          savedAt: 0,
+          runs: run === null ? [] : [{ id: run.runId, finished: run.completedAt !== null }],
+          asks: thread.waitingRequestId === undefined ? [] : [thread.waitingRequestId],
+        };
+        store.set(key, { environmentId: ref.environmentId, copy });
+        return { _tag: "saved", copy } as const;
+      }),
+    savedCopies: (environmentId) =>
+      Effect.sync(() =>
+        [...store.values()].flatMap((entry) =>
+          entry.environmentId === environmentId ? [entry.copy] : [],
+        ),
+      ),
+    isHeld: (ref) => open.has(threadKey(ref)),
+    dropSavedCopy: (ref, wanted) =>
+      Effect.sync(() => {
+        const key = threadKey(ref);
+        if (open.has(key) || !wanted()) return false;
+        dropped.push(ref.threadId);
+        return store.delete(key);
+      }),
+  });
+  const run = () =>
+    runThreadPageSaver(Stream.fromQueue(views), { ...THREAD_PAGE_LIMITS, ...options.limits }).pipe(
+      Effect.provideService(EnvironmentThreads.EnvironmentThreads, threads),
+      // Its workers end with it.
+      Effect.scoped,
+      Effect.forkScoped,
+    );
+  let running = yield* run();
+  return {
+    dropped,
+    stored: () => [...store.values()].map(({ copy }) => copy.threadId),
+    /** Starts another run over the same store, as opening the app again does. */
+    restart: Effect.fn("restart")(function* () {
+      yield* Fiber.interrupt(running);
+      views = yield* Queue.unbounded<ThreadPageView>();
+      running = yield* run();
+    }),
+    /** Shows the list and lets the saver finish what it can do now; returns what it fetched. */
+    show: Effect.fn("show")(function* (
+      listed: ReadonlyArray<EnvironmentThreadShell>,
+      change: Partial<ThreadPageView> = {},
+    ) {
+      for (const thread of listed) {
+        rows.set(threadKey({ environmentId: thread.environmentId, threadId: thread.id }), thread);
+      }
+      asked.length = 0;
+      const view: ThreadPageView = {
+        threads: listed,
+        ahead: true,
+        live: new Set(listed.map((thread) => thread.environmentId)),
+        reading: new Set(),
+        unsent: new Set(),
+        ...change,
+      };
+      // The test clock waits for all that follows from a timer it lets go off.
+      yield* Effect.sleep(1).pipe(
+        Effect.andThen(Queue.offer(views, view)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* TestClock.adjust(1);
+      return [...asked];
+    }),
+    later: Effect.fn("later")(function* (ms: number) {
+      asked.length = 0;
+      yield* TestClock.adjust(ms);
+      return [...asked];
+    }),
+  };
+});
+
+const many = (count: number, make: (index: number) => EnvironmentThreadShell) =>
+  Array.from({ length: count }, (_, index) => make(index));
+
+describe("runThreadPageSaver", () => {
+  it.effect("saves threads that wait first and those put away last, each newest first", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({});
+      const asks = RuntimeRequestId.make("request");
+      const listed = [
+        row("settled", 50, settled),
+        row("recent-old", 10),
+        row("snoozed", 55, { change: { snoozedUntil: at(60 * 24 * 365), snoozedAt: at(56) } }),
+        row("unread-old", 5, { unread: true }),
+        row("running", 20, { running: true }),
+        row("waiting", 1, { asks }),
+        row("unread-new", 6, { unread: true }),
+        row("empty", 59, { change: { latestRunId: null, status: "idle", itemCount: 0 } }),
+      ];
+      expect(yield* saver.show(listed)).toEqual([
+        "waiting",
+        "unread-new",
+        "unread-old",
+        "running",
+        "recent-old",
+        "snoozed",
+        "settled",
+      ]);
+
+      // A running thread streams, and its page is fetched again only once it asks or ends.
+      const streamed = row("running", 20, { running: true, change: { itemCount: 9 } });
+      expect(yield* saver.show([streamed])).toEqual([]);
+      expect(yield* saver.show([row("running", 21, { asks })])).toEqual(["running"]);
+      expect(yield* saver.show([row("running", 22)])).toEqual(["running"]);
+
+      yield* saver.restart();
+      expect(yield* saver.show([...listed.slice(0, 4), row("running", 22)])).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("saves every thread that stops at once, on each machine by itself", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({});
+      const rows = (running: boolean) => [
+        ...many(20, (index) => row(`a${index}`, index, { running })),
+        row("a-settled", 90, { running, ...settled }),
+        ...many(3, (index) => row(`b${index}`, index, { running, machine: machineB })),
+      ];
+      yield* saver.show(rows(true));
+      const stopped = yield* saver.show(rows(false));
+      expect(stopped.filter((id) => id.startsWith("a"))).toEqual([
+        ...many(20, (index) => row(`a${19 - index}`, 0)).map(({ id }) => id),
+        "a-settled",
+      ]);
+      expect(stopped.filter((id) => id.startsWith("b"))).toEqual(["b2", "b1", "b0"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("starts a page only while the link's budget has room for the largest one", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({
+        limits: { linkBytes: 5 * PAGE_BYTES, pageBytes: 2 * PAGE_BYTES, linkWindowMs: 60_000 },
+      });
+      const listed = [
+        ...many(6, (index) => row(`a${index}`, index)),
+        row("b", 1, { machine: machineB }),
+      ];
+      expect((yield* saver.show(listed)).toSorted()).toEqual(["a2", "a3", "a4", "a5", "b"]);
+      expect(yield* saver.later(59_999)).toEqual([]);
+      expect(yield* saver.later(1)).toEqual(["a1", "a0"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("removes the least useful copies, and does not fetch what would be next to go", () =>
+    Effect.gen(function* () {
+      const asks = RuntimeRequestId.make("request");
+      const ref = (id: string) => ({ environmentId: machineA, threadId: ThreadId.make(id) });
+      const copyOf = (id: string, extra: Partial<SavedThreadCopy> = {}) => ({
+        ...ref(id),
+        runs: [{ id: `run-${id}`, finished: true }],
+        ...extra,
+      });
+      const saver = yield* makeSaver({
+        limits: { storedBytes: 5 * PAGE_BYTES },
+        open: [ref("open")],
+        stored: [
+          copyOf("unlisted"),
+          copyOf("open"),
+          copyOf("waiting", { asks: [asks] }),
+          copyOf("unsent"),
+          copyOf("read-old"),
+          copyOf("settled"),
+        ],
+      });
+      const listed = [
+        row("open", 1, settled),
+        row("waiting", 2, { asks }),
+        row("unsent", 3, settled),
+        row("read-old", 4),
+        row("settled", 90, settled),
+        row("read-new", 80),
+        row("unread", 70, { unread: true }),
+      ];
+      const unsent = new Set([threadKey(ref("unsent"))]);
+      expect(yield* saver.show(listed, { unsent })).toEqual(["unread", "read-new"]);
+      expect(saver.dropped).toEqual(["unlisted", "settled", "read-old"]);
+      expect(saver.stored().toSorted()).toEqual([
+        "open",
+        "read-new",
+        "unread",
+        "unsent",
+        "waiting",
+      ]);
+
+      yield* saver.restart();
+      expect(yield* saver.show([...listed], { unsent })).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("switched off, saves only the newest few that it sees stop working", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({});
+      const off = { ahead: false } as const;
+      const rows = (running: boolean) => [
+        ...many(10, (index) => row(`a${index}`, index, { running })),
+        row("settled", 90, { running, ...settled }),
+        row("idle", 95),
+        row("still-running", 96, { running: true }),
+      ];
+      expect(yield* saver.show(rows(true), off)).toEqual([]);
+      expect(yield* saver.show(rows(false), off)).toEqual(
+        many(8, (index) => row(`a${9 - index}`, 0)).map(({ id }) => id),
+      );
+      expect(yield* saver.show([...rows(false)])).toEqual([
+        "still-running",
+        "idle",
+        "a1",
+        "a0",
+        "settled",
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("waits for a machine's list and for what a waiting thread asks", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({ unavailable: new Set(["lost"]) });
+      const listed = [row("a", 1), row("b", 1, { machine: machineB })];
+      expect(yield* saver.show(listed, { live: new Set([machineB]) })).toEqual(["b"]);
+      expect(yield* saver.show(listed, { reading: new Set([machineA]) })).toEqual([]);
+      expect(yield* saver.show(listed)).toEqual(["a"]);
+
+      // One that cannot be had is given up until the machine comes back.
+      const lost = [...listed, row("lost", 2)];
+      expect(yield* saver.show(lost)).toEqual(["lost"]);
+      expect(yield* saver.later(10 * 60_000)).toEqual(["lost", "lost"]);
+      expect(yield* saver.show(lost, { live: new Set() })).toEqual([]);
+      expect(yield* saver.show(lost)).toEqual(["lost"]);
+    }).pipe(Effect.scoped),
+  );
+});

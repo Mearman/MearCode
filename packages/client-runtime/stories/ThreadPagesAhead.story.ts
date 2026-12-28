@@ -80,16 +80,6 @@ const open = (box: HostRef) =>
     },
   });
 
-/** The threads each machine was asked for, in order. */
-const expectAsked = (box: HostRef, ...expected: ReadonlyArray<string>) =>
-  Story.do(`${box.environmentId} was asked for ${expected.join(", ")}`, (state) => {
-    const asked = state
-      .host(box)
-      .httpRequests.filter(({ pathname }) => pathname.endsWith("/bounded"))
-      .map(({ pathname }) => decodeURIComponent(pathname.split("/").at(-2) ?? ""));
-    expect(asked).toEqual(expected);
-  });
-
 const expectSaved = (box: HostRef, ...expected: ReadonlyArray<string>) =>
   Story.do(`${box.environmentId} has copies of ${expected.join(", ")}`, (state) => {
     const saved = [...state.storage.threadCache.keys()]
@@ -109,9 +99,37 @@ describe("Spec: threads saved ahead of opening", () => {
         row(box, "idle-new", "finished", 4),
         row(box, "waiting", "waiting", 2),
       ]),
-      expectAsked(box, "waiting", "idle-new", "running", "idle-old"),
+      ThreadPages.awaitSaved([box, "waiting", "idle-new", "running", "idle-old"]),
       expectSaved(box, "waiting", "idle-new", "running", "idle-old"),
-      Thread.expectHost(box, { subs: { opened: 0, active: 0 } }),
+      Thread.expectHost(box, { boundedRequests: 4, subs: { opened: 0, active: 0 } }),
+
+      // The copy of a thread at work is a point in time, and opening it goes on from there.
+      Thread.mount(box, ThreadId.make("running")),
+      Thread.acceptSub(box, { match: { afterSequence: 7 } }),
+      Thread.expectHost(box, { boundedRequests: 4 }),
+    );
+  });
+
+  it.effect("each machine is asked for no more than its link's budget allows", () => {
+    const boxes = [
+      Thread.box("env-budget-a", pagedServer),
+      Thread.box("env-budget-b", pagedServer),
+    ] as const;
+    const [a, b] = boxes;
+    return Story.make({ name: "link-budget", hosts: boxes })(
+      ...boxes.map(open),
+      ThreadPages.start(
+        [row(a, "a1", "finished", 1), row(a, "a2", "finished", 2), row(b, "b1", "finished", 3)],
+        // Any page is more than one byte, so the first one uses the window up.
+        { limits: { linkBytes: 1, linkWindowMs: 60 * 60_000, pageBytes: 0, storedBytes: 1e9 } },
+      ),
+      ThreadPages.awaitSaved([a, "a2"], [b, "b1"]),
+      Story.settle(),
+      Story.advance("59 minutes"),
+      Thread.expectHost(a, { boundedRequests: 1 }),
+      Story.advance("1 minute"),
+      ThreadPages.awaitSaved([a, "a1"]),
+      Thread.expectHost(a, { boundedRequests: 2 }),
     );
   });
 });

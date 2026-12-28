@@ -236,6 +236,17 @@ export function ChatScreen() {
             void savePreferences({ openThreadsAtLastUserMessage })
           }
         />
+        <ToggleRow
+          title={m(msg("Save threads before you open them"))}
+          description={m(
+            msg(
+              "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Turn off to use less data.",
+            ),
+          )}
+          value={preferences.saveThreadsAhead}
+          disabled={!preferencesLoaded}
+          onChange={(saveThreadsAhead) => void savePreferences({ saveThreadsAhead })}
+        />
       </GroupedSection>
       <GroupedSection title={m(msg("Attachments"))}>
         <ToggleRow

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 
 import { createImageStore } from "./imageStore.ts";
 import { createSyncStampStore } from "./syncStampStore.ts";
+import { createThreadCopyIndex } from "./threadCopyIndex.ts";
 import { createEnvironmentQueryStore, hashQueryKey } from "./queryCache.ts";
 
 describe("createEnvironmentQueryStore", () => {
@@ -154,6 +155,66 @@ describe("createImageStore", () => {
     await open().load("m");
     expect(stored().sort().join("")).toBe("ghijklm");
   });
+});
+
+describe("createThreadCopyIndex", () => {
+  const environmentId = EnvironmentId.make("env-a");
+  const copy = (id: string) => ({
+    threadId: ThreadId.make(id),
+    bytes: 1,
+    savedAt: 1,
+    runs: [{ id: "run", finished: true }],
+    asks: [],
+  });
+  const text = (id: string) =>
+    JSON.stringify({
+      threadId: id,
+      snapshot: {
+        projection: {
+          runs: [{ id: "run", ordinal: 1, completedAt: null }],
+          runtimeRequests: [{ id: "request", status: "pending" }],
+          turnItems: [],
+        },
+      },
+    });
+  const open = (files: Map<string, string>) =>
+    createThreadCopyIndex({
+      read: (path) => Effect.sync(() => files.get(path)),
+      write: (path, contents) =>
+        Effect.sync(() => {
+          files.set(path, contents);
+        }),
+      threadPath: (_environmentId, threadId) => `threads/${threadId}`,
+      size: (path) => Effect.sync(() => files.get(path)?.length ?? 0),
+      listedThreadIds: () => Effect.succeed([ThreadId.make("old"), ThreadId.make("never-saved")]),
+    });
+
+  it.effect("finds the copies from before it, and drops those that the system cleared", () =>
+    Effect.gen(function* () {
+      const files = new Map([["threads/old", text("old")]]);
+      const first = open(files);
+      expect(yield* first.list(environmentId)).toMatchObject([
+        {
+          threadId: "old",
+          bytes: text("old").length,
+          runs: [{ id: "run", finished: false }],
+          asks: ["request"],
+        },
+      ]);
+      for (const id of ["new", "removed", "cleared"]) {
+        files.set(`threads/${id}`, "page");
+        yield* first.put(environmentId, copy(id));
+      }
+      yield* first.remove(environmentId, ThreadId.make("removed"));
+
+      files.delete("threads/cleared");
+      const listed = yield* open(files).list(environmentId);
+      expect(listed.map(({ threadId, bytes }) => [threadId, bytes])).toEqual([
+        ["old", text("old").length],
+        ["new", 4],
+      ]);
+    }),
+  );
 });
 
 describe("createSyncStampStore", () => {

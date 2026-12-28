@@ -14152,5 +14152,10 @@
   "0308bab3285da649": "Uśpione",
   "8e4718c779c60cce": "Dokończone",
   "092cb92302c2d8ee": ["Nie udało się wczytać czasu synchronizacji: ", ["cause"]],
-  "190699330e80b587": ["Nie udało się zapisać czasu synchronizacji: ", ["cause"]]
+  "190699330e80b587": ["Nie udało się zapisać czasu synchronizacji: ", ["cause"]],
+  "c04f288910b851ca": "Zapisuj wątki przed otwarciem",
+  "19ae55f7d7f4334e": "Przechowuje na tym urządzeniu najnowsze, nieprzeczytane i oczekujące wątki, aby otwierały się od razu i dały się czytać bez połączenia. Wyłącz, aby zużywać mniej danych.",
+  "ac2f19c5b8c88927": "Przywróć domyślne ustawienie zapisywania wątków przed otwarciem",
+  "4e4c0f3d211a6a77": "offline pamięć podręczna wstępne ładowanie w tle dane przepustowość",
+  "755a9fb6e4a22de6": ["Nie udało się wyświetlić listy zapisanych wątków: ", ["cause"]]
 }

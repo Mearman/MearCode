@@ -13315,5 +13315,10 @@
   "0308bab3285da649": "Pospuestos",
   "8e4718c779c60cce": "Resueltos",
   "092cb92302c2d8ee": ["No se pudo cargar la hora de sincronización: ", ["cause"]],
-  "190699330e80b587": ["No se pudo guardar la hora de sincronización: ", ["cause"]]
+  "190699330e80b587": ["No se pudo guardar la hora de sincronización: ", ["cause"]],
+  "c04f288910b851ca": "Guardar los hilos antes de abrirlos",
+  "19ae55f7d7f4334e": "Conserva en este dispositivo los hilos recientes, sin leer y en espera, para que se abran al instante y puedan leerse sin conexión. Desactívalo para usar menos datos.",
+  "ac2f19c5b8c88927": "Restablecer guardar los hilos antes de abrirlos al valor predeterminado",
+  "4e4c0f3d211a6a77": "sin conexión caché precargar segundo plano datos ancho de banda",
+  "755a9fb6e4a22de6": ["No se pudieron listar los hilos guardados: ", ["cause"]]
 }

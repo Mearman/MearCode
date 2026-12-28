@@ -25,6 +25,11 @@ export type ThreadSnapshotLoadOptions = {
   readonly deferTurns?: boolean;
   /** Ask for `historyGapCursor`; see `TimelineHistoryGaps`. */
   readonly historyGap?: boolean;
+  /**
+   * Told the size of each response body once decompressed, so never less than the link carried,
+   * also for a load that fails afterwards.
+   */
+  readonly onBytes?: (bytes: number) => void;
 };
 
 export class ThreadSnapshotLoader extends Context.Service<
