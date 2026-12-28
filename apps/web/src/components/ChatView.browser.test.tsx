@@ -723,18 +723,59 @@ it("a message sends in browsers without Promise.withResolvers, such as Safari be
 const provisionalRowState = () =>
   document.querySelector("[data-provisional-row]")?.getAttribute("data-provisional-row");
 
-/** Loads the thread and expects `message` to rest where its provisional row was. */
+/** Records where each painted frame shows the bottom of `find`'s element, until disposed. */
+function recordPaintedBottoms(find: () => Element | undefined): Disposable & {
+  readonly values: ReadonlyArray<number>;
+} {
+  const values: number[] = [];
+  // A new observer measures its element once the frame's layout and resize callbacks are done, which is what the frame paints.
+  const painted = new IntersectionObserver((entries) => {
+    for (const { target, boundingClientRect } of entries) {
+      painted.unobserve(target);
+      // React can reuse the element for other text of the same message.
+      if (target === find()) values.push(boundingClientRect.bottom);
+    }
+  });
+  let frame = 0;
+  const next = () => {
+    const element = find();
+    if (element) painted.observe(element);
+    // oxlint-disable-next-line t3code/no-frame-waits-in-browser-tests -- Records frames and waits for none; only a painted frame shows a jump that corrects itself.
+    frame = requestAnimationFrame(next);
+  };
+  next();
+  return {
+    values,
+    [Symbol.dispose]: () => {
+      cancelAnimationFrame(frame);
+      painted.disconnect();
+    },
+  };
+}
+
+/** Loads the thread and expects no painted frame to show `message` away from its provisional row. */
 async function expectKeptPlace(message: Locator, release: () => void) {
   const bottom = () => message.element().getBoundingClientRect().bottom;
   // Up long enough to have been read; a faster load opens at the end like any other.
-  await vi.waitFor(() => expect(provisionalRowState()).toBe("read"));
+  await vi.waitFor(() => expect(provisionalRowState()).toBe("read"), 5_000);
   const before = bottom();
+  using painted = recordPaintedBottoms(() => message.elements()[0]);
   release();
-  await vi.waitFor(() => expect(provisionalRowState()).toBeUndefined());
+  // Its own row has replaced it, and has been put back in its place.
+  await vi.waitFor(() => expect(provisionalRowState()).toBeUndefined(), 10_000);
   await expect.element(page.getByText(/ · Loading messages\.\.\./)).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(Math.abs(bottom() - before)).toBeLessThan(5));
+  const moved = painted.values.map((value) => Math.round(Math.abs(value - before)));
+  expect(moved).not.toHaveLength(0);
+  expect(Math.max(...moved), `per frame: ${moved.join(" ")}`).toBeLessThan(5);
+  expect(Math.abs(bottom() - before)).toBeLessThan(5);
   expect(message.elements()).toHaveLength(1);
 }
+
+const timelineEl = () => document.querySelector(".messages-timeline-scroll")!;
+const distanceFromEnd = () => {
+  const { scrollHeight, scrollTop, clientHeight } = timelineEl();
+  return scrollHeight - scrollTop - clientHeight;
+};
 
 it.for([
   { reply: "short", paragraphs: 1 },
@@ -843,11 +884,29 @@ it.for([
     thread: threadEndingWith("held-tools", 8, "running", (at) => {
       const note = said(at("note", 1), "Reading the parser first.");
       return {
-        items: [asked(at("prompt", 0), "Fix the parser"), note, ...commands(at, 2, 6)],
+        items: [
+          asked(at("prompt", 0), "Fix the parser"),
+          note,
+          ...commands(at, 2, 3),
+          { ...at("notice", 5), type: "system_notice", message: "The model changed." },
+          ...commands((id, ordinal) => at(`later-${id}`, ordinal), 6, 3),
+        ],
         newest: { id: note.id, role: "assistant", text: note.text },
       };
     }),
     text: "Reading the parser first.",
+    away: true,
+  },
+  {
+    name: "one line of tool calls under a note",
+    thread: threadEndingWith("held-line", 8, "running", (at) => {
+      const note = said(at("note", 1), "Reading the lexer first.");
+      return {
+        items: [asked(at("prompt", 0), "Fix the lexer"), note, ...commands(at, 2, 6)],
+        newest: { id: note.id, role: "assistant", text: note.text },
+      };
+    }),
+    text: "Reading the lexer first.",
     away: false,
   },
   {
@@ -886,15 +945,31 @@ it.for([
     away: true,
   },
   {
+    name: "a notice a line tall after a finished turn's reply",
+    thread: threadEndingWith("held-notice", 8, "completed", (at) => {
+      const reply = said(at("reply", 1), "The notice comes next.");
+      return {
+        items: [
+          asked(at("prompt", 0), "Check the parser"),
+          reply,
+          { ...at("notice", 2), type: "system_notice", message: "The agent restarted." },
+        ],
+        newest: { id: reply.id, role: "assistant", text: reply.text },
+      };
+    }),
+    text: "The notice comes next.",
+    away: true,
+  },
+  {
     name: "tool calls in a thread too short to scroll",
     thread: threadEndingWith("held-short", 1, "running", (at) => {
-      const prompt = asked(at("prompt", 0), "Fix the lexer");
+      const prompt = asked(at("prompt", 0), "Rename the lexer");
       return {
         items: [prompt, ...commands(at, 1, 2)],
         newest: { id: prompt.id, role: "user", text: prompt.text },
       };
     }),
-    text: "Fix the lexer",
+    text: "Rename the lexer",
     away: true,
   },
 ])(
@@ -909,10 +984,52 @@ it.for([
     await expect.element(message).toBeVisible();
     await expect.element(page.getByText(/ · Loading messages\.\.\./)).toBeVisible();
     await expectKeptPlace(message, frames.release);
-    // Whatever loaded below the message is a press away.
     const toEnd = page.getByRole("button", { name: "Scroll to end" });
-    if (away) await expect.element(toEnd).toBeVisible();
-    else await expect.element(toEnd).not.toBeInTheDocument();
+    const later = {
+      ...itemBase(thread.id, thread.runs.at(-1)!.id, `${thread.id}-later-plan`, 99),
+      type: "proposed_plan" as const,
+      planId: PlanId.make(`${thread.id}-later-plan`),
+      markdown: "# Later plan\n\n1. Read it\n2. Change it\n3. Test it",
+      streaming: false,
+    };
+    const addLater = () =>
+      pushThreadEvent({
+        id: EventId.make(`${thread.id}-later-plan`),
+        type: "turn-item.updated",
+        threadId: thread.id,
+        runId: later.runId,
+        occurredAt: later.updatedAt,
+        payload: later,
+      });
+    if (!away) {
+      // Nothing to notice moved, so the list still follows what the agent does next.
+      addLater();
+      await expect.element(page.getByText("Later plan")).toBeVisible();
+      await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2), 5_000);
+      return;
+    }
+    // Whatever loaded below the message is a press away, and stays there until it is pressed.
+    await expect.element(toEnd).toBeVisible();
+    const left = distanceFromEnd();
+    expect(left).toBeGreaterThan(4);
+    // A scroll the reader did not make, this close to the end, does not start following it again.
+    timelineEl().scrollTop -= 1;
+    const place = message.element().getBoundingClientRect().bottom;
+    using painted = recordPaintedBottoms(() => message.elements()[0]);
+    // The list reads a scroll in the frame after it.
+    await vi.waitFor(() => expect(painted.values.length).toBeGreaterThan(2), 5_000);
+    addLater();
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeGreaterThan(left + 40), 5_000);
+    await expect.element(toEnd).toBeVisible();
+    expect(Math.max(...painted.values.map((value) => Math.abs(value - place)))).toBeLessThan(5);
+    await userEvent.click(toEnd);
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2), 5_000);
+    // The blank space that kept a short thread's message down there goes with the hold.
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector("[data-provisional-space]")!.getBoundingClientRect().height,
+      ).toBe(0),
+    );
   },
 );
 

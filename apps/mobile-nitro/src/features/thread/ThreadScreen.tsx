@@ -1,10 +1,13 @@
 import {
   openingThreadLabel,
   openingThreadRows,
-  PROVISIONAL_ROW_READ_MS,
   provisionalFeedMessageId,
-  provisionalRowPlacement,
 } from "@t3tools/client-runtime/state/opening-thread";
+import {
+  type ProvisionalAnchor,
+  stepProvisionalAnchor,
+  visibleProvisionalSpace,
+} from "@t3tools/client-runtime/state/provisional-row-hold";
 import { savedCopyHeaderLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { useNowMinuteMs } from "../usage/UsageLimits";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
@@ -103,6 +106,7 @@ import {
   List,
   type ListItem,
   type ListRenderers,
+  type ScrollEvent,
   Text,
   View,
 } from "nitro-ui-renderer";
@@ -257,17 +261,6 @@ const ENTRY_CELL_TYPES = [
   "entry",
 ] as const;
 type EntryCellType = (typeof ENTRY_CELL_TYPES)[number];
-
-/** The row a provisional message shows as, kept where it is when the loaded rows replace it. */
-interface ProvisionalAnchor {
-  readonly type: EntryCellType;
-  readonly key: string;
-  /** The list's end, above the composer, where the message shows before anything follows it. */
-  readonly alignment: 1;
-  readonly shownAt: number;
-  /** Once loaded: the last user message then. A later one takes the view. */
-  readonly loadedWith: string | null | undefined;
-}
 
 interface JumpAnchor {
   readonly type: EntryCellType;
@@ -1733,8 +1726,10 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     pendingThreadMessageJump(threadKey),
   );
   const [jumpAnchor, setJumpAnchor] = useState<JumpAnchor | null>(null);
-  const [provisionalAnchor, setProvisionalAnchor] = useState<ProvisionalAnchor | null>(null);
-  const [keepsProvisionalSpace, setKeepsProvisionalSpace] = useState(false);
+  const [provisionalAnchor, setProvisionalAnchor] =
+    useState<ProvisionalAnchor<EntryCellType> | null>(null);
+  /** Blank space kept above the first row of a thread that loaded over its provisional row. */
+  const [provisionalSpace, setProvisionalSpace] = useState(0);
   const revealedMessageId = jumpId ?? jumpAnchor?.sourceId ?? null;
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set());
   const [expandedRows, setExpandedRows] = useState<ReadonlySet<string>>(new Set());
@@ -1985,31 +1980,6 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         },
       });
     }
-    const provisionalId = provisionalFeedMessageId(feed);
-    const provisionalEntry =
-      provisionalId === null ? undefined : presented.find((entry) => entry.id === provisionalId);
-    const settlesProvisional =
-      provisionalAnchor?.loadedWith === undefined && provisionalId === null && presented.length > 0
-        ? provisionalAnchor
-        : null;
-    const placement =
-      settlesProvisional === null ||
-      Date.now() - settlesProvisional.shownAt < PROVISIONAL_ROW_READ_MS
-        ? null
-        : provisionalRowPlacement({
-            rows: presented,
-            messageId: settlesProvisional.key,
-            hasMoreHistory,
-          });
-    const addsProvisionalSpace = keepsProvisionalSpace || placement?.needsSpace === true;
-    // The list rests short content at its top, but the loaded thread opens at its end.
-    if (provisionalId !== null || addsProvisionalSpace) {
-      listed.unshift({
-        type: "provisionalSpace",
-        key: "provisional-space",
-        data: { height: screenHeight },
-      });
-    }
     if (mergeBackPending) {
       listed.push({ type: "mergeBack", key: `merge-back:${threadId}`, data: null });
     }
@@ -2032,10 +2002,37 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     }
 
     const lastUserMessage = listed.findLast((item) => item.type === "user-message");
+    const provisionalId = provisionalFeedMessageId(feed);
+    const provisionalEntry = presented.find((entry) => entry.id === provisionalId);
+    // Last, so it counts every row after the message: "Settled", merged context and guests too.
+    const step = stepProvisionalAnchor({
+      anchor: provisionalAnchor,
+      provisional:
+        provisionalEntry === undefined
+          ? null
+          : { type: entryCellType(provisionalEntry), key: provisionalEntry.id },
+      loadedKeys:
+        provisionalId === null && presented.length > 0 ? listed.map(({ key }) => key) : [],
+      hasMoreHistory,
+      lastUserMessageKey: lastUserMessage?.key ?? null,
+      now: Date.now(),
+    });
+    // oxlint-disable-next-line react/set-state-in-effect -- The feed is built here for the native List, and only its built rows say what follows the message.
+    if (step.anchor !== provisionalAnchor) setProvisionalAnchor(step.anchor);
+    // The list rests short content at its top, but the loaded thread opens at its end.
+    const space =
+      step.space === "full" ? screenHeight : step.space === "none" ? 0 : provisionalSpace;
+    if (space !== provisionalSpace) setProvisionalSpace(space);
+    if (space > 0) {
+      listed.unshift({
+        type: "provisionalSpace",
+        key: "provisional-space",
+        data: { height: space },
+      });
+    }
     // Setup and pending rows can arrive before the feed; only its own rows decide the anchor.
     if (openAnchorKey === undefined && presented.length > 0 && feedItems === items) {
       const anchor = openAtLastUserMessage ? lastUserMessage : undefined;
-      // oxlint-disable-next-line react/set-state-in-effect -- The feed is built here for the native List; its first rows decide the opening anchor once.
       setOpenAnchorKey(anchor?.key ?? null);
       // The anchor reaches the list before its first rows, so it never paints the end first.
       if (anchor) return;
@@ -2048,12 +2045,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       setOpenAnchorKey(lastUserMessage.key);
     }
     if (jumpId !== null) {
-      const step = threadMessageJumpStep({ sourceId: jumpId, feed, presented, latestRun });
-      if (step._tag === "show") {
-        const { id: key } = step.entry;
+      const jumpStep = threadMessageJumpStep({ sourceId: jumpId, feed, presented, latestRun });
+      if (jumpStep._tag === "show") {
+        const { id: key } = jumpStep.entry;
         setOpenAnchorKey(null);
         setJumpAnchor((previous) => ({
-          type: entryCellType(step.entry),
+          type: entryCellType(jumpStep.entry),
           key,
           // The list only moves for a changed anchor, so a repeated jump to one row must differ.
           alignment: previous?.key === key && previous.alignment === 0 ? 0.001 : 0,
@@ -2061,12 +2058,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           lastUserMessageKey: lastUserMessage?.key,
         }));
         finishThreadMessageJump(threadKey);
-      } else if (step._tag === "unfold") {
-        foldExpansion.toggle(step.fold.runId, step.fold.deferredWorkItemIds);
-      } else if (step._tag === "load" && (projection === null || historyLoading)) {
+      } else if (jumpStep._tag === "unfold") {
+        foldExpansion.toggle(jumpStep.fold.runId, jumpStep.fold.deferredWorkItemIds);
+      } else if (jumpStep._tag === "load" && (projection === null || historyLoading)) {
         // The rows that arrive run this again.
       } else if (
-        step._tag === "load" &&
+        jumpStep._tag === "load" &&
         historyError === null &&
         (hasMoreHistory || items.some((row) => row.item.deferredWork?.deferredTurn === true))
       ) {
@@ -2081,29 +2078,6 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       // A sent message takes the view back from the jump.
       setJumpAnchor(null);
       if (openAtLastUserMessage && lastUserMessage) setOpenAnchorKey(lastUserMessage.key);
-    }
-    const lastUserMessageKey = lastUserMessage?.key ?? null;
-    if (provisionalEntry !== undefined) {
-      // Set before the loaded rows arrive, so the list never paints them around another row.
-      if (provisionalAnchor?.key !== provisionalEntry.id) {
-        setProvisionalAnchor({
-          type: entryCellType(provisionalEntry),
-          key: provisionalEntry.id,
-          alignment: 1,
-          shownAt: Date.now(),
-          loadedWith: undefined,
-        });
-      }
-    } else if (settlesProvisional !== null) {
-      setProvisionalAnchor(
-        placement?.held === true ? { ...settlesProvisional, loadedWith: lastUserMessageKey } : null,
-      );
-      if (addsProvisionalSpace) setKeepsProvisionalSpace(true);
-    } else if (
-      provisionalAnchor?.loadedWith !== undefined &&
-      provisionalAnchor.loadedWith !== lastUserMessageKey
-    ) {
-      setProvisionalAnchor(null);
     }
     // Retaining row versions alone still queues a UIKit snapshot.
     let cancelled = false;
@@ -2243,7 +2217,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     items,
     jumpAnchor,
     jumpId,
-    keepsProvisionalSpace,
+    provisionalSpace,
     provisionalAnchor,
     openAnchorKey,
     openAtLastUserMessage,
@@ -2357,6 +2331,13 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
             : provisionalAnchor
               ? { anchorItem: provisionalAnchor }
               : {})}
+        {...(provisionalSpace > 0 && projection !== null
+          ? {
+              // A thread long enough to scroll past the space does not need it.
+              onScroll: ({ contentOffset }: ScrollEvent) =>
+                setProvisionalSpace((current) => visibleProvisionalSpace(current, contentOffset.y)),
+            }
+          : {})}
         // UIKit insets top/bottom safe area; KeyboardInset covers the composer up to its top edge.
         contentPadding={{
           left: contentSidesLeft,
@@ -2367,7 +2348,16 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         layout={{ flex: 1 }}
       />
     ),
-    [rows, jumpAnchor, openAnchorKey, provisionalAnchor, contentSidesLeft, contentSidesRight],
+    [
+      rows,
+      jumpAnchor,
+      openAnchorKey,
+      provisionalAnchor,
+      provisionalSpace,
+      projection,
+      contentSidesLeft,
+      contentSidesRight,
+    ],
   );
 
   const showEmptyPlaceholder =

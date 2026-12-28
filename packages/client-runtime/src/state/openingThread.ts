@@ -31,30 +31,6 @@ export function provisionalFeedMessageId(feed: ReadonlyArray<ThreadFeedEntry>): 
   return entry?.type === "message" ? entry.message.id : null;
 }
 
-/** How long a provisional row is on screen before it counts as read and has to keep its place. */
-export const PROVISIONAL_ROW_READ_MS = 400;
-
-// Even one-line tool rows fill a tall viewport by this many.
-const ROWS_THAT_FILL_A_VIEWPORT = 40;
-
-/**
- * What the loaded rows need for a provisional message to keep its place at the end of the
- * viewport. `held`: rows follow it, and a list resting at its end would push it up. `needsSpace`:
- * the thread may have too little above the message for the list to scroll it back down.
- */
-export function provisionalRowPlacement(input: {
-  readonly rows: ReadonlyArray<{ readonly id: string }>;
-  readonly messageId: string;
-  readonly hasMoreHistory: boolean;
-}): { readonly held: boolean; readonly needsSpace: boolean } {
-  const index = input.rows.findIndex((row) => row.id === input.messageId);
-  if (index < 0) return { held: false, needsSpace: false };
-  return {
-    held: index < input.rows.length - 1,
-    needsSpace: !input.hasMoreHistory && index < ROWS_THAT_FILL_A_VIEWPORT,
-  };
-}
-
 /** What a thread with nothing saved on this device can show before its detail arrives. */
 export interface OpeningThread {
   /** Null when the thread is at rest with nothing finished to name. */

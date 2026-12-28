@@ -998,6 +998,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       citationRequest === null &&
       anchorMessageId === null &&
       !jump.pending,
+    following: liveFollowEnabled,
     onLeftEnd: reportLeftEnd,
   });
   // Z: syncs LegendList's scroll position with which thread it shows. The list
@@ -1355,7 +1356,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     if (restoringThreadPosition || listRef.current?.getState?.().data !== rows) return;
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
     if (isAtEnd !== undefined && !citationPositioning) {
-      onIsAtEndChange(isAtEnd);
+      onIsAtEndChange(isAtEnd && !provisionalHold.resting);
     }
     scheduleMinimapRefresh();
     if (historyControls !== undefined || historyAutoLoadRef.current.phase !== "idle") {

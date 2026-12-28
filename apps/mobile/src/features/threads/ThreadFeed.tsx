@@ -1,8 +1,6 @@
 import {
   isProvisionalTurnItem,
-  PROVISIONAL_ROW_READ_MS,
   provisionalFeedMessageId,
-  provisionalRowPlacement,
 } from "@t3tools/client-runtime/state/opening-thread";
 import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
@@ -248,7 +246,7 @@ import {
   subscribeClipboardWriteStart,
 } from "../../lib/clipboardWriteObserver";
 import { useDeadlinePassed } from "../../lib/clock";
-import { useDelayedStatus } from "../../lib/useDelayedStatus";
+import { useProvisionalRowHold } from "./useProvisionalRowHold";
 import { copyTextWithHaptic, tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
@@ -4986,61 +4984,27 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Jumping to a different message whose row index is unchanged must still land the jump.
   }, [jumpToMessageId, jumpIndex]);
 
-  // The list rests at its end, so whatever loads below a provisional message would push it away.
-  // Once the message has been up long enough to be read, the loaded row is put back in its place.
-  const readProvisionalId = useDelayedStatus(feedThreadKey, provisionalId, PROVISIONAL_ROW_READ_MS);
-  const [readMessage, setReadMessage] = useState<{ key: string; id: MessageId } | null>(null);
-  const [heldMessageId, setHeldMessageId] = useState<MessageId | null>(null);
-  const [provisionalSpaceKey, setProvisionalSpaceKey] = useState<string | null>(null);
-  const belowProvisionalRef = useRef(0);
-  if (readMessage !== null && readMessage.key !== feedThreadKey) setReadMessage(null);
-  else if (
-    provisionalId !== null &&
-    readProvisionalId === provisionalId &&
-    readMessage?.id !== provisionalId
-  ) {
-    setReadMessage({ key: feedThreadKey, id: provisionalId });
-  } else if (readMessage !== null && provisionalId === null && groupedFeed.length > 0) {
-    setReadMessage(null);
-    const placement = provisionalRowPlacement({
-      rows: groupedFeed,
-      messageId: readMessage.id,
-      hasMoreHistory: props.historyControls?.hasMoreHistory === true,
-    });
-    if (placement.held && restsAtEnd && jumpToMessageId === null && !props.anchorMessageId) {
-      setHeldMessageId(readMessage.id);
-      if (placement.needsSpace) setProvisionalSpaceKey(feedThreadKey);
-    }
-  }
-  const measureBelowProvisional = () => {
-    const state = listRef.current?.getState();
-    const index = provisionalId === null ? undefined : state?.indexByKey(provisionalId);
-    if (!state || index === undefined) return;
-    let below = footerSizeRef.current;
-    for (let after = index + 1; after < groupedFeed.length; after += 1) {
-      below += state.sizeAtIndex(after);
-    }
-    belowProvisionalRef.current = below;
-  };
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the native list to the loaded message after the commit that rendered its row
-  useEffect(() => {
-    const list = listRef.current;
-    if (heldMessageId === null || !list) return;
-    let cancelled = false;
-    void list
-      .scrollToKey({
-        key: heldMessageId,
-        viewPosition: 1,
-        viewOffset: -belowProvisionalRef.current,
-        animated: false,
-      })
-      .then(() => {
-        if (!cancelled) setHeldMessageId(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [heldMessageId, listRef]);
+  const provisionalSpaceRef = useRef(0);
+  const provisionalHold = useProvisionalRowHold({
+    listRef,
+    threadKey: feedThreadKey,
+    provisionalId,
+    rows: groupedFeed,
+    // Undefined until the loaded rows have said whether it opens at the last user message.
+    opensAtEnd:
+      jumpToMessageId !== null || props.anchorMessageId
+        ? false
+        : openAnchorMessageId === undefined
+          ? undefined
+          : true,
+    restsAtEnd,
+    readLengths: () => ({
+      header: headerSizeRef.current - provisionalSpaceRef.current + FEED_PADDING_TOP,
+      footer: footerSizeRef.current,
+      insets: (usesNativeAutomaticInsets ? anchorTopInset : 0) + contentInsetEndAdjustment.get(),
+    }),
+  });
+  const provisionalSpace = provisionalHold.space;
 
   const viewportRef = useRef<ViewInstance>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this feed so read aloud can scroll the word it reads into view
@@ -5373,7 +5337,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const preserveDisclosurePosition = useStableCallback(captureDisclosurePosition);
 
   const handleItemSizeChanged = (info: { readonly itemKey: string; readonly size: number }) => {
-    measureBelowProvisional();
+    provisionalHold.measured();
     // A stream can resize rows every frame. Let an idle toggle finish if work starts mid-hold.
     if (!working && disclosureMotionRef.current && !disclosureMotionRef.current.playing) {
       settleDisclosureAfterLayout();
@@ -5793,7 +5757,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             // A send with the keyboard open scrolls to the end once the keyboard has closed; following
             // the new row while it closes jumps the feed against the keyboard.
             maintainScrollAtEnd={
-              jumpReady || heldMessageId !== null || props.sendingWithKeyboard
+              jumpReady || provisionalHold.moving || props.sendingWithKeyboard
                 ? false
                 : THREAD_FEED_MAINTAIN_SCROLL_AT_END
             }
@@ -5843,7 +5807,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onLayout={handleMetricsChange}
             onMetricsChange={({ headerSize, footerSize }) => {
               if (Number.isFinite(footerSize)) footerSizeRef.current = footerSize;
-              measureBelowProvisional();
+              provisionalHold.measured();
               if (Number.isFinite(headerSize)) {
                 headerSizeRef.current = headerSize;
               }
@@ -5852,7 +5816,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onScroll={handleScroll}
             onScrollBeginDrag={(event) => {
               isDraggingRef.current = true;
-              setHeldMessageId(null);
+              provisionalHold.release();
               keyboardDismissDragOriginRef.current =
                 Platform.OS === "ios" && KeyboardController.isVisible()
                   ? event.nativeEvent.contentOffset.y
@@ -5873,8 +5837,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             ListHeaderComponent={
               <>
                 {usesNativeAutomaticInsets ? null : <View style={{ height: topContentInset }} />}
-                {provisionalSpaceKey === feedThreadKey ? (
-                  <View style={{ height: viewportHeight }} />
+                {provisionalSpace > 0 ? (
+                  <View
+                    style={{ height: provisionalSpace }}
+                    onLayout={(event) => {
+                      provisionalSpaceRef.current = event.nativeEvent.layout.height;
+                    }}
+                  />
                 ) : null}
                 {setupAnchorIndex < 0 && props.worktreeSetup ? (
                   <WorktreeSetupCard

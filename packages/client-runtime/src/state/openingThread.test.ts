@@ -12,7 +12,6 @@ import {
   isProvisionalTurnItem,
   openingThreadLabel,
   openingThreadRows,
-  provisionalRowPlacement,
 } from "./openingThread.ts";
 import { v2Now, v2Projection, v2ThreadId, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
@@ -94,17 +93,6 @@ it("carries a reply's attachments, and the run it is part of only while that run
   const runId = RunId.make("run-active");
   expect(row(null)).toMatchObject({ runId: null, attachments: [attachment] });
   expect(row(runId)).toMatchObject({ runId, attachments: [attachment] });
-});
-
-it("holds a provisional message in place only when loaded rows follow it", () => {
-  const rows = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `${index}` }));
-  const place = (count: number, messageId: string, hasMoreHistory = false) =>
-    provisionalRowPlacement({ rows: rows(count), messageId, hasMoreHistory });
-  expect(place(3, "2")).toEqual({ held: false, needsSpace: true });
-  expect(place(3, "1")).toEqual({ held: true, needsSpace: true });
-  expect(place(3, "1", true)).toEqual({ held: true, needsSpace: false });
-  expect(place(200, "150")).toEqual({ held: true, needsSpace: false });
-  expect(place(3, "folded away")).toEqual({ held: false, needsSpace: false });
 });
 
 it("keeps the state of a thread whose server lists no message", () => {

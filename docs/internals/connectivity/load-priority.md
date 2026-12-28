@@ -31,7 +31,7 @@ If the machine cannot be reached, the copy stays readable and says so.
 
 The list carries one message for each thread: the newest one the person wrote or the agent finished, cut to its last few lines, because a thread opens at its end and the rest then loads above them. A reply still being written is left out, because it would change the list on every device with each piece of text. So is anything the loaded thread would not show as the person's or the agent's own words, such as a guest's message or an answer that sits in its question's card, since it would change hands or vanish as the thread loads. A client waits until it has looked for a saved copy, then shows this message under its own identity, so the loaded message takes its place, and offers no copying, quoting or reading aloud until then. A link or a quote that points at it waits for the loaded message. A reply's attachments are listed with it, so the row is as tall as the loaded one.
 
-Once the message has been on screen long enough to be read, it keeps its place when the thread loads. If more follows it, such as tool calls, a reply being written or a card, that is below the edge of the screen and one press away. A thread that loads before then opens at its end as usual.
+Once the message has been on screen long enough to be read, it keeps its place when the thread loads. If more follows it, such as tool calls, a reply being written or a card, that is below the edge of the screen and one press away. A short thread gets the blank space above it that this takes, and no more, until the reader goes to its end. A thread that loads before then opens at its end as usual.
 
 A stock server lists no message, so against one only the title and state show.
 
