@@ -63,7 +63,7 @@ const makeFindEarlyAnswer = (config: Partial<FindMyWay.RouterConfig>) => {
 };
 
 /**
- * Holds requests until the server takes commands. A starting server describes itself, so that it is told apart from one that is gone, and refuses a token that no stored session can make good. Every other request, the desktop's readiness proof among them, waits. The route itself refuses, so only those that authenticate first are let through.
+ * Holds requests until the server takes commands. A starting server describes itself, so that it is told apart from one that is gone, and refuses a token that no stored session can make good. Every other request, the desktop's readiness proof among them, waits. The route itself refuses, so only those that authenticate before they do any work are let through. The WebSocket checks the protocol version before that, so a client with an old or missing version is told to update instead.
  */
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
