@@ -3817,7 +3817,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             turn,
             turn.interrupted
               ? { status: "interrupted" }
-              : // An execution that only compacted succeeds although its compaction failed.
+              : // The execution can still end as succeeded, which would read as compacted.
                 turn.compactionFailure !== undefined
                 ? { status: "failed", failure: turn.compactionFailure }
                 : { status: "completed" },

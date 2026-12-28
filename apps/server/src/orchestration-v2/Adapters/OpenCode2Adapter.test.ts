@@ -1923,9 +1923,16 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
   it.effect("fails a /compact whose compaction failed, though the execution succeeded", () =>
     Effect.gen(function* () {
       const { thread } = yield* openResumed([
-        ...req("session.compact", "<any>"),
+        ...reqData("session.compact", "<any>", {
+          id: PROMPT_ID,
+          sessionID: SESSION,
+          time: { created: 1790656601410 },
+          type: "compaction",
+          payload: {},
+          delivery: "steer",
+        }),
         execStart(),
-        ev("session.compaction.started", { sessionID: SESSION, reason: "manual" }),
+        ev("session.compaction.started", { sessionID: SESSION, reason: "manual", recent: "" }),
         ev("session.compaction.failed", {
           sessionID: SESSION,
           reason: "manual",
