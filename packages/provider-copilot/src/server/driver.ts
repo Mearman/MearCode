@@ -127,6 +127,7 @@ export const CopilotDriver: ProviderDriver<CopilotSettings, CopilotDriverEnv, Pa
       yield* makeLazyProviderAdapter({
         instanceId,
         driver: COPILOT_PROVIDER,
+        sessionMove: "unsupported",
         getCapabilities: () => Effect.succeed(CopilotProviderCapabilities),
         planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
         loadModule: () => import("./adapter.ts"),

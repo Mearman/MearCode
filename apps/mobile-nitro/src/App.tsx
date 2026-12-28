@@ -29,6 +29,7 @@ import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKey
 import { ForgeListScreen } from "./features/forge/forgeList.tsx";
 import { SettingsTab } from "./features/settings/SettingsTab.tsx";
 import { installIncomingShareRuntime } from "./features/sharing/incomingShareRuntime.ts";
+import { installOutboxNotice } from "./features/home/outboxNotice.ts";
 import { installAgentThreadRowLayout } from "./features/home/agentThreadRowLayout.ts";
 import { installAppShortcuts } from "./features/shortcuts/appShortcutsRuntime.ts";
 import { installAppIntents } from "./features/intents/intentsRuntime.ts";
@@ -186,10 +187,12 @@ export function App() {
     const stopMovedThreadDrafts = installMovedThreadDrafts();
     const stopIdleThreadPages = installIdleThreadPages();
     const stopStoreUpdateChecks = installStoreUpdateChecks();
+    const stopOutboxNotice = installOutboxNotice();
     return () => {
       stopMovedThreadDrafts();
       stopIdleThreadPages();
       stopStoreUpdateChecks();
+      stopOutboxNotice();
       stopDraftFlush();
       stopAgentRowLayout();
       stopShortcuts();

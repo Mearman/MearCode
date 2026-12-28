@@ -114,6 +114,7 @@ import {
   acpContentBlockDisplayText,
   boundedContentText,
   embeddedTerminalIdsFromSessionUpdate,
+  acpMcpCallInput,
   extractMcpToolCallIdentity,
   findModelConfigOption,
   makeAcpUnreadToolCalls,
@@ -5167,7 +5168,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 mcpIdentity === undefined
                   ? (merged.title ?? merged.kind ?? "Tool")
                   : `${mcpIdentity.server}.${mcpIdentity.tool}`,
-              input: merged.data.rawInput ?? null,
+              input:
+                mcpIdentity === undefined
+                  ? (merged.data.rawInput ?? null)
+                  : acpMcpCallInput(mcpIdentity, merged.data.rawInput),
               output: merged.data.rawOutput ?? merged.data.content ?? null,
             },
           });
@@ -5365,7 +5369,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 updatedAt: now,
               } as const;
               const rawOutput = toolCall.data.rawOutput ?? toolCall.data.content;
-              const rawInputRecord = unknownRecord(toolCall.data.rawInput);
               const rawOutputRecord = unknownRecord(rawOutput);
               const mcpIdentity = extractMcpToolCallIdentity(toolCall);
               const turnItem: OrchestrationV2TurnItem =
@@ -5381,11 +5384,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       }),
                       type: "dynamic_tool",
                       toolName: `${mcpIdentity.server}.${mcpIdentity.tool}`,
-                      input:
-                        mcpIdentity.input ??
-                        unknownRecord(rawInputRecord?.arguments) ??
-                        rawInputRecord ??
-                        {},
+                      input: acpMcpCallInput(mcpIdentity, toolCall.data.rawInput),
                       ...(rawOutput === undefined
                         ? {}
                         : { output: acpMcpToolCallOutput(rawOutput) }),
@@ -7063,7 +7062,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             updatedAt: now,
           } as const;
           const rawOutput = toolCall.data.rawOutput ?? toolCall.data.content;
-          const rawInputRecord = unknownRecord(toolCall.data.rawInput);
           const rawOutputRecord = unknownRecord(rawOutput);
           const mcpIdentity = extractMcpToolCallIdentity(toolCall, {
             embeddedTerminalCommands: embeddedTerminalCommands(
@@ -7102,8 +7100,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }
           } else if (mcpIdentity !== undefined) {
             const toolName = `${mcpIdentity.server}.${mcpIdentity.tool}`;
-            const input =
-              mcpIdentity.input ?? unknownRecord(rawInputRecord?.arguments) ?? rawInputRecord ?? {};
+            const input = acpMcpCallInput(mcpIdentity, toolCall.data.rawInput);
+            const pageInput = unknownRecord(input) ?? {};
             let output = rawOutput === undefined ? undefined : acpMcpToolCallOutput(rawOutput);
             const resolvedT3Tool = resolveT3McpToolId(toolName);
             const isHtmlRender = resolvedT3Tool === HTML_RENDER_TOOL_NAME;
@@ -7148,7 +7146,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (previous?.status !== "failed" && previous?.status !== "completed") {
                   yield* mcpSessions.takeHtmlRender(
                     context.input.threadId,
-                    input,
+                    pageInput,
                     htmlRenderFromToolItem({ toolName, output }),
                   );
                 }
@@ -7181,9 +7179,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 output: acpMcpToolCallOutput(previous?.data.rawOutput ?? previous?.data.content),
               });
               const page = reportedPage
-                ? yield* mcpSessions.takeHtmlRender(context.input.threadId, input, reportedPage)
+                ? yield* mcpSessions.takeHtmlRender(context.input.threadId, pageInput, reportedPage)
                 : (previousPage ??
-                  (yield* mcpSessions.takeHtmlRender(context.input.threadId, input)));
+                  (yield* mcpSessions.takeHtmlRender(context.input.threadId, pageInput)));
               if (reportedPage === undefined && page !== undefined) {
                 output = { htmlRender: page };
                 context.tools.set(toolCall.toolCallId, {
