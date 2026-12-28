@@ -293,6 +293,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    */
   shellThreadFamilies: Schema.optionalKey(Schema.Boolean),
   shellOlderSettled: Schema.optionalKey(Schema.Boolean),
+  /** The server config's flag of the same name, so a cold thread is asked for before the config. */
+  threadSnapshotPagination: Schema.optionalKey(Schema.Boolean),
   /** Answers `server.getWrappedHistory`. */
   wrappedHistory: Schema.optionalKey(Schema.Boolean),
   htmlPreviewTheme: Schema.optionalKey(Schema.Boolean),

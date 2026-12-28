@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2SeenThread,
+  OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -576,15 +577,14 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
   });
 
   const work = { taskId: "watcher", kind: "command", description: "Watch the build" } as const;
-  const openWork = (t: ThreadId, expected: ReadonlyArray<string>) =>
-    Story.projection(t, ({ providerThreads }) =>
-      assert.deepEqual(
-        providerThreads.flatMap((thread) =>
-          (thread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
-        ),
-        expected,
-      ),
+  const openTasks = ({
+    providerThreads,
+  }: Pick<OrchestrationV2ThreadProjection, "providerThreads">) =>
+    providerThreads.flatMap((thread) =>
+      (thread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
     );
+  const openWork = (t: ThreadId, expected: ReadonlyArray<string>) =>
+    Story.projection(t, (projection) => assert.deepEqual(openTasks(projection), expected));
   const isStopped = (t: ThreadId) =>
     Story.shell(t, (shell) =>
       assert.match(shell.sendState?.stopCommandId ?? "", /^server:force-stop:/),
@@ -712,6 +712,34 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
       Story.turnStarts(t, /waiting$/),
     );
   });
+
+  it.effect(
+    "leaves the tasks a provider still reports to the release that a Force stop ends with",
+    () => {
+      const t = Thread.ref("stored-force-stop-reported");
+      return Story.make({
+        name: "stored-force-stop-reported",
+        providers: {
+          codex: {
+            ...codex,
+            backgroundTasksEndWithProcess: true,
+            hasPendingBackgroundWorkForThread: Effect.succeed(true),
+          },
+        },
+      })(
+        Story.runningTurn(t, "first"),
+        Story.emit(Provider.backgroundTasks(t, [work])),
+        Story.emit(Provider.turnCompleted(t)),
+        openWork(t, ["watcher"]),
+        Story.when(
+          Thread.forceStop(t, {
+            atKill: (projection) => assert.deepEqual(openTasks(projection), ["watcher"]),
+          }),
+        ),
+        openWork(t, []),
+      );
+    },
+  );
 
   it.effect("starts the queued message once a Force stop ended the running turn", () => {
     const t = Thread.ref("stored-force-stop-queue");

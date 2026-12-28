@@ -2306,10 +2306,15 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
     managedBy: Schema.optional(Schema.String),
     /** For `use-disallowed-provider`: the provider's name as users know it. */
     providerLabel: Schema.optional(Schema.String),
+    /** For `write-file`: the invalid entries in the file whose values the save would have lost. */
+    invalidEntries: Schema.optional(Schema.Array(Schema.String)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    if (this.invalidEntries !== undefined) {
+      return `Not saved, because the change would lose what settings.json holds in ${this.invalidEntries.join(", ")}, which is not valid. Correct it in settings.json first.`;
+    }
     if (this.operation === "write-managed-setting") {
       return `${this.managedSetting ?? "This setting"} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
     }

@@ -61,6 +61,8 @@ export function createRelayedQuestionsAtom(input: {
   /** Reads pending requests without subscribing to their thread. */
   readonly pendingRequestsAtom: (ref: ScopedThreadRef) => Atom.Atom<PendingThreadRequests | null>;
   readonly loadFailedAtom: (ref: ScopedThreadRef) => Atom.Atom<boolean>;
+  /** Whether a request of the thread was answered on this device since the last read. */
+  readonly answeredAtom: (ref: ScopedThreadRef) => Atom.Atom<(requestId: string) => boolean>;
   /** Streams a linked environment's thread through the environment that holds the link. */
   readonly linkedThreadViewAtom: (
     target: LinkedThreadViewTarget,
@@ -142,8 +144,10 @@ export function createRelayedQuestionsAtom(input: {
         // Shown in part while the rest loads. If that is lost, only a retry can make it answerable.
         if (request !== undefined && !request.loadFailed)
           return [{ ...entry, state: { type: "ready", request } }];
+        // Answered here before the shell has said so; what failed to load is another request.
+        if (get(input.answeredAtom(thread))(requestId)) return [];
         if (get(input.loadFailedAtom(thread))) return [{ ...entry, state: { type: "failed" } }];
-        // Read, and not there: just answered on this device, before the shell has said so.
+        // Read, and not there: no longer asked, before the shell has said so.
         return pending === null ? [{ ...entry, state: { type: "loading" } }] : [];
       });
       if (

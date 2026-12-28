@@ -52,6 +52,8 @@ export function createEnvironmentShellSummaryAtom(input: {
   readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
   /** `createWorkspaceConnectionAtoms`'s machines that the workspace does not wait for. */
   readonly leftOutEnvironmentIdsAtom: Atom.Atom<ReadonlySet<EnvironmentId>>;
+  /** `createSilentEnvironmentAtoms`'s machines, whose errors still show. */
+  readonly silentEnvironmentIdsAtom: Atom.Atom<ReadonlySet<EnvironmentId>>;
 }) {
   let previousSummary = EMPTY_ENVIRONMENT_SHELL_SUMMARY;
   return Atom.make((get) => {
@@ -64,7 +66,9 @@ export function createEnvironmentShellSummaryAtom(input: {
       // Each retry leaves the shell synchronizing. A machine the workspace leaves out is not
       // waited for; its cached rows still count.
       if (!get(input.leftOutEnvironmentIdsAtom).has(environmentId)) {
-        hasSynchronizingShell ||= state.status === "synchronizing";
+        hasSynchronizingShell ||=
+          state.status === "synchronizing" &&
+          !get(input.silentEnvironmentIdsAtom).has(environmentId);
         if (firstError === null) {
           firstError = Option.getOrNull(state.error)?.message ?? null;
         }
@@ -185,4 +189,5 @@ export * from "./shellReducer.ts";
 export * from "./shellPullRequests.ts";
 export * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
 export * from "./snapshots.ts";
+export * from "./silentEnvironments.ts";
 export * from "./steadyShells.ts";

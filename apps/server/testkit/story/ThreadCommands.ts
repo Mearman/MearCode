@@ -78,6 +78,8 @@ export interface ForceStopBuilder {
   readonly peerId?: undefined;
   /** Commands that arrive as the agent is killed, when a due effect such as a continuation runs too. */
   readonly meanwhile?: ReadonlyArray<CommandBuilder>;
+  /** Checks the thread as the agent is killed: its work is settled, and its session not yet released. */
+  readonly atKill?: (projection: OrchestrationV2ThreadProjection) => void;
 }
 
 export type StoryCommand = CommandBuilder | ForceStopBuilder;
@@ -223,7 +225,10 @@ export const Thread = {
       ),
   }),
 
-  continue: (threadId: ThreadId): CommandBuilder => ({
+  continue: (
+    threadId: ThreadId,
+    options: Pick<SendOptions, "modelSelection"> = {},
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: "resume last interrupted or failed run",
     threadId,
@@ -234,8 +239,42 @@ export const Thread = {
         `Thread.continue: ${tid} has no interrupted or failed run`,
       );
       return {
-        ...dispatchMessage(ctx, tid, "continue", "", { type: "start_immediately" }, {}),
+        ...dispatchMessage(ctx, tid, "continue", "", { type: "start_immediately" }, options),
         manualContinuationOfRunId: source.id,
+      };
+    }),
+  }),
+
+  /** Sends a first message whose folder is still being prepared. */
+  prepare: (threadId: ThreadId, text: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `send ${quote(text)} while its worktree is prepared`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed(
+        dispatchMessage(
+          ctx,
+          tid,
+          "prepare",
+          text,
+          { type: "defer_start", workspaceStrategy: { type: "worktree", baseRef: "main" } },
+          {},
+        ),
+      ),
+  }),
+
+  preparedRun: (threadId: ThreadId, action: "retry" | "release"): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `prepared-run.${action}`,
+    threadId,
+    build: Effect.fn("Story.Thread.preparedRun")(function* (ctx, tid) {
+      const { runs } = yield* projectionOf(ctx.orchestrator, tid);
+      const run = yield* orFail(runs.at(-1), `Thread.preparedRun: ${tid} has no run`);
+      return {
+        type: `prepared-run.${action}` as const,
+        commandId: ctx.nextCommandId(action),
+        threadId: tid,
+        runId: run.id,
       };
     }),
   }),
@@ -389,7 +428,7 @@ export const Thread = {
 
   forceStop: (
     threadId: ThreadId,
-    options: Pick<ForceStopBuilder, "meanwhile"> = {},
+    options: Pick<ForceStopBuilder, "meanwhile" | "atKill"> = {},
   ): ForceStopBuilder => ({
     _tag: "ForceStopBuilder",
     label: "force stop",

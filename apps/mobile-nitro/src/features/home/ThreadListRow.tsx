@@ -519,6 +519,16 @@ const STATUS_BY_STATUS: Partial<Record<ThreadListStatus, StatusEntry>> = {
     icon: "circle.dashed.inset.filled",
     color: (theme) => theme.muted,
   },
+  quiet: {
+    label: msg({ context: "thread status, the agent reported nothing for a while" })`Quiet`,
+    icon: "circle.dashed.inset.filled",
+    color: (theme) => theme.warningForeground,
+  },
+  not_started: {
+    label: msg({ context: "thread status, the agent never started" })`Not started`,
+    icon: "circle.dashed.inset.filled",
+    color: (theme) => theme.warningForeground,
+  },
   failed: {
     label: msg({ context: "thread status" })`Failed`,
     icon: "exclamationmark.circle.fill",
@@ -600,6 +610,7 @@ function threadCardStatus(
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && wokeAt !== null && pendingSync === undefined;
   const busy = status === "preparing" || status === "working" || status === "waiting";
+  const timed = busy || status === "quiet" || status === "not_started";
   const recede = shouldRecedeThreadListRow({
     status,
     isUnread,
@@ -617,12 +628,12 @@ function threadCardStatus(
         : // A completion read from rows that are still checking in can be old news.
           (STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined)),
     /** When the timer after the label started, or null for no timer. */
-    timerStartedAt: !busy
+    timerStartedAt: !timed
       ? null
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)
         : resolveThreadWorkingStartedAt(thread),
-    showsTimer: busy && !pendingSync,
+    showsTimer: timed && !pendingSync,
     recede,
     muteTitle:
       status === "ready" &&

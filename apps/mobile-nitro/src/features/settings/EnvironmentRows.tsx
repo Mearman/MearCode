@@ -4,6 +4,7 @@ import { environmentShell } from "../../state/environments";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  blockedPathNotices,
   connectionCatalogDisplayUrl,
   connectionDiagnosisText,
   type ConnectionDiagnosis,
@@ -22,7 +23,7 @@ import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import { msg, type Msg } from "gt-i18n";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
@@ -289,6 +290,30 @@ function FormField(props: {
   );
 }
 
+/** What a connected machine cannot read or reach, each with its fix. */
+function BlockedPathNotices(props: { readonly presentation: EnvironmentPresentation }) {
+  const theme = useTheme();
+  const m = useMessages();
+  const { entry, connection, serverConfig } = props.presentation;
+  const nowMs = useNowMinuteMs(serverConfig?.blockedPaths !== undefined);
+  if (!entry.enabled || connection.phase !== "connected") return null;
+  return blockedPathNotices(entry.target.label, serverConfig, nowMs, m).map((notice) => (
+    <View key={notice.key} layout={{ gap: 2, marginTop: 4 }}>
+      <Text fontSize={12} color={theme.warningForeground} numberOfLines={0}>
+        {notice.title}
+      </Text>
+      {notice.fix === null ? null : (
+        <Text fontSize={12} color={theme.foreground} numberOfLines={0}>
+          {notice.fix}
+        </Text>
+      )}
+      <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+        {notice.detail}
+      </Text>
+    </View>
+  ));
+}
+
 function useConnectionStatus(presentation: EnvironmentPresentation) {
   const environmentId = presentation.entry.target.environmentId;
   const m = useMessages();
@@ -434,6 +459,7 @@ export function ConnectionEnvironmentRow(props: {
               {`${freeze.title}. ${freeze.description}`}
             </Text>
           )}
+          <BlockedPathNotices presentation={presentation} />
         </Pressable>
         <Pressable
           onPress={() => setEnvironmentPinned(environmentId, entry.pinned !== true)}
@@ -556,6 +582,8 @@ function CloudRowShell(props: {
   readonly onTogglePinned?: () => void;
   readonly onOpen?: () => void;
   readonly opensDetails?: boolean;
+  /** Shown below the status. */
+  readonly notices?: ReactNode;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -601,6 +629,7 @@ function CloudRowShell(props: {
             ? props.statusText
             : `${props.statusText} ${m(msg("Trace ID:"))} ${props.traceId}`}
         </Text>
+        {props.notices}
       </Pressable>
       {props.onTogglePinned === undefined ? null : (
         <Pressable
@@ -670,6 +699,7 @@ function ConnectedCloudRow(props: {
       pinned={presentation.entry.pinned === true}
       onTogglePinned={() => setEnvironmentPinned(environmentId, presentation.entry.pinned !== true)}
       {...(open === undefined ? {} : { onOpen: () => open(environmentId), opensDetails: true })}
+      notices={<BlockedPathNotices presentation={presentation} />}
     />
   );
 }

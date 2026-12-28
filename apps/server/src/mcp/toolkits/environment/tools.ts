@@ -7,6 +7,7 @@ import {
   OrchestratorMcpAddedNextCursor,
   orchestratorMcpKeyedListPage,
 } from "@t3tools/contracts/orchestratorMcp";
+import { ServerBlockedPath } from "@t3tools/contracts/server";
 import { HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import {
   BackgroundActivityProfile,
@@ -82,6 +83,12 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     preferences: Schema.Struct(PreferenceFields),
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
+    blockedPaths: Schema.optionalKey(
+      Schema.Array(ServerBlockedPath).annotate({
+        description:
+          "Places this machine's server cannot use now. `path` is left out for callers that may not change the environment.",
+      }),
+    ),
   }),
 })
   .annotate(Tool.Readonly, true)

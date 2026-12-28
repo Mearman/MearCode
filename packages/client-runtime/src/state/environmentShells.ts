@@ -89,6 +89,12 @@ export interface EnvironmentShellState {
    * Published on synchronisation and on disconnect; while live it may lag behind.
    */
   readonly lastConfirmedAt?: number;
+  /**
+   * Since when the server has owed a live list, in epoch milliseconds on this device's clock: when
+   * the sync started, the list last stopped being live, or the app came back from being suspended
+   * meanwhile. Means nothing while live.
+   */
+  readonly owesListSince?: number;
 }
 
 /** The event sequence an environment's shell has applied through; undefined before its snapshot. */
@@ -313,8 +319,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     ...EMPTY_SHELL_STATE,
     snapshot: cachedSnapshot,
     status: shellStatusForSnapshot(cachedSnapshot),
+    owesListSince: yield* Clock.currentTimeMillis,
     ...(cachedConfirmedAt === undefined ? {} : { lastConfirmedAt: cachedConfirmedAt }),
   });
+  const leavingLive = (current: EnvironmentShellState, now: number): EnvironmentShellState =>
+    current.status === "live" ? { ...current, owesListSince: now } : current;
   // Moves with every confirmation; the state takes it only where `lastConfirmedAt` says, so
   // live updates publish nothing extra.
   let confirmedAt = cachedConfirmedAt;
@@ -473,9 +482,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           yield* cancelSyncWatchdog();
           yield* Ref.set(awaitingCompletion, false);
         }
+        const now = yield* Clock.currentTimeMillis;
         yield* SubscriptionRef.updateSome(state, (current) => {
           const status = shellStatusForSnapshot(current.snapshot);
-          const next = withConfirmedAt(current);
+          const next = leavingLive(withConfirmedAt(current), now);
           return next === current && current.status === status
             ? Option.none()
             : Option.some({ ...next, status });
@@ -483,11 +493,22 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       }),
     )
     .pipe(Effect.andThen(flushLiveShellSnapshot.pipe(Effect.forkScoped)), Effect.asVoid);
-  const synchronizing = (current: EnvironmentShellState): Option.Option<EnvironmentShellState> =>
+  const synchronizing = (
+    current: EnvironmentShellState,
+    now: number,
+  ): Option.Option<EnvironmentShellState> =>
     current.status === "synchronizing" && Option.isNone(current.error)
       ? Option.none()
-      : Option.some({ ...current, status: "synchronizing", error: Option.none() });
-  const setSynchronizing = SubscriptionRef.updateSome(state, synchronizing);
+      : Option.some({
+          ...leavingLive(current, now),
+          status: "synchronizing",
+          error: Option.none(),
+        });
+  const setSynchronizing = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) =>
+      SubscriptionRef.updateSome(state, (current) => synchronizing(current, now)),
+    ),
+  );
   const setStreamErrorState = (error: unknown) =>
     Ref.set(awaitingCompletion, false).pipe(
       Effect.andThen(Effect.logWarning("Could not synchronize the environment shell.")),
@@ -495,9 +516,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         environmentId,
         ...safeErrorLogAttributes(error),
       }),
-      Effect.andThen(
+      Effect.andThen(Clock.currentTimeMillis),
+      Effect.flatMap((now) =>
         SubscriptionRef.update(state, (current) => ({
-          ...withConfirmedAt(current),
+          ...leavingLive(withConfirmedAt(current), now),
           status: shellStatusForSnapshot(current.snapshot),
           error: Option.some(new ShellSyncError({ cause: error })),
         })),
@@ -574,6 +596,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         Ref.get(activeSubscription),
       ]);
       const activeIsCurrent = active !== null && (yield* isCurrentSession(active.session));
+      const now = yield* Clock.currentTimeMillis;
       yield* SubscriptionRef.updateSome(state, (current) => {
         if (current.status === "live") return Option.none();
         if (
@@ -584,7 +607,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         ) {
           return Option.some({ ...current, status: "live", error: Option.none() });
         }
-        return synchronizing(current);
+        return synchronizing(current, now);
       });
       if (waiting && activeIsCurrent && syncWatchdog?.attemptId !== active.attemptId) {
         yield* armSyncWatchdog(active.session, active.attemptId);
@@ -1114,6 +1137,24 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     ),
     Effect.forkScoped,
   );
+
+  if (Option.isSome(wakeups)) {
+    yield* wakeups.value.changes.pipe(
+      Stream.filter(ConnectionWakeups.resumesFromSuspension),
+      Stream.runForEach(() =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((now) =>
+            SubscriptionRef.updateSome(state, (current) =>
+              current.status === "live"
+                ? Option.none()
+                : Option.some({ ...current, owesListSince: now }),
+            ),
+          ),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+  }
 
   const resubscriptions = Stream.merge(
     Stream.fromQueue(reloadRequests),

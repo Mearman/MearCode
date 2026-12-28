@@ -67,11 +67,15 @@ export interface StoryOptions extends Pick<
   | "threadGroupsEnabled"
   | "continueThreadsAfterServerUpdate"
   | "responseStreamingMode"
+  | "worktreeSetup"
+  | "providerInstances"
   | "wrapProjectionStore"
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
+  /** Delegated starts wait for a launch slot, as they do under the worker daemon. */
+  readonly launchSlots?: number;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -95,6 +99,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultModel,
     providers,
     settings,
+    launchSlots,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -238,16 +243,28 @@ const run = Effect.fn("Story.run")(function* (
     const handoff = quiescence.tracker.enqueue();
     return FiberSet.run(
       workers,
-      quiescence.tracker.busy(Effect.sync(handoff).pipe(Effect.andThen(worker.runOnce()))).pipe(
-        Effect.provideService(Quiescence.Quiescence, quiescence.tracker),
-        Effect.asVoid,
-        Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            if (!Cause.hasInterruptsOnly(cause)) workerFailure ??= String(Cause.squash(cause));
-          }),
+      quiescence.tracker
+        .busy(
+          Effect.sync(handoff).pipe(
+            Effect.andThen(
+              worker.runOnce(
+                launchSlots === undefined
+                  ? {}
+                  : { launchSlot: { capacity: launchSlots, release: Effect.void } },
+              ),
+            ),
+          ),
+        )
+        .pipe(
+          Effect.provideService(Quiescence.Quiescence, quiescence.tracker),
+          Effect.asVoid,
+          Effect.catchCause((cause) =>
+            Effect.sync(() => {
+              if (!Cause.hasInterruptsOnly(cause)) workerFailure ??= String(Cause.squash(cause));
+            }),
+          ),
+          Effect.ensuring(Effect.sync(handoff)),
         ),
-        Effect.ensuring(Effect.sync(handoff)),
-      ),
     );
   });
 
@@ -335,11 +352,35 @@ const run = Effect.fn("Story.run")(function* (
             for (let turn = 0; turn < QUIET_TURNS; turn += 1) yield* Effect.yieldNow;
           });
         }
+        const { atKill } = builder;
+        let checked: Exit.Exit<void, StepFailed> = Exit.void;
+        if (atKill !== undefined) {
+          checked = Exit.fail(new StepFailed({ message: "the force stop killed no agent" }));
+          const commandsArrive = whileKilling;
+          whileKilling = projectionOf(orchestrator, threadId).pipe(
+            Effect.flatMap((projection) =>
+              Effect.try({
+                try: () => atKill(projection),
+                catch: (cause) =>
+                  new StepFailed({
+                    message: `at the kill: ${cause instanceof Error ? cause.message : String(cause)}`,
+                    label: threadId,
+                  }),
+              }),
+            ),
+            Effect.exit,
+            Effect.map((exit) => {
+              checked = exit;
+            }),
+            Effect.andThen(commandsArrive),
+          );
+        }
         yield* threads.forceStopThread({ threadId }).pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
           Effect.ensuring(Effect.sync(() => (whileKilling = Effect.void))),
         );
         yield* Effect.forEach(sent, Fiber.join);
+        yield* checked;
         lastOutcome = { _tag: "Accepted" };
         continue;
       }

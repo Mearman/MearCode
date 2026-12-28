@@ -780,31 +780,42 @@ export function resolveThreadStatusPresentation(
                   icon: "request" as const,
                   className: "text-guest-foreground",
                 }
-              : input.status === "limited"
+              : input.status === "quiet" || input.status === "not_started"
                 ? {
-                    label: gt({ context: "thread status: usage limited" })`Limited`,
-                    icon: "failed" as const,
+                    label:
+                      input.status === "quiet"
+                        ? gt({
+                            context: "thread status: the agent reported nothing for a while",
+                          })`Quiet`
+                        : gt({ context: "thread status: the agent never started" })`Not started`,
+                    icon: "waiting" as const,
                     className: "text-warning-foreground",
                   }
-                : input.status === "failed"
+                : input.status === "limited"
                   ? {
-                      label: gt({ context: "thread status" })`Failed`,
+                      label: gt({ context: "thread status: usage limited" })`Limited`,
                       icon: "failed" as const,
-                      className: "text-error-foreground",
+                      className: "text-warning-foreground",
                     }
-                  : input.woke
+                  : input.status === "failed"
                     ? {
-                        label: gt({ context: "thread status: woke from snooze" })`Woke`,
-                        icon: "woke" as const,
-                        className: "text-info-foreground",
+                        label: gt({ context: "thread status" })`Failed`,
+                        icon: "failed" as const,
+                        className: "text-error-foreground",
                       }
-                    : input.unread
+                    : input.woke
                       ? {
-                          label: gt({ context: "thread status" })`Done`,
-                          icon: "done" as const,
-                          className: "text-success-foreground",
+                          label: gt({ context: "thread status: woke from snooze" })`Woke`,
+                          icon: "woke" as const,
+                          className: "text-info-foreground",
                         }
-                      : null;
+                      : input.unread
+                        ? {
+                            label: gt({ context: "thread status" })`Done`,
+                            icon: "done" as const,
+                            className: "text-success-foreground",
+                          }
+                        : null;
 }
 
 /** Resolves a thread row's status and top-right badge; null `topStatus` leaves the slot to time. */
@@ -850,7 +861,7 @@ export function ThreadTopStatusLabel(props: {
 }) {
   const { topStatus, status, thread } = props;
   const durationStart =
-    status === "preparing" || status === "working"
+    status === "preparing" || status === "working" || status === "quiet" || status === "not_started"
       ? resolveWorkingStartedAt(thread)
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)
