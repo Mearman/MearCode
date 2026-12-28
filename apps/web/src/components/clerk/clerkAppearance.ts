@@ -45,8 +45,8 @@ export const clerkAppearance = {
     otpCodeFieldSuccessText: { color: "var(--success-foreground)" },
     // A provider sign-in returns to upstream's `t3code://` scheme, which a fork does not register,
     // and passkeys need upstream's Apple signing. So a fork offers neither, at sign-in or to add to
-    // the account. The list of other methods asks the browser about passkeys, so that entry goes
-    // by its text, and the link to the list only where nothing else could be in it.
+    // the account. The list of other methods asks the browser about passkeys, so that entry goes by
+    // its text. On the email code the link to the list goes too: without a password it would be empty.
     ...(IS_FORK_PRODUCT
       ? {
           socialButtonsRoot: "hidden",

@@ -25,6 +25,8 @@ const FORK_ELEMENTS = [
   "footerAction",
   "footerAction__alternativeMethods",
   "menuButton__connectedAccounts",
+  "profileSection__connectedAccounts",
+  "profileSection__passkeys",
   "profileSectionPrimaryButton__passkeys",
 ];
 
@@ -133,6 +135,13 @@ describe("sign-in surfaces", () => {
             ".cl-signIn-emailCode &, .cl-userVerification-emailCode &": { display: "none" },
           },
           menuButton__connectedAccounts: "hidden",
+          profileSection__connectedAccounts: {
+            "&:not(:has(.cl-profileSectionItem))": { display: "none" },
+            '& [data-localization-key$="actionLabel__connectionFailed"]': { display: "none" },
+          },
+          profileSection__passkeys: {
+            "&:not(:has(.cl-profileSectionItem))": { display: "none" },
+          },
           profileSectionPrimaryButton__passkeys: "hidden",
         },
         passkeys: [false, false, false],
