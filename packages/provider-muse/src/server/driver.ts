@@ -212,6 +212,7 @@ export const MuseDriver: ProviderDriver<
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
+      sessionMove: "unsupported",
       getCapabilities: () => Effect.succeed(MuseProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => import("./adapter.ts"),

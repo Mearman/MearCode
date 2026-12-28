@@ -2051,6 +2051,17 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  const taskInput = { prompt: "Triage" };
+  const wrappedCalls: ReadonlyArray<{
+    readonly args: Record<string, unknown>;
+    readonly input: unknown;
+  }> = [
+    { args: { arguments: taskInput }, input: taskInput },
+    { args: { arguments: JSON.stringify(taskInput) }, input: taskInput },
+    { args: { tool_input: taskInput }, input: taskInput },
+    { args: { arguments: "{cut" }, input: "{cut" },
+  ];
+
   it.effect("keeps Devin parent paragraphs intact while projecting native child work", () =>
     Effect.gen(function* () {
       const childMeta = { "cognition.ai/subagent_context": { parentAgentId: "child-a" } };
@@ -2107,6 +2118,15 @@ describe("AcpAdapter", () => {
                 },
                 _meta: { is_mcp_tool_call: true, ...childMeta },
               }),
+              ...(["child", "parent"] as const).flatMap((owner) =>
+                wrappedCalls.map(({ args }, index) =>
+                  u.tc(`${owner}-wrapped-${index}`, "Schedule", "other", "completed", {
+                    rawInput: { server: "t3-code", tool: "schedule_task", ...args },
+                    rawOutput: { content: [{ type: "text", text: "Saved" }] },
+                    _meta: { is_mcp_tool_call: true, ...(owner === "child" ? childMeta : {}) },
+                  }),
+                ),
+              ),
               u.tc("child-mcp-fallback", "Ran command", "execute", "completed", {
                 content: [{ type: "terminal", terminalId: fallback.terminalId }],
                 _meta: childMeta,
@@ -2195,6 +2215,17 @@ describe("AcpAdapter", () => {
           icon: { _tag: "themed-logo", logoUrl: "https://example.com/weather.png" },
         });
         assert.deepEqual(mcp?.toolIcon, mcp?.toolSource?.icon);
+        // What a call sent, whatever the agent wrapped it in, so that readers can judge it.
+        assert.deepEqual(
+          items.flatMap((i) =>
+            i.threadId === tid &&
+            i.type === "dynamic_tool" &&
+            i.toolName === "t3-code.schedule_task"
+              ? [i.input]
+              : [],
+          ),
+          wrappedCalls.map(({ input }) => input),
+        );
       }
       assert.isTrue(
         items.some(
@@ -2226,7 +2257,7 @@ describe("AcpAdapter", () => {
       const parentTools = items.filter(
         (i) => i.threadId === acp.threadId && i.type === "dynamic_tool",
       );
-      assert.equal(parentTools.length, 2);
+      assert.equal(parentTools.length, 2 + wrappedCalls.length);
       assert.equal(parentTools[0]?.title, "Parent tool finished");
     }).pipe(Effect.provide(layerTest)),
   );

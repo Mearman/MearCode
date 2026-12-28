@@ -3854,6 +3854,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       saved: ScheduledTask = tasks[0]!,
       /** Stores each keyed create under the id its key derives, as the real service does. */
       created?: Ref.Ref<ReadonlyArray<ScheduledTask>>,
+      schedules?: Ref.Ref<ReadonlyArray<ScheduledTaskUpsertInput["schedule"]>>,
     ) =>
       layerOrchestratorMcp({
         wrapGit: (real) =>
@@ -3893,6 +3894,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 ? Effect.void
                 : Ref.update(upserted, (count) => count + 1)
               ).pipe(
+                Effect.andThen(
+                  schedules === undefined
+                    ? Effect.void
+                    : Ref.update(schedules, (all) => [...all, input.schedule]),
+                ),
                 Effect.andThen(
                   created === undefined || input.commandId === undefined
                     ? Effect.void
@@ -3968,6 +3974,72 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           Effect.provide(service([timer], null, undefined, hook)),
         );
         assert.equal(converted.webhookUrl, undefined);
+      }),
+    );
+
+    it.effect("keeps the credentials that a webhook filter compares with to itself", () =>
+      Effect.gen(function* () {
+        const schedule = (
+          token: string,
+        ): Extract<ScheduledTask["schedule"], { type: "webhook" }> => ({
+          type: "webhook",
+          signature: null,
+          filters: [
+            { path: "headers.x-gitlab-token", op: "equals", value: token },
+            { path: "headers.Cookie", op: "equals", value: token },
+            { path: "query.token", op: "in", value: [token] },
+            { path: "body.secret", op: "notEquals", value: token },
+            { path: "headers.x-github-event", op: "equals", value: "push" },
+            { path: "headers.authorization", op: "exists" },
+          ],
+        });
+        const upserted = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput["schedule"]>>([]);
+        const saved = task({ schedule: schedule("SECRET") });
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(service([saved], null, undefined, saved, undefined, upserted)),
+        );
+        const create = { projectId, prompt: saved.prompt, schedule: schedule("SECRET") };
+        const update = { scheduledTaskId: saved.id, schedule: schedule("[withheld]") };
+        const listed = yield* mcp.listScheduledTasks(supervisedClient, { projectId });
+        for (const summary of [
+          yield* mcp.scheduleTask(supervisedClient, create),
+          yield* mcp.updateScheduledTask(supervisedClient, update),
+          listed.tasks[0],
+        ]) {
+          assert.deepEqual(summary?.schedule, schedule("[withheld]"));
+        }
+        // An update that sends back what it read keeps the credentials.
+        const saves = [schedule("SECRET"), schedule("SECRET")];
+        assert.deepEqual(yield* Ref.get(upserted), saves);
+        const signed = {
+          type: "webhook",
+          signature: { header: "x-signature", encoding: "hex", prefix: "", secret: "[withheld]" },
+        } as const;
+        const unknown = {
+          ...signed,
+          signature: null,
+          filters: [{ path: "body.password", op: "equals", value: "[withheld]" }],
+        } as const;
+        for (const [save, advice] of [
+          [mcp.scheduleTask(supervisedClient, { ...create, schedule: signed }), "omit `secret`"],
+          [
+            mcp.updateScheduledTask(supervisedClient, { ...update, schedule: signed }),
+            "omit `secret`",
+          ],
+          [
+            mcp.scheduleTask(supervisedClient, { ...create, schedule: update.schedule }),
+            "webhook filter",
+          ],
+          [
+            mcp.updateScheduledTask(supervisedClient, { ...update, schedule: unknown }),
+            "webhook filter",
+          ],
+        ] as const) {
+          const error = yield* Effect.flip(save);
+          assert.equal(error.code, "invalid_request");
+          assert.include(error.message, advice);
+        }
+        assert.deepEqual(yield* Ref.get(upserted), saves);
       }),
     );
 
