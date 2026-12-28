@@ -230,7 +230,9 @@ export const steerDeclined =
 /** `cause` may be the native error, such as a request the provider rejected. */
 export const startError =
   (cause: unknown, options: { readonly refusedBeforePrompt?: boolean } = {}) =>
-  (call: StartTurnCallView): ProviderAdapter.ProviderAdapterTurnStartError =>
+  (
+    call: StartTurnCallView | CompactThreadCallView,
+  ): ProviderAdapter.ProviderAdapterTurnStartError =>
     new ProviderAdapter.ProviderAdapterTurnStartError({
       driver: call.driver,
       threadId: call.threadId,
