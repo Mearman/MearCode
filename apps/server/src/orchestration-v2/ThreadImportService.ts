@@ -19,11 +19,9 @@ import {
   type OrchestratorMcpThreadImportInput,
   type OrchestratorMcpThreadImportResult,
 } from "@t3tools/contracts/orchestratorMcp";
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { ProviderSessionMoveError } from "@t3tools/provider-core/server/ProviderAdapter";
-import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -37,6 +35,7 @@ import * as Schema from "effect/Schema";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ImportedHistory from "./importedHistory.ts";
+import { movedFolderNote, movePrompt } from "./movePrompt.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -451,19 +450,14 @@ const make = Effect.gen(function* () {
         : yield* folderNote(threadId, input);
     const runId = yield* startContinuation(threadId, {
       ...input,
-      // A longer first message is refused, and the thread would arrive without starting.
       continuationPrompt:
         input.continuationPrompt === undefined
           ? undefined
-          : graphemePrefix(
-              input.continuationPrompt,
-              PROVIDER_SEND_TURN_MAX_INPUT_CHARS - note.length,
-            ) + note,
+          : movePrompt(input.continuationPrompt, note),
     });
     return { threadId, projectId: input.projectId, created, runId };
   });
 
-  /** The history that came along names the folders of the machine it was written on. */
   const folderNote = (
     threadId: ThreadId,
     input: Parameters<ThreadImportService["Service"]["importThread"]>[0],
@@ -471,11 +465,7 @@ const make = Effect.gen(function* () {
     threads.getThreadShell(threadId).pipe(
       Effect.map((thread) => thread?.worktreePath ?? input.sessions?.cwd),
       Effect.orElseSucceed(() => undefined),
-      Effect.map((folder) =>
-        folder === undefined
-          ? ""
-          : `\n\nThis thread now works in ${folder}. Paths from before this message are from the other machine: find the same files here.`,
-      ),
+      Effect.map((folder) => (folder === undefined ? "" : movedFolderNote(folder))),
     );
 
   /** Sends the continuation prompt once; a retry replays the same command. */

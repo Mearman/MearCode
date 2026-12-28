@@ -5,6 +5,7 @@ import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -14,6 +15,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
+import { MOVED_FOLDER_NOTE_ROOM, movePrompt } from "./movePrompt.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -283,7 +285,25 @@ it.effect("an import that breaks while it writes undoes the checkout it prepared
   }),
 );
 
-it.effect("the first prompt names the folder and still fits when the move filled it", () =>
+const citation =
+  "[Assistant quote](t3-citation://v1/a/b/c?text=QUOTED&start=0&end=6&prefix=&suffix=)";
+const filled = "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+
+it.effect.each([
+  { sent: "too much text", prompt: filled, keeps: [] },
+  // Quotes grow when the agent gets them, and the limit is on what it gets.
+  {
+    sent: "quotes that grow past the limit",
+    prompt: `${citation} ${filled.slice(0, -citation.length - 200)}`,
+    keeps: [],
+  },
+  { sent: "a quote that fits", prompt: `See ${citation}.`, keeps: [citation] },
+  {
+    sent: "all the room that a sender uses",
+    prompt: movePrompt(`${citation} ${filled}`, " CLOSING NOTES", MOVED_FOLDER_NOTE_ROOM),
+    keeps: [" CLOSING NOTES"],
+  },
+])("the first prompt names the folder and still fits after $sent", ({ prompt: sent, keeps }) =>
   Effect.gen(function* () {
     const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
     const { parts } = yield* cleanup;
@@ -294,12 +314,16 @@ it.effect("the first prompt names the folder and still fits when the move filled
         ...request,
         ...parts,
         nativeSession: { left: "This agent's sessions cannot move." },
-        continuationPrompt: "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS),
+        continuationPrompt: sent,
       });
       const { messages } = yield* projections.getThreadProjection(imported.threadId);
-      const prompt = messages.find(({ id }) => id === threadMoveMessageId(imported.threadId));
-      assert.include(prompt?.text ?? "", "/box/worktree");
-      assert.isAtMost(prompt?.text.length ?? 0, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+      const prompt =
+        messages.find(({ id }) => id === threadMoveMessageId(imported.threadId))?.text ?? "";
+      for (const kept of ["/box/worktree", ...keeps]) assert.include(prompt, kept);
+      assert.isAtMost(
+        expandAssistantCitationsForProvider(prompt).length,
+        PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+      );
     }).pipe(Effect.provide(layerFor(dispatched)));
   }),
 );

@@ -47,6 +47,40 @@ const alsoInText = (value: unknown, rule: (value: unknown) => unknown): unknown 
 const secretToolOf = (toolName: string | null) =>
   SECRET_TOOL.exec(toolName ?? "")?.[1]?.toLowerCase();
 
+const WRAPPER_FIELDS = ["arguments", "Arguments", "tool_input"];
+
+const withoutScheduleSecrets = (schedule: unknown) => {
+  const shown = withoutNamedSecrets(schedule);
+  return isRecord(shown) && typeof shown.signature === "string"
+    ? { ...shown, signature: alsoInText(shown.signature, withoutNamedSecrets) }
+    : shown;
+};
+
+/** The fields of a T3 tool's own input whose names do not say that they hold a secret. */
+const withheldFields = (
+  tool: string,
+  input: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> => {
+  switch (tool) {
+    case "tool_call":
+      return typeof input.name === "string" && "arguments" in input
+        ? { arguments: withoutToolInputSecrets(input.name, input.arguments) }
+        : {};
+    case "schedule_task":
+    case "update_scheduled_task":
+      return "schedule" in input
+        ? { schedule: alsoInText(input.schedule, withoutScheduleSecrets) }
+        : {};
+    case "request_secret":
+      return input.value === undefined ? {} : { value: WITHHELD };
+    // An address, an argument or a variable of a tool server can each be its credential.
+    case "t3_mcp_server_update":
+      return input.server == null ? {} : { server: WITHHELD };
+    default:
+      return {};
+  }
+};
+
 /**
  * A tool call's input as it may be read elsewhere, with its secrets withheld: values under a name
  * that means one, and T3's own inputs whose names do not say so. `toolName` may carry a server
@@ -60,25 +94,18 @@ export const withoutToolInputSecrets = (toolName: string | null, input: unknown)
   }
   if (!isRecord(input)) return input;
   const shown = withoutNamedSecrets(input);
-  if (!isRecord(shown)) return shown;
-  switch (tool) {
-    case "tool_call":
-      return typeof input.name === "string" && "arguments" in input
-        ? { ...shown, arguments: withoutToolInputSecrets(input.name, input.arguments) }
-        : shown;
-    case "schedule_task":
-    case "update_scheduled_task":
-      return "schedule" in input
-        ? { ...shown, schedule: alsoInText(input.schedule, withoutNamedSecrets) }
-        : shown;
-    case "request_secret":
-      return input.value === undefined ? shown : { ...shown, value: WITHHELD };
-    // An address, an argument or a variable of a tool server can each be its credential.
-    case "t3_mcp_server_update":
-      return input.server == null ? shown : { ...shown, server: WITHHELD };
-    default:
-      return shown;
-  }
+  if (!isRecord(shown) || tool === undefined) return shown;
+  // Threads saved before keep the wrapper that some agents report a call in.
+  const wrapped = tool === "tool_call" && typeof input.name === "string" ? [] : WRAPPER_FIELDS;
+  return {
+    ...shown,
+    ...withheldFields(tool, input),
+    ...Object.fromEntries(
+      wrapped.flatMap((field) =>
+        field in input ? [[field, withoutToolInputSecrets(toolName, input[field])]] : [],
+      ),
+    ),
+  };
 };
 
 /** Whether the result of this call shows tool servers, whose definitions can hold credentials. */

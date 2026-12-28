@@ -45,6 +45,7 @@ import { refusesArgument } from "../../mcp/unknownArguments.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
+import { MOVED_FOLDER_NOTE_ROOM, movePrompt } from "../../orchestration-v2/movePrompt.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import { openRelayedQuestions } from "../../orchestration-v2/relayedQuestions.ts";
@@ -983,7 +984,7 @@ const make = Effect.gen(function* () {
         runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
         interactionMode: thread.interactionMode,
         messages: yield* conversation(threadId, reports),
-        continuationPrompt: continuation.slice(0, 120_000 - notes.length) + notes,
+        continuationPrompt: movePrompt(continuation, notes, MOVED_FOLDER_NOTE_ROOM),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
         ...(bundle === undefined ? {} : { bundle }),
       };

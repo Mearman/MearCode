@@ -3,7 +3,7 @@ import {
   deriveToolActivityPresentation,
   mergeToolActivityData,
 } from "@t3tools/shared/toolActivity";
-import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
+import { resolveT3McpToolId, T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import {
   acpChangedPathsOfToolCall,
   mergeAcpChangedPaths,
@@ -952,6 +952,21 @@ function acpMcpFallbackInput(value: string | undefined): Record<string, unknown>
     }
   }
   return undefined;
+}
+
+/**
+ * What an MCP call sent, out of the wrapper that an agent reports it in. Some send the arguments as
+ * JSON text; for a T3 tool, text that cannot be read is given as it is, without the wrapper.
+ */
+export function acpMcpCallInput(identity: AcpMcpToolCallIdentity, rawInput: unknown): unknown {
+  if (identity.input !== undefined) return identity.input;
+  if (!isRecord(rawInput)) return {};
+  const isT3Tool = resolveT3McpToolId(`${identity.server}.${identity.tool}`) !== null;
+  const sent =
+    rawInput.arguments ?? (isT3Tool ? (rawInput.Arguments ?? rawInput.tool_input) : undefined);
+  if (isRecord(sent)) return sent;
+  if (typeof sent !== "string") return rawInput;
+  return acpMcpFallbackInput(sent) ?? (isT3Tool ? sent : rawInput);
 }
 
 // Known T3 inventory gates matches, so server-name separators can stay loose. Kiro titles "@t3-code/<tool>".

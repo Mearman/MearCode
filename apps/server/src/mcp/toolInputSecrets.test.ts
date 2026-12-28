@@ -22,6 +22,18 @@ it("withholds the secrets an agent can pass to a T3 tool, called directly or by 
     ["schedule_task", { schedule: '{"secret":"SECRET"' }, { schedule: "[withheld]" }],
     ["schedule_task", { schedule: '"SECRET"' }, { schedule: "[withheld]" }],
     [
+      "schedule_task",
+      { schedule: { type: "webhook", signature: '{"header":"x-signature","secret":"SECRET"}' } },
+      {
+        schedule: { type: "webhook", signature: '{"header":"x-signature","secret":"[withheld]"}' },
+      },
+    ],
+    [
+      "update_scheduled_task",
+      { schedule: { signature: "SECRET" } },
+      { schedule: { signature: "[withheld]" } },
+    ],
+    [
       "request_secret",
       { label: "Key", reason: "Deploy", value: "SECRET" },
       { label: "Key", reason: "Deploy", value: "[withheld]" },
@@ -53,6 +65,13 @@ it("withholds the secrets an agent can pass to a T3 tool, called directly or by 
       withoutToolInputSecrets("mcp__t3-code__tool_call", { name: tool, arguments: input }),
       { name: tool, arguments: shown },
     );
+    // Threads saved before keep the wrapper that an agent reported the call in.
+    for (const wrapper of ["arguments", "Arguments", "tool_input"]) {
+      assert.deepEqual(withoutToolInputSecrets(`t3-code.${tool}`, { tool, [wrapper]: input }), {
+        tool,
+        [wrapper]: shown,
+      });
+    }
     // A call that was refused for sending text is in the history too.
     const text = JSON.stringify(input);
     assert.equal(withoutToolInputSecrets(tool, text), JSON.stringify(shown));

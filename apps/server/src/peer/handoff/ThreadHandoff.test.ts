@@ -19,7 +19,8 @@ import {
   OrchestrationV2TurnItem,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import { OrchestratorMcpFailure, threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
@@ -2082,6 +2083,76 @@ it.live.each([
         );
       }),
     ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a move whose prompt fills a message keeps its closing notes and names the folder", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(
+        boxRepo,
+        path.join(root, "box-state"),
+        turns,
+        undefined,
+        boxTakingSessions,
+      );
+      const a = yield* makeLaptop(
+        laptopRepo,
+        yield* Ref.make<ReadonlyArray<CapturedTurn>>([]),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          ...makeCapturingCodexAdapter(yield* Ref.make<ReadonlyArray<CapturedTurn>>([]), {
+            response: "laptop replied.",
+            modelSelection,
+          }),
+          sessionMove: "unsupported",
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      // Pointers make the move close with what to do about them.
+      yield* fileSystem.writeFileString(
+        path.join(laptopRepo, "asset.bin"),
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 123\n`,
+      );
+      yield* git(laptopRepo, ["add", "asset.bin"]);
+      yield* git(laptopRepo, ["commit", "--quiet", "-m", "Add LFS asset"]);
+      yield* git(laptopRepo, ["push", "--quiet", "--no-verify", "origin", "HEAD"]);
+      yield* a.orchestrator.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("command:handoff:full"),
+        threadId,
+        expected: null,
+        handoff: {
+          state: "departing",
+          handoffId: "full-move",
+          environmentId: box.environmentId,
+          label: "Box",
+          projectId: ProjectId.make("project:box"),
+          continuationPrompt: "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS),
+        },
+      });
+      yield* a.handoff.settle(threadId);
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      if (moved?.state !== "departed") return yield* Effect.die("not departed");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      const prompt = there.messages.find(({ id }) => id === threadMoveMessageId(moved.threadId));
+      expect(prompt?.text).toContain("A moved .lfsconfig is not a trusted source.");
+      expect(prompt?.text).toContain(there.thread.worktreePath);
+      expect(prompt?.text.length).toBeLessThanOrEqual(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a move refused because the branch diverged releases the source thread", () =>
