@@ -14,6 +14,7 @@ import {
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeCatalogValue,
+  CommandOutboxStore,
   forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   replaceCatalogValue,
@@ -21,7 +22,6 @@ import {
   setConnectionPinnedInCatalog,
   setLastConnectedRouteInCatalog,
   setRoutesInCatalog,
-  ThreadTriageOutboxStore,
 } from "@t3tools/client-runtime/platform";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
@@ -36,7 +36,7 @@ import { msg } from "gt-i18n";
 import { m as mNow } from "../i18n/messages.ts";
 import { randomUUID, t3Platform } from "../platform/native.ts";
 import { markStartupPhase } from "../platform/startupTrace.ts";
-import { nitroThreadTriageOutboxStore } from "../state/threadTriageOutboxStore.ts";
+import { nitroCommandOutboxStore } from "../state/commandOutboxStore.ts";
 
 const CONNECTION_CATALOG_KEY = "t3code.connection-catalog.v1";
 
@@ -307,7 +307,7 @@ export const layer = Layer.effectContext(
       Context.add(ProfileStore.ConnectionProfileStore, profileStore),
       Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
       Context.add(TokenStore.RemoteDpopAccessTokenStore, tokenStore),
-      Context.add(ThreadTriageOutboxStore, nitroThreadTriageOutboxStore),
+      Context.add(CommandOutboxStore, nitroCommandOutboxStore),
     );
   }),
 );

@@ -2,6 +2,9 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
+import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
+import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -37,6 +40,8 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AntigravityInstallation from "./AntigravityInstallation.ts";
+import { BUILT_IN_DRIVERS } from "./builtInDrivers.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -354,6 +359,37 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("every built-in driver says whether its sessions can move to another machine", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* makeProviderInstanceRegistry({
+        drivers: BUILT_IN_DRIVERS,
+        configMap: Object.fromEntries(
+          BUILT_IN_DRIVERS.map((driver) => [
+            ProviderInstanceId.make(driver.driverKind),
+            { driver: driver.driverKind, enabled: false, config: driver.defaultConfig() },
+          ]),
+        ),
+      });
+      for (const { driverKind } of BUILT_IN_DRIVERS) {
+        const instance = yield* registry.getInstance(ProviderInstanceId.make(driverKind));
+        const answer = instance?.orchestrationAdapter.sessionMove;
+        if (driverKind === ClaudeDriver.driverKind) {
+          expect(answer).toMatchObject({ format: "claude-code-transcript", version: 1 });
+        } else {
+          expect(answer, driverKind).toBe("unsupported");
+        }
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          AcpRegistrySupport.layerFromHost,
+          AntigravityInstallation.AntigravityInstallation.layer,
+          OpenCodeRuntime.layer.pipe(Layer.provide(OpenCodeServerLedger.layerTest)),
+        ).pipe(Layer.provideMerge(layerTest)),
+      ),
+    ),
+  );
+
   const drainCases = ["last session", "removal", "failed swap", "access change", "rotated secret"];
   it.effect.each(drainCases)("drains old catalogs on %s", (reason) =>
     Effect.gen(function* () {
@@ -462,6 +498,54 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         [instanceId]: { ...entry, config: makeCodexConfig({ customModels: ["next"] }) },
       });
       yield* Fiber.join(retiredFiber);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("lets work cut by a settings change wait for the replacement instance", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("account-a");
+      const building = yield* Deferred.make<void>();
+      const build = yield* Deferred.make<void>();
+      let replacing = false;
+      const driver: typeof CodexDriver = {
+        ...CodexDriver,
+        create: Effect.fn("ProviderInstanceRegistry.test.create")(function* (
+          input: Parameters<typeof CodexDriver.create>[0],
+        ) {
+          if (replacing) {
+            yield* Deferred.succeed(building, undefined);
+            yield* Deferred.await(build);
+          }
+          return yield* CodexDriver.create(input);
+        }),
+      };
+      const entry = { driver: CodexDriver.driverKind, enabled: false, config: makeCodexConfig({}) };
+      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+        drivers: [driver],
+        configMap: { [instanceId]: entry },
+      });
+      const previous = (yield* registry.getInstance(instanceId))!;
+      const replacement = yield* previous.orchestrationAdapter.retired!.pipe(
+        Effect.andThen(registry.awaitInstance!(instanceId)),
+        Effect.andThen(registry.getInstance(instanceId)),
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      replacing = true;
+      const reconciling = yield* mutator
+        .reconcile({
+          [instanceId]: { ...entry, config: makeCodexConfig({ binaryPath: "next-codex" }) },
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(building);
+      expect(yield* registry.getInstance(instanceId)).toBeUndefined();
+      expect(replacement.pollUnsafe()).toBeUndefined();
+
+      yield* Deferred.succeed(build, undefined);
+      yield* Fiber.join(reconciling);
+      const replaced = yield* Fiber.join(replacement);
+      expect(replaced).toBeDefined();
+      expect(replaced).not.toBe(previous);
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -1132,6 +1216,61 @@ describe("ProviderInstanceRegistry secret environment", () => {
       yield* PubSub.take(changes);
       expect(yield* registry.getInstance(instanceId)).toBeDefined();
       expect(yield* registry.listUnavailable).toEqual([]);
+    });
+  });
+
+  it.effect.each([
+    ["read", { [secret.reference]: "sk-live" }, true],
+    ["unreadable", {}, false],
+  ] as const)("waits for an instance until its startup secret is %s", ([, vault, available]) => {
+    const fixture = setup(vault);
+    return Effect.gen(function* () {
+      const { registry } = yield* fixture.makeGated;
+      const waiting = yield* registry.awaitInstance!(instanceId).pipe(
+        Effect.andThen(registry.getInstance(instanceId)),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
+      expect(waiting.pollUnsafe()).toBeUndefined();
+
+      yield* Deferred.succeed(fixture.gate, undefined);
+      expect((yield* Fiber.join(waiting)) !== undefined).toBe(available);
+    });
+  });
+
+  it.effect("ends the wait when a save no longer needs the secret still being read", () => {
+    const fixture = setup({ [secret.reference]: "sk-live" });
+    return Effect.gen(function* () {
+      const { registry, mutator } = yield* fixture.makeGated;
+      const waiting = yield* registry.awaitInstance!(instanceId).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* mutator.reconcile({ [instanceId]: { driver: driverKind, config: {} } });
+      yield* Fiber.join(waiting);
+      expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      expect(fixture.reads).toEqual([]);
+    });
+  });
+
+  it.effect("does not hold other instances for a startup secret or a settings change", () => {
+    const fixture = setup({ [secret.reference]: "sk-live" });
+    const plainId = ProviderInstanceId.make("fake_plain");
+    const plain = { driver: driverKind, config: {} };
+    return Effect.gen(function* () {
+      const { registry, mutator } = yield* fixture.makeGated;
+      yield* registry.awaitInstance!(plainId);
+
+      yield* mutator.reconcile({ [plainId]: plain });
+      // Reads the secret with the configuration locked.
+      const reconciling = yield* mutator
+        .reconcile({ [plainId]: plain, ...fixture.configMap })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* registry.awaitInstance!(plainId);
+      yield* registry.awaitInstance!(ProviderInstanceId.make("gone"));
+      expect(reconciling.pollUnsafe()).toBeUndefined();
+
+      yield* Deferred.succeed(fixture.gate, undefined);
+      yield* Fiber.join(reconciling);
     });
   });
 });

@@ -49,7 +49,7 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
-import { AuthMcpClientAccess } from "./auth.ts";
+import { AuthMcpClientAccess, AuthProvidersManageScope, AuthSettingsWriteScope } from "./auth.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
@@ -1016,6 +1016,8 @@ export const QUEUE_HOLD_CAUSES = [
   "steer_unconfirmed",
 ] as const;
 export type QueueHoldCause = (typeof QUEUE_HOLD_CAUSES)[number];
+/** Reported in place of a cause for a queued run that was held without one. */
+export const UNKNOWN_QUEUE_HOLD_CAUSE = "unknown";
 
 /**
  * What an active run is short of. A closed list here, an open string on the wire. `usage_limit` and
@@ -1089,6 +1091,8 @@ export const OrchestrationV2Run = Schema.Struct({
   queueHoldCause: Schema.optional(Schema.String),
   /** The queued run waits for a rewind of the thread to finish. */
   queueRewinding: Schema.optional(Schema.Literal(true)),
+  /** The queued run waits for the turn that a restart cut, which is about to continue. */
+  queueAwaitsContinuation: Schema.optional(Schema.Literal(true)),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   /** A `QueuedSendReason`, recorded at dispatch and never set for a send that asked to queue. A string, as `queueHoldCause` is. */
@@ -1100,6 +1104,10 @@ export const OrchestrationV2Run = Schema.Struct({
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   restartContinuationOfRunId: Schema.optional(RunId),
+  /** This ended run, a cut turn or a failed continuation of one, is waiting to be continued, so a Stop still applies. */
+  restartRetryPending: Schema.optional(Schema.Literal(true)),
+  /** When the server gave up on continuing this cut run, for a cause the person did not choose. */
+  continuationGivenUpAt: Schema.optional(Schema.DateTimeUtc),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
   delegatedTaskId: Schema.optional(NodeId),
@@ -1300,6 +1308,39 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export const OrchestrationV2ProviderFailureClass = Schema.Literals([
+  "usage_limit",
+  "provider_error",
+  "transport_error",
+  "permission_error",
+  "validation_error",
+  "unknown",
+]);
+export type OrchestrationV2ProviderFailureClass = typeof OrchestrationV2ProviderFailureClass.Type;
+
+const OrchestrationV2ProviderFailureMessage = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(4_096),
+);
+const OrchestrationV2ProviderFailureCode = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+
+export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(4_096),
+  Schema.isPattern(
+    /^https:\/\/accounts\.google\.com\/(?:v3\/)?signin\/continue\?[^\s\p{Cc}\\#]+$/u,
+  ),
+);
+
+/** Producers must redact credentials from diagnostic text before construction. */
+export const OrchestrationV2ProviderFailure = Schema.Struct({
+  class: OrchestrationV2ProviderFailureClass,
+  message: OrchestrationV2ProviderFailureMessage,
+  code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
+  retryable: Schema.NullOr(Schema.Boolean),
+  resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
+});
+export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1343,6 +1384,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
+  /** Why a delegated task failed. `result` then holds its message and any text the child had written. */
+  failure: Schema.optional(OrchestrationV2ProviderFailure),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   updatedAt: Schema.DateTimeUtc,
@@ -2146,39 +2189,6 @@ export const OrchestrationV2FileChangeDetail = Schema.Struct({
 });
 export type OrchestrationV2FileChangeDetail = typeof OrchestrationV2FileChangeDetail.Type;
 
-export const OrchestrationV2ProviderFailureClass = Schema.Literals([
-  "usage_limit",
-  "provider_error",
-  "transport_error",
-  "permission_error",
-  "validation_error",
-  "unknown",
-]);
-export type OrchestrationV2ProviderFailureClass = typeof OrchestrationV2ProviderFailureClass.Type;
-
-const OrchestrationV2ProviderFailureMessage = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(4_096),
-);
-const OrchestrationV2ProviderFailureCode = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
-
-export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(4_096),
-  Schema.isPattern(
-    /^https:\/\/accounts\.google\.com\/(?:v3\/)?signin\/continue\?[^\s\p{Cc}\\#]+$/u,
-  ),
-);
-
-/** Producers must redact credentials from diagnostic text before construction. */
-export const OrchestrationV2ProviderFailure = Schema.Struct({
-  class: OrchestrationV2ProviderFailureClass,
-  message: OrchestrationV2ProviderFailureMessage,
-  code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
-  retryable: Schema.NullOr(Schema.Boolean),
-  resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
-  verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
-});
-export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
-
 export const OrchestrationV2ProviderRetry = Schema.Struct({
   attempt: PositiveInt,
   maxAttempts: Schema.NullOr(PositiveInt),
@@ -2628,6 +2638,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       prompt: Schema.String,
       progress: Schema.optional(Schema.String),
       result: Schema.NullOr(Schema.String),
+      /** As on the subagent. */
+      failure: Schema.optional(OrchestrationV2ProviderFailure),
       /** Omitted on the wire by body deduplication or `compactItemBodies`; restore from subagent `subagentId` or fetch via `getTurnItem`. */
       promptOmitted: DedupedBodyMarker,
       resultOmitted: DedupedBodyMarker,
@@ -2937,6 +2949,43 @@ export const OrchestrationV2LatestVisibleMessageSummary = Schema.Struct({
 export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
+/**
+ * Who last changed what a stored message is compared with when it arrives late, as command ids that
+ * a client only hands back. An id is absent while nobody has changed that since the thread began.
+ */
+const OrchestrationV2ThreadChangeIds = {
+  /** Last changed the permission mode, also back to an earlier value. */
+  runtimeModeCommandId: Schema.optional(CommandId),
+  interactionModeCommandId: Schema.optional(CommandId),
+  /** The last Stop that anyone made. */
+  stopCommandId: Schema.optional(CommandId),
+};
+
+export const OrchestrationV2ThreadSendState = Schema.Struct({
+  ...OrchestrationV2ThreadChangeIds,
+  /** Why queued messages are held until a person releases them, each cause once and in order. */
+  holdCauses: Schema.optional(Schema.Array(Schema.String)),
+});
+export type OrchestrationV2ThreadSendState = typeof OrchestrationV2ThreadSendState.Type;
+
+/**
+ * What the person saw of a thread when they wrote a message or an answer, sent with one that waited
+ * on the device and never with one sent at once on a live link. If anyone else has changed a mode or
+ * stopped the thread since, or the server holds it for a cause that was not shown, it is refused.
+ */
+export const OrchestrationV2SeenThread = Schema.Struct({
+  ...OrchestrationV2ThreadChangeIds,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  /** The last run that had started, never one still queued. An answer steers no other. */
+  latestRunId: Schema.NullOr(RunId),
+  /** The `holdCauses` shown, empty where there were none. */
+  holdCauses: Schema.Array(Schema.String),
+  /** Commands for this thread that this client had stored or sent by then; their changes count as seen. */
+  ownCommandIds: Schema.Array(CommandId),
+});
+export type OrchestrationV2SeenThread = typeof OrchestrationV2SeenThread.Type;
+
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
   id: ThreadId,
@@ -2971,6 +3020,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStopRequested: Schema.optional(Schema.Boolean),
+  /** The latest run's `continuationGivenUpAt`, unless the person stopped it. Lists show it as failed. */
+  latestRunGivenUpAt: Schema.optional(Schema.DateTimeUtc),
   /** The latest run answers a background-work progress wake, like a Monitor line, not a terminal one. Absent from older servers. */
   latestRunBackgroundWake: Schema.optional(Schema.Boolean),
   /** The latest run is a completed scheduled task run with no reply. Absent from older servers. */
@@ -2985,6 +3036,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
+  /** Absent while there is nothing to tell, and from servers without `storedCommands`. */
+  sendState: Schema.optional(OrchestrationV2ThreadSendState),
   status: OrchestrationV2ShellThreadStatus,
   lastError: Schema.optional(Schema.NullOr(Schema.String)),
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
@@ -3086,6 +3139,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   latestRunStartedAt: OrchestrationV2ThreadShell.fields.latestRunStartedAt,
   latestRunCompletedAt: OrchestrationV2ThreadShell.fields.latestRunCompletedAt,
   latestRunStopRequested: OrchestrationV2ThreadShell.fields.latestRunStopRequested,
+  latestRunGivenUpAt: OrchestrationV2ThreadShell.fields.latestRunGivenUpAt,
   latestRunBackgroundWake: OrchestrationV2ThreadShell.fields.latestRunBackgroundWake,
   latestRunQuiet: OrchestrationV2ThreadShell.fields.latestRunQuiet,
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
@@ -3094,6 +3148,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   runLiveness: OrchestrationV2ThreadShell.fields.runLiveness,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
+  sendState: OrchestrationV2ThreadShell.fields.sendState,
   linkLimited: OrchestrationV2ThreadShell.fields.linkLimited,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
   lastError: OrchestrationV2ThreadShell.fields.lastError,
@@ -3414,6 +3469,7 @@ export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => (
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   workStartedAt: Schema.optional(Schema.DateTimeUtcFromString),
+  continuationGivenUpAt: Schema.optional(Schema.DateTimeUtcFromString),
 }));
 export type OrchestrationV2RunJson = typeof OrchestrationV2RunJson.Type;
 
@@ -3595,6 +3651,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  latestRunGivenUpAt: Schema.optional(Schema.DateTimeUtcFromString),
   activityRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummaryJson),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummaryJson),
@@ -4173,6 +4230,10 @@ export const OrchestrationV2Command = Schema.Union([
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
     modelSelection: Schema.optional(ModelSelection),
+    /** Modes the thread takes on with this message, or not at all if the message is refused. */
+    runtimeMode: Schema.optional(RuntimeMode),
+    interactionMode: Schema.optional(ProviderInteractionMode),
+    seen: Schema.optional(OrchestrationV2SeenThread),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
@@ -4305,6 +4366,8 @@ export const OrchestrationV2Command = Schema.Union([
     /** Applies only when a message-mode answer starts a turn on an idle thread. */
     modelSelection: Schema.optional(ModelSelection),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    /** Counts only where no provider waits for the answer when it arrives: it then goes as a message. */
+    seen: Schema.optional(OrchestrationV2SeenThread),
     /** Who answered, stamped by the server. Absent when the responder is unknown. */
     createdBy: Schema.optional(OrchestrationV2Actor),
     creationSource: Schema.optional(OrchestrationV2CreationSource),
@@ -4570,6 +4633,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     taskId: NodeId,
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
+    /** Set when the child's run failed there, and not when the link to it did. */
+    failure: Schema.optional(OrchestrationV2ProviderFailure),
     executedModel: Schema.optional(Schema.String),
     remoteResultRunId: Schema.optional(RunId),
     /**
@@ -4623,6 +4688,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     providerTurnId: ProviderTurnId,
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
+    /** A Force stop is a Stop of its own. Otherwise this ends what an earlier Stop left running. */
+    forceStop: Schema.optional(Schema.Literal(true)),
     /** Set when only the turn was interrupted: its delegated tasks still work, unlike after Stop. */
     keepDelegatedTasks: Schema.optional(Schema.Literal(true)),
     subagent: Schema.optional(
@@ -4741,6 +4808,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getOlderSettledThreads: "orchestration.getOlderSettledThreads",
   getThreadProjection: "orchestration.getThreadProjection",
   getPendingRequests: "orchestration.getPendingRequests",
+  resolveCommand: "orchestration.resolveCommand",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
@@ -5262,7 +5330,12 @@ export type OrchestrationV2RefusalReason =
   | "run-stopped"
   | "run-not-known"
   | "moved"
-  | "not-allowed";
+  | "not-allowed"
+  /** Someone changed the thread's permission or interaction mode since `seen`. */
+  | "mode-changed"
+  /** Someone stopped the thread since `seen`, or the server holds it for a cause not shown. */
+  | "stopped-or-held"
+  | "withdrawn";
 
 export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<OrchestrationV2DispatchCommandError>()(
   "OrchestrationV2DispatchCommandError",
@@ -5504,6 +5577,82 @@ export class OrchestrationV2GetPendingRequestsError extends Schema.TaggedError<O
   },
 ) {}
 
+/** A permission that some commands need beyond the one to operate threads. */
+export const OrchestrationV2CommandExtraScope = Schema.Literals([
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+]);
+export type OrchestrationV2CommandExtraScope = typeof OrchestrationV2CommandExtraScope.Type;
+
+/**
+ * Asks what became of a command whose reply was lost or, with `withdraw`, makes sure it never runs
+ * from here on. The answer is about the command as it is described here. If the id belongs to one
+ * for another thread, of another type, or that needs a permission the caller lacks, the answer is
+ * the one for an unknown id, and a withdrawal does not touch that command.
+ */
+export const OrchestrationV2ResolveCommandInput = Schema.Struct({
+  commandId: CommandId,
+  threadId: ThreadId,
+  sent: Schema.Union([
+    /** `commandType` is the type that was sent. */
+    Schema.Struct({ type: Schema.Literal("command"), commandType: TrimmedNonEmptyString }),
+    /** `launchThread` with a first message. */
+    Schema.Struct({
+      type: Schema.Literal("launch"),
+      reuseExistingThread: Schema.optional(Schema.Boolean),
+    }),
+  ]),
+  /** The newest point the client reached in each run of the server since it first sent the command. */
+  cursors: Schema.Array(
+    Schema.Struct({ eventLogId: TrimmedNonEmptyString, sequence: NonNegativeInt }),
+  ),
+  withdraw: Schema.optional(Schema.Literal(true)),
+  /**
+   * Has to be set if the command needs it: `providers:manage` for one that signs a provider out,
+   * `settings:write` for an approval that the project remembers. A caller without it is refused
+   * whatever the id is. Left out, a withdrawal cannot be relied on to stop such a command.
+   */
+  extraScope: Schema.optional(OrchestrationV2CommandExtraScope),
+});
+export type OrchestrationV2ResolveCommandInput = typeof OrchestrationV2ResolveCommandInput.Type;
+
+export const OrchestrationV2CommandOutcome = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("accepted"), sequence: NonNegativeInt }),
+  /** Had no effect and never will. The reason is "withdrawn" once a withdrawal succeeded. */
+  Schema.Struct({
+    outcome: Schema.Literal("rejected"),
+    /** An `OrchestrationV2RefusalReason`, or a newer one. Absent when none applies. */
+    reason: Schema.optional(Schema.String),
+    detail: Schema.optional(Schema.String),
+  }),
+  /**
+   * Withdrawn, unless the command needs one of these permissions: the caller or whoever withdrew it
+   * lacks them, and such a command may have run or may still run. Said for every id alike.
+   */
+  Schema.Struct({
+    outcome: Schema.Literal("withdrawn-unless"),
+    /** Each an `OrchestrationV2CommandExtraScope`, or a newer one. */
+    needs: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({ outcome: Schema.Literal("not-seen") }),
+  /**
+   * The server does not know the command and does not hold all of the history the client saw, so it
+   * may have run before that history was lost. After a withdrawal it cannot run any more, unless it
+   * needs one of the permissions that the caller or whoever withdrew it lacks.
+   */
+  Schema.Struct({ outcome: Schema.Literal("unknown-history") }),
+]);
+export type OrchestrationV2CommandOutcome = typeof OrchestrationV2CommandOutcome.Type;
+
+export class OrchestrationV2ResolveCommandError extends Schema.TaggedError<OrchestrationV2ResolveCommandError>()(
+  "OrchestrationV2ResolveCommandError",
+  {
+    commandId: CommandId,
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 export const OrchestrationV2GetTurnItemResult = Schema.Struct({
   item: Schema.NullOr(OrchestrationV2TurnItem),
 });
@@ -5683,6 +5832,10 @@ export const OrchestrationV2RpcSchemas = {
   getPendingRequests: {
     input: OrchestrationV2GetPendingRequestsInput,
     output: OrchestrationV2PendingRequests,
+  },
+  resolveCommand: {
+    input: OrchestrationV2ResolveCommandInput,
+    output: OrchestrationV2CommandOutcome,
   },
   getThreadProjection: {
     input: OrchestrationV2GetThreadProjectionInput,

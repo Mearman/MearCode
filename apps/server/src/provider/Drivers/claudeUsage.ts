@@ -121,7 +121,11 @@ function parseClaudeRecord(parsed: unknown): readonly UsageRecord[] {
       dedupeKey: dedupeKey === null ? null : `${dedupeKey}:advisor:${index}`,
     });
   }
-  return records;
+  // A session that moved here has its counts taken out, and would still count as a session.
+  return records.filter(
+    ({ totals, reportedCostUsd }) =>
+      reportedCostUsd !== null || Object.values(totals).some((tokens) => tokens > 0),
+  );
 }
 
 export const claudeUsageFormat: TranscriptUsageFormat<void> = {

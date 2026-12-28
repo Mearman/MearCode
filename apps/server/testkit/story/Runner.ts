@@ -5,6 +5,7 @@ import type {
   OrchestrationV2StoredEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -12,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -46,7 +48,7 @@ import type { ProviderEventBuilder } from "./ProviderEvents.ts";
 import type { Step, Steps } from "./Step.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { awaitStall } from "./Watchdog.ts";
-import { type CommandBuilder, type CommandContext, projectionOf } from "./ThreadCommands.ts";
+import { type CommandContext, projectionOf, type StoryCommand } from "./ThreadCommands.ts";
 
 /**
  * Real time a step may go without recording an event or starting or finishing a VCS process before
@@ -122,14 +124,43 @@ const run = Effect.fn("Story.run")(function* (
 
   const layerDatabase = SqlitePersistence.layerMemory;
   let vcsProgress = 0;
-  const runtime = yield* Layer.build(
+  // One map for both builds, so that the services of the second take the orchestrator's thread locks.
+  const memoMap = yield* Layer.makeMemoMap;
+  const scope = yield* Effect.scope;
+  const runtime = yield* Layer.buildWithMemoMap(
     Layer.merge(
       layerDatabase,
       ProviderReplayHarness.layerWithRegistry(
         { name: storyName },
-        ProviderAdapterRegistry.layerFromAdapters(
-          adapters,
-          continuationKeys === undefined ? undefined : { continuationKeys },
+        Layer.effect(
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          Effect.map(ProviderAdapterRegistry.ProviderAdapterRegistryV2, (registry) =>
+            ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+              ...registry,
+              awaitInstance: (instanceId) =>
+                quiescence.tracker.waiting(
+                  providers.find(([key]) => key === instanceId)?.[1].reconciled?.() ?? Effect.void,
+                ),
+              get: Effect.fnUntraced(function* (instanceId) {
+                const config = providers.find(([key]) => key === instanceId)?.[1];
+                const held = config?.lookupHeld?.();
+                if (held !== undefined) yield* quiescence.tracker.waiting(held);
+                if (config?.registered?.() === false) {
+                  return yield* new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({
+                    instanceId,
+                  });
+                }
+                return yield* registry.get(instanceId);
+              }),
+            }),
+          ),
+        ).pipe(
+          Layer.provide(
+            ProviderAdapterRegistry.layerFromAdapters(
+              adapters,
+              continuationKeys === undefined ? undefined : { continuationKeys },
+            ),
+          ),
         ),
         // Stories drive the effect worker one claim at a time instead of running its daemon.
         {
@@ -148,8 +179,11 @@ const run = Effect.fn("Story.run")(function* (
         },
       ),
     ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
+    memoMap,
+    scope,
   ).pipe(Effect.orDie);
   const orchestrator = Context.get(runtime, Orchestrator.OrchestratorV2);
+  const serverSettings = Context.get(runtime, ProviderReplayHarness.ReplayServerSettings);
   const eventSink = Context.get(runtime, EventSink.EventSinkV2);
   const worker = Context.get(runtime, EffectWorker.OrchestrationEffectWorkerV2);
   const recovery = Context.get(
@@ -158,27 +192,40 @@ const run = Effect.fn("Story.run")(function* (
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
-  // The diff panel's query, over the story's own database and the workspace's real Git.
-  const diffQuery = Context.get(
-    yield* Layer.build(
-      CheckpointDiffQuery.layer.pipe(
-        Layer.provide(
-          Layer.merge(
-            ThreadManagement.layer.pipe(
-              Layer.provide(Layer.merge(CommandReceiptStore.layer, ServerSettings.layerTest({}))),
-            ),
-            CheckpointStore.layer.pipe(
-              Layer.provide(VcsDriverRegistry.layer),
-              Layer.provide(VcsProcess.layer),
+  let whileKilling: Effect.Effect<void> = Effect.void;
+  let kills = false;
+  const layerAgentScope = Layer.succeed(AgentScope, {
+    ...AgentScope.defaultValue(),
+    kill: () => Effect.suspend(() => whileKilling).pipe(Effect.map(() => kills)),
+  });
+  // Over the story's own database and, for the diff panel's query, the workspace's real Git.
+  const services = yield* Layer.buildWithMemoMap(
+    CheckpointDiffQuery.layer.pipe(
+      Layer.provide(
+        CheckpointStore.layer.pipe(
+          Layer.provide(VcsDriverRegistry.layer),
+          Layer.provide(VcsProcess.layer),
+        ),
+      ),
+      Layer.provideMerge(
+        ThreadManagement.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              CommandReceiptStore.layer,
+              ServerSettings.layerTest({}),
+              layerAgentScope,
             ),
           ),
         ),
-        Layer.provide(Layer.succeedContext(runtime)),
-        Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
       ),
-    ).pipe(Effect.orDie),
-    CheckpointDiffQuery.CheckpointDiffQuery,
-  );
+      Layer.provide(Layer.succeedContext(runtime)),
+      Layer.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer)),
+    ),
+    memoMap,
+    scope,
+  ).pipe(Effect.orDie);
+  const diffQuery = Context.get(services, CheckpointDiffQuery.CheckpointDiffQuery);
+  const threads = Context.get(services, ThreadManagement.ThreadManagementService);
 
   const recorded: Array<OrchestrationV2StoredEvent> = [];
   let recordedSignal = Deferred.makeUnsafe<void>();
@@ -304,17 +351,79 @@ const run = Effect.fn("Story.run")(function* (
   });
 
   const dispatchAll = Effect.fn("Story.dispatchAll")(function* (
-    commands: ReadonlyArray<CommandBuilder>,
+    commands: ReadonlyArray<StoryCommand>,
     index: number,
   ) {
     for (const builder of commands) {
       const threadId = resolve(builder.threadId);
       touched.add(threadId);
+      if (builder._tag === "ForceStopBuilder") {
+        const sent: Array<Fiber.Fiber<unknown, StepFailed>> = [];
+        if (builder.meanwhile !== undefined) {
+          const commands = yield* Effect.forEach(builder.meanwhile, (command) =>
+            command.peerId === undefined
+              ? command.build(commandContext, threadId)
+              : command.build(commandContext, threadId, resolve(command.peerId)),
+          );
+          whileKilling = Effect.gen(function* () {
+            for (const command of commands) {
+              sent.push(
+                yield* orchestrator.dispatch(command).pipe(
+                  Effect.mapError((error) => new StepFailed({ message: rejectionText(error) })),
+                  quiescence.tracker.busy,
+                  Effect.forkChild,
+                ),
+              );
+            }
+            if (yield* claimable) yield* startWorker;
+            // Long enough for each to reach the thread's lock, or to get past a place without one.
+            for (let turn = 0; turn < QUIET_TURNS; turn += 1) yield* Effect.yieldNow;
+          });
+        }
+        const { atKill } = builder;
+        let checked: Exit.Exit<void, StepFailed> = Exit.void;
+        if (atKill !== undefined) {
+          checked = Exit.fail(new StepFailed({ message: "the force stop killed no agent" }));
+          const commandsArrive = whileKilling;
+          whileKilling = projectionOf(orchestrator, threadId).pipe(
+            Effect.flatMap((projection) =>
+              Effect.try({
+                try: () => atKill(projection),
+                catch: (cause) =>
+                  new StepFailed({
+                    message: `at the kill: ${cause instanceof Error ? cause.message : String(cause)}`,
+                    label: threadId,
+                  }),
+              }),
+            ),
+            Effect.exit,
+            Effect.map((exit) => {
+              checked = exit;
+            }),
+            Effect.andThen(commandsArrive),
+          );
+        }
+        kills = builder.kills === true;
+        yield* threads.forceStopThread({ threadId }).pipe(
+          Effect.mapError((cause) => new StepFailed({ message: cause.message })),
+          Effect.ensuring(Effect.sync(() => (whileKilling = Effect.void))),
+        );
+        yield* Effect.forEach(sent, Fiber.join);
+        yield* checked;
+        lastOutcome = { _tag: "Accepted" };
+        continue;
+      }
       const command =
         builder.peerId === undefined
           ? yield* builder.build(commandContext, threadId)
           : yield* builder.build(commandContext, threadId, resolve(builder.peerId));
-      const result = yield* orchestrator.dispatch(command).pipe(Effect.result);
+      const result = yield* (
+        builder.followsRestart === true && command.type === "run.interrupt"
+          ? orchestrator
+              .interruptRunFollowingRestart(command, { unstartedOnly: true })
+              .pipe(Effect.map(({ dispatch }) => ({ storedEvents: dispatch?.storedEvents ?? [] })))
+          : orchestrator.dispatch(command)
+      ).pipe(Effect.result);
       if (result._tag === "Success") {
         lastOutcome = { _tag: "Accepted" };
         const bound = builder.bindAlias?.(result.success.storedEvents);
@@ -373,6 +482,12 @@ const run = Effect.fn("Story.run")(function* (
     }
     switch (step._tag) {
       case "When": {
+        if (step.afterEvent !== undefined) {
+          yield* emitEvent(step.afterEvent);
+          yield* idle;
+          // With no command, the effects it queued stay unclaimed for the next step.
+          if (step.commands.length === 0) return;
+        }
         yield* dispatchAll(step.commands, index);
         if (step.beforeEffects !== undefined) {
           yield* emitEvent(step.beforeEffects);
@@ -523,6 +638,12 @@ const run = Effect.fn("Story.run")(function* (
         }
         return;
       }
+      case "UpdateSettings": {
+        yield* serverSettings
+          .updateSettings(step.patch)
+          .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
+        return yield* settle;
+      }
       case "ResumeQueuedRuns": {
         yield* orchestrator.resumeQueuedRuns.pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
@@ -554,7 +675,15 @@ const run = Effect.fn("Story.run")(function* (
         return yield* restoreDatabase.pipe(Effect.orDie);
       }
       case "FailWrites": {
-        if (step.failing) {
+        if (step.effectType !== undefined) {
+          yield* (
+            step.failing
+              ? sql`CREATE TRIGGER story_fail_effect BEFORE INSERT ON orchestration_v2_effect_outbox
+                  WHEN NEW.effect_type = '${sql.literal(step.effectType)}'
+                  BEGIN SELECT RAISE(ABORT, 'refused by the story'); END`
+              : sql`DROP TRIGGER story_fail_effect`
+          ).pipe(Effect.orDie);
+        } else if (step.failing) {
           // The page cap is clamped to the current size, so the trigger's blob cannot fit.
           yield* sql`CREATE TABLE story_disk (bytes BLOB)`.pipe(Effect.orDie);
           yield* sql`CREATE TRIGGER story_fail_writes BEFORE INSERT ON orchestration_events
@@ -565,6 +694,15 @@ const run = Effect.fn("Story.run")(function* (
           yield* sql`DROP TRIGGER story_fail_writes`.pipe(Effect.orDie);
           yield* sql`DROP TABLE story_disk`.pipe(Effect.orDie);
         }
+        return;
+      }
+      case "ChangeMode": {
+        const threadId = resolve(step.threadId);
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.runtimeMode', ${step.runtimeMode})
+          WHERE thread_id = ${threadId}
+        `.pipe(Effect.orDie);
         return;
       }
       case "Advance": {

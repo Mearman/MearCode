@@ -199,17 +199,6 @@ export function createThreadEnvironmentAtoms<R, E>(
     );
   });
 
-  const saveLatestPage = Effect.fn("ThreadCommands.saveLatestPage")(function* (input: {
-    readonly threadId: ThreadId;
-  }) {
-    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-    const threads = yield* EnvironmentThreads.EnvironmentThreads;
-    yield* threads.saveLatestPage({
-      environmentId: supervisor.target.environmentId,
-      threadId: input.threadId,
-    });
-  });
-
   // Runs whether or not the server accepted the interrupt, so a stale cached item still
   // settles when Stop had nothing to interrupt; the interrupt's own failure still surfaces.
   // The repair is detached: its lookups must not hold the thread's serial command key, and
@@ -355,16 +344,6 @@ export function createThreadEnvironmentAtoms<R, E>(
       retryWorkspacePreparation,
     ),
     editQueuedRun: threadCommand("edit-queued-run", editQueuedRun),
-    // One page at a time per environment, so a burst of finished threads cannot crowd the socket.
-    saveLatestPage: createEnvironmentCommand(runtime, {
-      label: "environment-data:commands:thread:save-latest-page",
-      execute: saveLatestPage,
-      scheduler,
-      concurrency: {
-        mode: "serial",
-        key: ({ environmentId }) => `latest-page:${environmentId}`,
-      },
-    }),
     loadEarlierHistory: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:load-earlier-history",
       execute: loadEarlierHistory,
@@ -495,6 +474,11 @@ export function createThreadEnvironmentAtoms<R, E>(
     snapshotAtom: optimistic.snapshotAtom,
     pendingThreadIdsAtom: optimistic.pendingThreadIdsAtom,
     pendingSyncAtom: optimistic.pendingSyncAtom,
+    storedThreadKeysAtom: optimistic.storedThreadKeysAtom,
+    outboxNoticesAtom: optimistic.outboxNoticesAtom,
+    outboxKeepingAtom: optimistic.outboxKeepingAtom,
+    discardStored: optimistic.discardStored,
+    closeOutboxNotice: optimistic.closeOutboxNotice,
     // Queued inside the optimistic update, so it stays shown until the queued entry replaces it.
     settle: optimistic.wrap(
       optimistic.queueWhenOffline(commands.settle, () => ({ type: "settle" as const })),

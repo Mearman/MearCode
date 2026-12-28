@@ -256,6 +256,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),
   /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */
   threadImport: Schema.optionalKey(Schema.Boolean),
+  /** Its `t3_thread_import` takes the agent's own session with the thread (`nativeSession`). */
+  threadSessionImport: Schema.optionalKey(Schema.Boolean),
   /** Mints pairing codes that approve one agent sign-in at a set level (`AUTO-…`). */
   mcpApprovalCodes: Schema.optionalKey(Schema.Boolean),
   peerLinkPairingCodes: Schema.optionalKey(Schema.Boolean),
@@ -263,6 +265,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   mcpHostedApproval: Schema.optionalKey(Schema.Boolean),
   /** Answers `orchestration.getPendingRequests`; read the thread's newest page where absent. */
   pendingRequestsRead: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Answers `orchestration.resolveCommand`, and compares what a stored message or answer was
+   * written against (`seen`) with the thread. Never send either where absent.
+   */
+  storedCommands: Schema.optionalKey(Schema.Boolean),
   /** Server answers server.prepareTriage. */
   triage: Schema.optionalKey(Schema.Boolean),
   /** Server accepts `{ type: "once" }` scheduled tasks; older servers reject them on save. */

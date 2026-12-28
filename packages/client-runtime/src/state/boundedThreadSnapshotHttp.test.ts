@@ -170,6 +170,45 @@ describe("boundedThreadSnapshotLoader", () => {
     );
   });
 
+  it.effect("tells a page that began and broke off from one that never began", () =>
+    Effect.gen(function* () {
+      const load = (fetchFn: () => Promise<Response>) =>
+        Effect.gen(function* () {
+          const told: Array<string | number> = [];
+          const loader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
+          const { _tag } = yield* loader.load(PREPARED, THREAD_ID, {
+            onResponse: () => told.push("began"),
+            onBytes: (bytes) => told.push(bytes),
+          });
+          return [_tag, ...told];
+        }).pipe(
+          Effect.provide(
+            Layer.provide(
+              BoundedThreadSnapshotHttp.layer,
+              RpcHttp.layerRemoteHttpClient(fetchFn satisfies typeof fetch),
+            ),
+          ),
+        );
+      const text = JSON.stringify(boundedBody(false));
+      const json = { headers: { "content-type": "application/json" } };
+      expect(yield* load(() => Promise.resolve(new Response(text, json)))).toEqual([
+        "present",
+        "began",
+        text.length,
+      ]);
+      const broken = new ReadableStream({
+        start: (controller) => controller.error(new Error("connection lost")),
+      });
+      expect(yield* load(() => Promise.resolve(new Response(broken, json)))).toEqual([
+        "unavailable",
+        "began",
+      ]);
+      expect(yield* load(() => Promise.reject(new TypeError("Failed to fetch")))).toEqual([
+        "unavailable",
+      ]);
+    }),
+  );
+
   it.effect("treats structured EnvironmentResourceNotFoundError from bounded as missing", () => {
     const fetchFn = ((input: RequestInfo | URL) => {
       const url = String(input);

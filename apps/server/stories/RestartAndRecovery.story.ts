@@ -1,7 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import type { RunId } from "@t3tools/contracts/baseSchemas";
+import { ScheduledTaskId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -399,6 +403,1340 @@ describe("Regressions: Restart Continuation", () => {
       );
     },
   );
+});
+
+// A provider that dies under a turn leaves it as unfinished as a server restart does.
+describe("Spec: Turns cut by a lost provider", () => {
+  const story = Story.make({
+    name: "cut-by-loss",
+    continueThreadsAfterServerUpdate: true,
+  });
+  const off = Story.make({ name: "cut-by-loss-off", continueThreadsAfterServerUpdate: false });
+
+  const notices = (projection: OrchestrationV2ThreadProjection) =>
+    projection.turnItems.flatMap((item) =>
+      item.type === "system_notice" && item.title === "Not continued" ? [item.message] : [],
+    );
+
+  const lost = (thread: ThreadId) =>
+    Provider.turnFailed(thread, {
+      message: "The agent process exited.",
+      class: "transport_error",
+      runtimeLost: true,
+    });
+
+  // The provider's stream ends with no terminal, and the person sends nothing.
+  const streamEnds = (thread: ThreadId) => [
+    Story.emit(Provider.streamEnded(thread)),
+    Story.call(Provider.interruptTurn, { threadId: thread }),
+    Story.succeed(Provider.interruptTurn),
+  ];
+
+  it.effect("continues a turn whose stream closed before the server restarted", () => {
+    const t1 = Thread.ref("cut-then-restart");
+    return story(
+      Story.runningTurn(t1, "refactor parser"),
+      streamEnds(t1),
+      Story.turnStarts(t1),
+
+      Story.reconcile("startup"),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "cancelled", "completed"]),
+      Story.projection(t1, (p) => {
+        assert.equal(p.messages.filter((message) => message.createdBy === "user").length, 1);
+      }),
+    );
+  });
+
+  it.effect("continues a turn when only its provider process exits", () => {
+    const t1 = Thread.ref("cut-process-exit");
+    return story(
+      Story.runningTurn(t1, "run the tests"),
+      Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+      Story.projection(t1, (p) => {
+        assert.equal(p.providerTurns[0]?.status, "cancelled");
+        assert.equal(
+          p.messages.at(-1)?.notification?.summary,
+          "The agent runtime exited and T3 Code resumed this turn",
+        );
+      }),
+    );
+  });
+
+  it.effect("continues a turn the adapter ends because its runtime is gone", () => {
+    const t1 = Thread.ref("cut-terminal");
+    return story(
+      Story.runningTurn(t1, "run the tests"),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "The agent process exited.",
+          class: "transport_error",
+          runtimeLost: true,
+        }),
+      ),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+    );
+  });
+
+  it.effect("leaves an ordinary provider failure failed", () => {
+    const t1 = Thread.ref("cut-ordinary-failure");
+    return story(
+      Story.runningTurn(t1, "run the tests"),
+      Story.emit(
+        Provider.turnFailed(t1, { message: "The API is unreachable.", class: "transport_error" }),
+      ),
+      Story.runs(t1, ["failed"]),
+    );
+  });
+
+  it.effect("holds what the person queued in the commit that cuts their turn", () => {
+    const t1 = Thread.ref("cut-holds-queue");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.when(Thread.queue(t1, "mine")),
+      Story.emit(lost(t1)),
+      Story.events(t1, (events) => {
+        const held = events.findIndex(
+          (e) => e.type === "run.updated" && e.payload.queueHeld === true,
+        );
+        const cut = events.findIndex(
+          (e) => e.type === "run.updated" && e.payload.status === "cancelled",
+        );
+        assert.isAtLeast(held, 0);
+        assert.isBelow(held, cut);
+      }),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "queued:held", "completed"]),
+    );
+  });
+
+  // The crash leaves only a note about the command, so nothing was cut and nothing is owed.
+  it.effect("keeps a queued agent message held after a crash with continuing off", () => {
+    const crashing = Story.make({
+      name: "cut-off-held",
+      continueThreadsAfterServerUpdate: false,
+      providers: { claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true } },
+    });
+    const t1 = Thread.ref("cut-off-held");
+    return crashing(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.when(Thread.queue(t1, "report back", { createdBy: "agent", creationSource: "mcp" })),
+      Story.emit(
+        Provider.turnFailed(t1, { message: "The API is unreachable.", class: "transport_error" }),
+      ),
+      Story.runs(t1, ["failed", "queued:held"]),
+      // The process dies later and takes the command with it.
+      Story.emit(Provider.streamEnded(t1)),
+      Story.events(t1, (events) =>
+        assert.isTrue(events.some((e) => e.type === "run.background-work-cancelled")),
+      ),
+      Story.runs(t1, ["failed", "queued:held"]),
+    );
+  });
+
+  it.effect("fails a cut turn as before when continuing is off", () => {
+    const t1 = Thread.ref("cut-off");
+    return off(
+      Story.runningTurn(t1, "work"),
+      streamEnds(t1),
+      Story.runs(t1, ["failed"]),
+      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+    );
+  });
+
+  it.effect("does not continue a turn stopped before its stream closed", () => {
+    const t1 = Thread.ref("cut-stop-first");
+    return story(
+      Story.runningTurn(t1, "stop me"),
+      Story.when(Thread.stop(t1)),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.noWait(Provider.streamFailed(t1, { cause: "provider process exited" }))),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.succeed(Provider.interruptTurn),
+      Story.projection(t1, (p) => {
+        assert.equal(p.runs.length, 1);
+        assert.notEqual(p.runs[0]?.status, "running");
+      }),
+    );
+  });
+
+  // An external server that was down takes the Stop's abort as a failure, then returns without the turn.
+  it.effect("does not continue a turn whose Stop failed before its runtime lost it", () => {
+    const t1 = Thread.ref("cut-failed-stop");
+    return story(
+      Story.runningTurn(t1, "stop me"),
+      Story.when(Thread.stop(t1)),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("server unreachable")),
+      Story.emit(Provider.noWait(lost(t1))),
+      // The failed abort is tried again, and the server, back by now, takes it.
+      Story.advance("1 minute"),
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.succeed(Provider.interruptTurn),
+      Story.projection(t1, (p) => {
+        // Not cut, so nothing starts again; the turn fails with the loss itself.
+        assert.deepEqual(
+          p.runs.map((run) => run.status),
+          ["failed"],
+        );
+      }),
+    );
+  });
+
+  it.effect.each([
+    { name: "a thread stop", stop: (thread: ThreadId) => Thread.stop(thread) },
+    {
+      name: "an interrupt naming the cut run",
+      stop: (thread: ThreadId) => Thread.interrupt(thread, { run: 0, holdQueue: true }),
+    },
+  ])("does not continue after $name that came after the cut", ({ name, stop }) => {
+    const t1 = Thread.ref(`cut-stop-after-${name.replaceAll(" ", "-")}`);
+    return story(
+      Story.runningTurn(t1, "stop me"),
+      Story.emitBeforeEffects(lost(t1), stop(t1)),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.deepEqual(notices(p).length, 1)),
+    );
+  });
+
+  it.effect.each([
+    {
+      name: "snoozed",
+      command: (thread: ThreadId) => Thread.snooze(thread, "2100-01-01T00:00:00.000Z"),
+      unloads: false,
+    },
+    {
+      name: "archived",
+      command: (thread: ThreadId) => Thread.archive(thread),
+      unloads: true,
+    },
+  ])("says why a cut turn in a $name thread is not continued", ({ name, command, unloads }) => {
+    const t1 = Thread.ref(`cut-blocked-${name}`);
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1), command(t1)),
+      ...(unloads ? [Story.call(Provider.unloadThread), Story.succeed(Provider.unloadThread)] : []),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.equal(notices(p).length, 1);
+        assert.include(notices(p)[0], name);
+        assert.isUndefined(p.runs[0]?.continuationGivenUpAt);
+      }),
+    );
+  });
+
+  const exits = (thread: ThreadId) => [
+    Story.emit(Provider.streamFailed(thread, { cause: "provider process exited" })),
+    Story.call(Provider.interruptTurn, { threadId: thread }),
+    Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+  ];
+
+  it.effect("stops at the loss limit across restarts and process exits, and says so", () => {
+    const t1 = Thread.ref("cut-limit");
+    return story(
+      Story.runningTurn(t1, "long running job"),
+      exits(t1),
+      Story.turnStarts(t1),
+      Story.advance("8 minutes"),
+      Story.reconcile("startup"),
+      Story.turnStarts(t1),
+      Story.advance("8 minutes"),
+      exits(t1),
+      // The consumer from before the restart lives on in this process and loses the stream too.
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+      Story.turnStarts(t1),
+      Story.advance("8 minutes"),
+      exits(t1),
+      Story.runs(t1, ["cancelled", "cancelled", "cancelled", "cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.equal(notices(p).length, 1);
+        assert.include(notices(p)[0], "3 times");
+      }),
+    );
+  });
+
+  it.effect("keeps queued follow-ups behind the continued turn", () => {
+    const t1 = Thread.ref("cut-queued");
+    return story(
+      Story.runningTurn(t1, "first task"),
+      Story.when(Thread.queue(t1, "queued follow-up")),
+      exits(t1),
+      Story.turnStarts(t1),
+      Story.runs(t1, ["cancelled", "queued:held", "running"]),
+    );
+  });
+
+  it.effect("says why a turn cut in a settled thread is not continued after a restart", () => {
+    const t1 = Thread.ref("restart-blocked-notice");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.when(Thread.snooze(t1, "2100-01-01T00:00:00.000Z")),
+      Story.reconcile("startup"),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.equal(notices(p).length, 1);
+        assert.include(notices(p)[0], "snoozed");
+      }),
+    );
+  });
+
+  it.effect("continues once when the server restarts before the cut turn has started again", () => {
+    const t1 = Thread.ref("cut-pending-restart");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1)),
+      Story.reconcile("startup"),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+    );
+  });
+
+  it.effect("does not continue a Stop that follows the cut and a restart", () => {
+    const t1 = Thread.ref("cut-restart-stop");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1)),
+      Story.reconcile("startup", { beforeEffects: [Thread.stop(t1)] }),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "stopped")),
+    );
+  });
+
+  it.effect("does not continue a cut run that the interrupt tool stops", () => {
+    const t1 = Thread.ref("cut-tool-stop");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1), Thread.interrupt(t1, { run: 0, followRestart: true })),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "stopped")),
+    );
+  });
+
+  it.effect.each([
+    { name: "on the running server", restart: false },
+    { name: "after a restart", restart: true },
+  ])("says why a cut turn whose provider was removed is not continued $name", ({ restart }) => {
+    // A built-in instance counts as configured without an entry, so only a named one can go.
+    const removable = Story.make({
+      name: `cut-provider-removed-${String(restart)}`,
+      providers: { codex_work: { driver: "codex" } },
+    });
+    const t1 = Thread.ref(`cut-provider-removed-${String(restart)}`);
+    return removable(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1)),
+      Story.updateSettings({ providerInstances: {} }),
+      ...(restart ? [Story.reconcile("startup")] : []),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "gone")),
+      // Nobody chose this, so thread lists show it as failed.
+      Story.shell(t1, (shell) => assert.isDefined(shell.latestRunGivenUpAt)),
+    );
+  });
+
+  it.effect.each([
+    { name: "on the running server", restart: false },
+    { name: "after a restart", restart: true },
+  ])("says why a cut turn whose provider is turned off is not continued $name", ({ restart }) => {
+    const t1 = Thread.ref(`cut-provider-off-${String(restart)}`);
+    const disable = Story.updateSettings({
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: false,
+        },
+      },
+    });
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1)),
+      disable,
+      ...(restart ? [Story.reconcile("startup")] : []),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "turned off")),
+    );
+  });
+
+  // Saving a provider's settings retires its instance, which releases the sessions under it.
+  const retiringProvider = (name: string) => {
+    let current = Deferred.makeUnsafe<void>();
+    const retiring = Story.make({
+      name,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          retired: () => Deferred.await(current),
+        },
+      },
+    });
+    const retire = Story.run(
+      "retire the provider instance",
+      Effect.suspend(() => {
+        const retired = current;
+        current = Deferred.makeUnsafe<void>();
+        return Deferred.succeed(retired, undefined);
+      }),
+    );
+    return { retiring, retire };
+  };
+
+  const turnOff = Story.updateSettings({
+    providerInstances: {
+      [ProviderInstanceId.make("codex")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: false,
+      },
+    },
+  });
+
+  const released = (thread: ThreadId) => [
+    Story.call(Provider.interruptTurn, { threadId: thread }),
+    Story.succeed(Provider.interruptTurn),
+  ];
+
+  it.effect("says why a turn is not continued when its provider is turned off under it", () => {
+    const { retiring, retire } = retiringProvider("cut-retired-off");
+    const t1 = Thread.ref("cut-retired-off");
+    return retiring(
+      Story.runningTurn(t1, "work"),
+      turnOff,
+      retire,
+      released(t1),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "turned off")),
+    );
+  });
+
+  it.effect("continues a turn whose provider was reconfigured under it", () => {
+    const { retiring, retire } = retiringProvider("cut-retired-reconfigured");
+    const t1 = Thread.ref("cut-retired-reconfigured");
+    return retiring(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+    );
+  });
+
+  // A real settings change retires the instance first and publishes its replacement later, so the
+  // continuation is claimed while the instance is missing.
+  const replacedProvider = (name: string) => {
+    const retired = Deferred.makeUnsafe<void>();
+    const reconciled = Deferred.makeUnsafe<void>();
+    let rebuilding = false;
+    let registered = true;
+    const replaced = Story.make({
+      name,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          retired: () => (rebuilding ? Effect.never : Deferred.await(retired)),
+          registered: () => registered,
+          reconciled: () => (rebuilding ? Deferred.await(reconciled) : Effect.void),
+        },
+      },
+    });
+    const retire = Story.run(
+      "retire the provider instance and start its replacement",
+      Effect.suspend(() => {
+        rebuilding = true;
+        registered = false;
+        return Deferred.succeed(retired, undefined);
+      }),
+    );
+    const finish = (outcome: "available" | "unavailable") =>
+      Story.run(
+        `finish the settings change with the provider ${outcome}`,
+        Effect.suspend(() => {
+          registered = outcome === "available";
+          return Deferred.succeed(reconciled, undefined);
+        }),
+      );
+    return { replaced, retire, finish };
+  };
+
+  // Each attempt is scheduled from the one before, so one long advance would run only one of them.
+  const everyAttempt = Array.from({ length: 5 }, () => Story.advance("1 second"));
+
+  it.effect("continues a cut turn once its provider's slow replacement is ready", () => {
+    const { replaced, retire, finish } = replacedProvider("cut-slow-replacement");
+    const t1 = Thread.ref("cut-slow-replacement");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      everyAttempt,
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(notices(p), []);
+        // The clients offer Stop for as long as this holds.
+        assert.deepEqual(retryPending(p), [1]);
+      }),
+      // Past the first attempt's wait, so a later attempt picks the provider up.
+      Story.advance("2 minutes"),
+      Story.advance("1 second"),
+      finish("available"),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(notices(p), []);
+        assert.deepEqual(retryPending(p), []);
+      }),
+    );
+  });
+
+  it.effect("offers Stop for a turn a restart cut until it is continued", () => {
+    const waiting = Story.make({
+      name: "restart-cut-waits",
+      continueThreadsAfterServerUpdate: true,
+      providers: { codex: { driver: "codex", reconciled: () => Effect.never } },
+    });
+    const t1 = Thread.ref("restart-cut-waits");
+    return waiting(
+      Story.runningTurn(t1, "work"),
+      Story.reconcile("startup"),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [1])),
+      Story.when(Thread.interrupt(t1, { run: 0, holdQueue: true })),
+      Story.advance("2 minutes"),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(retryPending(p), []);
+        assert.include(notices(p)[0], "it was stopped");
+      }),
+    );
+  });
+
+  it.effect("shows a turn stopped after it was given up as stopped", () => {
+    const { replaced, retire, finish } = replacedProvider("cut-given-up-stopped");
+    const t1 = Thread.ref("cut-given-up-stopped");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      finish("unavailable"),
+      everyAttempt,
+      Story.projection(t1, (p) => {
+        assert.include(notices(p)[0], "not available with its current settings");
+        assert.deepEqual(retryPending(p), []);
+      }),
+      Story.shell(t1, (shell) => assert.isDefined(shell.latestRunGivenUpAt)),
+      // A client that has not yet seen the notice sends this.
+      Story.when(Thread.interrupt(t1, { run: 0, holdQueue: true })),
+      Story.projection(t1, (p) => {
+        const outcome = p.turnItems.find((item) => item.type === "run_interrupt_result");
+        assert.equal(outcome?.runId, p.runs[0]?.id);
+        // The wait for the provider is not time the turn worked.
+        assert.deepEqual(outcome?.startedAt, p.runs[0]?.completedAt);
+      }),
+      Story.shell(t1, (shell) => assert.isUndefined(shell.latestRunGivenUpAt)),
+    );
+  });
+
+  it.effect("says why when the new settings leave a cut turn's provider unavailable", () => {
+    const { replaced, retire, finish } = replacedProvider("cut-replacement-unavailable");
+    const t1 = Thread.ref("cut-replacement-unavailable");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      finish("unavailable"),
+      everyAttempt,
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], "not available with its current settings");
+      }),
+    );
+  });
+
+  it.effect("gives up on a cut turn whose provider's replacement never ends", () => {
+    const { replaced, retire } = replacedProvider("cut-replacement-hangs");
+    const t1 = Thread.ref("cut-replacement-hangs");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      Array.from({ length: 5 }, () => [
+        Story.advance("2 minutes"),
+        Story.advance("1 second"),
+      ]).flat(),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], "not available with its current settings");
+      }),
+    );
+  });
+
+  it.effect.each([
+    {
+      name: "stopped",
+      command: (thread: ThreadId) => Thread.stop(thread),
+      unloads: false,
+    },
+    {
+      name: "snoozed",
+      command: (thread: ThreadId) => Thread.snooze(thread, "2100-01-01T00:00:00.000Z"),
+      unloads: false,
+    },
+    {
+      name: "archived",
+      command: (thread: ThreadId) => Thread.archive(thread),
+      unloads: true,
+    },
+  ])("says why a cut turn $name as its continuation is sent is not continued", (blocked) => {
+    const { name, command, unloads } = blocked;
+    const release = Deferred.makeUnsafe<void>();
+    let holdNext = false;
+    let held = false;
+    // The continuation looks its adapter up between reading the thread and dispatching.
+    const racing = Story.make({
+      name: `cut-race-${name}`,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          lookupHeld: () => {
+            if (!holdNext) return undefined;
+            holdNext = false;
+            held = true;
+            return Deferred.await(release);
+          },
+        },
+      },
+    });
+    const t1 = Thread.ref(`cut-race-${name}`);
+    return racing(
+      Story.runningTurn(t1, "work"),
+      Story.emitBeforeEffects(lost(t1)),
+      Story.run(
+        "hold the continuation at its adapter lookup",
+        Effect.sync(() => {
+          holdNext = true;
+        }),
+      ),
+      Story.when(command(t1)),
+      Story.run(
+        "let the continuation dispatch",
+        Effect.suspend(() => {
+          assert.isTrue(held);
+          return Deferred.succeed(release, undefined);
+        }),
+      ),
+      ...(unloads ? [Story.call(Provider.unloadThread), Story.succeed(Provider.unloadThread)] : []),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], name);
+      }),
+    );
+  });
+
+  it.effect.each([
+    { name: "that was stopped", stopped: true, reason: "it was stopped" },
+    { name: "whose provider is turned off", stopped: false, reason: "turned off" },
+  ])("refuses a cut turn $name without waiting for its provider", ({ stopped, reason }) => {
+    const waiting = Story.make({
+      name: `cut-refused-at-once-${String(stopped)}`,
+      continueThreadsAfterServerUpdate: true,
+      providers: { codex: { driver: "codex", reconciled: () => Effect.never } },
+    });
+    const t1 = Thread.ref(`cut-refused-at-once-${String(stopped)}`);
+    return waiting(
+      Story.runningTurn(t1, "work"),
+      // Leaves the continuation unclaimed until the next step has blocked it.
+      Story.emitBeforeEffects(lost(t1)),
+      stopped ? Story.when(Thread.interrupt(t1, { run: 0, followRestart: true })) : turnOff,
+      // The wait never ends and no time passes, so a refusal that waited would not be here.
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], reason);
+      }),
+    );
+  });
+
+  it.effect("names a Stop over an unavailable provider", () => {
+    const { replaced, retire, finish } = replacedProvider("cut-stopped-while-replaced");
+    const t1 = Thread.ref("cut-stopped-while-replaced");
+    return replaced(
+      Story.runningTurn(t1, "work"),
+      retire,
+      released(t1),
+      Story.when(Thread.interrupt(t1, { run: 0, followRestart: true })),
+      finish("unavailable"),
+      Story.runs(t1, ["cancelled"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], "it was stopped");
+      }),
+    );
+  });
+
+  // Turning a provider off while a continuation starts. Each thread has a session of its own, so
+  // losing one thread's process leaves the others be.
+  const startingProvider = (name: string) => {
+    let current = Deferred.makeUnsafe<void>();
+    const scripted = Story.make({
+      name,
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex: {
+          driver: "codex",
+          scriptOpenSession: true,
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          retired: () => Deferred.await(current),
+        },
+      },
+    });
+    const retire = Story.run(
+      "retire the provider instance",
+      Effect.suspend(() => Deferred.succeed(current, undefined)),
+    );
+    return { scripted, retire };
+  };
+
+  const opened = (thread: ThreadId) => [
+    Story.call(Provider.openSession, { threadId: thread }),
+    Story.succeed(Provider.openSession),
+  ];
+
+  const runningScripted = (thread: ThreadId) => [
+    Story.when(Thread.create(thread)),
+    Story.when(Thread.send(thread, "work")),
+    ...opened(thread),
+    ...Story.turnStarts(thread),
+  ];
+
+  // The process is gone, so the continuation opens a session of its own and waits there.
+  const lostWhileRunning = (thread: ThreadId) => [
+    Story.emit(Provider.streamFailed(thread, { cause: "provider process exited" })),
+    ...released(thread),
+    Story.call(Provider.openSession, { threadId: thread }),
+  ];
+
+  const refused = (thread: ThreadId) =>
+    Story.projection(thread, (p) =>
+      assert.include(notices(p)[0], "Not continued: its provider is turned off"),
+    );
+
+  it.effect("does not start a continuation whose provider was turned off while it started", () => {
+    const { scripted } = startingProvider("cut-off-while-starting");
+    const t1 = Thread.ref("cut-off-while-starting");
+    return scripted(
+      runningScripted(t1),
+      lostWhileRunning(t1),
+      turnOff,
+      Story.succeed(Provider.openSession),
+      Story.runs(t1, ["cancelled", "failed"]),
+      refused(t1),
+      // A failed continuation is usually started again; a refused one is final and says so once.
+      Story.advance("5 minutes"),
+      Story.runs(t1, ["cancelled", "failed"]),
+      Story.projection(t1, (p) => assert.lengthOf(notices(p), 1)),
+    );
+  });
+
+  it.effect("says why when the retired provider fails a continuation's session open", () => {
+    const { scripted, retire } = startingProvider("cut-off-open-fails");
+    const t1 = Thread.ref("cut-off-open-fails");
+    return scripted(
+      runningScripted(t1),
+      lostWhileRunning(t1),
+      turnOff,
+      retire,
+      // Sign-in refusals are not retried, so this settles the start as failed at once.
+      Story.fail(
+        Provider.openSession,
+        (call) =>
+          new ProviderAdapter.ProviderAdapterOpenSessionError({
+            driver: call.driver,
+            providerSessionId: call.providerSessionId,
+            cause: "Provider configuration changed before session start.",
+            requiresSignIn: true,
+          }),
+      ),
+      Story.runs(t1, ["cancelled", "failed"]),
+      refused(t1),
+      Story.projection(t1, (p) =>
+        assert.deepEqual(
+          p.turnItems.filter((item) => item.runId === p.runs[1]?.id && item.type === "error"),
+          [],
+        ),
+      ),
+    );
+  });
+
+  it.effect("says why at once when a starting continuation's provider is removed", () => {
+    let registered = true;
+    const removable = Story.make({
+      name: "cut-removed-while-starting",
+      continueThreadsAfterServerUpdate: true,
+      providers: {
+        codex_work: {
+          driver: "codex",
+          scriptOpenSession: true,
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          registered: () => registered,
+        },
+      },
+    });
+    const t1 = Thread.ref("cut-removed-while-starting");
+    return removable(
+      runningScripted(t1),
+      lostWhileRunning(t1),
+      Story.updateSettings({ providerInstances: {} }),
+      Story.run(
+        "remove the provider instance",
+        Effect.sync(() => {
+          registered = false;
+        }),
+      ),
+      Story.fail(
+        Provider.openSession,
+        (call) =>
+          new ProviderAdapter.ProviderAdapterOpenSessionError({
+            driver: call.driver,
+            providerSessionId: call.providerSessionId,
+            cause: "Provider configuration changed before session start.",
+          }),
+      ),
+      // Before a continuation that failed to start is started again, which takes a minute.
+      everyAttempt,
+      Story.runs(t1, ["cancelled", "failed"]),
+      refused(t1),
+      Story.projection(t1, (p) =>
+        assert.deepEqual(
+          p.turnItems.filter((item) => item.runId === p.runs[1]?.id && item.type === "error"),
+          [],
+        ),
+      ),
+      Story.advance("5 minutes"),
+      Story.projection(t1, (p) => assert.lengthOf(notices(p), 1)),
+    );
+  });
+
+  it.effect("keeps a queued agent message held when a starting continuation is refused", () => {
+    const { scripted } = startingProvider("cut-off-queued");
+    const t1 = Thread.ref("cut-off-queued");
+    return scripted(
+      runningScripted(t1),
+      Story.when(Thread.queue(t1, "report back", { createdBy: "agent", creationSource: "mcp" })),
+      lostWhileRunning(t1),
+      turnOff,
+      Story.succeed(Provider.openSession),
+      Story.runs(t1, ["cancelled", "queued:held", "failed"]),
+      refused(t1),
+    );
+  });
+
+  it.effect("settles a delegated task whose starting continuation is refused", () => {
+    const { scripted } = startingProvider("cut-off-delegated");
+    const parent = Thread.ref("cut-off-delegating-parent");
+    const child = Thread.ref("cut-off-delegating-child");
+    return scripted(
+      runningScripted(parent),
+      Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+      opened(child),
+      Story.turnStarts(child, /child job/),
+      lostWhileRunning(child),
+      turnOff,
+      Story.succeed(Provider.openSession),
+      refused(child),
+      // The task ends as it does when the refusal comes before the continuation is dispatched.
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "cancelled")),
+    );
+  });
+
+  it.effect("ends a delegated task whose cut child turn is refused before it is dispatched", () => {
+    const parent = Thread.ref("cut-off-early-parent");
+    const child = Thread.ref("cut-off-early-child");
+    return story(
+      Story.runningTurn(parent, "coordinate"),
+      Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /child job/),
+      Story.emitBeforeEffects(lost(child)),
+      turnOff,
+      Story.projection(child, (p) => assert.include(notices(p)[0], "turned off")),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "cancelled")),
+    );
+  });
+
+  it.effect("does not tell a continued turn's reader to retry it", () => {
+    const t1 = Thread.ref("cut-no-retry-advice");
+    const errors = (projection: OrchestrationV2ThreadProjection) =>
+      projection.turnItems.flatMap((item) => (item.type === "error" ? [item.failure.message] : []));
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.turnFailed(t1, {
+          message: "The agent process exited. Check the server logs, then retry the turn.",
+          class: "transport_error",
+          runtimeLost: true,
+        }),
+      ),
+      Story.turnStarts(t1),
+      Story.projection(t1, (p) =>
+        assert.deepEqual(errors(p), ["The agent process exited. Check the server logs."]),
+      ),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
+
+  it.effect("keeps a delegated task open while its cut child turn is continued", () => {
+    const parent = Thread.ref("cut-delegating-parent");
+    const child = Thread.ref("cut-delegating-child");
+    return story(
+      Story.runningTurn(parent, "coordinate"),
+      Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /child job/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.emit(lost(child)),
+      Story.turnStarts(child),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "running")),
+      Story.emit(Provider.assistantMessage(child, "DONE")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.status, "completed");
+        assert.include(p.subagents[0]?.result, "DONE");
+      }),
+      Story.emit(Provider.turnCompleted(parent)),
+    );
+  });
+
+  it.effect("still wakes for awaited work when the provider exits as its turn completes", () => {
+    const backgroundStory = Story.make({
+      name: "exit-on-completion",
+      providers: {
+        claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true },
+      },
+    });
+    const t1 = Thread.ref("exit-on-completion");
+    return backgroundStory(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+      Story.emit(Provider.streamEnded(t1)),
+      Story.turnStarts(t1, /b8sleep180/),
+    );
+  });
+
+  it.effect("tells the continued turn what background work the lost provider took", () => {
+    const backgroundStory = Story.make({
+      name: "cut-background",
+      providers: {
+        claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true },
+      },
+    });
+    const t1 = Thread.ref("cut-background-work");
+    const sleep = {
+      taskId: "b8sleep180",
+      kind: "command" as const,
+      description: "sleep 180",
+      awaited: true as const,
+    };
+    return backgroundStory(
+      Story.runningTurn(t1, "work"),
+      Story.emit(Provider.backgroundTasks(t1, [sleep])),
+      // What the Claude adapter sends when its process exits: the loss, then a failed turn.
+      Story.emit(Provider.backgroundWorkLost(t1, [sleep])),
+      Story.emit(Provider.backgroundTasks(t1, [])),
+      Story.emit(lost(t1)),
+      Story.turnStarts(t1, /b8sleep180/),
+      // Recorded before the run ends, so the continuation cannot be written without it.
+      Story.events(t1, (events) => {
+        const recorded = events.findIndex((e) => e.type === "run.background-work-cancelled");
+        const cut = events.findIndex(
+          (e) => e.type === "run.updated" && e.payload.status === "cancelled",
+        );
+        assert.isAtLeast(recorded, 0);
+        assert.isBelow(recorded, cut);
+      }),
+    );
+  });
+
+  it.effect("says nothing about a finished turn whose background work is not restarted", () => {
+    const backgroundStory = Story.make({
+      name: "settled-refusal",
+      providers: {
+        claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true },
+      },
+    });
+    const t1 = Thread.ref("settled-refusal");
+    return backgroundStory(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+      Story.updateSettings({
+        providerInstances: {
+          [ProviderInstanceId.make("claudeAgent")]: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: false,
+          },
+        },
+      }),
+      Story.emit(Provider.streamEnded(t1)),
+      Story.runs(t1, ["completed"]),
+      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+    );
+  });
+
+  it.effect("says nothing when the retry for a finished turn's lost work is refused", () => {
+    const backgroundStory = Story.make({
+      name: "settled-retry-refusal",
+      providers: {
+        claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true },
+      },
+    });
+    const t1 = Thread.ref("settled-retry-refusal");
+    return backgroundStory(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+      Story.emit(Provider.streamEnded(t1)),
+      Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
+      Story.fail(
+        Provider.startTurn,
+        Provider.startError("session busy", { refusedBeforePrompt: true }),
+      ),
+      Story.when(Thread.snooze(t1, "2099-01-01T00:00:00.000Z")),
+      Story.advance("1 minute"),
+      Story.runs(t1, ["completed", "failed"]),
+      Story.projection(t1, (p) => assert.deepEqual(notices(p), [])),
+    );
+  });
+
+  const tick = {
+    createdBy: "agent" as const,
+    creationSource: "server" as const,
+    scheduledTaskId: ScheduledTaskId.make("task:cut-tick"),
+    freshContext: true,
+  };
+
+  const scheduledRunCut = (thread: ThreadId) => [
+    Story.when(Thread.create(thread)),
+    Story.when(Thread.send(thread, "first tick", tick)),
+    Story.turnStarts(thread, /first tick/),
+    Story.emit(Provider.turnRunning(thread)),
+    Story.when(Thread.queue(thread, "second tick", tick), Thread.queue(thread, "mine")),
+  ];
+
+  it.effect("releases a scheduled tick when the cut turn is not continued", () => {
+    const t1 = Thread.ref("cut-declined-tick");
+    return story(
+      ...scheduledRunCut(t1),
+      Story.emitBeforeEffects(lost(t1)),
+      Story.updateSettings({ continueThreadsAfterServerUpdate: false }),
+      Story.turnStarts(t1, /second tick/),
+      Story.projection(t1, (p) => assert.isTrue(p.runs[2]?.queueHeld)),
+    );
+  });
+
+  it.effect("releases a scheduled tick when the continuation itself fails", () => {
+    const t1 = Thread.ref("cut-failed-tick");
+    return story(
+      ...scheduledRunCut(t1),
+      Story.emit(lost(t1)),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnFailed(t1, { message: "still down", class: "transport_error" })),
+      Story.turnStarts(t1, /second tick/),
+    );
+  });
+
+  const refuseStart = (thread: ThreadId) => [
+    Story.call(Provider.startTurn, { threadId: thread }),
+    Story.fail(
+      Provider.startTurn,
+      Provider.startError("session busy", { refusedBeforePrompt: true }),
+    ),
+  ];
+  const stillDown = (thread: ThreadId) =>
+    Story.emit(Provider.turnFailed(thread, { message: "still down", class: "transport_error" }));
+  const tickReleased = (thread: ThreadId) => [
+    Story.turnStarts(thread, /second tick/),
+    // What the person queued still waits for them.
+    Story.projection(thread, (p) => {
+      const mine = p.messages.find((message) => message.text === "mine");
+      assert.isTrue(p.runs.find((run) => run.userMessageId === mine?.id)?.queueHeld);
+    }),
+  ];
+
+  it.effect.each([
+    {
+      name: "a retry finds continuing turned off",
+      steps: (t: ThreadId) => [
+        Story.emit(lost(t)),
+        refuseStart(t),
+        Story.updateSettings({ continueThreadsAfterServerUpdate: false }),
+        Story.advance("1 minute"),
+      ],
+    },
+    {
+      name: "every start retry is refused",
+      steps: (t: ThreadId) => [
+        Story.emit(lost(t)),
+        refuseStart(t),
+        Story.advance("1 minute"),
+        refuseStart(t),
+        Story.advance("3 minutes"),
+        refuseStart(t),
+      ],
+    },
+    {
+      name: "a retry starts and then fails",
+      steps: (t: ThreadId) => [
+        Story.emit(lost(t)),
+        refuseStart(t),
+        Story.advance("61 seconds"),
+        Story.turnStarts(t),
+        stillDown(t),
+      ],
+    },
+    {
+      name: "the server restarts on the continuation and the next one fails",
+      steps: (t: ThreadId) => [
+        Story.emit(lost(t)),
+        Story.turnStarts(t),
+        Story.reconcile("startup"),
+        Story.turnStarts(t),
+        stillDown(t),
+      ],
+    },
+    {
+      name: "restarts reach the loss limit",
+      steps: (t: ThreadId) => [
+        ...[1, 2, 3].flatMap(() => [
+          Story.advance("8 minutes"),
+          Story.reconcile("startup"),
+          Story.turnStarts(t),
+        ]),
+        Story.advance("8 minutes"),
+        Story.reconcile("startup"),
+      ],
+    },
+    {
+      name: "a restart's own continuation fails",
+      steps: (t: ThreadId) => [Story.reconcile("startup"), Story.turnStarts(t), stillDown(t)],
+    },
+  ])("releases a scheduled tick when $name", ({ name, steps }) => {
+    const t1 = Thread.ref(`cut-tick-${name.replaceAll(/[^a-z]+/g, "-")}`);
+    return story(...scheduledRunCut(t1), ...steps(t1), ...tickReleased(t1));
+  });
+
+  it.effect("still says the runtime exited when a lost turn's continuation is retried", () => {
+    const t1 = Thread.ref("cut-retry-wording");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      Story.advance("1 minute"),
+      Story.turnStarts(t1),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(
+          p.messages.flatMap((m) => (m.notification ? [m.notification.summary] : [])),
+          [
+            "The agent runtime exited and T3 Code resumed this turn",
+            "The agent runtime exited and T3 Code resumed this turn",
+          ],
+        );
+      }),
+    );
+  });
+
+  const retryPending = (p: OrchestrationV2ThreadProjection) =>
+    p.runs.flatMap((run) => (run.restartRetryPending === true ? [run.ordinal] : []));
+
+  it.effect("marks a continuation waiting to start again until it starts", () => {
+    const t1 = Thread.ref("cut-retry-marked");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [2])),
+      Story.advance("1 minute"),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [])),
+      refuseStart(t1),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [3])),
+      Story.advance("3 minutes"),
+      refuseStart(t1),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [])),
+    );
+  });
+
+  it.effect("does not start again a continuation stopped while it waits", () => {
+    const t1 = Thread.ref("cut-retry-stopped");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      // What a client's Stop sends.
+      Story.when(Thread.interrupt(t1, { run: 1, holdQueue: true })),
+      Story.advance("1 minute"),
+      Story.runs(t1, ["cancelled", "failed"]),
+      Story.shell(t1, (shell) => {
+        assert.include(shell.lastError ?? "", "could not start");
+        assert.notMatch(shell.lastError ?? "", /retry the turn/iu);
+      }),
+      Story.projection(t1, (p) => {
+        assert.deepEqual(retryPending(p), []);
+        assert.isTrue(
+          p.turnItems.some(
+            (item) => item.type === "run_interrupt_result" && item.runId === p.runs[1]?.id,
+          ),
+        );
+        assert.include(notices(p)[0], "stopped");
+      }),
+    );
+  });
+
+  it.effect("does not start again a continuation whose thread was archived while it waits", () => {
+    const t1 = Thread.ref("cut-retry-archived");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [2])),
+      Story.when(Thread.archive(t1)),
+      Story.call(Provider.unloadThread),
+      Story.succeed(Provider.unloadThread),
+      Story.when(Thread.unarchive(t1)),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [])),
+      Story.advance("1 minute"),
+      Story.runs(t1, ["cancelled", "failed"]),
+      Story.projection(t1, (p) => {
+        assert.lengthOf(notices(p), 1);
+        assert.include(notices(p)[0], "archived");
+      }),
+    );
+  });
+
+  it.effect("does not retry a continuation whose thread was archived as it started", () => {
+    const t1 = Thread.ref("cut-start-archived");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      Story.call(Provider.startTurn, { threadId: t1 }),
+      Story.when(Thread.archive(t1)),
+      Story.when(Thread.unarchive(t1)),
+      Story.fail(
+        Provider.startTurn,
+        Provider.startError("session busy", { refusedBeforePrompt: true }),
+      ),
+      Story.call(Provider.unloadThread),
+      Story.succeed(Provider.unloadThread),
+      Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [])),
+      Story.advance("1 minute"),
+      Story.runs(t1, ["cancelled", "failed"]),
+    );
+  });
+
+  it.effect("ends a delegated task whose child is deleted while its continuation waits", () => {
+    const parent = Thread.ref("cut-retry-deleted-parent");
+    const child = Thread.ref("cut-retry-deleted-child");
+    return story(
+      Story.runningTurn(parent, "coordinate"),
+      Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /child job/),
+      Story.emit(lost(child)),
+      refuseStart(child),
+      Story.when(Thread.delete(child)),
+      Story.call(Provider.unloadThread, { threadId: child }),
+      Story.succeed(Provider.unloadThread),
+      Story.call(Provider.steerTurn, { threadId: parent, delegatedCompletion: true }),
+      Story.succeed(Provider.steerTurn),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "failed")),
+    );
+  });
+
+  it.effect("settles a thread whose continuation waits to start again only after a Stop", () => {
+    const t1 = Thread.ref("cut-retry-settled");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(lost(t1)),
+      refuseStart(t1),
+      Story.when(Thread.settle(t1)),
+      Story.rejected("OrchestratorDispatchError", /Stop it before settling/),
+      Story.when(Thread.interrupt(t1, { run: 1, holdQueue: true })),
+      Story.when(Thread.settle(t1)),
+      // The stopped continuation holds back nothing that comes after it.
+      Story.call(Provider.unloadThread),
+      Story.succeed(Provider.unloadThread),
+      Story.when(Thread.unsettle(t1)),
+      Story.advance("1 minute"),
+      Story.runs(t1, ["cancelled", "failed"]),
+      Story.projection(t1, (p) => assert.include(notices(p)[0], "stopped")),
+    );
+  });
+
+  it.effect("ends a delegated task whose child is archived while its continuation waits", () => {
+    const parent = Thread.ref("cut-retry-archived-parent");
+    const child = Thread.ref("cut-retry-archived-child");
+    return story(
+      Story.runningTurn(parent, "coordinate"),
+      Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /child job/),
+      Story.emit(lost(child)),
+      refuseStart(child),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "running")),
+      Story.when(Thread.archive(child)),
+      Story.call(Provider.unloadThread, { threadId: child }),
+      Story.succeed(Provider.unloadThread),
+      Story.call(Provider.steerTurn, { threadId: parent, delegatedCompletion: true }),
+      Story.succeed(Provider.steerTurn),
+      Story.projection(parent, (p) => assert.equal(p.subagents[0]?.status, "failed")),
+    );
+  });
+
+  it.effect("continues a turn the server restarted on while its lost stream was settling", () => {
+    const t1 = Thread.ref("cut-restart-window");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(Provider.noWait(Provider.streamFailed(t1, { cause: "provider process exited" }))),
+      // The server dies before the turn's end is stored.
+      Story.call(Provider.interruptTurn, { threadId: t1 }),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      // Its pending interrupt call belongs to the dead server.
+      Story.succeed(Provider.interruptTurn),
+      Story.turnStarts(t1),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+    );
+  });
 });
 
 describe("Spec: Restored database", () => {

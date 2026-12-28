@@ -27,7 +27,7 @@ export const COMPACT_THREAD_CACHE_SCHEMA_VERSION = 8 as const;
  * A thread followed live keeps every item it streams, so its projection can grow
  * to hundreds of MB. Larger ones are not cached; reopening loads the bounded window.
  */
-const THREAD_CACHE_MAX_JSON_LENGTH = 4 * 1024 * 1024;
+export const THREAD_CACHE_MAX_JSON_LENGTH = 4 * 1024 * 1024;
 
 const ROWS_PER_CHUNK = 32;
 const WORK_SLICE_MS = 2;

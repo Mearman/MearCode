@@ -42,6 +42,8 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     processLossCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     /** Set when the provider process exited under a live server; absent means a server restart. */
     cause: Schema.optional(Schema.Literal("provider_exit")),
+    /** Set with the stored result, until the thread's queue has been settled on it. */
+    unsettled: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
@@ -324,6 +326,13 @@ export interface EffectOutboxV2Shape {
   readonly hasPendingRestartContinuation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  /** The unsettled continuations of the thread's cut turns, oldest first. */
+  readonly listPendingRestartContinuations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly effectId: string; readonly sourceRunId: RunId }>,
+    EffectOutboxError
+  >;
   /** What a run's start or restart waits for, while its provider has not been asked for a turn. */
   readonly startBlockers: (
     threadId: ThreadId,
@@ -390,6 +399,10 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly error: string;
   }) => Effect.Effect<boolean, EffectOutboxError>;
+  /** Records that the thread's queue was settled on a continuation's stored result. */
+  readonly markRestartContinuationSettled: (
+    effectId: string,
+  ) => Effect.Effect<void, EffectOutboxError>;
   readonly pruneSettled: Effect.Effect<number, EffectOutboxError>;
 }
 
@@ -498,6 +511,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
         OR json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL)
     `;
+    /** A continuation of a turn that was stopped starts nothing once it is due, so nothing waits. */
+    const isStoppedContinuation = (alias: string) => sql`(
+      ${sql(alias)}.effect_type = 'provider-runtime.continue'
+      AND ${sql(alias)}.status = 'pending'
+      AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS stop_request
+          INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+        WHERE stop_request.thread_id = ${sql(alias)}.thread_id
+          AND stop_request.run_id = json_extract(${sql(alias)}.payload_json, '$.sourceRunId')
+          AND stop_request.type = 'run_interrupt_request'
+          AND stop_request.status <> 'cancelled'
+      )
+    )`;
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
@@ -594,6 +620,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               candidate.effect_type = 'provider-turn.interrupt'
               AND active.effect_type = 'provider-turn.steer'
             )
+            AND NOT ${isStoppedContinuation("active")}
         )
       `;
 
@@ -609,6 +636,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       Effect.forEach(rows, rowToEffect).pipe(
         Effect.mapError((cause) => new EffectOutboxError({ operation, cause })),
       );
+
+    const unsettledPayload = sql`CASE WHEN effect_type = 'provider-runtime.continue'
+      THEN json_set(payload_json, '$.unsettled', json('true')) ELSE payload_json END`;
 
     const service: EffectOutboxV2Shape = {
       enqueue: Effect.fn("EffectOutbox.enqueue")(
@@ -716,6 +746,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 WHERE own.status = 'pending'
                   AND earlier.thread_id = own.thread_id
                   AND earlier.effect_type != 'thread-title.generate'
+                  AND NOT ${isStoppedContinuation("earlier")}
                   AND (
                     earlier.status = 'running'
                     OR (earlier.status = 'pending' AND earlier.rowid < own.rowid)
@@ -783,6 +814,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             Effect.mapError(
               (cause) =>
                 new EffectOutboxError({ operation: "has-pending-restart-continuation", cause }),
+            ),
+          ),
+      ),
+      listPendingRestartContinuations: Effect.fn("EffectOutbox.listPendingRestartContinuations")(
+        (threadId) =>
+          sql<{ readonly effect_id: string; readonly source_run_id: string }>`
+            SELECT effect_id, json_extract(payload_json, '$.sourceRunId') AS source_run_id
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type = 'provider-runtime.continue'
+            ORDER BY created_at, effect_id
+          `,
+        (effect) =>
+          effect.pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                effectId: row.effect_id,
+                sourceRunId: RunId.make(row.source_run_id),
+              })),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "list-pending-restart-continuations", cause }),
             ),
           ),
       ),
@@ -1069,6 +1124,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'succeeded',
               lease_owner = NULL,
+              payload_json = ${unsettledPayload},
               completed_at = ${now},
               updated_at = ${now},
               last_error = NULL
@@ -1133,6 +1189,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             SET
               status = 'failed',
               lease_owner = NULL,
+              payload_json = ${unsettledPayload},
               completed_at = ${now},
               updated_at = ${now},
               last_error = ${error}
@@ -1153,6 +1210,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "fail", effectId, cause }),
+            ),
+          ),
+      ),
+      markRestartContinuationSettled: Effect.fn("EffectOutbox.markRestartContinuationSettled")(
+        (effectId) =>
+          sql`
+            UPDATE orchestration_v2_effect_outbox
+            SET payload_json = json_remove(payload_json, '$.unsettled')
+            WHERE effect_id = ${effectId}
+              AND status NOT IN ('pending', 'running')
+              AND json_extract(payload_json, '$.unsettled') IS 1
+          `.pipe(
+            Effect.asVoid,
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "mark-continuation-settled", effectId, cause }),
             ),
           ),
       ),

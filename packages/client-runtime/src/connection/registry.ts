@@ -38,6 +38,7 @@ import type {
   SupervisorConnectionState,
 } from "./model.ts";
 import { ConnectionBlockedError } from "./model.ts";
+import { CommandOutboxStore } from "../platform/commandOutboxStore.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import * as ConnectionDriver from "./driver.ts";
@@ -253,6 +254,7 @@ export const make = Effect.gen(function* () {
   const registrations = yield* Persistence.ConnectionRegistrationStore;
   const cache = yield* Persistence.EnvironmentCacheStore;
   const ownedDataCleanup = yield* Persistence.EnvironmentOwnedDataCleanup;
+  const outbox = yield* CommandOutboxStore;
   const profiles = yield* ConnectionProfileStore.ConnectionProfileStore;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
   const pullRequestRoutingPermissions = yield* PullRequestRoutingPermissions;
@@ -928,6 +930,8 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  // Its stored commands stay: a backend missing from one scan, such as WSL while it restarts, is a
+  // disconnected machine and gets them when it returns.
   const removePlatformEnvironment = Effect.fn("EnvironmentRegistry.removePlatformEnvironment")(
     function* (environmentId: EnvironmentId) {
       return yield* withLeaseLock(
@@ -1061,6 +1065,14 @@ export const make = Effect.gen(function* () {
           ),
         ),
         ownedDataCleanup.clear(environmentId),
+        outbox.clearEnvironment(environmentId).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not clear stored commands after removal.", {
+              environmentId,
+              error,
+            }),
+          ),
+        ),
       ],
       { concurrency: "unbounded", discard: true },
     );

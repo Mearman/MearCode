@@ -172,6 +172,34 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
 
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE orchestration_v2_effect_outbox SET available_at = '9999-01-01T00:00:00.000Z' WHERE effect_id = 'effect:start'`;
+
+        const stoppedThreadId = ThreadId.make("thread:outbox-stopped-continuation");
+        const resumedRunId = RunId.make("run:outbox-resumed");
+        yield* enqueue(
+          "continuation",
+          { type: "provider-runtime.continue", sourceRunId: RunId.make("run:outbox-stopped") },
+          stoppedThreadId,
+        );
+        yield* enqueue(
+          "resume",
+          { type: "provider-turn.start", runId: resumedRunId },
+          stoppedThreadId,
+        );
+        const resumeStep = outbox
+          .startBlockers(stoppedThreadId, resumedRunId)
+          .pipe(Effect.map(({ earlierStep }) => earlierStep));
+        assert.equal(yield* resumeStep, "provider-runtime.continue");
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, type, status, ordinal, updated_at, payload_json)
+          VALUES ('stop-request', ${stoppedThreadId}, 'run:outbox-stopped', 'run_interrupt_request',
+            'completed', 1, '2026-01-01T00:00:00.000Z', '{}')`;
+        assert.isNull(yield* resumeStep, "a stopped turn's continuation holds nothing up");
+        yield* outbox.cancelUnsettled({
+          threadId: stoppedThreadId,
+          effectTypes: ["provider-runtime.continue", "provider-turn.start"],
+          reason: "Test done.",
+        });
+
         yield* Effect.forEach(
           Array.from({ length: EffectOutbox.TURNS_LANE_HARD_CAP }, (_, index) => `other-${index}`),
           (name, index) =>
@@ -1359,6 +1387,11 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
           sourceRunId: runId,
           processLossCount: 0,
         });
+        // The shutdown then cuts the turn, which clients can stop until it is continued.
+        yield* recovery.reconcile("shutdown");
+        const cut = yield* projections.getRun(threadId, runId);
+        assert.equal(cut?.status, "cancelled");
+        assert.isTrue(cut?.restartRetryPending);
         yield* outbox.cancelUnsettled({
           threadId,
           effectTypes: ["provider-runtime.continue"],
