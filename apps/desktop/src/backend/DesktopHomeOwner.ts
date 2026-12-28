@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
+import { isRunningDatabaseMigrations } from "@t3tools/shared/databaseMigrationLog";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -104,14 +105,42 @@ const SSH_LAUNCH_LOCK_WAIT = Duration.seconds(10);
 const SSH_LAUNCH_LOCK_HOLD = Duration.minutes(2);
 
 // The SSH launch script in packages/ssh starts exactly this command line.
-const isSshLaunchedServe = (pid: number) =>
+const SSH_LAUNCHED_SERVE = / serve --host 127\.0\.0\.1 --port \d/u;
+
+/**
+ * `pid` and the processes below it that run a server launched over SSH: a host wrapper can spawn
+ * the server instead of replacing itself. Empty when `pid` is not such a process.
+ */
+const sshLaunchedServers = (pid: number) =>
   Effect.tryPromise({
-    try: () => execFile("ps", ["-ww", "-o", "args=", "-p", String(pid)]),
+    try: () =>
+      execFile("ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], {
+        maxBuffer: 64 * 1024 * 1024,
+      }),
     catch: () => undefined,
   }).pipe(
     Effect.match({
-      onFailure: () => false,
-      onSuccess: ({ stdout }) => / serve --host 127\.0\.0\.1 --port \d/u.test(stdout),
+      onFailure: (): ReadonlyArray<number> => [],
+      onSuccess: ({ stdout }) => {
+        const parents = new Map<number, number>();
+        const servers = new Set<number>();
+        for (const line of stdout.split("\n")) {
+          const match = /^\s*(\d+)\s+(\d+)\s(.*)$/u.exec(line);
+          if (match === null) continue;
+          parents.set(Number(match[1]), Number(match[2]));
+          if (SSH_LAUNCHED_SERVE.test(match[3] ?? "")) servers.add(Number(match[1]));
+        }
+        const below = (candidate: number) => {
+          const seen = new Set<number>();
+          let at: number | undefined = candidate;
+          while (at !== undefined && at !== pid && !seen.has(at)) {
+            seen.add(at);
+            at = parents.get(at);
+          }
+          return at === pid;
+        };
+        return servers.has(pid) ? [...servers].filter(below) : [];
+      },
     }),
   );
 
@@ -126,14 +155,20 @@ const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* ()
       Effect.map((text) => text.trim()),
       Effect.orElseSucceed(() => ""),
     );
-  const servers: Array<{ readonly pid: number; readonly startTimedOut: boolean }> = [];
+  const servers: Array<{
+    readonly pid: number;
+    /** The version of a server that ran out of time to start, "-" when it is not a release. */
+    readonly timedOutVersion: string | undefined;
+  }> = [];
   for (const key of yield* fs.readDirectory(launchDir).pipe(Effect.orElseSucceed(() => []))) {
     if ((yield* read(path.join(key, "managed"))) !== "managed") continue;
     const pid = yield* read(path.join(key, "pid"));
-    servers.push({
-      pid: Number(pid),
-      startTimedOut: (yield* read(path.join(key, "starting"))) === `${pid} timed-out`,
-    });
+    const [startPid, version, , state] = (yield* read(path.join(key, "starting"))).split(" ");
+    const timedOut =
+      startPid === pid &&
+      state === "timed-out" &&
+      !isRunningDatabaseMigrations(yield* read(path.join(key, "server.log")));
+    servers.push({ pid: Number(pid), timedOutVersion: timedOut ? version : undefined });
   }
   return servers;
 });
@@ -141,7 +176,7 @@ const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* ()
 /**
  * The server launched over SSH that this app may stop: the recorded owner unless it is newer, since
  * it may have migrated the database past this app, or, with no owner recorded, one that never
- * finished starting in the time the launch script gives it.
+ * finished starting in the time the launch script gives it, unless that is newer or upgrading.
  */
 const findYieldingSshServer = Effect.fn("DesktopHomeOwner.findYieldingSshServer")(function* () {
   const { appVersion } = yield* DesktopEnvironment.DesktopEnvironment;
@@ -155,9 +190,22 @@ const findYieldingSshServer = Effect.fn("DesktopHomeOwner.findYieldingSshServer"
     return undefined;
   }
   for (const server of yield* readSshServers()) {
-    if (owner === undefined ? !server.startTimedOut : server.pid !== owner.pid) continue;
-    if (!isProcessAlive(server.pid) || !(yield* isSshLaunchedServe(server.pid))) continue;
-    return { pid: server.pid, neverStarted: owner === undefined };
+    if (owner === undefined) {
+      const version = server.timedOutVersion;
+      if (version === undefined || version === "-") continue;
+      if (compareSemverVersions(version, appVersion) > 0) continue;
+    } else if (server.pid !== owner.pid) {
+      continue;
+    }
+    if (!isProcessAlive(server.pid)) continue;
+    const pids = yield* sshLaunchedServers(server.pid);
+    if (pids.length === 0) continue;
+    return {
+      pid: server.pid,
+      // One that has answered stops what it started itself.
+      stop: owner === undefined ? pids : [server.pid],
+      neverStarted: owner === undefined,
+    };
   }
   return undefined;
 });
@@ -199,11 +247,16 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
     }
 
     yield* Effect.logInfo("stopping a server launched over SSH to use this T3 home", server);
-    yield* Effect.try({
-      // A server stuck while starting may never act on SIGTERM, and it has no work to save.
-      try: () => process.kill(server.pid, server.neverStarted ? "SIGKILL" : "SIGTERM"),
-      catch: () => undefined,
-    }).pipe(Effect.ignore);
+    yield* Effect.forEach(
+      server.stop,
+      (pid) =>
+        Effect.try({
+          // A server stuck while starting may never act on SIGTERM, and it has no work to save.
+          try: () => process.kill(pid, server.neverStarted ? "SIGKILL" : "SIGTERM"),
+          catch: () => undefined,
+        }).pipe(Effect.ignore),
+      { discard: true },
+    );
     if (!(yield* awaitHomeOwnershipRelease())) {
       yield* releaseLock;
       return false;

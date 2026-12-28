@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- port probes are Promise helpers over raw node:net sockets and a node:http request
 // oxlint-disable effecttsgo/global-timers -- wait-ready polls in a plain async loop that sleeps between probes
 // oxlint-disable effecttsgo/global-date -- the wait-ready deadline is tracked inside a plain async loop
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
@@ -93,7 +94,11 @@ const serverExited = (pid: number) => {
   try {
     return /^State:.[ZX]/m.test(NodeFS.readFileSync(`/proc/${pid}/status`, "utf8"));
   } catch {
-    return false;
+    // macOS has no /proc.
+    const ps = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+      encoding: "utf8",
+    });
+    return /^Z/.test(ps.stdout ?? "");
   }
 };
 
@@ -131,13 +136,13 @@ const waitUntilReady = async (input: {
       void own.then((result) => {
         if (result === "ready") markAnswered(result);
       });
-      const result = await Promise.race([
-        own,
-        answered,
-        new Promise<"waiting">((resolve) =>
-          setTimeout(() => resolve("waiting"), Math.min(gapMs, leftMs)),
-        ),
-      ]);
+      let timer: NodeJS.Timeout | undefined;
+      const gap = new Promise<"waiting">((resolve) => {
+        timer = setTimeout(() => resolve("waiting"), Math.min(gapMs, leftMs));
+      });
+      const result = await Promise.race([own, answered, gap]);
+      // Left running, it would keep the command alive after its answer.
+      clearTimeout(timer);
       if (result === "ready") return 0;
       const now = Date.now();
       if (result === "refused") {
@@ -243,6 +248,20 @@ const keepServer = Command.make("keep-server", {
   ),
 );
 
+/** Exits 0 when `version` is an exact version above this one, else 1. */
+const newerVersion = Command.make("newer-version", {
+  version: Argument.String("version"),
+}).pipe(
+  Command.withHandler(({ version }) =>
+    Effect.sync(() => {
+      const newer =
+        isExactServiceVersion(version) &&
+        compareExactServiceVersions(version, packageJson.version) > 0;
+      if (!newer) process.exitCode = 1;
+    }),
+  ),
+);
+
 const updateRemaining = Command.make("update-remaining", {
   markerFile: Argument.String("marker-file"),
 }).pipe(
@@ -294,5 +313,6 @@ export const sshHelperCommand = Command.make("__ssh-helper").pipe(
     homeOwned,
     ownerElsewhereCommand,
     keepServer,
+    newerVersion,
   ]),
 );
