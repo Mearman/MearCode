@@ -776,6 +776,59 @@ it.live.each([{ importSent: false }, { importSent: true }])(
     ).pipe(Effect.provide(layerTestHost)),
 );
 
+it.live("a move goes over the link that was there when it was accepted, and no newer one", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      // Runs once, while the accepted move is still looking for the project there.
+      const meanwhile = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        (peer) =>
+          PeerForwarding.PeerForwarding.of({
+            ...peer,
+            call: (...call) =>
+              peer
+                .call(...call)
+                .pipe(
+                  Effect.tap(() =>
+                    Ref.getAndSet(meanwhile, Effect.void).pipe(Effect.flatMap((run) => run)),
+                  ),
+                ),
+          }),
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* Ref.set(
+        meanwhile,
+        linkTo(a.links, b, "full-access").pipe(Effect.orDie, Effect.asVoid),
+      );
+
+      const failure = yield* a.handoff
+        .start({ threadId, environmentId: box.environmentId })
+        .pipe(Effect.flip);
+      expect(failure.message).toContain("was linked again");
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff?.state).toBe(
+        "failed",
+      );
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 /** Records the state of a question another laptop thread asks. */
 const setQuestion = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,

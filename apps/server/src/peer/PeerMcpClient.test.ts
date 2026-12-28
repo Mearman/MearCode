@@ -61,6 +61,7 @@ const layerFixedPeerLink = (
       list: Effect.succeed([]),
       names: Effect.succeed([]),
       get: () => Effect.succeedNone,
+      unprovenOrigins: () => Effect.succeed([]),
       unlink: () => Effect.die("unused"),
       resolve: () =>
         Effect.succeed({
@@ -426,6 +427,43 @@ const refusal = JSON.stringify({
     content: [{ type: "text", text: '{"code":"thread_not_sendable","message":"Busy."}' }],
   },
 });
+
+it.effect.each([
+  { name: "passes", answers: [401, 200, 202, { body: probeResult }], kept: [null] },
+  {
+    name: "passes in the middle of a session",
+    answers: [200, 202, 401, { body: probeResult }],
+    kept: [null],
+  },
+  { name: "stays", answers: [401, 401], kept: ["refused"] },
+] as const)("asks once more before it holds a refusal against the link: it $name", (row) =>
+  Effect.gen(function* () {
+    const kept: Array<string | null> = [];
+    const probe = yield* probeThrough(answering(row.answers), {
+      recordOutcome: (_environmentId, outcome) =>
+        Effect.sync(() => kept.push(outcome.refused === true ? "refused" : outcome.error)),
+    });
+    const outcome = yield* Effect.result(probe);
+    expect(outcome._tag).toBe(row.name === "stays" ? "Failure" : "Success");
+    expect(kept).toEqual(row.kept);
+  }),
+);
+
+it.effect("keeps a refusal that met the repeat of a call whose reply was lost", () =>
+  Effect.gen(function* () {
+    const kept: Array<boolean | undefined> = [];
+    const probe = yield* probeThrough(
+      answering([200, 202, "drop", 401, 401]),
+      {
+        recordOutcome: (_environmentId, outcome) => Effect.sync(() => kept.push(outcome.refused)),
+      },
+      { hint: "Repeat it.", onUnknown: Effect.void },
+    );
+    // What stopped the repeat does not show what the first attempt did.
+    expect((yield* Effect.flip(probe)).message).toMatch(/dropped before its reply/);
+    expect(kept).toEqual([true]);
+  }),
+);
 
 it.effect.each([
   { name: "then answered", second: { body: probeResult }, unknown: 0, says: undefined },

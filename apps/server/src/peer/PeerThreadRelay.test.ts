@@ -37,6 +37,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -227,6 +228,34 @@ it.effect("relays a linked thread's snapshot and live items, and stops when the 
         items: [],
       });
       expect(yield* a.relay.item({ ...input, itemId: boxItem })).toEqual({ item: null });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("reads on after one passing refusal, and holds none against the link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox();
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+      const links = Context.get(linking, PeerLinks.PeerLinks);
+      const real = Context.get(yield* Layer.build(FetchHttpClient.layer), HttpClient.HttpClient);
+      let asked = 0;
+      const refusesOnce = HttpClient.transform(real, (response, request) =>
+        asked++ === 0
+          ? Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}", { status: 401 })))
+          : response,
+      );
+      const relay = Context.get(
+        yield* PeerThreadRelay.layer.pipe(
+          Layer.provide(Layer.succeedContext(linking)),
+          Layer.provide(Layer.succeed(HttpClient.HttpClient, refusesOnce)),
+          Layer.build,
+        ),
+        PeerThreadRelay.PeerThreadRelay,
+      );
+      yield* linkTo(links, b, "read-only");
+      expect(yield* relay.item({ ...input, itemId: boxItem })).toEqual({ item: null });
+      expect(yield* links.isRefused(input.environmentId)).toBe(false);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
