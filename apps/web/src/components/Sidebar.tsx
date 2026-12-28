@@ -3494,9 +3494,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ref.environmentId === session.environmentId && ref.projectId === session.projectId,
           ),
         );
-        const workspacePath =
-          session.worktreePath ??
-          projectByKey.get(`${session.environmentId}:${session.projectId}`)?.workspaceRoot;
+        const workspacePath = shownThreadFolder(
+          session,
+          projectByKey.get(`${session.environmentId}:${session.projectId}`)?.workspaceRoot,
+        );
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildDraftActionMenuItems(

@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   legacyThreadPullRequestKey,
   threadPullRequestKeyOf,
@@ -437,7 +438,7 @@ export function usePaginatedBranches(
       ? (() => {
           const cause = Cause.squash(failed.cause);
           return cause instanceof Error && cause.message.trim().length > 0
-            ? cause.message
+            ? (thrownErrorMessage(cause, resolve) ?? cause.message)
             : resolve(msg("Failed to load refs."));
         })()
       : null;

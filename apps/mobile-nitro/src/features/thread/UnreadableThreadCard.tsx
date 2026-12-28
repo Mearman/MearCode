@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -67,7 +68,9 @@ function UnreadableThreadCardContent(props: {
     const failure = squashAtomCommandFailure(result);
     alert(
       mNow(msg("Could not save the setting")),
-      failure instanceof Error ? failure.message : mNow(msg("Try again.")),
+      failure instanceof Error
+        ? (thrownErrorMessage(failure, mNow) ?? failure.message)
+        : mNow(msg("Try again.")),
     );
   };
   return (

@@ -176,7 +176,9 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             type: "error",
             title: gt`Could not save plan`,
             description:
-              error instanceof Error ? error.message : gt`An error occurred while saving.`,
+              error instanceof Error
+                ? (thrownErrorMessage(error, messages) ?? error.message)
+                : gt`An error occurred while saving.`,
           }),
         );
       }

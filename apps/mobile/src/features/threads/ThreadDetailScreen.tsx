@@ -4,7 +4,7 @@ import { RelayedQuestions } from "./RelayedQuestions";
 import { childrenNotRelayed } from "@t3tools/client-runtime/state/relayed-questions";
 import { WaitingRequestCards } from "./WaitingRequestCards";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { watchShownPage } from "./threadForkNavigation";
 import { useForkFromRun } from "./useForkFromRun";
@@ -906,7 +906,9 @@ function ThreadDetailBody(
     } catch (error) {
       Dialog.alert(
         gt`Could not update goal`,
-        error instanceof Error ? error.message : gt`Try again.`,
+        error instanceof Error
+          ? (thrownErrorMessage(error, messages) ?? error.message)
+          : gt`Try again.`,
       );
     }
     setGoalCommandPending(false);

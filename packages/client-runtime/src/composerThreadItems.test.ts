@@ -24,6 +24,12 @@ it("references projects by their host folder, leaving out other machines, archiv
     { ...project, id: ProjectId.make("remote"), environmentId: EnvironmentId.make("other") },
     { ...project, id: ProjectId.make("archived"), archivedAt: "2026-10-01T00:00:00.000Z" },
     { ...project, id: ProjectId.make("scratch"), isScratch: true as const },
+    // Its folder cannot be read, so there is no path to put in a message.
+    {
+      ...project,
+      id: ProjectId.make("unreadable"),
+      workspaceRoot: "/dev/null/unreadable-folder",
+    },
   ];
   const expected = [
     {

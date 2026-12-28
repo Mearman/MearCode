@@ -1,6 +1,7 @@
 import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_THREAD_FIELD_CLASSES,
+  missingWorkspaceMessage,
   OrchestrationV2DispatchCommandError,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
@@ -10,6 +11,8 @@ import { msg, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { errorDisplayMessage, thrownErrorMessage } from "../errors/index.ts";
+import { vcsActionErrorText } from "./vcsAction.ts";
+import { providerErrorPresentation } from "../work-log/presentation.ts";
 import { readableThreadPlace, shownFolder, shownThreadFolder } from "./threadPlace.ts";
 import {
   savesModelPickAtOnce,
@@ -107,6 +110,20 @@ describe("shownFolder", () => {
       failure: "workspace_root_not_found",
     });
     expect(listing.message).toBe("Failed to list workspace entries in 'unreadable folder'.");
+    expect(vcsActionErrorText({ error: error.message }, german)).toBe(shown);
+  });
+
+  it("keeps the stand-in out of a failed turn, whose stored text still holds it", () => {
+    const item = {
+      type: "error",
+      status: "failed",
+      failure: { class: "unknown", message: missingWorkspaceMessage(standIn) },
+    } as unknown as Parameters<typeof providerErrorPresentation>[0];
+    const shown = missingWorkspaceMessage("Unlesbarer Ordner");
+    expect(providerErrorPresentation(item, german).detail).toBe(shown);
+    const retry = { attempt: 1, maxAttempts: 2, retryDelayMs: null };
+    const retried = { ...item, retry } as typeof item;
+    expect(providerErrorPresentation(retried, german).detail).toBe(shown);
   });
 });
 

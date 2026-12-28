@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useNavigation } from "@react-navigation/native";
 import {
   isAtomCommandInterrupted,
@@ -54,7 +55,9 @@ export function UnreadableThreadCard(props: {
     const failure = squashAtomCommandFailure(result);
     Dialog.alert(
       gt`Could not save the setting`,
-      failure instanceof Error ? failure.message : gt`Try again.`,
+      failure instanceof Error
+        ? (thrownErrorMessage(failure, m) ?? failure.message)
+        : gt`Try again.`,
     );
   };
   return (

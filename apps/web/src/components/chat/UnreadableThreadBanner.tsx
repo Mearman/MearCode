@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -50,7 +51,9 @@ export function useUnreadableThreadBannerItem(
       stackedThreadToast({
         type: "error",
         title: gt`Could not save the setting`,
-        ...(error instanceof Error ? { description: error.message } : {}),
+        ...(error instanceof Error
+          ? { description: thrownErrorMessage(error, m) ?? error.message }
+          : {}),
       }),
     );
   };

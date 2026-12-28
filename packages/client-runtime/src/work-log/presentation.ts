@@ -1,3 +1,4 @@
+import { shownFolder } from "../state/threadPlace.ts";
 import type { AssetImageDimensions, AssetResource } from "@t3tools/contracts/assets";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -114,7 +115,7 @@ export function providerErrorPresentation(
         item.failure.class === "usage_limit"
           ? resolve(msg("Usage limit reached"))
           : item.title?.trim() || resolve(msg("Provider error")),
-      detail: item.failure.message,
+      detail: shownFolder(item.failure.message, resolve),
     };
   }
   const progress =
@@ -166,7 +167,7 @@ export function providerErrorPresentation(
       : "";
   return {
     label,
-    detail: `${item.failure.message}${retryDelay}`,
+    detail: `${shownFolder(item.failure.message, resolve)}${retryDelay}`,
   };
 }
 

@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import {
   continueIssuePage,
@@ -217,7 +218,7 @@ function issueListModel(input: {
         : [
             `${group.tracker.host}: ${group.tracker.detail === null ? m(msg("This tracker cannot be read.")) : issueTrackerDetailText(group.tracker.detail, m)}`,
           ]),
-      ...group.errors.map((error) => `${error.projectTitle}: ${error.message}`),
+      ...group.errors.map((error) => `${error.projectTitle}: ${shownFolder(error.message, m)}`),
     ]),
   ];
   const emptyMessage = error

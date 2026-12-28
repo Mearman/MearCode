@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -161,6 +162,7 @@ export function ThreadRepositoryRows(props: {
 }) {
   const { threadRef, taskFolder } = props;
   const gt = useGT();
+  const m = useMessages();
   const structure = useQuietThreadStructure(threadRef);
   const pinned = useThreadRepositoryPins(threadRef);
   const canReadFiles = useEnvironmentScope(threadRef.environmentId, AuthFilesystemReadScope);
@@ -196,7 +198,7 @@ export function ThreadRepositoryRows(props: {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
         gt`Could not add ${{ name: repository.name }}`,
-        error instanceof Error ? error.message : String(error),
+        error instanceof Error ? (thrownErrorMessage(error, m) ?? error.message) : String(error),
       );
       return;
     }

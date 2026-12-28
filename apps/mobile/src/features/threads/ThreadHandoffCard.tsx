@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
 import {
@@ -7,7 +8,7 @@ import {
 import { environmentTurnedOff } from "@t3tools/client-runtime/state/connections";
 import { threadAwaitsAdoption } from "@t3tools/client-runtime/state/peerLinks";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
 import { View } from "react-native";
 
@@ -34,6 +35,7 @@ function AdoptMovedThread(props: {
   readonly canAdopt: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const adopt = useAtomCommand(threadHandoffEnvironment.adopt, { reportFailure: false });
   const [adopting, setAdopting] = useState(false);
   const makeNormal = async () => {
@@ -47,7 +49,9 @@ function AdoptMovedThread(props: {
     const failure = squashAtomCommandFailure(result);
     Dialog.alert(
       gt`Could not make it a normal thread`,
-      failure instanceof Error ? failure.message : gt`Try again.`,
+      failure instanceof Error
+        ? (thrownErrorMessage(failure, m) ?? failure.message)
+        : gt`Try again.`,
     );
   };
   return (
@@ -78,6 +82,7 @@ function AdoptMovedThread(props: {
  */
 export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThreadShell }) {
   const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const openThread = useOpenLinkedThread();
   const openLinkedRead = useOpenLinkedThreadRead();
@@ -145,7 +150,9 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
     const failure = squashAtomCommandFailure(result);
     Dialog.alert(
       gt`Could not cancel the move`,
-      failure instanceof Error ? failure.message : gt`Try again.`,
+      failure instanceof Error
+        ? (thrownErrorMessage(failure, m) ?? failure.message)
+        : gt`Try again.`,
     );
   };
 

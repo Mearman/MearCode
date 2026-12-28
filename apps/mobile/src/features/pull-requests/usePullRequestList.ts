@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   editHeldPullRequestListEntries,
@@ -386,7 +387,7 @@ export function usePullRequestList(targets: readonly ListTarget[]) {
     data: listing,
     entries,
     answeredHeads,
-    error: errors.map((error) => error.message).join("\n") || null,
+    error: errors.map((error) => shownFolder(error.message, messages)).join("\n") || null,
     isPending: sources.some(({ result }) => isAwaitingAnswer(result)) && !data.entries.length,
     continued: data.continued,
     loadMore,

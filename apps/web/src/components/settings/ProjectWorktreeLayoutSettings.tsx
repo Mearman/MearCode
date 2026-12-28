@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -109,7 +110,9 @@ function CheckoutWorktreeLayout({
       toastManager.add({
         type: "error",
         title: approved ? gt`Could not approve the command` : gt`Could not revoke the approval`,
-        ...(error instanceof Error ? { description: error.message } : {}),
+        ...(error instanceof Error
+          ? { description: thrownErrorMessage(error, m) ?? error.message }
+          : {}),
       });
     }
     query.refresh();

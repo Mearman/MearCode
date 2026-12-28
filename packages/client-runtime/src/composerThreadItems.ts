@@ -1,3 +1,4 @@
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { shownFolder } from "./state/threadPlace.ts";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -32,6 +33,8 @@ export function matchComposerProjectItems(
   for (const project of input.projects) {
     if (project.environmentId !== input.environmentId || project.archivedAt || project.isScratch)
       continue;
+    // The mention puts the path in the message, and there is none to put.
+    if (isInUnreadableFolder(project.workspaceRoot)) continue;
     const title = foldSearchQuery(project.title);
     // Match the project's own folder; its parent folders are shared with every other project.
     const folder = foldSearchQuery(fileBasename(project.workspaceRoot));

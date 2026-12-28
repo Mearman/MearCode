@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { usePaneRole } from "../../components/ui/Pane";
 import { Button } from "../../components/ui/Button";
 import {
@@ -9,7 +10,7 @@ import {
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useNavigation } from "@react-navigation/native";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { use, useMemo, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
@@ -58,11 +59,12 @@ import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollR
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 
 function PullRequestListError(props: { readonly message: string }) {
+  const message = shownFolder(props.message, useMessages());
   const [expanded, setExpanded] = useState(false);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={props.message}
+      accessibilityLabel={message}
       accessibilityState={{ expanded }}
       onPress={() => setExpanded((value) => !value)}
       // A long press selects the text; collapsing under that selection crashes Android's
@@ -81,7 +83,7 @@ function PullRequestListError(props: { readonly message: string }) {
         ellipsizeMode="tail"
         className="min-w-0 flex-1 text-sm text-foreground-muted"
       >
-        {props.message}
+        {message}
       </Text>
       <SymbolView
         name={expanded ? "chevron.up" : "chevron.down"}

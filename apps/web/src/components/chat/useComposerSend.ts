@@ -799,7 +799,9 @@ export function useComposerSend(input: ComposerSendInput) {
         const error = squashAtomCommandFailure(started);
         setThreadError(
           activeThread.id,
-          error instanceof Error ? error.message : m(msg("Could not start a side chat.")),
+          error instanceof Error
+            ? (thrownErrorMessage(error, m) ?? error.message)
+            : m(msg("Could not start a side chat.")),
         );
       }
       if (sendsDraft) {
@@ -1965,7 +1967,7 @@ export function useComposerSend(input: ComposerSendInput) {
                             type: "error",
                             title:
                               error instanceof Error
-                                ? error.message
+                                ? (thrownErrorMessage(error, m) ?? error.message)
                                 : m(msg("Failed to copy failed message to the clipboard.")),
                           }),
                         );
