@@ -867,9 +867,9 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     return story(
       Story.runningTurn(t, "first"),
       Story.emit(Provider.commandItem(t, { id: "cmd:dev-server", command: "vp dev" })),
+      // Only a queued message may change the provider while the first one still has work.
+      Story.when(Thread.queue(t, "second", { modelSelection: model("claude") })),
       Story.emit(Provider.turnCompleted(t)),
-      Story.when(Thread.switchProvider(t, model("claude"))),
-      Story.when(Thread.send(t, "second")),
       Story.turnStarts(t, /second$/, { provider: own }),
       Story.when(Thread.queue(t, "waiting", { modelSelection: model("codex") })),
       Story.when(Thread.forceStop(t, { kills: true })),
