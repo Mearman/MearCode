@@ -30,12 +30,14 @@ import * as Schema from "effect/Schema";
 import type * as SchemaAST from "effect/SchemaAST";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
+import { isRawNumber, withPlainNumbers } from "./settingsFileJson.ts";
 import {
   keepsSecretAddress,
   PROVIDER_SECRET_SHAPES,
   type SecretFieldShapes,
   SOURCE_CONTROL_SECRET_SHAPES,
 } from "./settingsSecrets.ts";
+import { isReadableHostField } from "./sourceControl/sourceControlHostSecrets.ts";
 
 type EntryPath = ReadonlyArray<string | number>;
 
@@ -113,7 +115,7 @@ const WAITING_PROVIDERS = "providerSettingsWaiting";
 const readDriver = Schema.decodeUnknownOption(ProviderDriverKind);
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  Predicate.isObject(value) && !Array.isArray(value);
+  Predicate.isObject(value) && !Array.isArray(value) && !isRawNumber(value);
 
 const getPath = (tree: unknown, path: EntryPath): unknown =>
   path.reduce<unknown>(
@@ -186,58 +188,96 @@ const holdsNothing = (raw: unknown): boolean =>
     ? raw.every(holdsNothing)
     : isPlainRecord(raw) && Object.values(raw).every(holdsNothing));
 
-/**
- * Whether the server cannot keep `value` as a secret: it is no text and no reference, and in a
- * record by host one entry is neither, or two entries are for one host.
- */
-function isUnreadableSecret(value: unknown, shape: "value" | "record"): boolean {
-  if (typeof value === "string" || isSecretReference(value) || holdsNothing(value ?? null)) {
-    return false;
-  }
-  if (shape === "value" || !isPlainRecord(value)) return true;
-  const held = Object.entries(value).filter(([, entry]) => !holdsNothing(entry));
-  return (
-    held.some(([, entry]) => typeof entry !== "string" && !isSecretReference(entry)) ||
-    new Set(held.map(([host]) => host.trim().toLowerCase())).size < held.length
-  );
-}
-
+/** The secret fields of a provider's `config` that hold neither text nor a reference, so the server cannot keep them. */
 const unreadableSecrets = (
-  settings: unknown,
+  config: unknown,
   shapes: SecretFieldShapes = new Map(),
 ): ReadonlyArray<string> =>
-  [...shapes].flatMap(([field, shape]) =>
-    isUnreadableSecret(getPath(settings, [field]), shape) ? [field] : [],
-  );
+  [...shapes.keys()].filter((field) => {
+    const value = getPath(config, [field]) ?? null;
+    return typeof value !== "string" && !isSecretReference(value) && !holdsNothing(value);
+  });
 
 /**
- * Where a secret has a type the server cannot keep, in the settings whose schema leaves what they
- * hold to a driver. Such a value has to be skipped here: storing the secrets would erase it.
+ * Where a secret has a type the server cannot keep, in the providers, whose schema leaves their
+ * config to the driver. It has to be skipped here: storing the secrets would erase it.
  */
 export function unreadableSecretPaths(file: unknown): ReadonlyArray<EntryPath> {
-  const entries = (setting: string) => {
-    const map = getPath(file, [setting]);
-    return isPlainRecord(map) ? Object.entries(map) : [];
-  };
-  return [
-    ...entries("providerInstances").flatMap(([id, instance]) => {
-      const driver = Option.getOrUndefined(readDriver(getPath(instance, ["driver"])));
-      const shapes = driver === undefined ? undefined : PROVIDER_SECRET_SHAPES.get(driver);
-      return unreadableSecrets(getPath(instance, ["config"]), shapes).map((field) => [
-        "providerInstances",
-        id,
-        "config",
-        field,
-      ]);
-    }),
-    ...entries("sourceControlHosts").flatMap(([kind, host]) =>
-      unreadableSecrets(host, SOURCE_CONTROL_SECRET_SHAPES.get(kind)).map((field) => [
-        "sourceControlHosts",
-        kind,
-        field,
-      ]),
-    ),
-  ];
+  const instances = getPath(file, ["providerInstances"]);
+  return Object.entries(isPlainRecord(instances) ? instances : {}).flatMap(([id, instance]) => {
+    const driver = Option.getOrUndefined(readDriver(getPath(instance, ["driver"])));
+    const shapes = driver === undefined ? undefined : PROVIDER_SECRET_SHAPES.get(driver);
+    return unreadableSecrets(getPath(instance, ["config"]), shapes).map((field) => [
+      "providerInstances",
+      id,
+      "config",
+      field,
+    ]);
+  });
+}
+
+const HOSTS = "sourceControlHosts";
+
+/**
+ * Takes the secrets that cannot be read out of the settings of a source control host, each alone:
+ * with one left in, none of the settings are read, and a host the user turned off is on again.
+ * Two spellings of one server host share one stored secret, so if they disagree neither is used.
+ */
+function splitHostSecrets(
+  kind: string,
+  settings: Readonly<Record<string, unknown>>,
+): {
+  readonly settings: Readonly<Record<string, unknown>>;
+  /** With paths as if `settings` were in `sourceControlHosts`. */
+  readonly unread: ReadonlyArray<SkippedEntry | WaitingEntry>;
+} {
+  let next: unknown = settings;
+  const unread: Array<SkippedEntry | WaitingEntry> = [];
+  for (const [field, shape] of SOURCE_CONTROL_SECRET_SHAPES.get(kind) ?? []) {
+    const value = getPath(settings, [field]);
+    if (value === undefined) continue;
+    const path = [HOSTS, kind, field];
+    const isReference = isIn(value, ["provider"]) && isIn(value, ["reference"]);
+    if (shape === "value" || !isPlainRecord(value) || isReference) {
+      if (isReadableHostField(kind, field, value)) continue;
+      next = setPath(next, [field], undefined);
+      if (!holdsNothing(value)) unread.push({ path, raw: value });
+      continue;
+    }
+    const held = Object.entries(value).filter(([, raw]) => !holdsNothing(raw));
+    const readable: Record<string, unknown> = {};
+    for (const [host, spellings] of Map.groupBy(held, ([key]) => key.trim().toLowerCase())) {
+      const [first, ...others] = spellings.map(([, raw]) => raw);
+      if (others.some((other) => !Equal.equals(first, other))) {
+        for (const [key, raw] of spellings) {
+          const target = key === host ? {} : { target: [...path, host] };
+          unread.push({ path: [...path, key], raw, ...target });
+        }
+      } else if (isReadableHostField(kind, field, { [host]: first })) {
+        readable[host] = first;
+      } else {
+        unread.push({ path: [...path, host], raw: first });
+      }
+    }
+    next = setPath(next, [field], readable);
+  }
+  return { settings: isPlainRecord(next) ? next : {}, unread };
+}
+
+function splitAllHostSecrets(file: unknown): {
+  readonly file: unknown;
+  readonly unread: ReadonlyArray<SkippedEntry | WaitingEntry>;
+} {
+  const hosts = getPath(file, [HOSTS]);
+  const unread: Array<SkippedEntry | WaitingEntry> = [];
+  let next = file;
+  for (const [kind, settings] of Object.entries(isPlainRecord(hosts) ? hosts : {})) {
+    if (!isPlainRecord(settings)) continue;
+    const split = splitHostSecrets(kind, settings);
+    next = setPath(next, [HOSTS, kind], split.settings);
+    unread.push(...split.unread);
+  }
+  return { file: next, unread };
 }
 
 /** The setting, map member or list item of `file` an issue at `path` is in. */
@@ -471,7 +511,8 @@ function moveUnreadableProviders(file: unknown): {
   if (instances !== undefined && !isPlainRecord(instances)) return { file, moved };
   for (const [id, shapes] of PROVIDER_SECRET_SHAPES) {
     const waiting = recordAt([WAITING_PROVIDERS, id]);
-    const { enabled, ...config } = { ...recordAt(["providers", id]), ...waiting };
+    const old = recordAt(["providers", id]) ?? {};
+    const { enabled, ...config } = waiting === undefined ? old : addOldSettings(id, old, waiting);
     const instance = getPath(instances, [id]);
     const isOpen =
       instance === undefined ||
@@ -517,7 +558,7 @@ export function skipUndecodableEntries(
   const applied = applyWaitingProjectSettings(read);
   const projects = moveOldProjectEntries(applied, issuePaths(applied));
   const providers = moveUnreadableProviders(projects.file);
-  const { file } = providers;
+  const { file, unread } = splitAllHostSecrets(providers.file);
   const moved = [...projects.moved, ...providers.moved];
   const skipped = new Map<string, { readonly path: EntryPath; readonly standIn: unknown }>();
   const removedFrom = (list: EntryPath) =>
@@ -586,7 +627,7 @@ export function skipUndecodableEntries(
   const waiting = stored.filter(({ target }) => isBlocked(entries, target));
   return {
     file: current,
-    skipped: [...entries, ...aside],
+    skipped: [...entries, ...aside, ...unread],
     waiting,
     names: [
       ...entries.map(({ path }) => {
@@ -596,7 +637,7 @@ export function skipUndecodableEntries(
         );
       }),
       ...moved.filter(({ to }) => to === undefined).map(({ from }) => entryName(from)),
-      ...aside.map(({ path }) => entryName(path)),
+      ...[...aside, ...unread].map(({ path }) => entryName(path)),
     ],
     moved: moved.length > 0 || applied !== read || waiting.length < stored.length,
   };
@@ -616,8 +657,8 @@ type LegacyBlock = Readonly<Record<string, unknown>> | undefined;
 /**
  * Splits the legacy blocks into what the migrations at load may move now and what has to wait,
  * because the entry it belongs in was skipped: writing there would replace the user's value.
- * `resumed` is what waited for provider instances that are corrected now, by instance id. An old
- * source control block with a secret the server cannot keep is `invalid`, and waits where it is.
+ * `resumed` is what waited for provider instances that are corrected now, by instance id. `unread`
+ * are the secrets of an old source control block that cannot be read, where that block moves to.
  */
 export function holdBlockedMigrations(
   legacy: {
@@ -635,22 +676,23 @@ export function holdBlockedMigrations(
     readonly github: LegacyBlock;
   };
   readonly waiting: ReadonlyArray<WaitingEntry>;
-  readonly invalid: ReadonlyArray<WaitingEntry>;
+  readonly unread: ReadonlyArray<SkippedEntry | WaitingEntry>;
+  /** The entries in `unread` as the file names them. */
+  readonly unreadNames: ReadonlyArray<string>;
 } {
   const waiting: Array<WaitingEntry> = [];
-  const invalid: Array<WaitingEntry> = [];
+  const unread: Array<SkippedEntry | WaitingEntry> = [];
   const host = (kind: "bitbucket" | "github") => {
-    const target = ["sourceControlHosts", kind];
-    if (
-      !isIn(file, target) &&
-      unreadableSecrets(legacy[kind], SOURCE_CONTROL_SECRET_SHAPES.get(kind)).length > 0
-    ) {
-      invalid.push({ path: [kind], raw: legacy[kind], target });
+    const target = [HOSTS, kind];
+    const block = legacy[kind];
+    if (block === undefined || isIn(file, target)) return block;
+    if (isBlocked(skipped, target)) {
+      waiting.push({ path: [kind], raw: block, target });
       return undefined;
     }
-    if (legacy[kind] === undefined || !isBlocked(skipped, target)) return legacy[kind];
-    waiting.push({ path: [kind], raw: legacy[kind], target });
-    return undefined;
+    const split = splitHostSecrets(kind, block);
+    unread.push(...split.unread);
+    return split.settings;
   };
   const waitFor = (block: string, id: string, raw: unknown) => {
     waiting.push({ path: [block, id], raw, target: ["providerInstances", id] });
@@ -662,7 +704,10 @@ export function holdBlockedMigrations(
   // What waits was read before the old block that is there now, which only adds what it lacks.
   const held = Object.entries(isPlainRecord(stored) ? stored : {}).map(([id, raw]) => {
     const old = isMapBlocked ? undefined : getPath(providers, [id]);
-    return [id, isPlainRecord(old) && isPlainRecord(raw) ? { ...old, ...raw } : raw] as const;
+    return [
+      id,
+      isPlainRecord(old) && isPlainRecord(raw) ? addOldSettings(id, old, raw) : raw,
+    ] as const;
   });
   const resumed = held.filter(([id, raw]) => {
     if (!isBlocked(skipped, ["providerInstances", id])) return true;
@@ -699,7 +744,8 @@ export function holdBlockedMigrations(
       github: host("github"),
     },
     waiting,
-    invalid,
+    unread,
+    unreadNames: unread.map(({ path }) => entryName(path.slice(1))),
   };
 }
 
@@ -854,7 +900,10 @@ export function restoreSkippedEntries(
 }
 
 const isSingleValue = (value: unknown) =>
-  typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+  typeof value === "string" ||
+  typeof value === "number" ||
+  typeof value === "boolean" ||
+  isRawNumber(value);
 
 /**
  * Whether the edit from `before` to `after` gives a value for all that `raw` holds. A client is not
@@ -924,7 +973,13 @@ const PROVIDER_ACCOUNT_FIELDS: ReadonlyMap<string, Readonly<Record<string, unkno
  */
 function mixesAccounts(
   old: Readonly<Record<string, unknown>>,
-  { driver, environment = [] }: ServerSettings["providerInstances"][ProviderInstanceId],
+  {
+    driver,
+    environment = [],
+  }: {
+    readonly driver: string;
+    readonly environment?: ServerSettings["providerInstances"][ProviderInstanceId]["environment"];
+  },
   config: Readonly<Record<string, unknown>>,
 ): boolean {
   const fields = Object.entries(PROVIDER_ACCOUNT_FIELDS.get(driver) ?? {});
@@ -945,6 +1000,22 @@ function mixesAccounts(
 }
 
 /**
+ * What waits for a provider, with what only the old block for it has. Where the two could make up
+ * an account or endpoint that neither names, the old block adds no part of one, so that a saved
+ * secret goes only to the address it was saved for.
+ */
+function addOldSettings(
+  driver: string,
+  old: Readonly<Record<string, unknown>>,
+  waiting: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (!mixesAccounts(old, { driver }, waiting)) return { ...old, ...waiting };
+  const account = PROVIDER_ACCOUNT_FIELDS.get(driver) ?? {};
+  const others = Object.entries(old).filter(([field]) => !Object.hasOwn(account, field));
+  return { ...Object.fromEntries(others), ...waiting };
+}
+
+/**
  * Puts the old settings that wait for a provider instance under what an edit gives it, since the
  * migration that would do so leaves an instance with a config alone. `lost` names those that do not
  * fit the edited instance. A config the invalid entry had itself outranks its old settings, as in a
@@ -962,7 +1033,8 @@ export function mergeWaitingProviderSettings(
   const lost: Array<string> = [];
   for (const entry of entries) {
     if (!("target" in entry) || !isWaitingProvider(entry)) continue;
-    const { path, raw, target } = entry;
+    const { path, target } = entry;
+    const raw = withPlainNumbers(entry.raw);
     const id = String(target[1]);
     const instance = merged.get(id);
     if (instance === undefined || Equal.equals(getPath(before, [id]), instance)) continue;
@@ -1027,6 +1099,8 @@ export const entriesLostByEdit = (
         if (is === undefined) return was !== undefined && !holdsNothing(raw);
         // The other spelling of a key stays in the file beside the edited one.
         const isOtherSpelling = path[0] === entry.target[0];
+        // Two spellings of a server host that disagree are both out of use, and so would the edit be.
+        if (isOtherSpelling && path[0] === HOSTS) return !Equal.equals(was, is);
         if (isOtherSpelling || isWaitingProvider(entry)) return false;
         return !Equal.equals(was, is) && !isCorrection(raw, was, is);
       }

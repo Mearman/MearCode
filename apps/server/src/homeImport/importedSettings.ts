@@ -2,11 +2,12 @@ import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Predicate from "effect/Predicate";
 
 import { entryName, WAITING_PROJECT_SETTINGS } from "../settingsFileEntries.ts";
+import { isRawNumber } from "../settingsFileJson.ts";
 
 type Json = Readonly<Record<string, unknown>>;
 
 const isRecord = (value: unknown): value is Json =>
-  Predicate.isObject(value) && !Array.isArray(value);
+  Predicate.isObject(value) && !Array.isArray(value) && !isRawNumber(value);
 
 /**
  * Written out whatever the source says, because some defaults act by themselves. Nothing here may

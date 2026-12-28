@@ -824,6 +824,7 @@ describe("importHome", () => {
         JSON.stringify({
           ...valid,
           ...invalid,
+          cloudSpeechCredentials: { openai: 5 },
           defaultAutoPull: true,
           projectSettingsOverrides: { project: 7 },
           projectSettingsWaiting: {
@@ -832,20 +833,21 @@ describe("importHome", () => {
               defaultProjectScripts: [{ id: "tidy", runOnSettle: true }],
             },
           },
-        }),
+        }).replace('"openai":5', '"openai":98765432109876543210'),
       );
 
       const report = yield* run;
 
       expect(report.invalidSettings.toSorted()).toEqual([
+        "cloudSpeechCredentials.openai",
         "projectSettingsOverrides.project",
         'providerInstances." work "',
         "providerInstances.work",
       ]);
       expect(report.skippedFiles).toEqual([]);
-      const copied = JSON.parse(
-        yield* fs.readFileString(path.join(destinationState, "settings.json")),
-      );
+      const text = yield* fs.readFileString(path.join(destinationState, "settings.json"));
+      expect(text).toContain("98765432109876543210");
+      const copied = JSON.parse(text);
       expect(copied).toMatchObject({ ...valid, ...invalid, defaultAutoPull: false });
       // Used once the project's entry is corrected, so nothing in it may act by itself either.
       expect(copied.projectSettingsWaiting).toEqual({

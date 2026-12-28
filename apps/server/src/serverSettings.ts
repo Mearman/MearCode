@@ -104,6 +104,7 @@ import {
   withoutDeletedProjects,
   withUnreadProvidersOff,
 } from "./settingsFileEntries.ts";
+import { parseKeepingNumbers, withPlainNumbers } from "./settingsFileJson.ts";
 
 export {
   resolveReviewGuideModelSelection,
@@ -810,7 +811,7 @@ function decodeSettingsFile(
   const parsed = decodeSettingsFileJsonExit(raw);
   return Exit.isFailure(parsed)
     ? unreadableFile(parsed.cause, managed)
-    : decodeParsedSettingsFile(parsed.value, managed);
+    : decodeParsedSettingsFile(parseKeepingNumbers(raw), managed);
 }
 
 const unreadableFile = (
@@ -826,19 +827,23 @@ const unreadableFile = (
   moved: false,
 });
 
+const plainRecord = (record: Readonly<Record<string, unknown>> | undefined) =>
+  record &&
+  Object.fromEntries(Object.entries(record).map(([key, value]) => [key, withPlainNumbers(value)]));
+
 function decodeParsedSettingsFile(
   parsed: unknown,
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const decode = (file: unknown) =>
     decodePersistedServerSettingsExit(
-      managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(file))),
+      managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(withPlainNumbers(file)))),
     );
   const { file, skipped, waiting, names, moved } = skipUndecodableEntries(
     parsed,
     (candidate) => [
       ...issuePathsOf(decode(candidate)),
-      ...issuePathsOf(decodeLegacyProviderSettingsExit(candidate)),
+      ...issuePathsOf(decodeLegacyProviderSettingsExit(withPlainNumbers(candidate))),
       ...unreadableSecretPaths(candidate),
     ],
     // As the file has it, in milliseconds: zero turns automatic fetches off.
@@ -852,10 +857,16 @@ function decodeParsedSettingsFile(
   const providers = withUnreadProvidersOff(decoded.value, file, skipped, blocked.waiting);
   return {
     settings: providers.settings,
-    legacy: blocked.legacy,
+    legacy: {
+      providers: plainRecord(blocked.legacy.providers),
+      resumed: plainRecord(blocked.legacy.resumed),
+      bitbucket: plainRecord(blocked.legacy.bitbucket),
+      github: plainRecord(blocked.legacy.github),
+      storedGitHubTokens: legacy.value.github?.tokens,
+    },
     failure: undefined,
-    skipped: [...skipped, ...blocked.invalid],
-    skippedNames: [...names, ...blocked.invalid.map(({ path }) => entryName(path))],
+    skipped: [...skipped, ...blocked.unread],
+    skippedNames: [...names, ...blocked.unreadNames],
     // Values a save puts back too, though nothing is wrong with them.
     held: [...waiting, ...blocked.waiting, ...providers.kept, ...derivedFromSkipped(file, skipped)],
     moved,
@@ -891,6 +902,8 @@ function migrateLegacySourceControlSettings(
   legacy: {
     readonly bitbucket?: Readonly<Record<string, unknown>> | undefined;
     readonly github?: Readonly<Record<string, unknown>> | undefined;
+    /** All tokens the old block had. One that cannot be used yet can have a stored secret too. */
+    readonly storedGitHubTokens?: unknown;
   },
 ): {
   readonly settings: ServerSettings;
@@ -910,7 +923,7 @@ function migrateLegacySourceControlSettings(
   }
   if (legacy.github !== undefined && sourceControlHosts.github === undefined) {
     sourceControlHosts.github = legacy.github;
-    for (const [serverHost, value] of readSecretFieldValues(legacy.github.tokens)) {
+    for (const [serverHost, value] of readSecretFieldValues(legacy.storedGitHubTokens)) {
       if (serverHost === null || value !== SECRET_REDACTED) continue;
       secretMoves.push({
         from: legacyGitHubTokenSecretName(serverHost),
@@ -1350,7 +1363,7 @@ const make = Effect.gen(function* () {
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
         resumedProviders = file.legacy.resumed;
-        legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
+        legacySourceControl = file.legacy;
       }
       settings = file.settings;
       skipped = [...file.skipped, ...file.held];

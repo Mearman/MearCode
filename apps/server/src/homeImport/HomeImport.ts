@@ -27,6 +27,7 @@ import { checkDatabaseFile, runMigrations } from "../persistence/Migrations.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { checkSettingsFile } from "../serverSettings.ts";
+import { parseKeepingNumbers } from "../settingsFileJson.ts";
 import { detachImportedDatabase, type DetachedDatabaseReport } from "./detachImportedDatabase.ts";
 import {
   NEUTRAL_SETTINGS,
@@ -70,6 +71,7 @@ export interface HomeImportReport extends DetachedDatabaseReport {
 
 const JsonRecord = Schema.Record(Schema.String, Schema.Unknown);
 const decodeJsonFile = Schema.decodeUnknownEffect(fromLenientJson(JsonRecord));
+const decodeJsonRecord = Schema.decodeUnknownEffect(JsonRecord);
 const encodeJsonFile = Schema.encodeEffect(fromJsonStringPretty(JsonRecord));
 
 /**
@@ -187,7 +189,8 @@ const readJsonRecord = Effect.fn("HomeImport.readJsonRecord")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.readFileString(file).pipe(
-    Effect.flatMap(decodeJsonFile),
+    Effect.tap(decodeJsonFile),
+    Effect.flatMap((text) => decodeJsonRecord(parseKeepingNumbers(text))),
     Effect.catch((error) =>
       Effect.sync(() => {
         if (error._tag !== "PlatformError" || error.reason._tag !== "NotFound") skipped.push(file);

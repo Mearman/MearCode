@@ -46,6 +46,8 @@ import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSe
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { readSourceControlHostSettings } from "@t3tools/source-control-core/shared/definition";
+import * as GitHubDefinition from "@t3tools/source-control-github/shared/definition";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { deletedProjectOverridePatch } from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
@@ -4254,22 +4256,30 @@ it("the schemas have secret fields of both shapes, for providers and for source 
 
 it.effect.each(secretSettings)(
   "a secret of a wrong type in $name, $field, is kept, named and shown to nobody",
-  ({ name, shape, fileWith }) =>
+  ({ name, field, shape, fileWith }) =>
     Effect.gen(function* () {
       const file = yield* settingsFile;
-      const values =
+      const values: ReadonlyArray<unknown> =
         shape === "value"
           ? [...wrongSecrets, { "example.com": "made-up" }]
           : [
               ...wrongSecrets,
-              { "example.com": 123456, "other.example.com": "made-up" },
+              "made-up",
+              { "example.com": 123456 },
               // One secret store entry would hold both.
               { "Example.com": "made-up", "example.com": "made-up too" },
             ];
+      const namesOf = (value: unknown) => {
+        if (name.startsWith("providerInstances")) return [name];
+        const hosts = Object.keys(Object(value)).filter((key) => /example.com$/i.test(key));
+        return shape === "record" && hosts.length > 0
+          ? hosts.map((host) => `${name}.${field}.${host}`)
+          : [`${name}.${field}`];
+      };
       for (const value of values) {
         const written = fileWith(value);
         yield* file.write(written);
-        assert.deepEqual(yield* skippedSettingsEntries, [name]);
+        assert.sameMembers(yield* skippedSettingsEntries, namesOf(value));
         const settings = yield* file.save(`changed ${JSON.stringify(value).length}`);
         const [setting = "", id = ""] = name.split(".");
         const saved = yield* file.read;
@@ -4330,56 +4340,210 @@ it.effect.each([
   }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
 );
 
-it.effect("settings that wait outlast an old block with a secret of a wrong type", () =>
+it.effect.each([
+  {
+    label: "a password that cannot be read",
+    old: { serverPassword: 123456, serverUrl: "https://old.example.com", binaryPath: "/old" },
+    waiting: { serverUrl: "https://example.com" },
+    merged: { serverUrl: "https://example.com", binaryPath: "/old" },
+  },
+  {
+    label: "a password",
+    old: { serverPassword: "old", serverUrl: "https://old.example.com" },
+    waiting: { serverUrl: "https://example.com" },
+    merged: { serverUrl: "https://example.com" },
+  },
+  {
+    label: "an address",
+    old: { serverUrl: "https://old.example.com" },
+    waiting: { serverPassword: "waiting" },
+    merged: { serverPassword: "waiting" },
+  },
+  {
+    label: "a password for the same address",
+    old: { serverPassword: "old", serverUrl: "https://example.com/" },
+    waiting: { serverUrl: "https://example.com" },
+    merged: { serverPassword: "old", serverUrl: "https://example.com" },
+  },
+])("an old block with $label sends no password to another address", ({ old, waiting, merged }) =>
   Effect.gen(function* () {
     const file = yield* settingsFile;
+    const opencode = ProviderInstanceId.make("opencode");
     yield* file.write({
-      providers: { opencode: { serverPassword: 123456, serverUrl: "https://old.example.com" } },
-      providerSettingsWaiting: { opencode: { serverUrl: "https://example.com" } },
+      providers: { opencode: old },
+      providerSettingsWaiting: { opencode: waiting },
     });
-    assert.deepEqual(yield* skippedSettingsEntries, ["providers.opencode"]);
+    const loaded = yield* file.save("changed");
+    assert.deepEqual<unknown>(loaded.providerInstances[opencode]?.config, merged);
+
+    yield* file.write({
+      providers: { opencode: old },
+      providerSettingsWaiting: { opencode: waiting },
+      providerInstances: { opencode: { driver: "opencode", accentColor: 5 } },
+    });
     yield* file.save("changed");
-    yield* file.write(JSON.parse((yield* file.text).replace("123456", '"123456"')));
+    yield* file.write({
+      ...(yield* file.read),
+      providerInstances: { opencode: { driver: "opencode" } },
+    });
     const corrected = yield* file.save("corrected");
-    assert.deepEqual<unknown>(
-      corrected.providerInstances[ProviderInstanceId.make("opencode")]?.config,
-      { serverPassword: "123456", serverUrl: "https://example.com" },
-    );
+    assert.deepEqual<unknown>(corrected.providerInstances[opencode]?.config, merged);
   }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
 );
 
-it.effect("an old source control block with a secret of a wrong type waits to be corrected", () =>
+const gitHubToken = (serverHost: string) =>
+  sourceControlHostSecretName({ kind: "github", field: "tokens", serverHost });
+
+it.effect.each([
+  { label: "source control host", block: "sourceControlHosts.github" },
+  { label: "old source control block", block: "github" },
+])("one unreadable token leaves the rest of the $label in use", ({ block }) =>
   Effect.gen(function* () {
     const file = yield* settingsFile;
     const secrets = yield* ServerSecretStore.ServerSecretStore;
     const stored = new TextEncoder().encode("stored");
-    const oldName = `github-token-${encodeName("github.com")}`;
-    yield* secrets.set(oldName, stored);
-    const github = { tokens: { "github.com": SECRET_REDACTED, "example.com": 123456 } };
-    yield* file.write({ github, bitbucket: { apiToken: 123456 } });
-    assert.sameMembers(yield* skippedSettingsEntries, ["github", "bitbucket"]);
-    yield* file.save("changed");
+    const isOld = block === "github";
+    const slot = isOld ? `github-token-${encodeName("stored.example.com")}` : "";
+    yield* secrets.set(isOld ? slot : gitHubToken("stored.example.com"), stored);
+    const hosts = {
+      "github.com": { enabled: false },
+      "ghe.example.com": {
+        account: "pinned",
+        owners: { acme: "work" },
+        repositories: { "acme/app": "bot" },
+      },
+    };
+    const github = {
+      hosts,
+      tokens: {
+        "ghe.example.com": 123456,
+        "null.example.com": null,
+        "other.example.com": "valid",
+        "stored.example.com": SECRET_REDACTED,
+      },
+      signIns: { "github.com": { provider: "vault", reference: "session" } },
+    };
+    yield* file.write(isOld ? { github } : { sourceControlHosts: { github } });
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      `${block}.tokens.ghe.example.com`,
+      `${block}.signIns.github.com`,
+    ]);
+    const { settings } = GitHubDefinition;
+    const inUse = { "other.example.com": "valid", "stored.example.com": "stored" };
+    for (const read of [file.service.getSettings, file.save("changed")]) {
+      const used = readSourceControlHostSettings(settings, (yield* read).sourceControlHosts.github);
+      assert.isFalse(used.hosts["github.com"]?.enabled);
+      assert.deepEqual<unknown>(used.hosts["ghe.example.com"], {
+        enabled: true,
+        ...hosts["ghe.example.com"],
+      });
+      assert.deepEqual<unknown>(used.tokens, inUse);
+    }
     const saved = yield* file.read;
-    assert.deepEqual([saved.github, saved.bitbucket], [github, { apiToken: 123456 }]);
-    const refused = yield* Effect.flip(
-      file.service.updateSettings({ sourceControlHosts: { github: { tokens: {} } } }),
-    );
-    assert.deepEqual(refused.invalidEntries, ["github"]);
+    assert.isUndefined(saved.github);
+    assert.equal(saved.sourceControlHosts.github.tokens["ghe.example.com"], 123456);
+    assert.deepEqual(saved.sourceControlHosts.github.signIns, github.signIns);
+    assert.deepEqual(yield* secrets.get(gitHubToken("stored.example.com")), Option.some(stored));
 
-    yield* file.write(JSON.parse((yield* file.text).replaceAll("123456", '"made-up"')));
-    yield* file.save("corrected");
-    const corrected = yield* file.read;
-    assert.isUndefined(corrected.github);
-    assert.deepEqual(corrected.sourceControlHosts.github.tokens, {
-      "github.com": SECRET_REDACTED,
-      "example.com": SECRET_REDACTED,
+    // Another field and a new token for that host can be saved from a client.
+    yield* file.service.updateSettings({
+      sourceControlHosts: { github: { hosts: { "github.com": { enabled: true } } } },
     });
-    const newName = sourceControlHostSecretName({
-      kind: "github",
-      field: "tokens",
-      serverHost: "github.com",
+    assert.equal((yield* file.read).sourceControlHosts.github.tokens["ghe.example.com"], 123456);
+    yield* file.service.updateSettings({
+      sourceControlHosts: { github: { tokens: { "ghe.example.com": "new" } } },
     });
-    assert.deepEqual(yield* secrets.get(newName), Option.some(stored));
+    assert.deepEqual((yield* file.save("corrected")).sourceControlHosts.github?.tokens, {
+      ...inUse,
+      "ghe.example.com": "new",
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, [
+      "sourceControlHosts.github.signIns.github.com",
+    ]);
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("two spellings of a host are one if no token would be lost, and else both wait", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const stored = new TextEncoder().encode("stored");
+    const old = `github-token-${encodeName("github.com")}`;
+    const hosts = { "github.com": { enabled: false } };
+    const spelled = (first: unknown, second: unknown) => ({
+      hosts,
+      tokens: { "GitHub.com": first, "github.com": second },
+    });
+    for (const [first, second, token] of [
+      ["same", "same", "same"],
+      [SECRET_REDACTED, SECRET_REDACTED, "stored"],
+      ["only", "", "only"],
+      ["only", null, "only"],
+    ] as const) {
+      for (const isOld of [false, true]) {
+        yield* secrets.set(isOld ? old : gitHubToken("github.com"), stored);
+        const github = spelled(first, second);
+        yield* file.write(isOld ? { github } : { sourceControlHosts: { github } });
+        assert.deepEqual(yield* skippedSettingsEntries, []);
+        const { sourceControlHosts } = yield* file.save("changed");
+        assert.deepEqual<unknown>(sourceControlHosts.github, {
+          hosts,
+          tokens: { "github.com": token },
+        });
+      }
+    }
+    for (const isOld of [false, true]) {
+      yield* secrets.remove(gitHubToken("github.com"));
+      yield* secrets.set(isOld ? old : gitHubToken("github.com"), stored);
+      const github = spelled(SECRET_REDACTED, "other");
+      yield* file.write(isOld ? { github } : { sourceControlHosts: { github } });
+      const { sourceControlHosts } = yield* file.save("changed");
+      assert.deepEqual<unknown>(sourceControlHosts.github?.hosts, hosts);
+      assert.deepEqual((yield* file.read).sourceControlHosts.github, github);
+      assert.deepEqual(yield* secrets.get(gitHubToken("github.com")), Option.some(stored));
+      const names = ["GitHub.com", "github.com"].map(
+        (host) => `sourceControlHosts.github.tokens.${host}`,
+      );
+      assert.sameMembers(yield* skippedSettingsEntries, names);
+      // The new token would be one more of two that disagree.
+      const refused = yield* Effect.flip(
+        file.service.updateSettings({
+          sourceControlHosts: { github: { tokens: { "github.com": "new" } } },
+        }),
+      );
+      assert.deepEqual(refused.invalidEntries, ["sourceControlHosts.github.tokens.GitHub.com"]);
+    }
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("a number that JavaScript would round keeps its digits in the file", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const { settingsPath } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const long = "98765432109876543210";
+    const invalid = [
+      `"providerInstances": { "opencode": { "driver": "opencode", "config": { "serverPassword": ${long} } } }`,
+      `"sourceControlHosts": { "github": { "tokens": { "example.com": ${long} } } }`,
+      `"github": { "tokens": { "example.com": ${long} } }`,
+      `"bitbucket": { "apiToken": ${long} }`,
+      `"providers": { "opencode": { "serverPassword": ${long} } }`,
+      `"providerInstances": [1], "providers": { "opencode": { "serverPassword": ${long} } }`,
+      `"cloudSpeechCredentials": { "openai": ${long} }`,
+      `"agentFeedback": 1.50`,
+    ];
+    for (const entry of invalid) {
+      yield* fs.writeFileString(settingsPath, `{ ${entry} }`);
+      yield* file.save("changed");
+      const settings = yield* file.save("changed again");
+      const text = yield* file.text;
+      assert.include(text, entry.includes(long) ? `: ${long}` : ": 1.50", entry);
+      assert.notInclude(JSON.stringify(settings), long.slice(0, 15));
+      assert.isAbove((yield* skippedSettingsEntries).length, 0, entry);
+    }
+    // A valid number is a number, however it is written.
+    yield* fs.writeFileString(settingsPath, `{ "usageHistoryRetentionDays": 30.0 }`);
+    assert.equal((yield* file.save("valid")).usageHistoryRetentionDays, 30);
   }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
 );
 
