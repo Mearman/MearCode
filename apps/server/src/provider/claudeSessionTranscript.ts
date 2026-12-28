@@ -123,6 +123,8 @@ const portableEntry = (record: Json, finished: ReadonlySet<string>): Json => {
 
 export interface PortableClaudeLine {
   readonly line: string;
+  /** How much of the line, in bytes, is only its new session and folder. */
+  readonly targetBytes: number;
   readonly uuid: string;
   /** The id the entry had in the session that this one was copied from. */
   readonly copyOf: unknown;
@@ -149,6 +151,8 @@ export const portableClaudeLine = (
     line: withoutWebhookUrlToken(
       encodeLine({ ...pick(record, LINK_FIELDS), isSidechain: false, ...entry, ...target }),
     ),
+    // `,"sessionId":"…","cwd":"…"`: the object without its braces, after a comma.
+    targetBytes: target === undefined ? 0 : Buffer.byteLength(encodeLine(target)) - 1,
     uuid: record.uuid,
     copyOf: isObject(record.forkedFrom) ? record.forkedFrom.messageUuid : undefined,
     conversation: entry.type === "user" || entry.type === "assistant",

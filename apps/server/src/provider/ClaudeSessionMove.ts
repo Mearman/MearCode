@@ -98,6 +98,7 @@ export const makeClaudeSessionMove = ({
     readonly headId?: string | undefined;
     /** The last message, which compaction can have copied under a new id. */
     readonly lastId?: string | undefined;
+    /** Counted without what `as` adds, so that a session which could leave can arrive. */
     readonly maxBytes: number;
   }) {
     const finished = yield* finishedToolCalls(input.source, input.size);
@@ -114,6 +115,7 @@ export const makeClaudeSessionMove = ({
           Stream.runForEach((group) =>
             Effect.gen(function* () {
               let text = "";
+              let placeBytes = 0;
               for (const line of group) {
                 const portable = portableClaudeLine(line, finished, input.as);
                 if (portable === undefined) continue;
@@ -121,9 +123,10 @@ export const makeClaudeSessionMove = ({
                 hasHead ||= portable.conversation && portable.uuid === input.headId;
                 hasLast ||= [portable.uuid, portable.copyOf].includes(input.lastId);
                 text += `${portable.line}\n`;
+                placeBytes += portable.targetBytes;
               }
               const bytes = Buffer.from(text);
-              sizeBytes += bytes.byteLength;
+              sizeBytes += bytes.byteLength - placeBytes;
               if (sizeBytes > input.maxBytes) {
                 return yield* new ProviderSessionMoveError({
                   reason: `Its session is over the ${Math.floor(input.maxBytes / 1024 / 1024)} MB a move carries.`,

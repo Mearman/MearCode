@@ -156,6 +156,8 @@ const MAX_SUBAGENT_REPORT_CHARS = 8_000;
 const MAX_SUBAGENT_REPORTS_CHARS = 150_000;
 const MAX_SUBAGENT_LISTING_CHARS = 190_000;
 const MAX_CARRIED_REPORT_CHARS = 12_000;
+/** A thread that moves without its session cannot get it later, so a lost request is repeated. */
+const BRIEF_FAILURE_RETRY = { times: 2, schedule: Schedule.spaced("1 second") };
 
 /** A branch name there for a subagent's work, distinct per move and per subagent checkout. */
 const movedBranch = (handoffId: string, index: number, from: string | null) => {
@@ -668,7 +670,9 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     directory: string,
   ): Effect.fn.Return<OrchestratorMcpNativeSession | undefined> {
-    const peer = yield* links.resolve(environmentId).pipe(Effect.option);
+    const peer = yield* links
+      .resolve(environmentId)
+      .pipe(Effect.retry(BRIEF_FAILURE_RETRY), Effect.option);
     if (Option.isNone(peer) || peer.value.capabilities.threadSessionImport !== true) {
       return undefined;
     }
@@ -717,7 +721,7 @@ const make = Effect.gen(function* () {
         bundlePath: file.path,
         bundleBytes: file.sizeBytes,
         file: { name: "session.jsonl", mimeType: "application/x-ndjson" },
-      }).pipe(Effect.retry({ times: 2, schedule: Schedule.spaced("1 second") }));
+      }).pipe(Effect.retry(BRIEF_FAILURE_RETRY));
       return {
         attachmentId,
         driver,

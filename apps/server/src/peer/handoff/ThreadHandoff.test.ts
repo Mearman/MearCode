@@ -1296,10 +1296,14 @@ it.live("a No project move sends the session again to a machine that restarted",
                 : undefined;
               return Predicate.hasProperty(session, "attachmentId") &&
                 forgotten.has(String(session.attachmentId))
-                ? peer.call(scope, tool, environmentId, {
-                    ...(input as object),
-                    nativeSession: { ...session, attachmentId: "forgotten" },
-                  } as typeof input)
+                ? peer.call(
+                    scope,
+                    tool,
+                    environmentId,
+                    Object.assign({}, input, {
+                      nativeSession: { ...session, attachmentId: "forgotten" },
+                    }),
+                  )
                 : peer.call(scope, tool, environmentId, input);
             }),
         }),

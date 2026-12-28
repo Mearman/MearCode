@@ -184,15 +184,10 @@ it.live("a session arrives as its conversation only, for the folder it goes on i
       assert.equal(record.cwd, folderThere);
     }
 
-    // The machine it came from has counted these tokens, and one server can read both homes.
-    const spent = imported.split("\n").flatMap((line) => parseClaudeLine(line));
+    // The machine it came from has counted this session, and one server can read both homes.
     assert.deepEqual(
-      spent.map(({ model, totals, cacheCreation1hTokens }) => ({
-        model,
-        tokens: Object.values(totals).reduce((sum, count) => sum + count, 0),
-        cacheCreation1hTokens,
-      })),
-      [{ model: "claude-sonnet-4-6", tokens: 0, cacheCreation1hTokens: undefined }],
+      imported.split("\n").flatMap((line) => parseClaudeLine(line)),
+      [],
     );
 
     yield* received.undo;
@@ -288,7 +283,8 @@ it.live("an export refuses a session that is too large, a link or outside the ho
 
 it.live("an import refuses a file it cannot use whole and leaves nothing behind", () =>
   Effect.gen(function* () {
-    const { fileSystem, path, to, cwd, directory, target } = yield* makeHomes;
+    const { fileSystem, path, to, cwd, directory, file, source, target } = yield* makeHomes;
+    yield* fileSystem.writeFileString(file, `${hostile.join("\n")}\n`);
     const [question, answer, queued] = transcript([
       said("user", "Ready?"),
       said("assistant", "Ready."),
@@ -311,6 +307,16 @@ it.live("an import refuses a file it cannot use whole and leaves nothing behind"
           ...options,
         });
       });
+    // A session that just fits a move is not over the limit because of the folder it lands in.
+    const whole = yield* source.exportSession({ nativeThreadId: SESSION, directory, maxBytes });
+    yield* (yield* target.importSession({
+      threadId,
+      path: whole.path,
+      sha256: whole.sha256,
+      cwd,
+      maxBytes: whole.sizeBytes,
+    })).undo;
+
     // The same file is taken when nothing is wrong with it.
     yield* (yield* importing(good, { headId: entryId(1) })).undo;
 
