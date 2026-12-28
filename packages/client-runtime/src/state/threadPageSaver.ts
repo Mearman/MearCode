@@ -151,6 +151,10 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
   const done = new Map<string, string>();
   /** Threads that stopped working since their page was saved, though the row may look the same. */
   const stopped = new Set<string>();
+  /** Those of them that stopped while `ahead` was on. */
+  const justFinished = new Set<string>();
+  /** The version whose page broke off, which used the link beyond a spent budget once. */
+  const brokeOff = new Map<string, string>();
   /** With `ahead` off, the pages still to save. */
   const idle = new Map<EnvironmentId, ScopedThreadRef[]>();
   const copies = new Map<EnvironmentId, Map<string, SavedThreadCopy>>();
@@ -211,12 +215,18 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
   });
 
   /**
-   * The next thread to fetch. `urgentOnly` leaves those that a spent budget does not hold up: they
-   * wait for the person, or were just seen to finish and would be saved with `ahead` off as well.
+   * Whether a spent budget does not hold the thread up: it waits for the person, or was just seen
+   * to finish and would be saved with `ahead` off as well. Once its page has broken off it is held
+   * up like the rest, or a link that keeps failing would have no limit.
    */
+  const isUrgent = (key: string, [tier]: Rank) =>
+    (tier === Tier.Waiting || (justFinished.has(key) && tier !== Tier.PutAway)) &&
+    brokeOff.get(key) !== versions.get(key);
+
+  /** The next thread to fetch. */
   const nextAhead = (
     environmentId: EnvironmentId,
-    held: ReadonlySet<string>,
+    held: ReadonlyMap<string, string>,
     now: string,
     urgentOnly: boolean,
   ): EnvironmentThreadShell | undefined => {
@@ -224,17 +234,15 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
     const [next] = [...rows()]
       .filter(([key, thread]) => {
         if (thread.environmentId !== environmentId || isEmpty(thread)) return false;
-        if (held.has(key) || threads.isHeld({ environmentId, threadId: thread.id })) return false;
+        if (held.get(key) === versions.get(key)) return false;
+        if (threads.isHeld({ environmentId, threadId: thread.id })) return false;
         if (stopped.has(key)) return true;
         if (done.get(key) === versions.get(key)) return false;
         const copy = saved?.get(thread.id);
         return copy === undefined || !savedCopyIsCurrent(copy, thread);
       })
       .map(([key, thread]) => ({ key, thread, rank: rankOf(thread, now) }))
-      .filter(
-        ({ key, rank: [tier] }) =>
-          !urgentOnly || tier === Tier.Waiting || (stopped.has(key) && tier !== Tier.PutAway),
-      )
+      .filter(({ key, rank }) => !urgentOnly || isUrgent(key, rank))
       .sort((left, right) => before(left.rank, right.rank));
     if (next === undefined) return undefined;
     const ranked = rankedCopies(now);
@@ -292,7 +300,8 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       (other) => (copies.has(other) ? Effect.void : listCopies(other)),
       { discard: true },
     );
-    const held = new Set<string>();
+    /** The version of each thread that someone turned out to have open. */
+    const held = new Map<string, string>();
     while (view?.ahead === true && mayStart(environmentId)) {
       const nowMs = yield* Clock.currentTimeMillis;
       const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
@@ -306,14 +315,20 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         const nudge = Deferred.makeUnsafe<void>();
         nudges.set(environmentId, nudge);
         yield* pause(Deferred.await(nudge).pipe(Effect.timeoutOption(wait), Effect.asVoid));
-        // Readers have saved pages of their own meanwhile.
+        // Readers have left, and saved pages of their own, meanwhile.
+        held.clear();
         yield* listCopies(environmentId);
         continue;
       }
       const ref = { environmentId, threadId: thread.id };
       const key = threadKey(ref);
       const version = versionOf(thread);
-      stopped.delete(key);
+      const hadStopped = stopped.delete(key);
+      const hadJustFinished = justFinished.delete(key);
+      const fetchLater = () => {
+        if (hadStopped) stopped.add(key);
+        if (hadJustFinished && view?.ahead === true) justFinished.add(key);
+      };
       const window = spent.get(environmentId);
       let unfinished = 0;
       const result = yield* threads.saveLatestPage(ref, {
@@ -327,20 +342,26 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         },
       });
       if (result._tag === "held") {
-        held.add(key);
+        held.set(key, version);
+        fetchLater();
         continue;
       }
       if (result._tag === "unavailable") {
         // A page that broke off used the link, and nothing says how much of it.
         if (window !== undefined) window.bytes += unfinished * limits.pageBytes;
+        if (unfinished > 0) brokeOff.set(key, version);
         const failed = (failures.get(key) ?? 0) + 1;
         failures.set(key, failed);
         if (failed >= UNAVAILABLE_TRIES) done.set(key, version);
+        else fetchLater();
         yield* pause(Effect.sleep(UNAVAILABLE_RETRY_MS));
         continue;
       }
       failures.delete(key);
+      brokeOff.delete(key);
       done.set(key, version);
+      // Switched off meanwhile, nothing makes room any more.
+      if (view?.ahead !== true) break;
       if (result._tag === "saved") {
         copies.get(environmentId)?.set(thread.id, result.copy);
         // It was larger than most. What comes after it is worth less and would go as well.
@@ -383,6 +404,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         seen = went.seen;
         for (const ref of went.stopped) {
           stopped.add(threadKey(ref));
+          if (next.ahead) justFinished.add(threadKey(ref));
           pending.add(ref.environmentId);
           changedMachines.add(ref.environmentId);
         }
@@ -403,6 +425,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         }
       }
       if (next.ahead) idle.clear();
+      else justFinished.clear();
       if (previous !== undefined && next.ahead !== previous.ahead) {
         const waits = switched;
         switched = Deferred.makeUnsafe<void>();
@@ -421,7 +444,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
           pending.add(environmentId);
         }
         const nudge = nudges.get(environmentId);
-        if (nudge !== undefined && changedMachines.has(environmentId)) {
+        if (nudge !== undefined && (joined || changedMachines.has(environmentId))) {
           nudges.delete(environmentId);
           yield* Deferred.succeed(nudge, undefined);
         }
