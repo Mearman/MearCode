@@ -2105,6 +2105,7 @@ const seedContinuedRun = Effect.fnUntraced(function* (
   source: OrchestrationV2Run,
   name: string,
   overrides: Partial<OrchestrationV2Run>,
+  continued = true,
 ) {
   const runId = RunId.make(`run:${name}`);
   yield* (yield* EventSink.EventSinkV2).writeWithEffects({
@@ -2129,7 +2130,7 @@ const seedContinuedRun = Effect.fnUntraced(function* (
         },
       },
     ],
-    effects: [continuation(source.threadId, runId)],
+    effects: continued ? [continuation(source.threadId, runId)] : [],
   });
   return runId;
 });
@@ -2154,7 +2155,7 @@ const cutTurnLayer = (
   activated: Deferred.Deferred<void>,
   options: Pick<
     NonNullable<Parameters<typeof ProviderReplayHarness.layerWithRegistry>[2]>,
-    "wrapProjectionStore"
+    "wrapProjectionStore" | "continueThreadsAfterServerUpdate"
   > = {},
 ) =>
   ProviderReplayHarness.layerWithRegistry(
@@ -2343,28 +2344,79 @@ it.effect.each([
   },
 );
 
-it.effect("archiving a cut turn whose continuation is pending leaves nothing to resume", () =>
+/** A turn that ran after the cut one, so the cut one is no longer continued. */
+const seedNewerTurn = (source: OrchestrationV2Run) =>
+  seedContinuedRun(
+    source,
+    "newer",
+    {
+      ordinal: 3,
+      status: "completed",
+      startedAt: source.startedAt,
+      restartContinuationOfRunId: undefined,
+      restartRetryPending: undefined,
+    },
+    false,
+  );
+
+it.effect.each([
+  { name: "says why", newer: false, continuing: true, notices: 1 },
+  { name: "says nothing after a newer turn", newer: true, continuing: true, notices: 0 },
+  { name: "says nothing with continuing off", newer: false, continuing: false, notices: 0 },
+])(
+  "archiving a cut turn whose continuation is pending leaves nothing to resume and $name",
+  ({ newer, continuing, notices }) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("archived-continuation");
+      const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
+      if (newer) yield* seedNewerTurn(source);
+      const { id } = continuation(threadId, source.id);
+      for (const type of ["thread.archive", "thread.unarchive"] as const)
+        yield* orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId });
+      yield* TestClock.adjust("1 second");
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      yield* orchestrator.recoverDelegatedTasks;
+
+      const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        runs.map((run) => [run.status, run.restartRetryPending === true]),
+        [["cancelled", false], ["cancelled", false], ...(newer ? [["completed", false]] : [])],
+      );
+      assert.equal(Option.getOrThrow(yield* outbox.get(id)).status, "cancelled");
+      assert.lengthOf(
+        turnItems.filter((item) => item.type === "system_notice"),
+        notices,
+      );
+    }).pipe(
+      Effect.provide(
+        cutTurnLayer(Deferred.makeUnsafe<void>(), {
+          continueThreadsAfterServerUpdate: continuing,
+        }),
+      ),
+    ),
+);
+
+it.effect.each([
+  { name: "is for a finished turn's lost background work", newer: false },
+  { name: "is for a turn that a newer one followed", newer: true },
+])("settles a thread whose pending continuation $name", ({ newer }) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const outbox = yield* EffectOutbox.EffectOutboxV2;
-    const threadId = ThreadId.make("archived-continuation");
-    const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
-    const { id } = continuation(threadId, source.id);
-    for (const type of ["thread.archive", "thread.unarchive"] as const)
-      yield* orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId });
-    yield* TestClock.adjust("1 second");
-    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-    yield* orchestrator.recoverDelegatedTasks;
-
-    const { runs } = yield* orchestrator.getThreadProjection(threadId);
-    assert.deepEqual(
-      runs.map((run) => [run.status, run.restartRetryPending === true]),
-      [
-        ["cancelled", false],
-        ["cancelled", false],
-      ],
+    const threadId = ThreadId.make("settled-continuation");
+    const source = yield* seedCutTurn(
+      threadId,
+      newer ? { restartRetryPending: true } : { status: "completed" },
     );
-    assert.equal(Option.getOrThrow(yield* outbox.get(id)).status, "cancelled");
+    if (newer) yield* seedNewerTurn(source);
+    yield* orchestrator.dispatch({
+      type: "thread.settle",
+      commandId: CommandId.make("settle"),
+      threadId,
+    });
+    const { thread } = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(thread.settledOverride, "settled");
   }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
 
