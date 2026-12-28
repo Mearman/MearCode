@@ -459,7 +459,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
 
       expect(descriptor).not.toHaveProperty("identityKey");
       expect(descriptor.capabilities.machineIdentity).toBe(true);
-      expect(yield* fileSystem.readFile(`${secretsDir}/${IDENTITY_KEY_FILE}`)).toEqual(content);
+      const kept = yield* fileSystem.readFile(`${secretsDir}/${IDENTITY_KEY_FILE}`);
+      expect(Uint8Array.from(kept)).toEqual(content);
     }),
   );
 
