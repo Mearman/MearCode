@@ -514,6 +514,12 @@ describe("the step that has to come before the queue can go on", () => {
         hint: "Stop the background work or wait for it to finish",
       },
       {
+        move: "resumes the busy one, though the loaded history starts after the schedule's prompt",
+        busyThread: "conversation",
+        cut: true,
+        hint: "Stop the background work or wait for it to finish",
+      },
+      {
         // Nobody replied to the launch, so the schedule's latest run is all the thread has.
         move: "leaves the run alone with which the schedule launched the thread",
         threads: ["conversation", "schedule"],
@@ -522,7 +528,7 @@ describe("the step that has to come before the queue can go on", () => {
         hint: null,
       },
     ])("asks for Stop only if the move $move", (scenario) => {
-      const { busyThread, hint, steered = false, launched = false } = scenario;
+      const { busyThread, hint, steered = false, launched = false, cut = false } = scenario;
       const threads = scenario.threads ?? ["older", "conversation", "schedule"];
       // A schedule on another account ran last, and the picker is already on the message's account.
       const base = working(sameHistory);
@@ -574,7 +580,9 @@ describe("the step that has to come before the queue can go on", () => {
           })) as unknown as OrchestrationV2ThreadProjection["providerSessions"],
           turnItems: [
             ...(launched ? [prompt(base.runs[0]!)] : []),
-            prompt(schedule),
+            cut
+              ? { ...limitFailure, type: "assistant_message", runId: schedule.id }
+              : prompt(schedule),
           ] as unknown as OrchestrationV2ThreadProjection["turnItems"],
         },
       );

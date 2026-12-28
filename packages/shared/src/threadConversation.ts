@@ -1,6 +1,7 @@
 import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
@@ -11,6 +12,10 @@ type PromptIndex = { byRun: Map<string, Prompt>; byMessage: Map<string, Prompt> 
 /** Only prompts are read, so a client may pass turn items it has trimmed. */
 type ConversationTurnItems = ReadonlyArray<
   Prompt | { readonly type: Exclude<OrchestrationV2TurnItem["type"], Prompt["type"]> }
+>;
+
+type ConversationMessages = ReadonlyArray<
+  Pick<OrchestrationV2ConversationMessage, "id" | "scheduledTaskId">
 >;
 
 /** What tells which runs and provider threads belong to the thread's conversation. */
@@ -28,6 +33,8 @@ export interface ConversationRuns {
     >
   >;
   readonly turnItems: ConversationTurnItems;
+  /** Names the schedule of a run whose first prompt is older than the turn items a client loaded. */
+  readonly messages?: ConversationMessages;
 }
 
 export type ConversationProviderThread = Pick<
@@ -56,18 +63,19 @@ export function cancelledBeforeStart(
 export function isScheduledFreshRun(
   run: Pick<OrchestrationV2Run, "id" | "freshContext" | "userMessageId">,
   turnItems: ConversationTurnItems,
+  messages?: ConversationMessages,
 ): boolean {
-  return run.freshContext === true && scheduledRunTaskId(run, turnItems) !== undefined;
+  return run.freshContext === true && scheduledRunTaskId(run, turnItems, messages) !== undefined;
 }
 
 /** The schedule that sent the run's prompt, when one did. */
 export function scheduledRunTaskId(
   run: Pick<OrchestrationV2Run, "id" | "userMessageId">,
   turnItems: ConversationTurnItems,
+  messages?: ConversationMessages,
 ): ScheduledTaskId | undefined {
   // A steering restart replaces userMessageId; the run's first prompt still records its origin.
   // A command read loads these prompts for every fresh-context run and the thread's first run.
-  if (turnItems.length === 0) return undefined;
   let index = promptIndexes.get(turnItems);
   if (index === undefined) {
     index = { byRun: new Map(), byMessage: new Map() };
@@ -83,7 +91,8 @@ export function scheduledRunTaskId(
     }
     promptIndexes.set(turnItems, index);
   }
-  return (index.byRun.get(run.id) ?? index.byMessage.get(run.userMessageId))?.scheduledTaskId;
+  const prompt = index.byRun.get(run.id) ?? index.byMessage.get(run.userMessageId);
+  return (prompt ?? messages?.find(({ id }) => id === run.userMessageId))?.scheduledTaskId;
 }
 
 /** Ordinal of the latest started, not rolled back, fresh-context run. Runs before it never reach a provider again. */
@@ -96,7 +105,7 @@ export function contextBoundaryOrdinal(projection: ConversationRuns): number {
       run.status !== "rolled_back" &&
       !cancelledBeforeStart(run) &&
       run.ordinal > boundary &&
-      !isScheduledFreshRun(run, projection.turnItems)
+      !isScheduledFreshRun(run, projection.turnItems, projection.messages)
     ) {
       boundary = run.ordinal;
     }
@@ -120,11 +129,11 @@ export function startedByScheduledFreshRun(
   projection: ConversationRuns,
   providerThread: Pick<OrchestrationV2ProviderThread, "firstRunOrdinal" | "lastRunOrdinal">,
 ): boolean {
-  const { runs, turnItems } = projection;
+  const { runs, turnItems, messages } = projection;
   return runs.some(
     (run) =>
       run.ordinal === providerThread.firstRunOrdinal &&
-      (isScheduledFreshRun(run, turnItems) ||
+      (isScheduledFreshRun(run, turnItems, messages) ||
         // A fresh-session schedule that launched the thread sent its first run without freshContext;
         // once another run continued that session, it is the thread's conversation.
         (run.ordinal === 1 &&
@@ -133,8 +142,9 @@ export function startedByScheduledFreshRun(
             (other) =>
               other.status !== "queued" &&
               !cancelledBeforeStart(other) &&
-              isScheduledFreshRun(other, turnItems) &&
-              scheduledRunTaskId(other, turnItems) === scheduledRunTaskId(run, turnItems),
+              isScheduledFreshRun(other, turnItems, messages) &&
+              scheduledRunTaskId(other, turnItems, messages) ===
+                scheduledRunTaskId(run, turnItems, messages),
           ))),
   );
 }
