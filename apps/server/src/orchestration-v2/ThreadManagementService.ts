@@ -808,8 +808,8 @@ const waitWindowDecides = (
 const AFTER_RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const FORCE_STOP_REASON = "Force stopped by user";
 /**
- * An agent that ignored Stop may ignore this one too. Half of `FORCE_STOP_RELEASE_WAIT`, so a detach
- * starts before a queued message can attach the thread again.
+ * An agent that ignored Stop may ignore this one too. Half of `FORCE_STOP_RELEASE_WAIT`, so what
+ * follows, a detach or a close, starts before the thread's next turn does.
  */
 const FORCE_STOP_INTERRUPT_WAIT = "5 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
@@ -2218,6 +2218,18 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** Whether the session serves several threads. Its agent is never killed for one of them. */
+  const isSharedSession = (providerSessionId: ProviderSessionId) =>
+    sessions.get(providerSessionId, { touchActivity: false }).pipe(
+      Effect.map(
+        Option.exists(
+          (session) =>
+            session.providerSession.capabilities.sessions.supportsMultipleProviderThreadsPerSession,
+        ),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+
   /** Ends the sessions of a force-stopped thread, or detaches it from those that others use. */
   const endForceStoppedSessions = Effect.fn("ThreadManagementService.endForceStoppedSessions")(
     function* ({
@@ -2226,7 +2238,7 @@ const make = Effect.gen(function* () {
       sessionIds,
       throughRunOrdinal,
       stoppedTurns,
-      killed,
+      endedByKill,
       ending,
     }: {
       readonly threadId: ThreadId;
@@ -2237,8 +2249,8 @@ const make = Effect.gen(function* () {
       readonly stoppedTurns: ReadonlyArray<
         Pick<ProviderAdapter.ProviderAdapterInterruptInput, "providerThread" | "providerTurnId">
       >;
-      /** Whether the thread's own agent process was killed. */
-      readonly killed: boolean;
+      /** Whether the kill ended every agent that could work on `stoppedTurns`. */
+      readonly endedByKill: boolean;
       /** Collects what is ending the sessions, which can outlast this effect. */
       readonly ending: Array<Fiber.Fiber<unknown, unknown>>;
     }) {
@@ -2276,43 +2288,74 @@ const make = Effect.gen(function* () {
           Effect.tap((fiber) => Effect.sync(() => ending.push(fiber))),
         );
       // The stored turns have ended, so a session that stays open is told here to stop them.
+      // Succeeds with whether its agent confirmed that in time.
       const interruptStoppedTurns = Effect.fn("ThreadManagementService.interruptStoppedTurns")(
         function* (providerSessionId: ProviderSessionId) {
           const session = yield* sessions.get(providerSessionId);
-          if (Option.isNone(session)) return;
-          const { supportsMultipleProviderThreadsPerSession } =
-            session.value.providerSession.capabilities.sessions;
-          // The kill ended the agent of such a session. A shared one is never killed.
-          if (killed && !supportsMultipleProviderThreadsPerSession) return;
-          yield* Effect.forEach(
+          if (endedByKill || Option.isNone(session)) return true;
+          const stopped = yield* Effect.forEach(
             stoppedTurns.filter(
               (turn) => turn.providerThread.providerSessionId === providerSessionId,
             ),
             (turn) =>
               session.value.interruptTurn({ ...turn, requestRuntimeRestart: true }).pipe(
                 Effect.timeout(FORCE_STOP_INTERRUPT_WAIT),
+                Effect.as(true),
                 Effect.catchCause((cause) =>
                   Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", {
                     threadId,
                     providerSessionId,
                     providerTurnId: turn.providerTurnId,
                     cause,
-                  }),
+                  }).pipe(Effect.as(false)),
                 ),
               ),
-            { concurrency: "unbounded", discard: true },
+            { concurrency: "unbounded" },
           );
+          return !stopped.includes(false);
         },
         Effect.catchCause((cause) =>
-          Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", { threadId, cause }),
+          Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", {
+            threadId,
+            cause,
+          }).pipe(Effect.as(false)),
         ),
       );
+      const release = (
+        providerSessionId: ProviderSessionId,
+        options?: { readonly keepIf: Effect.Effect<boolean> },
+      ) =>
+        sessions.releaseUnlessBusy({
+          providerSessionId,
+          ownProviderThreadIds,
+          throughRunOrdinal,
+          ...options,
+          retireProcess: true,
+          reason: "manual_shutdown",
+          detail: FORCE_STOP_REASON,
+        });
+      // The later run waits for this before it starts its turn, and can open a new session. An agent
+      // that serves other threads is left running, as closing it would end their work too.
+      const stopKeptSession = (providerSessionId: ProviderSessionId) =>
+        inBackground(
+          Effect.gen(function* () {
+            const stopped = yield* interruptStoppedTurns(providerSessionId);
+            if (stopped || (yield* isSharedSession(providerSessionId))) return;
+            yield* release(providerSessionId);
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestration-v2.force-stop-close-failed", { threadId, cause }),
+            ),
+          ),
+        );
       const detach = (providerSessionId: ProviderSessionId) =>
         inBackground(
-          interruptStoppedTurns(providerSessionId).pipe(
-            Effect.andThen(
-              sessions.detach({ providerSessionId, threadId, detail: FORCE_STOP_REASON }),
-            ),
+          Effect.gen(function* () {
+            yield* interruptStoppedTurns(providerSessionId);
+            // A detach would interrupt the turn of a run that uses the session by now.
+            if (yield* laterRunActive(providerSessionId)) return;
+            yield* sessions.detach({ providerSessionId, threadId, detail: FORCE_STOP_REASON });
+          }).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("orchestration-v2.force-stop-detach-failed", {
                 threadId,
@@ -2342,39 +2385,35 @@ const make = Effect.gen(function* () {
         }
         // The session manager re-checks atomically with turn starts and keeps a session a
         // sibling began using in the meantime.
-        const fiber = yield* sessions
-          .releaseUnlessBusy({
-            providerSessionId,
-            ownProviderThreadIds,
-            throughRunOrdinal,
-            // A promoted follow-up may not have marked its turn busy yet.
-            keepIf: laterRunActive(providerSessionId),
-            retireProcess: true,
-            reason: "manual_shutdown",
-            detail: FORCE_STOP_REASON,
-          })
-          .pipe(Effect.forkIn(layerScope));
+        const fiber = yield* release(providerSessionId, {
+          // A promoted follow-up may not have marked its turn busy yet.
+          keepIf: laterRunActive(providerSessionId),
+        }).pipe(Effect.forkIn(layerScope));
         ending.push(fiber);
         releases.push({ providerSessionId, fiber });
       }
       // Teardown waits on the provider's own exit paths; past this bound it keeps going on its own.
       let releasing = false;
-      for (const release of releases) {
-        const released = yield* Fiber.join(release.fiber).pipe(
-          Effect.timeoutOption(ThreadCommandExecutor.FORCE_STOP_RELEASE_WAIT),
-        );
-        if (Option.isNone(released)) {
-          releasing = true;
-        } else if (!released.value) {
-          if (yield* laterRunActive(release.providerSessionId)) {
-            // The later run keeps the session and waits for this before it starts its turn.
-            yield* inBackground(interruptStoppedTurns(release.providerSessionId));
-          } else {
-            shared = true;
-            yield* detach(release.providerSessionId);
+      // Side by side, so that a session that hangs does not delay the interrupt in another one.
+      yield* Effect.forEach(
+        releases,
+        Effect.fnUntraced(function* ({ providerSessionId, fiber }) {
+          const released = yield* Fiber.join(fiber).pipe(
+            Effect.timeoutOption(ThreadCommandExecutor.FORCE_STOP_RELEASE_WAIT),
+          );
+          if (Option.isNone(released)) {
+            releasing = true;
+          } else if (!released.value) {
+            if (yield* laterRunActive(providerSessionId)) {
+              yield* stopKeptSession(providerSessionId);
+            } else {
+              shared = true;
+              yield* detach(providerSessionId);
+            }
           }
-        }
-      }
+        }),
+        { concurrency: "unbounded", discard: true },
+      );
       return { shared, releasing, sharedWithThreadIds: [...sharedWith] };
     },
   );
@@ -2500,9 +2539,6 @@ const make = Effect.gen(function* () {
                 kill: agentScope.kill(input.threadId),
               })
               .pipe(Effect.onError(() => agentEnded));
-            if (killed) yield* agentEnded;
-            // In the background, as closing a session can need the lock held here.
-            const ending: Array<Fiber.Fiber<unknown, unknown>> = [];
             const sessionIds = new Set(
               records.providerThreads.flatMap((providerThread) =>
                 providerThread.appThreadId === input.threadId &&
@@ -2511,13 +2547,22 @@ const make = Effect.gen(function* () {
                   : [],
               ),
             );
+            // Another live session, or a shared one, has an agent that the kill did not reach.
+            const live = yield* Effect.filter([...sessionIds], sessions.isLive);
+            const endedByKill =
+              killed &&
+              live.length <= 1 &&
+              (yield* Effect.filter(live, isSharedSession)).length === 0;
+            if (endedByKill) yield* agentEnded;
+            // In the background, as closing a session can need the lock held here.
+            const ending: Array<Fiber.Fiber<unknown, unknown>> = [];
             const sessionsEnded = yield* endForceStoppedSessions({
               threadId: input.threadId,
               providerThreads: records.providerThreads,
               sessionIds,
               throughRunOrdinal: target?.ordinal ?? 0,
               stoppedTurns,
-              killed,
+              endedByKill,
               ending,
             }).pipe(Effect.forkIn(layerScope));
             yield* Fiber.await(sessionsEnded).pipe(
