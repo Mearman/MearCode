@@ -29,6 +29,24 @@ describe("resolveSubagentRowPresentation", () => {
     expect(row.tone).toBe("completed");
     expect(row.statusLabel).toBe("Completed");
   });
+
+  it("names a usage limit once, in the detail", () => {
+    const row = resolveSubagentRowPresentation({
+      ...base,
+      status: "failed",
+      result: "You have used your allowance.",
+      failure: {
+        class: "usage_limit",
+        message: "You have used your allowance.",
+        code: null,
+        retryable: null,
+        resetAt: "2026-08-01T10:00:00.000Z",
+      },
+    });
+
+    expect(row.statusLabel).toBe("Failed");
+    expect(row.detail).toMatch(/^Usage limit reached\. Resets /);
+  });
 });
 
 type WorkflowAgent = OrchestrationV2SubagentWorkflow["agents"][number];

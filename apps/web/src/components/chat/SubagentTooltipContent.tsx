@@ -24,6 +24,7 @@ import {
   GitBranchIcon,
   TerminalIcon,
 } from "lucide-react";
+import { useFormatUpcoming } from "../../hooks/useFormatUpcoming";
 import { ThreadHoverCard } from "../ThreadHoverCard";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -53,6 +54,7 @@ export function SubagentTooltipContent(props: {
   childProject?: Pick<OrchestrationProjectShell, "id" | "title" | "workspaceRoot"> | undefined;
   status: OrchestrationV2TurnItemStatus;
   result?: string | null | undefined;
+  failure?: OrchestrationV2Subagent["failure"];
   progress?: string | null | undefined;
 }) {
   const gt = useGT();
@@ -75,7 +77,7 @@ export function SubagentTooltipContent(props: {
     props.parentThread !== undefined &&
     props.childProject !== undefined &&
     props.childProject.id !== props.parentThread.projectId;
-  const preview = subagentCardPreview(props);
+  const preview = subagentCardPreview(props, messages, useFormatUpcoming());
   const providerModel = props.provider?.models.find((candidate) => candidate.slug === modelSlug);
   const childModel = props.provider
     ? (resolveSelectableModel(

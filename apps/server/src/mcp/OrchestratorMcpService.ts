@@ -128,6 +128,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
@@ -207,7 +208,13 @@ import {
   movedThreadRefusal,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
-import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
+import { withoutToolInputSecrets, withoutToolOutputSecrets } from "./toolInputSecrets.ts";
+import {
+  hasWithheldSecret,
+  withoutFilterCredentials,
+  withStoredFilterValues,
+} from "../scheduledTasks/webhookFilter.ts";
+import { withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
@@ -389,7 +396,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     // A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
     sendMode: scheduledTaskEffectiveSendMode(task),
-    schedule: task.schedule,
+    schedule: withoutFilterCredentials(task.schedule),
     nextRunAt: task.nextRunAt,
     lastRunStatus:
       task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
@@ -973,6 +980,8 @@ function pageShowsRunResult(
   // Provider turns only name the model in the result's text, which is not compared.
   const result = subagentResultForRun({ ...child, providerTurns: [] }, run);
   if (result.messageId === null && result.turnItemId === null) return false;
+  // A failed run without an error: its page shows a reply, and nothing that says it failed.
+  if (result.failure !== null && result.messageId !== null) return false;
 
   const ownRows = rows.flatMap(({ sourceThreadId, item }, index) =>
     sourceThreadId === child.thread.id ? [{ item, shown: items[index] }] : [],
@@ -1436,19 +1445,6 @@ function jsonText(value: unknown): string {
   }
 }
 
-// Thread reads show a webhook's signing secret as withheld.
-
-const asRecord = (value: unknown) =>
-  typeof value === "object" && value !== null ? (value as Readonly<Record<string, unknown>>) : null;
-
-function withoutWebhookSigningSecret(toolInput: unknown): unknown {
-  const input = asRecord(toolInput);
-  const schedule = asRecord(input?.schedule);
-  const signature = asRecord(schedule?.signature);
-  if (typeof signature?.secret !== "string") return toolInput;
-  return { ...input, schedule: { ...schedule, signature: { ...signature, secret: WITHHELD } } };
-}
-
 const COMMAND_PREFIX = "$ ";
 
 function turnItemText(item: OrchestrationV2TurnItem): string | null {
@@ -1550,8 +1546,8 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
     case "dynamic_tool":
       return jsonText({
         toolName: item.toolName,
-        input: withoutWebhookSigningSecret(item.input),
-        output: item.output,
+        input: withoutToolInputSecrets(item.toolName, item.input),
+        output: withoutToolOutputSecrets(item.toolName, item.input, item.output),
         outputExpired: item.outputExpired,
       });
   }
@@ -1649,6 +1645,9 @@ function timelineItem(input: {
       : {}),
     textTruncated,
     ...(textTruncated ? { nextTextOffset: end } : {}),
+    ...(item.type === "error"
+      ? { failure: Struct.omit(item.failure, ["message", "verificationUrl"]) }
+      : {}),
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
   };
 }
@@ -2569,7 +2568,7 @@ const make = Effect.gen(function* () {
       ].flatMap((run) => run?.activeAttemptId ?? []),
       latestProviderTurnPerAttempt: true,
     });
-    const resultText = (run: OrchestrationV2Run) =>
+    const resultOf = (run: OrchestrationV2Run) =>
       subagentResultForRun(
         {
           providerTurns,
@@ -2578,10 +2577,12 @@ const make = Effect.gen(function* () {
           runs: run.id === taskResultRun?.id ? [...reportRuns.values()] : [],
         },
         run,
-      ).text;
-    const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+      );
+    const derived = summaryRun === undefined ? undefined : resultOf(summaryRun);
+    const derivedResult = derived === undefined ? task.result : derived.text;
+    const taskFailure = derived === undefined ? task.failure : (derived.failure ?? undefined);
     const latestTerminalSummary =
-      latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
+      latestSummaryRun === undefined ? null : resultOf(latestSummaryRun).text;
     const terminalTransfers = canExposeTaskRunResult(terminalRun)
       ? (yield* loadChildRecords(childThreadId, ["contextTransfers"], {
           resultTransferOfRun: { parentThreadId: scope.thread.threadId, runId: terminalRun.id },
@@ -2623,6 +2624,7 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel({ providerTurns }, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(status === "failed" && taskFailure !== undefined ? { failure: taskFailure } : {}),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -2776,6 +2778,7 @@ const make = Effect.gen(function* () {
       executedModel: task.executedModel ?? null,
       options: task.modelSelection?.options ?? [],
       summary: task.result,
+      ...(status === "failed" && task.failure !== undefined ? { failure: task.failure } : {}),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal
@@ -2941,6 +2944,26 @@ const make = Effect.gen(function* () {
     },
   );
 
+  /** The schedule to save, where a caller may send back values that were not shown to it. */
+  const withStoredSecrets = Effect.fn("OrchestratorMcpService.withStoredSecrets")(function* (
+    schedule: ScheduledTaskUpsertInput["schedule"],
+    stored: ScheduledTask["schedule"] | undefined,
+  ) {
+    if (hasWithheldSecret(schedule)) {
+      return yield* failure(
+        "invalid_request",
+        "`signature.secret` is [withheld], which stands for a secret that is not shown. Give the real one, or omit `secret` in an update to keep the stored one.",
+      );
+    }
+    return (
+      withStoredFilterValues(schedule, stored) ??
+      (yield* failure(
+        "invalid_request",
+        "A webhook filter has the value [withheld], which stands for one that is not shown, and no single stored filter has its path and op. Give the real value, or omit `filters` in an update to keep the stored ones.",
+      ))
+    );
+  });
+
   const requireScheduledTaskWithinLimits = Effect.fn(
     "OrchestratorMcpService.requireScheduledTaskWithinLimits",
   )(function* (
@@ -2985,6 +3008,7 @@ const make = Effect.gen(function* () {
 
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
+      const schedule = yield* withStoredSecrets(input.schedule, undefined);
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
@@ -3020,7 +3044,7 @@ const make = Effect.gen(function* () {
         title,
         prompt: input.prompt,
         enabled: input.enabled ?? true,
-        schedule: input.schedule,
+        schedule,
         projectId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
         threadMode: input.freshSession
@@ -3134,7 +3158,10 @@ const make = Effect.gen(function* () {
           title: firstLineTitle(input.title) ?? existing.title,
           prompt: input.prompt ?? existing.prompt,
           enabled: input.enabled ?? existing.enabled,
-          schedule: input.schedule ?? existing.schedule,
+          schedule:
+            input.schedule === undefined
+              ? existing.schedule
+              : yield* withStoredSecrets(input.schedule, existing.schedule),
           projectId: existing.projectId,
           threadId,
           threadMode:

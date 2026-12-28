@@ -1393,6 +1393,39 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export const OrchestrationV2ProviderFailureClass = Schema.Literals([
+  "usage_limit",
+  "provider_error",
+  "transport_error",
+  "permission_error",
+  "validation_error",
+  "unknown",
+]);
+export type OrchestrationV2ProviderFailureClass = typeof OrchestrationV2ProviderFailureClass.Type;
+
+const OrchestrationV2ProviderFailureMessage = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(4_096),
+);
+const OrchestrationV2ProviderFailureCode = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+
+export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(4_096),
+  Schema.isPattern(
+    /^https:\/\/accounts\.google\.com\/(?:v3\/)?signin\/continue\?[^\s\p{Cc}\\#]+$/u,
+  ),
+);
+
+/** Producers must redact credentials from diagnostic text before construction. */
+export const OrchestrationV2ProviderFailure = Schema.Struct({
+  class: OrchestrationV2ProviderFailureClass,
+  message: OrchestrationV2ProviderFailureMessage,
+  code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
+  retryable: Schema.NullOr(Schema.Boolean),
+  resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
+});
+export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1436,6 +1469,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   progress: Schema.optional(Schema.String),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
+  /** Why a delegated task failed. `result` then holds its message and any text the child had written. */
+  failure: Schema.optional(OrchestrationV2ProviderFailure),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   updatedAt: Schema.DateTimeUtc,
@@ -2239,39 +2274,6 @@ export const OrchestrationV2FileChangeDetail = Schema.Struct({
 });
 export type OrchestrationV2FileChangeDetail = typeof OrchestrationV2FileChangeDetail.Type;
 
-export const OrchestrationV2ProviderFailureClass = Schema.Literals([
-  "usage_limit",
-  "provider_error",
-  "transport_error",
-  "permission_error",
-  "validation_error",
-  "unknown",
-]);
-export type OrchestrationV2ProviderFailureClass = typeof OrchestrationV2ProviderFailureClass.Type;
-
-const OrchestrationV2ProviderFailureMessage = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(4_096),
-);
-const OrchestrationV2ProviderFailureCode = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
-
-export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(4_096),
-  Schema.isPattern(
-    /^https:\/\/accounts\.google\.com\/(?:v3\/)?signin\/continue\?[^\s\p{Cc}\\#]+$/u,
-  ),
-);
-
-/** Producers must redact credentials from diagnostic text before construction. */
-export const OrchestrationV2ProviderFailure = Schema.Struct({
-  class: OrchestrationV2ProviderFailureClass,
-  message: OrchestrationV2ProviderFailureMessage,
-  code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
-  retryable: Schema.NullOr(Schema.Boolean),
-  resetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
-  verificationUrl: Schema.optionalKey(GoogleAccountVerificationUrl),
-});
-export type OrchestrationV2ProviderFailure = typeof OrchestrationV2ProviderFailure.Type;
-
 export const OrchestrationV2ProviderRetry = Schema.Struct({
   attempt: PositiveInt,
   maxAttempts: Schema.NullOr(PositiveInt),
@@ -2721,6 +2723,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       prompt: Schema.String,
       progress: Schema.optional(Schema.String),
       result: Schema.NullOr(Schema.String),
+      /** As on the subagent. */
+      failure: Schema.optional(OrchestrationV2ProviderFailure),
       /** Omitted on the wire by body deduplication or `compactItemBodies`; restore from subagent `subagentId` or fetch via `getTurnItem`. */
       promptOmitted: DedupedBodyMarker,
       resultOmitted: DedupedBodyMarker,
@@ -4711,6 +4715,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     taskId: NodeId,
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
+    /** Set when the child's run failed there, and not when the link to it did. */
+    failure: Schema.optional(OrchestrationV2ProviderFailure),
     executedModel: Schema.optional(Schema.String),
     remoteResultRunId: Schema.optional(RunId),
     /**

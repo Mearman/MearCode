@@ -84,6 +84,7 @@ export function resolveSubagentRowPresentation(
     | "parked"
     | "progress"
     | "result"
+    | "failure"
     | "childThreadId"
     | "remoteChild"
   >,
@@ -93,7 +94,7 @@ export function resolveSubagentRowPresentation(
   const live = isActiveSubagentStatus(subagent.status);
   return {
     title: rowTitle(subagent, resolve),
-    detail: subagentCardPreview(subagent),
+    detail: subagentCardPreview(subagent, resolve),
     statusLabel: rowStatusLabel(orchestrationV2SubagentDisplayStatus(subagent), resolve),
     tone: rowTone(subagent.status),
     live,

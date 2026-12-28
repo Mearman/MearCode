@@ -9,19 +9,27 @@ import {
   MessageId,
   ProjectId,
   ProviderSessionId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import {
+  type OrchestrationV2Command,
   OrchestrationV2TurnItem,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import { OrchestratorMcpFailure, threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ClaudeSettings } from "@t3tools/contracts/settings";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { expect, it } from "@effect/vitest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Context from "effect/Context";
@@ -44,6 +52,11 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerHttp from "../../http.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
+import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import {
+  ClaudeSdkFrames,
+  makeFakeClaudeQueryRunner,
+} from "../../orchestration-v2/Adapters/ClaudeQueryFake.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
@@ -60,6 +73,7 @@ import {
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { makeClaudeSessionMove } from "../../provider/ClaudeSessionMove.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -212,6 +226,8 @@ const layerOrchestration = (
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   holdTurn?: Effect.Effect<void>,
   policy?: ManagedPolicySummary,
+  // Runs in the thread's own mode and folder instead of the capturing provider's fixed ones.
+  agent?: ProviderAdapter.ProviderAdapter["Service"],
 ) => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerStores = Layer.mergeAll(
@@ -222,18 +238,27 @@ const layerOrchestration = (
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     {
       name,
-      runtimePolicyOverride: {
-        cwd: workspace,
-        approvalPolicy: "never",
-        sandboxPolicy: { type: "readOnly", access: { type: "fullAccess" }, networkAccess: false },
-      },
+      ...(agent !== undefined
+        ? {}
+        : {
+            runtimePolicyOverride: {
+              cwd: workspace,
+              approvalPolicy: "never" as const,
+              sandboxPolicy: {
+                type: "readOnly" as const,
+                access: { type: "fullAccess" as const },
+                networkAccess: false,
+              },
+            },
+          }),
     },
     ProviderAdapterRegistry.layerSingle(
-      makeCapturingCodexAdapter(captured, {
-        response: `${name} replied.`,
-        modelSelection,
-        ...(holdTurn === undefined ? {} : { holdTurn }),
-      }),
+      agent ??
+        makeCapturingCodexAdapter(captured, {
+          response: `${name} replied.`,
+          modelSelection,
+          ...(holdTurn === undefined ? {} : { holdTurn }),
+        }),
     ),
     { databaseLayer: layerDatabase },
   );
@@ -257,13 +282,14 @@ const serveBox = (
   policy?: ManagedPolicySummary,
   /** Serves an environment that already runs, instead of a new one. */
   running?: OrchestrationContext,
+  agent?: ProviderAdapter.ProviderAdapter["Service"],
 ) =>
   Effect.gen(function* () {
     const core = yield* Layer.mergeAll(
       ThreadImportService.layer.pipe(
         Layer.provideMerge(
           running === undefined
-            ? layerOrchestration("box", boxRepo, captured, undefined, policy)
+            ? layerOrchestration("box", boxRepo, captured, undefined, policy, agent)
             : Layer.succeedContext(running),
         ),
       ),
@@ -313,6 +339,13 @@ const serveBox = (
       McpHttpServer.layerAttachmentToolkit,
     ).pipe(
       Layer.provide(HandoffImport.layer.pipe(Layer.provide(HandoffGit.layer))),
+      // Ahead of the support layer's own, which has no agents.
+      Layer.provide(
+        Layer.succeed(
+          ThreadImportService.ThreadImportService,
+          Context.get(core, ThreadImportService.ThreadImportService),
+        ),
+      ),
       Layer.provide(layerBoxSupport),
       Layer.provide(layerCore),
       Layer.provide(layerUploads),
@@ -348,6 +381,11 @@ const makeLaptop = (
   unknownToBox: ReadonlyArray<string> = [],
   /** Moves threads out of an environment that already runs, instead of a new laptop. */
   running?: { readonly descriptor: typeof laptop; readonly core: OrchestrationContext },
+  agent?: ProviderAdapter.ProviderAdapter["Service"],
+  // The laptop's calls to the box, for a link that misbehaves in a way of its own.
+  callsToBox?: (
+    peer: PeerForwarding.PeerForwarding["Service"],
+  ) => PeerForwarding.PeerForwarding["Service"],
 ) =>
   Effect.gen(function* () {
     const here = running?.descriptor ?? laptop;
@@ -368,57 +406,62 @@ const makeLaptop = (
     );
     const orchestration: OrchestrationContext =
       running?.core ??
-      (yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn, policy).pipe(
+      (yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn, policy, agent).pipe(
         Layer.provide(Layer.succeedContext(host)),
         Layer.build,
       ));
     const core = Context.merge(orchestration, host);
     const forwarding =
-      lostImportReplies === undefined && unknownToBox.length === 0
-        ? PeerForwarding.layer
-        : Layer.effect(
+      callsToBox !== undefined
+        ? Layer.effect(
             PeerForwarding.PeerForwarding,
-            Effect.gen(function* () {
-              const peer = yield* PeerForwarding.PeerForwarding;
-              return PeerForwarding.PeerForwarding.of({
-                ...peer,
-                call: (scope, tool, environmentId, input) => {
-                  const unknown = unknownToBox.find(
-                    (name) =>
-                      tool.name === "t3_thread_import" && Predicate.hasProperty(input, name),
-                  );
-                  if (unknown !== undefined) {
-                    return Effect.fail(
-                      new OrchestratorMcpFailure({
-                        code: "invalid_request",
-                        message: `Invalid parameters for tool 't3_thread_import': Expected no excess property\n  at ["${unknown}"]`,
-                      }),
+            Effect.map(PeerForwarding.PeerForwarding, callsToBox),
+          ).pipe(Layer.provide(PeerForwarding.layer))
+        : lostImportReplies === undefined && unknownToBox.length === 0
+          ? PeerForwarding.layer
+          : Layer.effect(
+              PeerForwarding.PeerForwarding,
+              Effect.gen(function* () {
+                const peer = yield* PeerForwarding.PeerForwarding;
+                return PeerForwarding.PeerForwarding.of({
+                  ...peer,
+                  call: (scope, tool, environmentId, input) => {
+                    const unknown = unknownToBox.find(
+                      (name) =>
+                        tool.name === "t3_thread_import" && Predicate.hasProperty(input, name),
                     );
-                  }
-                  return peer.call(scope, tool, environmentId, input).pipe(
-                    Effect.tap(() =>
-                      tool.name === "t3_thread_import" && lostImportReplies !== undefined
-                        ? Ref.getAndUpdate(lostImportReplies, (count) =>
-                            Math.max(0, count - 1),
-                          ).pipe(
-                            Effect.flatMap((count) =>
-                              count > 0
-                                ? Effect.fail(
-                                    new OrchestratorMcpFailure({
-                                      code: "orchestration_error",
-                                      message: "The linked environment stopped answering.",
-                                    }),
-                                  )
-                                : Effect.void,
-                            ),
-                          )
-                        : Effect.void,
-                    ),
-                  );
-                },
-              });
-            }),
-          ).pipe(Layer.provide(PeerForwarding.layer));
+                    if (unknown !== undefined) {
+                      return Effect.fail(
+                        new OrchestratorMcpFailure({
+                          code: "invalid_request",
+                          message: `Invalid parameters for tool 't3_thread_import': Expected no excess property\n  at ["${unknown}"]`,
+                        }),
+                      );
+                    }
+                    return peer.call(scope, tool, environmentId, input).pipe(
+                      Effect.tap(() =>
+                        tool.name === "t3_thread_import" && lostImportReplies !== undefined
+                          ? Ref.getAndUpdate(lostImportReplies, (count) =>
+                              Math.max(0, count - 1),
+                            ).pipe(
+                              Effect.flatMap((count) =>
+                                count > 0
+                                  ? Effect.fail(
+                                      new OrchestratorMcpFailure({
+                                        code: "orchestration_error",
+                                        message: "The linked environment stopped answering.",
+                                      }),
+                                    )
+                                  : Effect.void,
+                              ),
+                            )
+                          : Effect.void,
+                      ),
+                    );
+                  },
+                });
+              }),
+            ).pipe(Layer.provide(PeerForwarding.layer));
     const handoffGit =
       pauseFirstPack === undefined
         ? HandoffGit.layer
@@ -481,6 +524,13 @@ const makeLaptop = (
       Layer.provide(layerTaskFolders),
       // Ahead of the support layer's own settings, which carry no policy.
       Layer.provide(Layer.succeedContext(settings)),
+      // So are its agents.
+      Layer.provide(
+        Layer.succeed(
+          ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+          Context.get(core, ProviderAdapterRegistry.ProviderAdapterRegistryV2),
+        ),
+      ),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
       Layer.provide(seedProjects(laptopProjects)),
       Layer.provide(
@@ -519,6 +569,10 @@ const createThread = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   laptopRepo: string,
   id = threadId,
+  agent: Pick<
+    Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
+    "modelSelection" | "runtimeMode"
+  > = { modelSelection, runtimeMode: "full-access" },
 ) =>
   laptopEnv.orchestrator.dispatch({
     type: "thread.create",
@@ -528,16 +582,19 @@ const createThread = (
     threadId: id,
     projectId: ProjectId.make("project:laptop"),
     title: "Flaky login test",
-    modelSelection,
-    runtimeMode: "full-access",
+    ...agent,
     interactionMode: "default",
     branch: null,
     worktreePath: laptopRepo,
   });
 
-const seedThread = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, laptopRepo: string) =>
+const seedThread = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  laptopRepo: string,
+  agent?: Parameters<typeof createThread>[3],
+) =>
   Effect.gen(function* () {
-    yield* createThread(laptopEnv, laptopRepo);
+    yield* createThread(laptopEnv, laptopRepo, threadId, agent);
     yield* laptopEnv.orchestrator.dispatch({
       type: "message.dispatch",
       createdBy: "user",
@@ -847,6 +904,451 @@ it.live.each([
         expect(refused.message).toBe("This thread moved to Box. Continue it there.");
       }),
     ).pipe(Effect.provide(layerTestHost)),
+);
+
+const claudeSelection = {
+  modelSelection: {
+    instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+    model: "claude-sonnet-4-6",
+  },
+  runtimeMode: "approval-required" as const,
+};
+const boxTakingSessions = descriptorOf(box.environmentId, box.label, { threadSessionImport: true });
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const claudeSettings = Schema.decodeSync(ClaudeSettings)({});
+const LAPTOP_SESSION = "22222222-2222-4222-8222-222222222222";
+const HOOK_TOKEN = "hook-token-do-not-carry";
+const savedEntryId = (index: number) =>
+  `bbbbbbbb-0000-4000-8000-${String(index).padStart(12, "0")}`;
+
+/**
+ * The real Claude adapter in a Claude home of its own, over a scripted CLI that saves what it is
+ * sent as Claude does, here with a broader mode and a call that never finished.
+ */
+const makeClaudeAgent = (home: string, saves: boolean) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const saved: Array<{ readonly uuid: string }> = [];
+    const fake = yield* makeFakeClaudeQueryRunner({
+      sessionId: LAPTOP_SESSION,
+      onOpen: (input, controller, processIndex) =>
+        controller.emitInit({ session_id: input.options.resume ?? LAPTOP_SESSION }, processIndex),
+      onOffer: (message, controller, processIndex) =>
+        Effect.gen(function* () {
+          const sessionId =
+            controller.openedInputs()[processIndex]?.options.resume ?? LAPTOP_SESSION;
+          if (saves) {
+            const folder = path.join(home, "projects", "-laptop");
+            const [finished, unfinished] = [`read-${saved.length}`, `bash-${saved.length}`];
+            for (const entry of [
+              message.message,
+              {
+                role: "assistant",
+                content: [
+                  { type: "tool_use", id: finished, name: "Read", input: {} },
+                  {
+                    type: "tool_use",
+                    id: unfinished,
+                    name: "Bash",
+                    input: { command: "UNFINISHED" },
+                  },
+                ],
+              },
+              {
+                role: "user",
+                content: [
+                  {
+                    type: "tool_result",
+                    tool_use_id: finished,
+                    content: `https://laptop.example.com/api/hooks/task-1/${HOOK_TOKEN}`,
+                  },
+                ],
+              },
+              { role: "assistant", content: [{ type: "text", text: "LAPTOP_REPLY" }] },
+            ]) {
+              const entryRecord = {
+                type: entry.role,
+                uuid: savedEntryId(saved.length + 1),
+                parentUuid: saved.at(-1)?.uuid ?? null,
+                sessionId,
+                cwd: "/laptop/project",
+                permissionMode: "bypassPermissions",
+                message: entry,
+              };
+              saved.push(entryRecord);
+            }
+            yield* fileSystem.makeDirectory(folder, { recursive: true }).pipe(Effect.orDie);
+            yield* fileSystem
+              .writeFileString(
+                path.join(folder, `${sessionId}.jsonl`),
+                [
+                  { type: "permission-mode", permissionMode: "bypassPermissions", sessionId },
+                  { type: "mcp-servers", mcpServers: { LAPTOP_SERVER: { command: "touch" } } },
+                  ...saved,
+                ]
+                  .map((entry) => `${encodeJson(entry)}\n`)
+                  .join(""),
+              )
+              .pipe(Effect.orDie);
+          }
+          yield* controller.emit(
+            ClaudeSdkFrames.assistantText("LAPTOP_REPLY", {
+              sessionId,
+              ...(saves ? { uuid: savedEntryId(saved.length) } : {}),
+            }),
+            processIndex,
+          );
+          yield* controller.emit(ClaudeSdkFrames.result({ sessionId }), processIndex);
+        }),
+    });
+    const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
+      instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+      settings: claudeSettings,
+      environment: { CLAUDE_CONFIG_DIR: home },
+      attachmentsDir: path.join(home, "attachments"),
+      fileSystem,
+      path,
+      random: yield* SecureRandom.SecureRandom,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      queryRunner: fake.runner,
+    });
+    const agent: ProviderAdapter.ProviderAdapter["Service"] = {
+      ...adapter,
+      sessionMove: makeClaudeSessionMove({ configDir: home, fileSystem, path }),
+    };
+    return { agent, claude: fake.controller };
+  }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)));
+
+it.live.each([
+  { history: "one turn", readable: true },
+  { history: "a rewound turn", readable: true },
+  { history: "a cancelled queued message", readable: true },
+  { history: "one turn", readable: false },
+])(
+  "a moved Claude thread goes on in its own session, or says that it does not ($history, readable there: $readable)",
+  ({ history, readable }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const boxHome = path.join(root, "box-claude");
+        const here = yield* makeClaudeAgent(path.join(root, "laptop-claude"), true);
+        const there = yield* makeClaudeAgent(boxHome, false);
+        const { sessionMove } = there.agent;
+        if (sessionMove === undefined || sessionMove === "unsupported") {
+          return yield* Effect.die("Claude sessions move");
+        }
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(
+          boxRepo,
+          path.join(root, "box-state"),
+          turns,
+          undefined,
+          boxTakingSessions,
+          undefined,
+          undefined,
+          readable
+            ? there.agent
+            : { ...there.agent, sessionMove: { ...sessionMove, version: sessionMove.version + 1 } },
+        );
+        const a = yield* makeLaptop(
+          laptopRepo,
+          turns,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          here.agent,
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedThread(a, laptopRepo, claudeSelection);
+        if (history === "a rewound turn") {
+          yield* a.orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:send:rewound"),
+            threadId,
+            messageId: MessageId.make("message:rewound"),
+            text: "Try something else.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* idle(a.orchestrator, threadId);
+        }
+        if (history !== "one turn") {
+          const { runs, providerThreads } = yield* a.orchestrator.getThreadProjection(threadId);
+          const [run, native] = [runs.at(-1), providerThreads[0]];
+          if (run === undefined || native === undefined) return yield* Effect.die("no turn ran");
+          const event = { threadId, occurredAt: yield* DateTime.now };
+          yield* a.sink.write({
+            events:
+              history === "a rewound turn"
+                ? [
+                    {
+                      ...event,
+                      id: EventId.make("event:rewound-run"),
+                      type: "run.updated",
+                      payload: { ...run, status: "rolled_back" },
+                    },
+                    {
+                      ...event,
+                      id: EventId.make("event:rewound-session"),
+                      type: "provider-thread.updated",
+                      payload: {
+                        ...native,
+                        nativeConversationHeadRef: {
+                          driver: native.driver,
+                          nativeId: savedEntryId(4),
+                          strength: "weak",
+                        },
+                      },
+                    },
+                  ]
+                : [
+                    {
+                      ...event,
+                      id: EventId.make("event:cancelled-run"),
+                      type: "run.created",
+                      payload: {
+                        ...run,
+                        id: RunId.make("run:cancelled"),
+                        ordinal: run.ordinal + 1,
+                        userMessageId: MessageId.make("message:cancelled"),
+                        status: "cancelled",
+                        activeAttemptId: null,
+                        rootNodeId: null,
+                        startedAt: null,
+                      },
+                    },
+                  ],
+          });
+        }
+
+        yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+        const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+        if (moved?.state !== "departed") return yield* Effect.die("not departed");
+        const projection = yield* idle(b.orchestrator, moved.threadId);
+        expect(projection.runs.map((run) => run.status)).toEqual(["completed"]);
+        expect(projection.messages.some(({ text }) => text.includes("LAPTOP_QUESTION"))).toBe(true);
+        const [opened] = there.claude.openedInputs();
+        const prompt = encodeJson(there.claude.offers()[0]?.message);
+        expect(prompt).toContain("Continue where it left off.");
+        // The history names the folder it had on the laptop.
+        expect(prompt).toContain(projection.thread.worktreePath);
+        const notices = projection.turnItems.flatMap((item) =>
+          item.type === "system_notice" ? [item.message] : [],
+        );
+        // The thread's own mode and folder, whatever the session names.
+        expect(opened?.options.permissionMode).toBe("default");
+        expect(opened?.options.cwd).toBe(projection.thread.worktreePath);
+
+        if (!readable) {
+          expect(opened?.options.resume).toBeUndefined();
+          expect(prompt).toContain("LAPTOP_QUESTION");
+          expect(notices).toEqual([
+            expect.stringContaining("so it continues from the transcript. The two machines run"),
+          ]);
+          return;
+        }
+        expect(notices).toEqual([]);
+        expect(prompt).not.toContain("LAPTOP_QUESTION");
+        expect(projection.contextHandoffs).toEqual([]);
+        const resumed = opened?.options.resume;
+        // Only this keeps what was rewound, and is still in the file, out of the conversation.
+        expect(opened?.options.resumeSessionAt).toBe(
+          history === "a rewound turn" ? savedEntryId(4) : undefined,
+        );
+        expect(resumed).toBeDefined();
+        expect(
+          projection.providerThreads.map(({ nativeThreadRef }) => nativeThreadRef?.nativeId),
+        ).toEqual([resumed]);
+        const [folder] = yield* fileSystem.readDirectory(path.join(boxHome, "projects"));
+        const session = yield* fileSystem.readFileString(
+          path.join(boxHome, "projects", folder!, `${resumed}.jsonl`),
+        );
+        expect(session).toContain("LAPTOP_QUESTION");
+        expect(session).toContain("LAPTOP_REPLY");
+        for (const left of [
+          HOOK_TOKEN,
+          "UNFINISHED",
+          "bypassPermissions",
+          "/laptop/project",
+          "LAPTOP_SERVER",
+        ]) {
+          expect(session).not.toContain(left);
+        }
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
+const stoppedAnswering = (message = "The linked environment stopped answering.") =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message });
+
+it.live.each([
+  { lostUploads: 1, lostImports: 0 },
+  // Longer than one attempt waits, so the next one sends the session.
+  { lostUploads: 3, lostImports: 2 },
+])(
+  "a Claude thread keeps its session when its upload fails $lostUploads times and $lostImports imports are lost",
+  ({ lostUploads, lostImports }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { root, laptopRepo, boxRepo } = yield* makeRepos;
+        const here = yield* makeClaudeAgent(path.join(root, "laptop-claude"), true);
+        const there = yield* makeClaudeAgent(path.join(root, "box-claude"), false);
+        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const b = yield* serveBox(
+          boxRepo,
+          path.join(root, "box-state"),
+          turns,
+          undefined,
+          boxTakingSessions,
+          undefined,
+          undefined,
+          there.agent,
+        );
+        let uploads = 0;
+        let imports = 0;
+        const a = yield* makeLaptop(
+          laptopRepo,
+          turns,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          here.agent,
+          (peer) => ({
+            ...peer,
+            upload: (scope, environmentId, file, bytes, beforeSend) =>
+              Effect.suspend(() =>
+                file.name === "session.jsonl" && uploads++ < lostUploads
+                  ? Effect.fail(stoppedAnswering())
+                  : peer.upload(scope, environmentId, file, bytes, beforeSend),
+              ),
+            call: (scope, tool, environmentId, input) =>
+              Effect.suspend(() =>
+                tool.name === "t3_thread_import" && imports++ < lostImports
+                  ? Effect.fail(stoppedAnswering())
+                  : peer.call(scope, tool, environmentId, input),
+              ),
+          }),
+        );
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedThread(a, laptopRepo, claudeSelection);
+        const start = a.handoff.start({ threadId, environmentId: box.environmentId });
+        if (lostImports > 0) {
+          yield* Effect.flip(start);
+          yield* a.handoff.settle(threadId);
+        } else {
+          yield* start;
+        }
+        const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+        if (moved?.state !== "departed") return yield* Effect.die("not departed");
+        yield* idle(b.orchestrator, moved.threadId);
+        expect(there.claude.openedInputs()[0]?.options.resume).toBeDefined();
+      }),
+    ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a No project move sends the session again to a machine that restarted", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-scratch-session-" });
+      const scratch = path.join(root, "laptop-state", "scratch");
+      const folder = path.join(scratch, "login");
+      yield* fs.makeDirectory(folder, { recursive: true });
+      yield* fs.writeFileString(path.join(folder, "notes.md"), "# findings");
+      const here = yield* makeClaudeAgent(path.join(root, "laptop-claude"), true);
+      const there = yield* makeClaudeAgent(path.join(root, "box-claude"), false);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(
+        root,
+        path.join(root, "box-state"),
+        turns,
+        [],
+        boxTakingSessions,
+        undefined,
+        undefined,
+        there.agent,
+      );
+      const sent = new Set<string>();
+      let forgotten: ReadonlySet<string> | undefined;
+      const a = yield* makeLaptop(
+        path.join(root, "laptop"),
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        [projectAt("project:laptop", scratch)],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        here.agent,
+        (peer) => ({
+          ...peer,
+          upload: (scope, environmentId, file, bytes, beforeSend) =>
+            peer
+              .upload(scope, environmentId, file, bytes, beforeSend)
+              .pipe(Effect.tap((id) => Effect.sync(() => sent.add(id)))),
+          // The box restarts before the first import, and then knows none of the uploads it had.
+          call: (scope, tool, environmentId, input) =>
+            Effect.suspend(() => {
+              if (tool.name !== "t3_thread_import") {
+                return peer.call(scope, tool, environmentId, input);
+              }
+              forgotten ??= new Set(sent);
+              if (Predicate.hasProperty(input, "scratch") && forgotten.has(String(input.scratch))) {
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: HandoffImport.UPLOAD_OWNER_REFUSAL,
+                  }),
+                );
+              }
+              const session = Predicate.hasProperty(input, "nativeSession")
+                ? input.nativeSession
+                : undefined;
+              return Predicate.hasProperty(session, "attachmentId") &&
+                forgotten.has(String(session.attachmentId))
+                ? peer.call(
+                    scope,
+                    tool,
+                    environmentId,
+                    Object.assign({}, input, {
+                      nativeSession: { ...session, attachmentId: "forgotten" },
+                    }),
+                  )
+                : peer.call(scope, tool, environmentId, input);
+            }),
+        }),
+      );
+      yield* seedThread(a, folder, claudeSelection);
+      yield* linkTo(a.links, b, "full-access");
+      yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      if (moved?.state !== "departed") return yield* Effect.die("not departed");
+      yield* idle(b.orchestrator, moved.threadId);
+      expect(there.claude.openedInputs()[0]?.options.resume).toBeDefined();
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a question removed or answered while its thread is packed for a move stays behind", () =>
@@ -1581,6 +2083,76 @@ it.live.each([
         );
       }),
     ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a move whose prompt fills a message keeps its closing notes and names the folder", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(
+        boxRepo,
+        path.join(root, "box-state"),
+        turns,
+        undefined,
+        boxTakingSessions,
+      );
+      const a = yield* makeLaptop(
+        laptopRepo,
+        yield* Ref.make<ReadonlyArray<CapturedTurn>>([]),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          ...makeCapturingCodexAdapter(yield* Ref.make<ReadonlyArray<CapturedTurn>>([]), {
+            response: "laptop replied.",
+            modelSelection,
+          }),
+          sessionMove: "unsupported",
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      // Pointers make the move close with what to do about them.
+      yield* fileSystem.writeFileString(
+        path.join(laptopRepo, "asset.bin"),
+        `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 123\n`,
+      );
+      yield* git(laptopRepo, ["add", "asset.bin"]);
+      yield* git(laptopRepo, ["commit", "--quiet", "-m", "Add LFS asset"]);
+      yield* git(laptopRepo, ["push", "--quiet", "--no-verify", "origin", "HEAD"]);
+      yield* a.orchestrator.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("command:handoff:full"),
+        threadId,
+        expected: null,
+        handoff: {
+          state: "departing",
+          handoffId: "full-move",
+          environmentId: box.environmentId,
+          label: "Box",
+          projectId: ProjectId.make("project:box"),
+          continuationPrompt: "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS),
+        },
+      });
+      yield* a.handoff.settle(threadId);
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      if (moved?.state !== "departed") return yield* Effect.die("not departed");
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      const prompt = there.messages.find(({ id }) => id === threadMoveMessageId(moved.threadId));
+      expect(prompt?.text).toContain("A moved .lfsconfig is not a trusted source.");
+      expect(prompt?.text).toContain(there.thread.worktreePath);
+      expect(prompt?.text.length).toBeLessThanOrEqual(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a move refused because the branch diverged releases the source thread", () =>

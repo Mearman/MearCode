@@ -1044,6 +1044,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
         elapsed={<AgentElapsed environmentId={props.environmentId} agent={agent} />}
         status={parked ? "waiting" : agent.status}
         result={agent.result}
+        failure={agent.failure}
         progress={agent.progress}
         parentThread={currentThread ?? undefined}
         childThread={childThread ?? undefined}

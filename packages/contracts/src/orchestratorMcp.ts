@@ -47,6 +47,7 @@ import {
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
+  OrchestrationV2ProviderFailure,
   OrchestrationV2RunStatus,
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItemStatus,
@@ -342,6 +343,10 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
+  /** Set when the child failed: `summary` is then no answer. Absent from older servers. */
+  failure: Schema.optional(
+    OrchestrationV2ProviderFailure.mapFields(Struct.omit(["verificationUrl"])),
+  ),
   resultContextTransferId: Schema.NullOr(ContextTransferId),
   hasPendingQuestion: Schema.Boolean.annotate({
     description:
@@ -736,6 +741,10 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   commandOutput: Schema.optional(Schema.String),
   textTruncated: Schema.Boolean,
   nextTextOffset: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  /** What kind of failure an `error` item is. Its message is the item's text. */
+  failure: Schema.optional(
+    OrchestrationV2ProviderFailure.mapFields(Struct.omit(["message", "verificationUrl"])),
+  ),
   updatedAt: IsoDateTime,
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
@@ -1042,11 +1051,33 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
       }),
     ).check(Schema.isMaxLength(MAX_HANDOFF_SUBAGENT_BRANCHES)),
   ),
+  /**
+   * The agent's own session as a pending upload, or why it did not come. With it the agent goes on
+   * from that session; otherwise it reads `messages`. Only for a server with `threadSessionImport`.
+   */
+  nativeSession: Schema.optional(
+    Schema.Union([
+      Schema.Struct({
+        attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+        driver: ProviderDriverKind,
+        format: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+        version: PositiveInt,
+        sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+        /** The entry a rewound conversation continues from. */
+        headId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+      }),
+      Schema.Struct({ left: TrimmedNonEmptyString.check(Schema.isMaxLength(500)) }),
+    ]),
+  ),
   messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),
   /** Sent as the thread's first message here, so its agent picks up where it left off. */
   continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
 });
 export type OrchestratorMcpThreadImportInput = typeof OrchestratorMcpThreadImportInput.Type;
+
+export type OrchestratorMcpNativeSession = NonNullable<
+  OrchestratorMcpThreadImportInput["nativeSession"]
+>;
 
 /** The message that starts a moved thread's first turn where it landed. */
 export const threadMoveMessageId = (threadId: ThreadId) => MessageId.make(`${threadId}:continue`);
