@@ -396,9 +396,10 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
     write: (path, contents) => write(path, contents, "list-threads"),
     threadPath: paths.thread,
     size: (path) =>
-      Effect.tryPromise(() => t3Platform().cacheFilesSize(path)).pipe(
-        Effect.orElseSucceed(() => 0),
-      ),
+      Effect.tryPromise({
+        try: () => t3Platform().cacheFilesSize(path),
+        catch: persistenceError("list-threads"),
+      }).pipe(Effect.orElseSucceed(() => 0)),
     listedThreadIds: (environmentId) =>
       loadShell(environmentId).pipe(
         Effect.map(

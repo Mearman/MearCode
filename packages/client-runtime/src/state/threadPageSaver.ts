@@ -43,11 +43,16 @@ export const THREAD_PAGE_LIMITS: ThreadPageLimits = {
 const UNAVAILABLE_RETRY_MS = 30_000;
 const UNAVAILABLE_TRIES = 3;
 
+type ThreadPageAccess = Pick<
+  EnvironmentThreads.EnvironmentThreads["Service"],
+  "isHeld" | "saveLatestPage" | "savedCopies" | "dropSavedCopy"
+>;
+
 /** What the saver goes by, read together. */
 export interface ThreadPageView {
   /** The rows a thread list can show: no archived rows and no subagents shown under a parent. */
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
-  /** The device's setting. False until it has been read. */
+  /** The device's setting, false until read. Off, only a thread seen to stop working is saved. */
   readonly ahead: boolean;
   /** Machines whose list is current. */
   readonly live: ReadonlySet<EnvironmentId>;
@@ -112,19 +117,15 @@ const isEmpty = (thread: EnvironmentThreadShell) =>
   thread.latestRun === null && thread.itemCount === 0;
 
 /**
- * Saves the listed threads' newest pages before anyone opens them, one page at a time per machine:
- * those that wait for the person, unread ones, recent ones, then settled and snoozed ones, each
- * with the newest message first. Copies are removed in the opposite order once they take more than
- * `storedBytes`, and a thread that would be the next to go is not fetched, so nothing is removed
- * and fetched in turns.
- *
- * With `ahead` off it saves only a thread that it sees stop working.
+ * Saves the listed threads' newest pages in the order of their rank, one at a time per machine, and
+ * removes copies in the opposite order once they take too much room. A thread that would be the
+ * next to go is not fetched, or it would be removed and fetched in turns.
  */
 export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E, R>(
+  threads: ThreadPageAccess,
   views: Stream.Stream<ThreadPageView, E, R>,
   limits: ThreadPageLimits = THREAD_PAGE_LIMITS,
 ) {
-  const threads = yield* EnvironmentThreads.EnvironmentThreads;
   const scope = yield* Effect.scope;
 
   let view: ThreadPageView | undefined;
@@ -141,7 +142,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
   /** Ends every wait when the setting changes. */
   let switched = Deferred.makeUnsafe<void>();
   const pause = (ms: number) =>
-    Effect.suspend(() => Effect.raceFirst(Effect.sleep(ms), Deferred.await(switched)));
+    Effect.suspend(() => Deferred.await(switched).pipe(Effect.timeoutOption(ms), Effect.asVoid));
   let seen: ReadonlyMap<string, SeenThread> = new Map();
   const versions = new Map<string, string>();
   /** The version of each row that was dealt with, also where nothing could be saved. */
@@ -411,7 +412,7 @@ export function createThreadPageSaverAtom<R, E>(input: {
   const environmentIdsAtom = Atom.make(
     (get): ReadonlySet<EnvironmentId> =>
       new Set(get(input.threadsAtom).map((thread) => thread.environmentId)),
-  ).pipe(Atom.withEquality(sameSet));
+  ).pipe(Atom.withEquality<ReadonlySet<EnvironmentId>>(sameSet));
   const liveAtom = Atom.make(
     (get): ReadonlySet<EnvironmentId> =>
       new Set(
@@ -419,7 +420,7 @@ export function createThreadPageSaverAtom<R, E>(input: {
           (environmentId) => get(input.shellStatusAtom(environmentId)) === "live",
         ),
       ),
-  ).pipe(Atom.withEquality(sameSet));
+  ).pipe(Atom.withEquality<ReadonlySet<EnvironmentId>>(sameSet));
   const readingAtom = Atom.make(
     (get): ReadonlySet<EnvironmentId> =>
       new Set(
@@ -435,7 +436,7 @@ export function createThreadPageSaverAtom<R, E>(input: {
             : [],
         ),
       ),
-  ).pipe(Atom.withEquality(sameSet));
+  ).pipe(Atom.withEquality<ReadonlySet<EnvironmentId>>(sameSet));
   const viewAtom = Atom.make((get): ThreadPageView => ({
     threads: get(input.threadsAtom),
     ahead: get(input.aheadAtom),
@@ -444,6 +445,10 @@ export function createThreadPageSaverAtom<R, E>(input: {
     unsent: get(input.unsentThreadsAtom),
   }));
   return input.runtime
-    .atom((get) => runThreadPageSaver(get.stream(viewAtom), input.limits))
+    .atom((get) =>
+      Effect.flatMap(EnvironmentThreads.EnvironmentThreads, (threads) =>
+        runThreadPageSaver(threads, get.stream(viewAtom), input.limits),
+      ),
+    )
     .pipe(Atom.withLabel("environment-thread-page-saver"));
 }

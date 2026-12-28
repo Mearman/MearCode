@@ -11,7 +11,6 @@ import * as TestClock from "effect/testing/TestClock";
 
 import type { SavedThreadCopy } from "../platform/savedThreadCopy.ts";
 import { threadKey } from "./entities.ts";
-import * as EnvironmentThreads from "./environmentThreads.ts";
 import { presentThreadShell, type EnvironmentThreadShell } from "./models.ts";
 import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import {
@@ -81,11 +80,7 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
       },
     ]),
   );
-  const threads = EnvironmentThreads.EnvironmentThreads.of({
-    changes: () => Stream.die("the saver never subscribes"),
-    loadEarlier: () => Effect.die("unused"),
-    reconcilePendingWork: () => Effect.die("unused"),
-    forget: () => Effect.die("unused"),
+  const threads: Parameters<typeof runThreadPageSaver>[0] = {
     saveLatestPage: (ref, saveOptions) =>
       Effect.gen(function* () {
         // The answer comes after a turn, as over a link.
@@ -126,10 +121,12 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         dropped.push(ref.threadId);
         return store.delete(key);
       }),
-  });
+  };
   const run = () =>
-    runThreadPageSaver(Stream.fromQueue(views), { ...THREAD_PAGE_LIMITS, ...options.limits }).pipe(
-      Effect.provideService(EnvironmentThreads.EnvironmentThreads, threads),
+    runThreadPageSaver(threads, Stream.fromQueue(views), {
+      ...THREAD_PAGE_LIMITS,
+      ...options.limits,
+    }).pipe(
       // Its workers end with it.
       Effect.scoped,
       Effect.forkScoped,

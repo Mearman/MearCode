@@ -190,6 +190,20 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       THREAD_NOTE_SCHEMA_VERSION,
       encodeSavedThreadCopy(copy),
     );
+  const saveCopy = (
+    environmentId: EnvironmentId,
+    copy: SavedThreadCopy,
+    payload: string | Uint8Array,
+  ) =>
+    database
+      .saveCache(
+        environmentId,
+        "thread",
+        copy.threadId,
+        COMPACT_THREAD_CACHE_SCHEMA_VERSION,
+        payload,
+      )
+      .pipe(Effect.andThen(saveNote(environmentId, copy)));
   return Persistence.EnvironmentCacheStore.of({
     loadShell: Effect.fn("MobileEnvironmentCache.loadShell")((environmentId) =>
       loadDecodedCache({
@@ -264,6 +278,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
           if (!isLatest()) return;
           yield* waitUntilScrollIdle;
           if (!isLatest()) return;
+          const savedAt = yield* Clock.currentTimeMillis;
           // An older copy of a thread now too large to keep would paint stale on reopen.
           yield* Option.match(payload, {
             onNone: () =>
@@ -275,24 +290,11 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
                   ),
                 ),
             onSome: (encoded) =>
-              Effect.gen(function* () {
-                yield* database.saveCache(
-                  environmentId,
-                  "thread",
-                  threadId,
-                  COMPACT_THREAD_CACHE_SCHEMA_VERSION,
-                  encoded,
-                );
-                yield* saveNote(
-                  environmentId,
-                  describeThreadCopy(
-                    threadId,
-                    snapshot.projection,
-                    encoded.length,
-                    yield* Clock.currentTimeMillis,
-                  ),
-                );
-              }),
+              saveCopy(
+                environmentId,
+                describeThreadCopy(threadId, snapshot.projection, encoded.length, savedAt),
+                encoded,
+              ),
           }).pipe(Effect.mapError(mapDatabaseError("save-thread")));
         }),
       );
@@ -320,18 +322,9 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
           payload.value.length,
           yield* Clock.currentTimeMillis,
         );
-        yield* database
-          .saveCache(
-            environmentId,
-            "thread",
-            threadId,
-            COMPACT_THREAD_CACHE_SCHEMA_VERSION,
-            payload.value,
-          )
-          .pipe(
-            Effect.andThen(saveNote(environmentId, copy)),
-            Effect.mapError(mapDatabaseError("save-thread")),
-          );
+        yield* saveCopy(environmentId, copy, payload.value).pipe(
+          Effect.mapError(mapDatabaseError("save-thread")),
+        );
         return Option.some(copy);
       },
     ),

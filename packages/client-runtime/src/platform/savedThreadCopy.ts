@@ -57,8 +57,8 @@ export function describeThreadCopy(
     threadId,
     bytes,
     savedAt,
-    runs: projection.runs
-      .toSorted((left, right) => right.ordinal - left.ordinal)
+    runs: [...projection.runs]
+      .sort((left, right) => right.ordinal - left.ordinal)
       .slice(0, NOTED_RUNS)
       .map((run) => ({ id: run.id, finished: run.completedAt !== null })),
     asks: [
