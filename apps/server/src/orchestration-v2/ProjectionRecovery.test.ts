@@ -2150,6 +2150,18 @@ const storeResults = Effect.fnUntraced(function* (settle: "succeed" | "fail" = "
   return stored;
 });
 
+/** What settling leaves of a thread that `seedCutTurn` made. */
+const settlementState = Effect.fnUntraced(function* (threadId: ThreadId, sourceRunId: RunId) {
+  const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+  const { id } = continuation(threadId, sourceRunId);
+  const { request } = Option.getOrThrow(yield* (yield* EffectOutbox.EffectOutboxV2).get(id));
+  return {
+    stopOffered: runs[0]?.restartRetryPending === true,
+    queued: runs[1]?.status,
+    unsettled: request.type === "provider-runtime.continue" && request.unsettled === true,
+  };
+});
+
 const cutTurnLayer = (
   activated: Deferred.Deferred<void>,
   options: Pick<
@@ -2307,16 +2319,7 @@ it.effect.each([
         orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id }),
       );
       assert.isTrue(ended);
-      const state = Effect.gen(function* () {
-        const { runs } = yield* orchestrator.getThreadProjection(threadId);
-        const { id } = continuation(threadId, source.id);
-        const { request } = Option.getOrThrow(yield* outbox.get(id));
-        return {
-          stopOffered: runs[0]?.restartRetryPending === true,
-          queued: runs[1]?.status,
-          unsettled: request.type === "provider-runtime.continue" && request.unsettled === true,
-        };
-      });
+      const state = settlementState(threadId, source.id);
       assert.deepEqual(yield* state, {
         // Nothing retries after a failure, so only a dead server leaves Stop on offer.
         stopOffered: marked && end === "died" && at !== "flag is cleared",
@@ -2343,11 +2346,19 @@ it.effect.each([
   },
 );
 
-it.effect("a continuation settled while its thread is archived frees the queue afterwards", () =>
+it.effect.each([
+  { name: "when it is unarchived", died: false },
+  { name: "at the next start, if the server died as it was unarchived", died: true },
+])("an archived thread's queue is settled $name", ({ died }) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make("archived-continuation");
-    const source = yield* seedCutTurn(threadId);
+    const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
+    const restart = Effect.gen(function* () {
+      yield* TestClock.adjust("1 second");
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
+      yield* orchestrator.recoverDelegatedTasks;
+    });
     yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
     yield* storeResults();
     const { thread } = yield* orchestrator.getThreadProjection(threadId);
@@ -2364,15 +2375,26 @@ it.effect("a continuation settled while its thread is archived frees the queue a
         ],
       });
     });
+    const state = settlementState(threadId, source.id);
 
     yield* setArchived(yield* DateTime.now);
     yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id });
-    yield* setArchived(null);
-    yield* TestClock.adjust("1 second");
-    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-    yield* orchestrator.recoverDelegatedTasks;
-    const { runs } = yield* orchestrator.getThreadProjection(threadId);
-    assert.equal(runs[1]?.status, "starting");
+    const waiting = { stopOffered: false, queued: "queued", unsettled: true };
+    assert.deepEqual(yield* state, waiting);
+    yield* restart;
+    assert.deepEqual(yield* state, waiting, "a start leaves an archived thread's queue alone");
+
+    if (died) {
+      yield* setArchived(null);
+      yield* restart;
+    } else {
+      yield* orchestrator.dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make("unarchive"),
+        threadId,
+      });
+    }
+    assert.deepEqual(yield* state, { stopOffered: false, queued: "starting", unsettled: false });
   }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
 

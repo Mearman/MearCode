@@ -319,6 +319,32 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
       yield* insertRows("failed-old:", 1, "failed", old);
       yield* insertRows("pending:", 1, "pending", null);
       yield* insertRows("running:", 1, "running", null);
+      const at = DateTime.formatIso(now);
+      const completedAt = DateTime.formatIso(DateTime.subtractDuration(now, old));
+      for (const [name, deletedAt, unsettled] of [
+        ["unsettled", null, true],
+        ["settled", null, false],
+        ["deleted", at, true],
+      ] as const) {
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, archived_at, deleted_at, payload_json
+          ) VALUES (${name}, 'project', ${name}, 'codex', 'full-access', 'default',
+            ${at}, ${at}, ${at}, ${deletedAt}, '{}')
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_effect_outbox (
+            effect_id, command_id, thread_id, effect_type, payload_json, status,
+            available_at, created_at, updated_at, completed_at
+          ) VALUES (${`continuation:${name}`}, 'command:prune', ${name}, 'provider-runtime.continue',
+            ${JSON.stringify({
+              type: "provider-runtime.continue",
+              sourceRunId: `run:${name}`,
+              ...(unsettled ? { unsettled } : {}),
+            })}, 'succeeded', ${at}, ${at}, ${at}, ${completedAt})
+        `;
+      }
 
       const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
       assert.equal(
@@ -328,7 +354,7 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
             return Effect.succeed(statement);
           }),
         ),
-        1_203,
+        1_205,
       );
       const [pruneQuery, pruneParams] = statements[0]!;
       const plan = yield* sql.unsafe<{ readonly detail: string }>(
@@ -347,7 +373,7 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
       `;
       assert.deepEqual(
         remaining.map((row) => row.effect_id),
-        ["failed-old:1", "pending:1", "running:1", "succeeded-recent:1"],
+        ["continuation:unsettled", "failed-old:1", "pending:1", "running:1", "succeeded-recent:1"],
       );
       assert.equal(yield* outbox.pruneSettled, 0);
     }).pipe(Effect.provide(layerIsolatedOutbox)),
