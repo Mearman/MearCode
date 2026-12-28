@@ -69,6 +69,7 @@ import {
   installIdleThreadPages,
   threadEnvironment,
 } from "./state/threads";
+import { saveThreadsAheadAtom } from "./state/preferences";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { useControlTheme } from "./components/ui/useControlTheme";
@@ -292,7 +293,7 @@ const appServiceDisposers = [
   installPermissionUpdateNotice(),
   installOutboxNotice(),
   installThreadOutboxDelivery(),
-  installIdleThreadPages(),
+  installIdleThreadPages(saveThreadsAheadAtom),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),

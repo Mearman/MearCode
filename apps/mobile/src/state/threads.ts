@@ -17,7 +17,6 @@ import {
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { createSteadyShellAtoms } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
 import { environmentCatalog } from "../connection/catalog";
@@ -28,7 +27,6 @@ import {
   pendingThreadCreationOutcomesAtom,
   selectThreadCreationDetail,
 } from "./pending-thread-creation";
-import { mobilePreferencesAtom } from "./preferences";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
@@ -184,11 +182,6 @@ export function startOpeningEnvironmentThread(environmentId: EnvironmentId, thre
   setTimeout(release, OPENING_THREAD_HOLD_MS);
 }
 
-const saveThreadsAheadAtom = Atom.make((get): boolean => {
-  const preferences = get(mobilePreferencesAtom);
-  return AsyncResult.isSuccess(preferences) && preferences.value.saveThreadsAhead !== false;
-});
-
 /** Threads with a message or another change on the device that was not delivered. */
 const unsentThreadsAtom = Atom.make(
   (get): ReadonlySet<string> =>
@@ -200,21 +193,21 @@ const unsentThreadsAtom = Atom.make(
     ]),
 );
 
-const threadPageSaverAtom = createThreadPageSaverAtom({
-  runtime: connectionAtomRuntime,
-  threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
-  aheadAtom: saveThreadsAheadAtom,
-  shellStatusAtom: environmentShell.statusAtom,
-  requestLoadingAtom: pendingRequestAtoms.readingAtom,
-  unsentThreadsAtom,
-});
-
 /**
  * Saves the listed threads' newest pages before they are opened, and reads what each waiting
  * thread asks, whatever screen shows.
  */
-export const installIdleThreadPages = () => {
-  const stopPages = appAtomRegistry.mount(threadPageSaverAtom);
+export const installIdleThreadPages = (aheadAtom: Atom.Atom<boolean>) => {
+  const stopPages = appAtomRegistry.mount(
+    createThreadPageSaverAtom({
+      runtime: connectionAtomRuntime,
+      threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+      aheadAtom,
+      shellStatusAtom: environmentShell.statusAtom,
+      requestLoadingAtom: pendingRequestAtoms.readingAtom,
+      unsentThreadsAtom,
+    }),
+  );
   const stopRequests = startPendingRequestLoader({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.threadShellsAtom,
