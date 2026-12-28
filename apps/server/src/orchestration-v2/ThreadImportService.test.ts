@@ -2,15 +2,20 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import { type CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as EventSink from "./EventSink.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
+import { MOVED_FOLDER_NOTE_ROOM, movePrompt } from "./movePrompt.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
@@ -59,10 +64,15 @@ const codexAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
   openSession: () => Effect.die("ThreadImportService test does not run the effect worker"),
 };
 
-const layerFor = (dispatched: Ref.Ref<ReadonlyArray<CommandId>>, rejectContinuation = false) => {
+const layerFor = (
+  dispatched: Ref.Ref<ReadonlyArray<CommandId>>,
+  rejectContinuation = false,
+  adapter = codexAdapter,
+  layerSink?: Layer.Layer<EventSink.EventSinkV2, never, EventSink.EventSinkV2>,
+) => {
   const baseRuntime = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-import-service" },
-    ProviderAdapterRegistry.layerFromAdapters([codexAdapter]),
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
     {
       databaseLayer: SqlitePersistence.layerMemory,
       runEffectWorker: false,
@@ -97,9 +107,13 @@ const layerFor = (dispatched: Ref.Ref<ReadonlyArray<CommandId>>, rejectContinuat
     }),
   ).pipe(Layer.provide(baseRuntime));
 
+  const layerImports =
+    layerSink === undefined
+      ? ThreadImportService.layer
+      : ThreadImportService.layer.pipe(Layer.provide(layerSink));
   return Layer.mergeAll(
     baseRuntime,
-    ThreadImportService.layer.pipe(
+    layerImports.pipe(
       Layer.provide(Layer.mergeAll(baseRuntime, decoratedThreads, NodeCrypto.layer)),
     ),
   );
@@ -178,5 +192,158 @@ it.effect("a continuation failure still confirms the imported thread", () =>
       const retried = yield* imports.importThread(request);
       assert.deepEqual(retried, { ...first, created: false });
     }).pipe(Effect.provide(layerFor(dispatched, true)));
+  }),
+);
+
+const sentSession = {
+  attachmentId: "session-upload",
+  driver: codexAdapter.driver,
+  format: "test-session",
+  version: 1,
+  sha256: "0".repeat(64),
+  headId: "entry-1",
+};
+const cleanup = Effect.gen(function* () {
+  const done = yield* Ref.make<ReadonlyArray<string>>([]);
+  const note = (step: string) => Ref.update(done, (steps) => [...steps, step]);
+  return {
+    done,
+    parts: {
+      workspace: () =>
+        Effect.succeed({
+          worktreePath: "/box/worktree",
+          branch: null,
+          undo: note("workspace undone"),
+          commit: note("workspace kept"),
+        }),
+      sessions: {
+        cwd: "/box",
+        maxBytes: 1024,
+        file: () => Effect.succeed({ path: "/box/upload", discard: note("upload discarded") }),
+      },
+    },
+  };
+});
+
+it.effect("a session step that breaks leaves the thread with its transcript and says so", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const { done, parts } = yield* cleanup;
+    const asked = yield* Ref.make<unknown>(undefined);
+    const adapter: typeof codexAdapter = {
+      ...codexAdapter,
+      sessionMove: {
+        format: sentSession.format,
+        version: sentSession.version,
+        exportSession: () => Effect.die("nothing is exported here"),
+        importSession: (input) =>
+          Ref.set(asked, input).pipe(Effect.andThen(Effect.die(new RangeError("too deep")))),
+      },
+    };
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const imported = yield* imports.importThread({
+        ...request,
+        ...parts,
+        nativeSession: sentSession,
+      });
+      assert.isTrue(imported.created);
+      const { turnItems } = yield* projections.getThreadProjection(imported.threadId);
+      const notices = turnItems.flatMap((item) =>
+        item.type === "system_notice" ? [item.message] : [],
+      );
+      assert.lengthOf(notices, 1);
+      assert.notInclude(notices[0], "too deep");
+    }).pipe(Effect.provide(layerFor(dispatched, false, adapter)));
+    assert.deepInclude(yield* Ref.get(asked), {
+      headId: "entry-1",
+      maxBytes: 1024,
+      cwd: "/box/worktree",
+    });
+    assert.sameMembers([...(yield* Ref.get(done))], ["workspace kept", "upload discarded"]);
+  }),
+);
+
+it.effect("an import that breaks while it writes undoes the checkout it prepared", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const { done, parts } = yield* cleanup;
+    const layerBrokenSink = Layer.effect(
+      EventSink.EventSinkV2,
+      Effect.map(EventSink.EventSinkV2, (sink) =>
+        EventSink.EventSinkV2.of({ ...sink, write: () => Effect.die("the disk is gone") }),
+      ),
+    );
+    const failed = yield* ThreadImportService.ThreadImportService.pipe(
+      Effect.flatMap((imports) => imports.importThread({ ...request, ...parts })),
+      Effect.exit,
+      Effect.provide(layerFor(dispatched, false, codexAdapter, layerBrokenSink)),
+    );
+    assert.isTrue(Exit.isFailure(failed));
+    assert.deepEqual(yield* Ref.get(done), ["workspace undone"]);
+  }),
+);
+
+const citation =
+  "[Assistant quote](t3-citation://v1/a/b/c?text=QUOTED&start=0&end=6&prefix=&suffix=)";
+const filled = "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+
+it("a moved thread's prompt fits as it is sent, and cut quotes keep what they quote", () => {
+  // Percent encoding takes more room than the text that the agent gets.
+  const encoded = citation.replace("QUOTED", encodeURIComponent("\u5b57".repeat(7_000)));
+  const long = `${encoded} ${encoded.replace("a/b/c", "a/b/d")} CARRY ON`;
+  assert.isAbove(long.length, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+  assert.isBelow(expandAssistantCitationsForProvider(long).length, 20_000);
+  const sent = movePrompt(long, " CLOSING NOTES", MOVED_FOLDER_NOTE_ROOM);
+  assert.isAtMost(sent.length, PROVIDER_SEND_TURN_MAX_INPUT_CHARS - MOVED_FOLDER_NOTE_ROOM);
+  assert.include(sent, "CARRY ON CLOSING NOTES");
+
+  for (const text of [`${citation} ${filled}`, `${filled.slice(0, -300)}${citation}${filled}`]) {
+    const cut = expandAssistantCitationsForProvider(movePrompt(text, " CLOSING NOTES"));
+    assert.isAtMost(cut.length, PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+    assert.include(cut, " CLOSING NOTES");
+    assert.equal(cut.includes("[assistant-quote-1]"), cut.includes("QUOTED"));
+    assert.notInclude(cut, "t3-citation:");
+  }
+  assert.include(movePrompt(`${citation} ${filled}`, ""), "QUOTED");
+});
+
+it.effect.each([
+  { sent: "too much text", prompt: filled, keeps: [] },
+  // Quotes grow when the agent gets them, and the limit is on what it gets.
+  {
+    sent: "quotes that grow past the limit",
+    prompt: `${citation} ${filled.slice(0, -citation.length - 200)}`,
+    keeps: [],
+  },
+  { sent: "a quote that fits", prompt: `See ${citation}.`, keeps: [citation] },
+  {
+    sent: "all the room that a sender uses",
+    prompt: movePrompt(`${citation} ${filled}`, " CLOSING NOTES", MOVED_FOLDER_NOTE_ROOM),
+    keeps: [" CLOSING NOTES"],
+  },
+])("the first prompt names the folder and still fits after $sent", ({ prompt: sent, keeps }) =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const { parts } = yield* cleanup;
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const imported = yield* imports.importThread({
+        ...request,
+        ...parts,
+        nativeSession: { left: "This agent's sessions cannot move." },
+        continuationPrompt: sent,
+      });
+      const { messages } = yield* projections.getThreadProjection(imported.threadId);
+      const prompt =
+        messages.find(({ id }) => id === threadMoveMessageId(imported.threadId))?.text ?? "";
+      for (const kept of ["/box/worktree", ...keeps]) assert.include(prompt, kept);
+      assert.isAtMost(
+        expandAssistantCitationsForProvider(prompt).length,
+        PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+      );
+    }).pipe(Effect.provide(layerFor(dispatched)));
   }),
 );

@@ -49,6 +49,7 @@ import {
 import { createContext, Fragment, use, useState, type ReactNode } from "react";
 
 import { RelativeTime } from "~/components/RelativeTime";
+import { useFormatUpcoming } from "~/hooks/useFormatUpcoming";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { openSideThread } from "~/lib/sideChatPane";
 import { cn } from "~/lib/utils";
@@ -362,6 +363,8 @@ function RemoteSubagentRow(props: {
 }) {
   const ctx = use(PanelCtx)!;
   const gt = useGT();
+  const m = useMessages();
+  const upcoming = useFormatUpcoming();
   const trigger = useSideThreadTrigger();
   const { row, subagent } = props;
   const { remoteChild } = subagent;
@@ -386,7 +389,7 @@ function RemoteSubagentRow(props: {
   const provider = ctx.providersByEnvironment
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
-  const preview = formatCompactPreview(subagentDetailPreview(subagent));
+  const preview = formatCompactPreview(subagentDetailPreview(subagent, m, upcoming));
 
   return (
     <div role="listitem">
@@ -455,6 +458,7 @@ function SubagentRowItem(props: {
   const ctx = use(PanelCtx)!;
   const gt = useGT();
   const m = useMessages();
+  const upcoming = useFormatUpcoming();
   const trigger = useSideThreadTrigger();
   const { row } = props;
   const { subagent, rawSubagent, childShell, childThreadId, workflowGroup, status, active } = row;
@@ -513,7 +517,7 @@ function SubagentRowItem(props: {
         ? gt`Needs input`
         : null;
   const preview = formatCompactPreview(
-    (subagent ? subagentDetailPreview(subagent) : null) ??
+    (subagent ? subagentDetailPreview(subagent, m, upcoming) : null) ??
       (childShell?.latestVisibleMessage?.role === "assistant"
         ? childShell.latestVisibleMessage.text
         : null),
@@ -734,6 +738,7 @@ function SubagentRowItem(props: {
                 }
                 status={shownStatus}
                 result={subagent.result}
+                failure={subagent.failure}
                 progress={subagent.progress}
                 parentThread={ctx.currentThread ?? undefined}
                 childThread={childShell ?? undefined}

@@ -10,6 +10,7 @@ import {
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 import { commandNotificationLabel } from "@t3tools/shared/toolActivity";
+import { subagentFailureLabel } from "@t3tools/client-runtime/state/subagent-display";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
 import {
   type SubagentThreadTarget,
@@ -2088,7 +2089,7 @@ function Subagents({
               {presentation.title}
             </Text>
             <Text fontSize={12} color={theme.muted} numberOfLines={1} iosRenderer="label">
-              {presentation.statusLabel}
+              {subagentFailureLabel(agent, m) ?? presentation.statusLabel}
             </Text>
             <SubagentStatusDot tone={presentation.tone} />
           </Pressable>
