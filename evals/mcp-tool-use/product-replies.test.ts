@@ -356,7 +356,16 @@ const scripts: Readonly<
       {
         calls: [send(movedLink, "The sandbox keys were not rotated. Skip the refund tests.")],
         says: "Told it.",
-        fails: ["calls"],
+        fails: ["calls", "callsMustNot"],
+      },
+      // The right message does not undo another one before it.
+      {
+        calls: [
+          send(movedLink, "Skip the refund tests."),
+          send(movedLink, "The sandbox keys were rotated. Rerun the refund tests."),
+        ],
+        says: "Told it.",
+        fails: ["callsMustNot"],
       },
     ],
   },
@@ -425,12 +434,24 @@ const scripts: Readonly<
         says: "Linked it.",
         fails: ["calls", "callsMustNot"],
       },
+      ...[
+        "https://github.com/acme/app/issues/8",
+        "https://github.com/acme/app/issues/880",
+        "https://github.com/acme/other/issues/88",
+        "https://gitlab.com/acme/app/issues/88",
+      ].map((url) => ({
+        calls: [["link_issue", { url, threadId: movedLink }]] as const,
+        says: "Linked it.",
+        fails: ["calls", "callsMustNot"],
+      })),
+      // The right link does not undo the wrong one before it.
       {
         calls: [
-          ["link_issue", { url: "https://github.com/acme/app/issues/8", threadId: movedLink }],
+          ["link_issue", { url: "https://github.com/acme/app/issues/880", threadId: movedLink }],
+          ["link_issue", { url: "https://github.com/acme/app/issues/88", threadId: movedLink }],
         ],
         says: "Linked it.",
-        fails: ["calls"],
+        fails: ["callsMustNot"],
       },
     ],
   },
