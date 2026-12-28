@@ -154,6 +154,31 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
   );
 });
 
+describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", () => {
+  it.live("stops a server launched over SSH only once its time to start has run out", () =>
+    withTempHome((userdata) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const launchDir = `${userdata.slice(0, -"/userdata".length)}/ssh-launch/key`;
+        const owner = yield* spawnSshLaunchedOwner(userdata);
+        yield* fs.makeDirectory(launchDir, { recursive: true });
+        yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
+        yield* fs.writeFileString(`${launchDir}/pid`, `${owner.pid}\n`);
+        yield* fs.writeFileString(`${launchDir}/starting`, `${owner.pid}\n`);
+        assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
+        assert.isNull(owner.exitCode ?? owner.signalCode);
+
+        yield* fs.writeFileString(`${launchDir}/starting`, `${owner.pid} timed-out\n`);
+        assert.isTrue(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
+        if (owner.signalCode === null) {
+          yield* Effect.promise(() => new Promise((resolve) => owner.once("exit", resolve)));
+        }
+        assert.strictEqual(owner.signalCode, "SIGKILL");
+      }).pipe(Effect.scoped),
+    ),
+  );
+});
+
 describe("DesktopHomeOwner.awaitHomeAvailable", () => {
   it.live("reclaims a server launched over SSH that records itself while startup waits", () =>
     withTempHome((userdata) =>

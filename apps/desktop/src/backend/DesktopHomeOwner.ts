@@ -115,38 +115,51 @@ const isSshLaunchedServe = (pid: number) =>
     }),
   );
 
-/**
- * A server that a T3 Code app on another machine launched over SSH, recorded as `managed`
- * under `<home>/ssh-launch/<key>/`. A newer one may have migrated the database past this app.
- */
-const isYieldingSshServer = Effect.fn("DesktopHomeOwner.isYieldingSshServer")(function* (
-  owner: HomeOwner,
-) {
+/** The servers that T3 Code apps on other machines launched over SSH, from `<home>/ssh-launch/<key>/`. */
+const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { baseDir, appVersion } = yield* DesktopEnvironment.DesktopEnvironment;
-  if (
-    owner.serviceManaged === true ||
-    owner.serverVersion === undefined ||
-    compareSemverVersions(owner.serverVersion, appVersion) > 0
-  ) {
-    return false;
-  }
+  const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
   const launchDir = path.join(baseDir, "ssh-launch");
   const read = (file: string) =>
     fs.readFileString(path.join(launchDir, file)).pipe(
       Effect.map((text) => text.trim()),
       Effect.orElseSucceed(() => ""),
     );
+  const servers: Array<{ readonly pid: number; readonly startTimedOut: boolean }> = [];
   for (const key of yield* fs.readDirectory(launchDir).pipe(Effect.orElseSucceed(() => []))) {
-    if (
-      (yield* read(path.join(key, "managed"))) === "managed" &&
-      (yield* read(path.join(key, "pid"))) === String(owner.pid)
-    ) {
-      return yield* isSshLaunchedServe(owner.pid);
-    }
+    if ((yield* read(path.join(key, "managed"))) !== "managed") continue;
+    const pid = yield* read(path.join(key, "pid"));
+    servers.push({
+      pid: Number(pid),
+      startTimedOut: (yield* read(path.join(key, "starting"))) === `${pid} timed-out`,
+    });
   }
-  return false;
+  return servers;
+});
+
+/**
+ * The server launched over SSH that this app may stop: the recorded owner unless it is newer, since
+ * it may have migrated the database past this app, or, with no owner recorded, one that never
+ * finished starting in the time the launch script gives it.
+ */
+const findYieldingSshServer = Effect.fn("DesktopHomeOwner.findYieldingSshServer")(function* () {
+  const { appVersion } = yield* DesktopEnvironment.DesktopEnvironment;
+  const owner = Option.getOrUndefined(yield* readLiveHomeOwner());
+  if (
+    owner !== undefined &&
+    (owner.serviceManaged === true ||
+      owner.serverVersion === undefined ||
+      compareSemverVersions(owner.serverVersion, appVersion) > 0)
+  ) {
+    return undefined;
+  }
+  for (const server of yield* readSshServers()) {
+    if (owner === undefined ? !server.startTimedOut : server.pid !== owner.pid) continue;
+    if (!isProcessAlive(server.pid) || !(yield* isSshLaunchedServe(server.pid))) continue;
+    return { pid: server.pid, neverStarted: owner === undefined };
+  }
+  return undefined;
 });
 
 /**
@@ -157,8 +170,8 @@ const isYieldingSshServer = Effect.fn("DesktopHomeOwner.isYieldingSshServer")(fu
 export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeFromSshServer")(
   function* () {
     if (!(yield* isHomeOwnershipLocked())) return false;
-    const owner = yield* readLiveHomeOwner();
-    if (Option.isNone(owner) || !(yield* isYieldingSshServer(owner.value))) return false;
+    const server = yield* findYieldingSshServer();
+    if (server === undefined) return false;
 
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -180,14 +193,15 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
     if (!locked) return false;
     yield* Effect.addFinalizer(() => releaseLock);
     // A launch that held the lock may have replaced that server.
-    if (Option.getOrUndefined(yield* readLiveHomeOwner())?.pid !== owner.value.pid) {
+    if ((yield* findYieldingSshServer())?.pid !== server.pid) {
       yield* releaseLock;
       return false;
     }
 
-    yield* Effect.logInfo("stopping a server launched over SSH to use this T3 home", owner.value);
+    yield* Effect.logInfo("stopping a server launched over SSH to use this T3 home", server);
     yield* Effect.try({
-      try: () => process.kill(owner.value.pid, "SIGTERM"),
+      // A server stuck while starting may never act on SIGTERM, and it has no work to save.
+      try: () => process.kill(server.pid, server.neverStarted ? "SIGKILL" : "SIGTERM"),
       catch: () => undefined,
     }).pipe(Effect.ignore);
     if (!(yield* awaitHomeOwnershipRelease())) {
