@@ -384,6 +384,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     if (call?.type !== "command") return "done" as const;
 
     let isFirstAttempt = false;
+    // Not to be parted: an attempt that is stored without its session counts as one of another tab.
     const attempt = yield* revise(commandId, (current) => {
       // Another tab can have given up on it since it was read.
       if (current.state === "failed") return current;
@@ -395,9 +396,15 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
         // What is reached after the first attempt is added as it is synced.
         ...(isFirstAttempt ? { cursors: reached === undefined ? [] : [reached] } : {}),
       };
-    });
+    }).pipe(
+      Effect.tap((stored) =>
+        Effect.sync(() => {
+          if (stored?.state === "attempted") attempts.set(commandId, session);
+        }),
+      ),
+      Effect.uninterruptible,
+    );
     if (attempt?.state !== "attempted") return "done" as const;
-    attempts.set(commandId, session);
     const sent = yield* Effect.exit(
       input.show(
         { environmentId, threadId },
@@ -598,6 +605,9 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     ),
   ).pipe(Effect.forkScoped);
 
+  // Removing an environment clears its entries in the store alone, and their notices go with them.
+  yield* Stream.runForEach(store.clears, () => Effect.ignore(read)).pipe(Effect.forkScoped);
+
   const queue = Effect.fn("CommandOutbox.queue")(function* (
     entry: Omit<CommandOutboxEntry, "replacedAttempted" | "failure">,
   ) {
@@ -733,18 +743,24 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     );
   });
 
-  /**
-   * Takes back an entry that was never attempted, whatever its kind, or dismisses one that failed.
-   * False, with the entry kept, for one that the server may have.
-   */
-  const discard = Effect.fn("CommandOutbox.discard")(function* (commandId: CommandId) {
-    const left = yield* update((stored) =>
-      stored.some((entry) => entry.commandId === commandId && entry.state !== "attempted")
+  /** Removes the entry if it is in `state`, and tells whether it is gone. */
+  const removeIn = (state: CommandOutboxEntry["state"], commandId: CommandId) =>
+    update((stored) =>
+      stored.some((entry) => entry.commandId === commandId && entry.state === state)
         ? stored.filter((entry) => entry.commandId !== commandId)
         : stored,
-    );
-    return !left.some((entry) => entry.commandId === commandId);
-  });
+    ).pipe(Effect.map((left) => !left.some((entry) => entry.commandId === commandId)));
+  /**
+   * Takes back an entry that was never attempted, whatever its kind. False, with the entry kept, for
+   * one that the server may have.
+   */
+  const discard = Effect.fn("CommandOutbox.discard")((commandId: CommandId) =>
+    removeIn("waiting", commandId),
+  );
+  /** Removes a failed entry, and leaves one that went back to waiting since the notice was shown. */
+  const dismiss = Effect.fn("CommandOutbox.dismiss")((commandId: CommandId) =>
+    removeIn("failed", commandId),
+  );
 
   /** Applies what the person chose for stored entries that this version cannot read. */
   const settleUnreadable = (ids: ReadonlyArray<string>, choice: "keep" | "delete") =>
@@ -792,6 +808,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     stored,
     entriesOf,
     discard,
+    dismiss,
     settleUnreadable,
     keeping: store.keeping,
   };

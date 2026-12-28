@@ -3,6 +3,7 @@ import { msg } from "gt-i18n";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -60,6 +61,8 @@ export interface CommandOutboxStoreShape {
   ) => Effect.Effect<void, CommandOutboxStorageError>;
   /** Emits when another writer, such as another tab, changed what is stored. */
   readonly changes: Stream.Stream<void>;
+  /** Emits after `clearEnvironment` removed entries. */
+  readonly clears: Stream.Stream<void>;
   readonly keeping: Stream.Stream<OutboxKeeping>;
   /**
    * Adds a point the device is about to reach to the environment's attempted entries. It has to
@@ -184,6 +187,7 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
   // Platforms whose `modify` reads and writes in separate steps rely on this to not interleave.
   const lock = Semaphore.makeUnsafe(1);
   const newest = new Map<EnvironmentId, HistoryCursor>();
+  const clearListeners = new Set<() => void>();
   /** As this process last read or wrote it. */
   let known: CommandOutboxEntries = [];
 
@@ -357,12 +361,28 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
                 ids.includes(entry.id) ? { ...entry, kept: true } : entry,
               ),
       })),
+    clears: Stream.callback<void>((queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const listener = () => void Queue.offerUnsafe(queue, undefined);
+          clearListeners.add(listener);
+          return listener;
+        }),
+        (listener) => Effect.sync(() => clearListeners.delete(listener)),
+      ).pipe(Effect.asVoid),
+    ),
     clearEnvironment: (environmentId) =>
       update((entries) =>
         entries.some((entry) => entry.environmentId === environmentId)
           ? entries.filter((entry) => entry.environmentId !== environmentId)
           : entries,
-      ).pipe(Effect.asVoid),
+      ).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            for (const listener of clearListeners) listener();
+          }),
+        ),
+      ),
     newestReached: (environmentId) => newest.get(environmentId),
     recordReached,
   };

@@ -167,15 +167,16 @@ const WAITING_DETAILS: Record<OutboxKeeping, Marked> = {
 };
 
 /**
- * Shows one notice at a time with `show`, which ends with the person's answer. "not-shown" means
- * that nobody saw it: it is kept, and shown when the app comes to the foreground or the notices
- * change. Returns how to stop.
+ * Shows one notice at a time with `show`, which ends with the person's answer. After "not-shown" the
+ * notice is kept, and shown when the app comes to the foreground or the notices change. After
+ * "replaced" it is shown again at once, so `show` then has to wait until nothing else is on screen.
+ * Returns how to stop.
  */
 export function presentOutboxNotices(input: {
   readonly registry: AtomRegistry.AtomRegistry;
   readonly noticesAtom: Atom.Atom<ReadonlyArray<OutboxNotice>>;
   readonly close: AtomCommand<ClosedOutboxNotice, void, unknown>;
-  readonly show: (notice: OutboxNotice) => Promise<OutboxNoticeAnswer | "not-shown">;
+  readonly show: (notice: OutboxNotice) => Promise<OutboxNoticeAnswer | "not-shown" | "replaced">;
   readonly onForeground?: (listener: () => void) => () => void;
 }): () => void {
   const { registry, noticesAtom } = input;
@@ -192,6 +193,7 @@ export function presentOutboxNotices(input: {
         const { id, about } = notice;
         const answer = await input.show(notice).catch(() => "not-shown" as const);
         if (answer === "not-shown") return;
+        if (answer === "replaced") continue;
         shown.add(id);
         // One that could not be closed stays stored, and is shown again after the next start.
         await runAtomCommand(registry, input.close, { about, answer }).catch(() => undefined);

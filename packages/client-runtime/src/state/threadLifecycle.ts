@@ -158,7 +158,7 @@ export function createOptimisticThreadLifecycle<R, E>(
   const outboxNoticesAtom = Atom.make((get) => outboxNotices(get(storedAtom)));
   /** How long the device keeps the changes that wait. */
   const outboxKeepingAtom = streamAtom<OutboxKeeping>((queue) => queue.keeping, "kept");
-  /** Takes back a stored change that was never sent, or dismisses one that failed. */
+  /** Takes back a stored change that was never sent. */
   const discardStored: AtomCommand<CommandId, boolean, CommandOutboxStorageError | E> = {
     label: "environment-data:commands:thread:discard-stored",
     run: (registry, commandId) =>
@@ -173,7 +173,7 @@ export function createOptimisticThreadLifecycle<R, E>(
     run: (registry, { about, answer }) =>
       ThreadCommandQueue.use((queue) =>
         about.type === "failed"
-          ? Effect.asVoid(queue.discard(about.commandId))
+          ? Effect.asVoid(queue.dismiss(about.commandId))
           : queue.settleUnreadable(about.ids, answer === "delete" ? "delete" : "keep"),
       ).pipe(provideAtomRuntime(registry, runtime)),
   };

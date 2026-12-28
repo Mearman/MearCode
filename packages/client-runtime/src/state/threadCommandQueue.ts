@@ -130,10 +130,12 @@ export class ThreadCommandQueue extends Context.Service<
     /** What is stored for the thread in the order it was made, then each change. */
     readonly storedFor: (thread: ScopedThreadRef) => Stream.Stream<CommandOutboxEntries>;
     /**
-     * Takes back an entry that was never attempted, whatever its kind, or dismisses one that
-     * failed. False, with the entry kept, for one that the server may have.
+     * Takes back an entry that was never attempted, whatever its kind. False, with the entry kept,
+     * for one that the server may have.
      */
     readonly discard: (commandId: CommandId) => Effect.Effect<boolean, CommandOutboxStorageError>;
+    /** Removes a failed entry whose notice the person closed. */
+    readonly dismiss: (commandId: CommandId) => Effect.Effect<boolean, CommandOutboxStorageError>;
     /** Applies what the person chose for stored entries that this version cannot read. */
     readonly settleUnreadable: (
       ids: ReadonlyArray<string>,
@@ -295,6 +297,7 @@ const make = Effect.gen(function* () {
     stored: outbox.stored,
     storedFor: outbox.entriesOf,
     discard: outbox.discard,
+    dismiss: outbox.dismiss,
     settleUnreadable: outbox.settleUnreadable,
     keeping: outbox.keeping,
     pending,
