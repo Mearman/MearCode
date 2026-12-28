@@ -648,20 +648,44 @@ it.effect("checks a link where Tailscale says the machine is, whatever its name 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("names the addresses that a code would go to with nothing proving who answers", () =>
+it.effect("says where a code is about to go when nothing proves who answers there", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const urls = [
-        "https://box.example.com/pair",
-        `http://${BOX_ON_TAILNET}:3773`,
-        "http://127.0.0.1:4100",
-        // No code is ever sent to a plain address on a local network.
-        "http://192.168.1.20:3773",
-      ];
-      const stopped = yield* makeOnTailnet();
-      expect(yield* stopped.links.unprovenOrigins(urls)).toEqual([urls[1], urls[2]]);
-      const running = yield* makeOnTailnet(boxOnTailnet);
-      expect(yield* running.links.unprovenOrigins(urls)).toEqual([urls[2]]);
+      const b = yield* serveB(box);
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      const told = yield* Ref.make<ReadonlyArray<string>>([]);
+      const link = Effect.fnUntraced(function* (urls: readonly [string, ...Array<string>]) {
+        yield* Ref.set(told, []);
+        const [url, ...alternateUrls] = urls;
+        const { alreadyLinked } = yield* a.links.linkUnlessLinked(
+          {
+            url,
+            alternateUrls,
+            pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+            access: "auto",
+          },
+          {
+            beforeUnprovenSignIn: (origin) =>
+              linkedSessions(b).pipe(
+                Effect.orDie,
+                Effect.flatMap((sessions) =>
+                  Ref.update(told, (seen) => [...seen, `${origin} ${sessions.length}`]),
+                ),
+              ),
+          },
+        );
+        return { alreadyLinked, told: yield* Ref.get(told) };
+      });
+
+      // The other address is only kept: the code never goes there.
+      expect(yield* link([underName(b, BOX_ON_TAILNET), b.url])).toEqual({
+        alreadyLinked: false,
+        told: [],
+      });
+      expect(yield* link([b.url])).toEqual({ alreadyLinked: true, told: [] });
+      yield* a.links.unlink(box.environmentId);
+      // Told before the code left, so before there was a session.
+      expect(yield* link([b.url])).toEqual({ alreadyLinked: false, told: [`${b.url} 0`] });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

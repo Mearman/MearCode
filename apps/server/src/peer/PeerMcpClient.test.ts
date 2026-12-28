@@ -61,7 +61,6 @@ const layerFixedPeerLink = (
       list: Effect.succeed([]),
       names: Effect.succeed([]),
       get: () => Effect.succeedNone,
-      unprovenOrigins: () => Effect.succeed([]),
       unlink: () => Effect.die("unused"),
       resolve: () =>
         Effect.succeed({
@@ -443,7 +442,12 @@ it.effect.each([
       recordOutcome: (_environmentId, outcome) =>
         Effect.sync(() => kept.push(outcome.refused === true ? "refused" : outcome.error)),
     });
-    const outcome = yield* Effect.result(probe);
+    const asking = yield* Effect.forkChild(Effect.result(probe), { startImmediately: true });
+    // Asked again at once, a peer would still be busy with what made it refuse.
+    yield* TestClock.adjust(Duration.millis(400));
+    expect(kept).toEqual([]);
+    yield* TestClock.adjust(Duration.millis(100));
+    const outcome = yield* Fiber.join(asking);
     expect(outcome._tag).toBe(row.name === "stays" ? "Failure" : "Success");
     expect(kept).toEqual(row.kept);
   }),
@@ -460,7 +464,9 @@ it.effect("keeps a refusal that met the repeat of a call whose reply was lost", 
       { hint: "Repeat it.", onUnknown: Effect.void },
     );
     // What stopped the repeat does not show what the first attempt did.
-    expect((yield* Effect.flip(probe)).message).toMatch(/dropped before its reply/);
+    const asking = yield* Effect.forkChild(Effect.flip(probe), { startImmediately: true });
+    yield* TestClock.adjust(Duration.seconds(1));
+    expect((yield* Fiber.join(asking)).message).toMatch(/dropped before its reply/);
     expect(kept).toEqual([true]);
   }),
 );

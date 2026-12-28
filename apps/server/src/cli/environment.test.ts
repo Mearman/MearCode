@@ -82,6 +82,14 @@ it.effect("links a file of environments, reports each line, and fails when one d
         detail: "--from takes its addresses and pairing codes from the file.",
       });
 
+      /** How often the codes sent to `peer` were said to go to an address that proves nothing. */
+      const warnings = (peer: { readonly url: string }) =>
+        TestConsole.errorLines.pipe(
+          Effect.map(
+            (lines) =>
+              lines.filter((line) => String(line).includes(`who answers at ${peer.url}.`)).length,
+          ),
+        );
       const failed = yield* link(file).pipe(Effect.flip);
       expect(failed).toMatchObject({ _tag: "EnvironmentLinkBatchError", failed: 1, total: 3 });
       const report = (yield* reports).at(-1) ?? "";
@@ -113,6 +121,10 @@ it.effect("links a file of environments, reports each line, and fails when one d
         `${three.url}: already linked as VM 3 (environment-vm-3), left as it is`,
       );
       expect(retried).toContain("3 of 3 linked.");
+      // Two was sent a code each time. One and three were linked already, so nothing was sent.
+      expect([yield* warnings(one), yield* warnings(two), yield* warnings(three)]).toEqual([
+        1, 2, 1,
+      ]);
       expect((yield* one.linkedSessions).length).toBe(1);
       expect((yield* two.linkedSessions).length).toBe(1);
       expect((yield* three.linkedSessions).length).toBe(1);

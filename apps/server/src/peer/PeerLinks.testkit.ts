@@ -7,6 +7,7 @@ import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environm
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -236,6 +237,8 @@ export const layerLinkingEnvironment = <E = never>(
     Layer.provide(FetchHttpClient.layer),
     // Peers here are served on 127.0.0.1, so only `localhost` stands for this machine.
     Layer.provide(Layer.succeed(PeerLinks.LoopbackHost, (host) => host === "localhost")),
+    // These tests' clock stands still, so a refused request is made again at once.
+    Layer.provideMerge(Layer.succeed(PeerLinks.RefusalPause, Duration.zero)),
     // Services that act for this environment, such as delegation, name it too.
     Layer.provideMerge(
       Layer.succeed(ServerEnvironment.ServerEnvironment, {
