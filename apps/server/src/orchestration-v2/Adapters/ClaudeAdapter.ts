@@ -505,7 +505,7 @@ const STEER_TOOL_GRACE_MS = 3_000;
 const STEER_MOVE_RETRY_WINDOW = "15 seconds";
 // How long a Stop waits for the CLI to exit before the user is offered Force stop.
 const CLAUDE_STOP_CONFIRM_TIMEOUT_MS = 10_000;
-// A wake turn waits at most this long for the CLI to apply a changed model selection.
+// How long a turn, steer or settings change waits for the CLI to take new options or leave plan mode.
 const CLAUDE_LIVE_SELECTION_TIMEOUT_MS = 10_000;
 // Matches the stderr tail the SDK keeps for a CLI it spawns itself.
 const CLAUDE_STDERR_TAIL_LENGTH = 2_048;
@@ -965,9 +965,15 @@ class ClaudeMcpRegistrationTimeoutError extends Schema.TaggedError<ClaudeMcpRegi
 
 export class ClaudeBackgroundWorkBlocksQueryReplacementError extends Schema.TaggedError<ClaudeBackgroundWorkBlocksQueryReplacementError>()(
   "ClaudeBackgroundWorkBlocksQueryReplacementError",
-  {},
+  {
+    /** The process has to be replaced because it stopped answering, not because of a change. */
+    unanswered: Schema.optional(Schema.Literal(true)),
+  },
 ) {
   override get message(): string {
+    if (this.unanswered) {
+      return "Claude stopped answering, and restarting it would cancel its background or scheduled work. Send the message again later, or press Stop first to restart Claude without that work.";
+    }
     return "Claude has background or scheduled work that this model or setting change would cancel. Wait for it to finish, or press Stop, then send the message again.";
   }
 }
@@ -16711,14 +16717,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             applySelectionLiveUnlocked(live, selection).pipe(
               // Every turn start waits for the lock, so a process that stopped answering must not
               // keep it. The cleared identity makes the next turn retry or replace the process.
-              Effect.timeoutOrElse({
-                duration: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
-                orElse: () =>
+              Effect.timeout(CLAUDE_LIVE_SELECTION_TIMEOUT_MS),
+              Effect.catchTags({
+                TimeoutError: (cause) =>
                   Effect.fail(
-                    new ClaudeAgentSdkQueryRunnerError({
-                      method: "applySelection",
-                      cause: `Claude did not answer within ${CLAUDE_LIVE_SELECTION_TIMEOUT_MS} ms.`,
-                    }),
+                    new ClaudeAgentSdkQueryRunnerError({ method: "applySelection", cause }),
                   ),
               }),
             ),
@@ -16914,6 +16917,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               (canApplyClaudeSelectionLive(existing.selection, compiledSelection) &&
                 (existing.selection.apiModelId === compiledSelection.apiModelId ||
                   existing.openedPermissionMode === queryPolicy.permissionMode)));
+          let unanswered = false;
           // Switching off the gateway revokes the CLI's URLs without changing the configured commands.
           if (
             canReuse &&
@@ -16925,8 +16929,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // The replacement process starts on the pick, and Claude Code settles the model there.
             yield* applySelectionLive(existing, compiledSelection).pipe(
               Effect.catchTags({
-                ClaudeAgentSdkQueryRunnerError: (cause) =>
-                  Effect.logWarning("orchestration-v2.claude-live-selection-refused", { cause }),
+                ClaudeAgentSdkQueryRunnerError: (cause) => {
+                  unanswered = Cause.isTimeoutError(cause.cause);
+                  return Effect.logWarning("orchestration-v2.claude-live-selection-refused", {
+                    cause,
+                  });
+                },
               }),
             );
           }
@@ -16938,7 +16946,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ) {
             // A denied ExitPlanMode leaves Claude in plan mode. Restore only from plan:
             // Auto/default may reflect a policy restriction that forbids restoring bypass.
-            let answers = true;
             if (existing.permissionMode === "plan" && existing.openedPermissionMode !== "plan") {
               const restored = yield* existing.query
                 .setPermissionMode(existing.openedPermissionMode)
@@ -16955,10 +16962,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   Effect.timeoutOption(CLAUDE_LIVE_SELECTION_TIMEOUT_MS),
                 );
               if (Option.isSome(restored)) existing.permissionMode = restored.value;
-              else answers = false;
+              else unanswered = true;
             }
             if (
-              answers &&
+              !unanswered &&
               (yield* Ref.get(queryContext)) === existing &&
               !hasClaudeQueryEnded(existing) &&
               !existing.query.lostStdioRoute?.()
@@ -16975,11 +16982,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               existing.lastTurn?.input.threadId === turnInput.threadId) &&
             !hasClaudeQueryEnded(existing) &&
             ((yield* liveProcessRunsBackgroundWork(existing)) ||
-              ((existing.query.lostStdioRoute?.() ||
+              ((unanswered ||
+                existing.query.lostStdioRoute?.() ||
                 existing.mcpToolsFingerprint !== mcpSession?.tools?.fingerprint) &&
                 (yield* holdsScheduledWork(existing.nativeThreadId))))
           ) {
-            return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
+            return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError(
+              unanswered ? { unanswered } : {},
+            );
           }
 
           if (reuseLaunchSettings) {

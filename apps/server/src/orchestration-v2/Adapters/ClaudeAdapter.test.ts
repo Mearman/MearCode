@@ -5343,6 +5343,10 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     (unanswered) =>
       Effect.gen(function* () {
         const leavesPlan = unanswered === "leaving plan mode";
+        const asked = yield* Deferred.make<void>();
+        const unansweredCall = Deferred.succeed(asked, undefined).pipe(
+          Effect.andThen(Effect.never),
+        );
         const effort = (value: string): ModelSelection => ({
           instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
           model: "claude-opus-5-5",
@@ -5351,8 +5355,8 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         const h = yield* makeClaudeHarness({
           modelSelection: effort("high"),
           query: {
-            onApplyFlagSettings: () => Effect.never,
-            onSetPermissionMode: () => Effect.never,
+            onApplyFlagSettings: () => unansweredCall,
+            onSetPermissionMode: () => unansweredCall,
           },
         });
         yield* h.startTurn("One", { modelSelection: effort("high") });
@@ -5361,6 +5365,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         const next = yield* h
           .startTurn("Two", { modelSelection: effort(leavesPlan ? "high" : "low") })
           .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(asked);
         yield* TestClock.adjust("10 seconds");
         yield* Fiber.join(next);
         assert.equal(h.claude.processCount(), 2);
@@ -10105,6 +10110,45 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           }
           yield* h.finishTurn();
         }
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["the options of the next turn", "leaving plan mode"])(
+    "keeps a scheduled wakeup when Claude does not answer %s, and says why the message waits",
+    (unanswered) =>
+      Effect.gen(function* () {
+        const leavesPlan = unanswered === "leaving plan mode";
+        const asked = yield* Deferred.make<void>();
+        const unansweredCall = Deferred.succeed(asked, undefined).pipe(
+          Effect.andThen(Effect.never),
+        );
+        const effort = (value: string): ModelSelection => ({
+          instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          model: "claude-opus-5-5",
+          options: [{ id: "effort", value }],
+        });
+        const h = yield* makeClaudeHarness({
+          modelSelection: effort("high"),
+          query: {
+            onApplyFlagSettings: () => unansweredCall,
+            onSetPermissionMode: () => unansweredCall,
+          },
+        });
+        yield* startScheduleWakeupTurn(h);
+        if (leavesPlan) yield* h.claude.emitAndWait(F.status(null, { permissionMode: "plan" }));
+        const next = yield* h
+          .startTurn("Two", { modelSelection: effort(leavesPlan ? "high" : "low") })
+          .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(asked);
+        yield* TestClock.adjust("10 seconds");
+        const refused = yield* Fiber.join(next);
+        const failure = makeProviderFailure({ cause: refused, class: "provider_error" });
+        assert.equal(failure.code, "background_work_running");
+        assert.include(failure.message, "Claude stopped answering");
+        assert.notInclude(failure.message, "setting change");
+        assert.equal(h.claude.processCount(), 1);
+        assert.equal(h.claude.closeCount(), 0);
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
