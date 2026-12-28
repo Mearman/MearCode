@@ -102,7 +102,10 @@ describe("shownFolder", () => {
     const shown = "Git command failed in status (Unlesbarer Ordner): not a repository";
     expect(errorDisplayMessage(error, german)).toBe(shown);
     expect(thrownErrorMessage(error, german)).toBe(shown);
-    const listing = new ProjectListEntriesError({ cwd: standIn, failure: "workspace_root_not_found" });
+    const listing = new ProjectListEntriesError({
+      cwd: standIn,
+      failure: "workspace_root_not_found",
+    });
     expect(listing.message).toBe("Failed to list workspace entries in 'unreadable folder'.");
   });
 });
