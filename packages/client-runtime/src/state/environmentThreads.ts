@@ -396,7 +396,7 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
     const isTurn = yield* Effect.raceFirst(
       Effect.as(awaitLoadTurn(supervisor, session.value, "latest-page"), true),
       // The open thread asks on the next session, so on a lost one its turn never ends.
-      Effect.catch(session.value.closed, () => Effect.succeed(false)),
+      Effect.orElseSucceed(session.value.closed, () => false),
     );
     if (!isTurn) return { _tag: "unavailable" };
   }
