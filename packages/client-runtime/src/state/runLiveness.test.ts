@@ -20,6 +20,7 @@ import {
   type RunRecoveryResult,
   selectRunRecovery,
   stopAndMove,
+  threadCanRunAgain,
 } from "./runRecovery.ts";
 import type { AtomCommandResult } from "./runtime.ts";
 import { isThreadWorking } from "./threadInbox.ts";
@@ -352,6 +353,21 @@ describe("run recovery", () => {
     });
     // A worktree of its own does not need the project's folder.
     expect(choices(inFolder("/work/tree"), unreadable)).toMatchObject({ canRetry: true });
+  });
+
+  it.each([
+    ["the project's folder", { worktreePath: null }, "/work/shop", true],
+    ["a project folder not known here", { worktreePath: null }, null, true],
+    ["an unreadable project folder", { worktreePath: null }, UNREADABLE_WORKTREE_PATH, false],
+    ["its own folder", { worktreePath: "/work/tree" }, UNREADABLE_WORKTREE_PATH, true],
+    [
+      "an unreadable setting",
+      { worktreePath: null, unreadableFields: ["branch"] },
+      "/work/shop",
+      false,
+    ],
+  ] as const)("tells whether a thread can run again with %s", (_, thread, folder, expected) => {
+    expect(threadCanRunAgain(thread, folder)).toBe(expected);
   });
 
   it("offers no retry where a person's own turn would skip what holds the task back", () => {

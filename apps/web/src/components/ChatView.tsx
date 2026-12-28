@@ -336,6 +336,7 @@ import {
   readableThreadPlace,
   shownFolder,
 } from "@t3tools/client-runtime/state/thread-place";
+import { threadCanRunAgain } from "@t3tools/client-runtime/state/run-recovery";
 import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -3238,6 +3239,7 @@ export default function ChatView(props: ChatViewProps) {
             activeThreadShell.updatedAt,
           settled: activeThreadShell.settledOverride === "settled",
           requestPending: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
+          canRunAgain: threadCanRunAgain(activeThreadShell, activeProject?.workspaceRoot ?? null),
           recovery: activeThreadShell.limitRecovery ?? null,
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,

@@ -1,5 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2LimitRecovery } from "@t3tools/contracts/orchestrationV2";
+import { UNREADABLE_WORKTREE_PATH } from "@t3tools/contracts/unreadableFolder";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -33,6 +35,8 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("./RunLivenessCard", () => ({ RunRecoveryActions: () => null }));
+const project = vi.hoisted(() => ({ workspaceRoot: "/work/shop" }));
+vi.mock("../../state/entities", () => ({ useProject: () => project }));
 vi.mock("../../state/threads", () => ({ threadEnvironment: { updateMetadata: {} } }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 
@@ -44,13 +48,15 @@ function failedThread(
   resetAt: string | null,
   lastErrorCode?: string,
   lastErrorClass = "usage_limit",
+  limitRecovery: OrchestrationV2LimitRecovery | null = null,
 ): EnvironmentThreadShell {
   return {
     id: "thread-1",
     updatedAt: new Date(0).toISOString(),
     snoozedUntil: null,
     latestRun: { runId: "run-1", completedAt: new Date(0).toISOString() },
-    limitRecovery: null,
+    worktreePath: null,
+    limitRecovery,
     runtime: { status: "failed", lastErrorClass, lastErrorCode, usageLimitResetAt: resetAt },
   } as unknown as EnvironmentThreadShell;
 }
@@ -82,6 +88,35 @@ describe("UsageLimitRecoveryCard", () => {
     );
     expect(container.textContent).toContain("ChatGPT usage limit reached");
     expect(container.textContent).not.toContain("did not report a reset time");
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(
+      actions,
+    );
+  });
+
+  const resetAt = new Date(DAY_MS).toISOString();
+  it.each([
+    ["offers no resume", null, ["Snooze until reset"]],
+    [
+      "still cancels a resume",
+      { runId: "run-1", resetAt, autoResume: true } as OrchestrationV2LimitRecovery,
+      ["Cancel auto-resume", "Snooze until reset"],
+    ],
+  ])("%s while the project's folder cannot be read", (_, limitRecovery, actions) => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers({ now: 0 });
+    using _folder = { [Symbol.dispose]: () => void (project.workspaceRoot = "/work/shop") };
+    project.workspaceRoot = UNREADABLE_WORKTREE_PATH;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard
+          thread={failedThread(resetAt, undefined, "usage_limit", limitRecovery)}
+          environmentId={"env-1" as EnvironmentId}
+        />,
+      ),
+    );
     expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(
       actions,
     );
