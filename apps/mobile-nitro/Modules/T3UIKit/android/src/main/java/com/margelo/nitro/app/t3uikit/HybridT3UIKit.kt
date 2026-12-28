@@ -336,6 +336,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
 
   // Shows a Material dialog in the menu colors: the Activity's XML theme can't follow the runtime palette.
   private fun MaterialAlertDialogBuilder.showThemed(
+    activity: FragmentActivity,
     destructive: Set<Int> = emptySet(),
     beforeShow: (AlertDialog) -> Unit = {},
   ): AlertDialog {
@@ -348,6 +349,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     }
     beforeShow(dialog)
     dialog.show()
+    dialog.dismissWith(activity)
     dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle)?.setTextColor(style.foreground)
     dialog.findViewById<TextView>(android.R.id.message)?.setTextColor(style.muted)
     for (which in intArrayOf(DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEGATIVE, DialogInterface.BUTTON_NEUTRAL)) {
@@ -473,7 +475,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
             .setOnDismissListener {
               if (!resolved && cont.isActive) cont.resume(-1.0)
             }
-          val dialog = builder.showThemed()
+          val dialog = builder.showThemed(activity)
           cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
         }
       }
@@ -578,7 +580,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           builder.setOnDismissListener {
             if (!resolved && cont.isActive) cont.resume(-1.0)
           }
-          val dialog = builder.showThemed(destructive)
+          val dialog = builder.showThemed(activity, destructive)
           cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
         }
       }
@@ -614,7 +616,10 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
             }
           if (message.isNotEmpty()) builder.setMessage(message)
           val dialog =
-            builder.showThemed(if (destructive) setOf(DialogInterface.BUTTON_POSITIVE) else emptySet())
+            builder.showThemed(
+              activity,
+              if (destructive) setOf(DialogInterface.BUTTON_POSITIVE) else emptySet(),
+            )
           cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
         }
       }
@@ -786,7 +791,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
               if (!resolved && cont.isActive) cont.resume(null)
             }
             // Material's input dialogs open ready to type.
-            .showThemed { it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE) }
+            .showThemed(activity) { it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE) }
           input.requestFocus()
           cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
         }
@@ -849,7 +854,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
               if (!resolved && cont.isActive) cont.resume(null)
             }
           if (message.isNotEmpty()) builder.setMessage(message)
-          val dialog = builder.showThemed {
+          val dialog = builder.showThemed(activity) {
             it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
           }
           inputs.firstOrNull()?.requestFocus()
