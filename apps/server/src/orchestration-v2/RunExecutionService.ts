@@ -223,6 +223,31 @@ function streamedThreadId(event: ProviderAdapter.ProviderAdapterEvent): ThreadId
   return null;
 }
 
+/**
+ * Ends a run as done although its compaction failed: the conversation is as it was, and what waits
+ * behind the run can go on. The failure's row stays. A usage limit still fails it, since what waits
+ * would only meet the same limit.
+ */
+function withoutFailedCompaction(terminal: ProviderTerminalEvent): ProviderTerminalEvent {
+  if (
+    terminal.status !== "failed" ||
+    terminal.promptDropped === true ||
+    asCompactionFailure(terminal.failure).kind === undefined
+  ) {
+    return terminal;
+  }
+  return {
+    type: terminal.type,
+    driver: terminal.driver,
+    providerThreadId: terminal.providerThreadId,
+    providerTurnId: terminal.providerTurnId,
+    runOrdinal: terminal.runOrdinal,
+    status: "completed",
+    failure: null,
+    threadDisposition: terminal.threadDisposition,
+  };
+}
+
 function childTurnsContinue(terminal: ProviderTerminalEvent): boolean {
   return (
     (terminal.status === "failed" || terminal.status === "interrupted") &&
@@ -799,6 +824,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterError
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
+  /** The message is a `/compact` that nobody asked for, so its failure must hold nothing back. */
+  readonly idleCompaction?: true;
   /** Joins the write that stores the provider's turn, which then waits until the prompt is taken. */
   readonly onPromptAccepted?: Effect.Effect<
     void,
@@ -1622,7 +1649,9 @@ export const layer: Layer.Layer<
           // as a stored Stop request, so a racing Stop stays authoritative.
           const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
           if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
-            yield* writeTerminal(terminal);
+            yield* writeTerminal(
+              input.idleCompaction === true ? withoutFailedCompaction(terminal) : terminal,
+            );
           }
           if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {
             yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());

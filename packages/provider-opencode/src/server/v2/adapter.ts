@@ -3776,7 +3776,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             class: isUsageLimit(event.data.error) ? "usage_limit" : "provider_error",
             resetAt: claudeUsageLimit(message)?.resetAt ?? usageLimitResetAt(response?.body),
           });
-          if (event.data.reason === "manual") turn.compactionFailure = failure;
+          if (event.data.reason === "manual" && failure.kind !== "nothing_to_compact") {
+            turn.compactionFailure = failure;
+          }
           return yield* emitCompaction(state, turn, "failed", failure.message);
         }
         case "session.step.started":

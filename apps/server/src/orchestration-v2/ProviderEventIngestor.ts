@@ -375,27 +375,17 @@ export const layer: Layer.Layer<
     ) {
       const named = asCompactionFailure(failure);
       if (runId === undefined || named.kind === failure.kind) return failure;
-      const { messages, turnItems } = yield* projections.getThreadRecords(
-        threadId,
-        ["messages", "turnItems"],
-        {
-          messageRoles: ["user"],
-          messageRunIds: [runId],
-          turnItemRunId: runId,
-          turnItemTypes: ["compaction"],
-        },
-      );
-      // Only the message that opened the run: a later one steered into it.
-      const opened = messages.toSorted(
-        (left, right) =>
-          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
-      )[0];
-      const asked = opened !== undefined && asksToCompact(opened);
+      const opened = yield* projections.getRunMessage(threadId, runId);
+      if (opened !== undefined && asksToCompact(opened)) return named;
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemRunId: runId,
+        turnItemTypes: ["compaction"],
+      });
       const last = turnItems.toSorted((left, right) => right.ordinal - left.ordinal)[0];
       const namesIt =
         failure.kind === ("context_too_large" satisfies ProviderFailureKind) ||
         /\bcompact(?:ion|ing)?\b/iu.test(failure.message);
-      return asked || (last?.status === "failed" && namesIt) ? named : failure;
+      return last?.status === "failed" && namesIt ? named : failure;
     });
 
     const dismissNativeRequests = Effect.fn("ProviderEventIngestor.dismissNativeRequests")(
