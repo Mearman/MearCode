@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/connection";
 import { ClientCapabilities, PlatformConnectionSource } from "@t3tools/client-runtime/platform";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { nativeRequestBlock, RequestBlockProbe } from "@t3tools/client-runtime/rpc";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,7 @@ import {
   onAppStateChange,
   onNetworkPathChange,
 } from "../platform/deviceSignals.ts";
+import { t3Platform } from "../platform/native.ts";
 import { appAtomRegistry } from "../state/registry.ts";
 import { resolveNitroApplicationActiveWakeup } from "./appStateWakeups.ts";
 import * as EnvironmentCache from "./cache.ts";
@@ -174,6 +176,12 @@ const layerCapabilities = Layer.succeedContext(
       ClientCapabilities.PrimaryEnvironmentAuth.of({ bearerToken: Effect.succeedNone }),
     ),
     Context.add(ClientCapabilities.AnalyticsDevice, { id: Effect.succeedNone }),
+    Context.add(RequestBlockProbe, {
+      read: ({ address, localNetwork }) =>
+        Effect.promise(() => t3Platform().readRequestBlock(address, localNetwork)).pipe(
+          Effect.map(nativeRequestBlock),
+        ),
+    }),
     Context.add(
       ClientCapabilities.RelayDeviceIdentity,
       ClientCapabilities.RelayDeviceIdentity.of({ deviceId: Effect.succeedNone }),

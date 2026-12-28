@@ -8,6 +8,7 @@ import {
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
+  type ConnectionBlockedError,
   type ConnectionTarget,
 } from "./model.ts";
 
@@ -76,6 +77,8 @@ export interface ConnectionCatalogEntry {
   readonly enabled: boolean;
   readonly pinned?: boolean;
   readonly unsupportedReason?: string;
+  /** The refusal that `unsupportedReason` is the text of. */
+  readonly unsupportedFailure?: ConnectionBlockedError;
   readonly serverUpdateRequired?: boolean;
 }
 

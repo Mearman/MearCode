@@ -1,11 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
+import { orchestrationProtocolCompatibilityError } from "../connection/compatibility.ts";
 import { AVAILABLE_CONNECTION_STATE, PrimaryConnectionTarget } from "../connection/model.ts";
 import {
   createEnvironmentPresentationAtoms,
@@ -94,6 +96,37 @@ describe("environment summary subscriptions", () => {
       stop();
       h.registry.dispose();
     }
+  });
+});
+
+describe("a host whose version cannot work with this client", () => {
+  it("says which side to update, as text that can be translated", () => {
+    const h = harness();
+    const refusal = orchestrationProtocolCompatibilityError({
+      environmentId: FIRST,
+      label: "first",
+      platform: { os: "darwin", arch: "arm64" },
+      serverVersion: "9.0.0",
+      orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION + 1,
+      capabilities: { repositoryIdentity: true },
+    })!;
+    h.registry.set(h.catalog, {
+      isReady: true,
+      entries: new Map([
+        [
+          FIRST,
+          {
+            ...entry(FIRST),
+            unsupportedReason: refusal.message,
+            unsupportedFailure: refusal,
+          },
+        ],
+      ]),
+    });
+    const connection = h.registry.get(h.full.presentationAtom(FIRST))?.connection;
+    expect(connection).toMatchObject({ phase: "unsupported", i18nError: refusal.i18nMessage });
+    expect(connection?.error).toContain("Update your app");
+    h.registry.dispose();
   });
 });
 
