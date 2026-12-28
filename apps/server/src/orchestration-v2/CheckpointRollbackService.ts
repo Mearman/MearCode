@@ -63,6 +63,8 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
     checkpointId: CheckpointId,
+    /** Why the files cannot be restored, in words for a person. */
+    refusal: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -75,7 +77,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
       case "provider-turn-unavailable":
         return `Provider turn for rollback target ${this.checkpointId} is unavailable on provider thread ${this.providerThreadId}.`;
       case "shared-workspace":
-        return SHARED_WORKSPACE_RESTORE_MESSAGE;
+        return this.refusal ?? SHARED_WORKSPACE_RESTORE_MESSAGE;
       case "unexpected-failure":
         return ROLLBACK_FAILED_MESSAGE;
     }
@@ -88,11 +90,12 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a turn that cannot be read and a held Git
- * index lock get their own explanation; other reasons carry internal ids or raw Git
+ * The message clients see when a rollback fails. Only a refused file restore, a turn that cannot be
+ * read and a held Git index lock get their own explanation; other reasons carry internal ids or raw Git
  * output, so they fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
+  if (error.reason === "shared-workspace") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
@@ -325,9 +328,10 @@ export const layer: Layer.Layer<
         projects,
         path,
       });
-      const sharedWorkspace = () =>
+      const refused = (refusal: string) =>
         new CheckpointRollbackExecutionError({
           reason: "shared-workspace",
+          refusal,
           threadId: input.threadId,
           providerThreadId: input.providerThreadId,
           checkpointId: input.checkpointId,
@@ -394,7 +398,8 @@ export const layer: Layer.Layer<
                 ),
               );
             if (leftover) {
-              if ((yield* restoreRefusal) !== null) return yield* sharedWorkspace();
+              const refusal = yield* restoreRefusal;
+              if (refusal !== null) return yield* refused(refusal);
               yield* Effect.uninterruptible(
                 Effect.gen(function* () {
                   const aside = yield* fileSystem.makeTempDirectory({
@@ -413,7 +418,8 @@ export const layer: Layer.Layer<
         }
       }
 
-      if (restoreFiles && (yield* restoreRefusal) !== null) return yield* sharedWorkspace();
+      const refusal = restoreFiles ? yield* restoreRefusal : null;
+      if (refusal !== null) return yield* refused(refusal);
 
       // Before the provider conversation changes: a rewind with nothing to restore is refused.
       const readable =

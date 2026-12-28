@@ -21,8 +21,14 @@ const STOPPED_SUBAGENT_STATUSES = new Set(["completed", "interrupted", "cancelle
 export const SHARED_WORKSPACE_RESTORE_MESSAGE =
   "File restore requires an isolated worktree. This workspace may contain changes from another thread or a side chat. Rewind the conversation without restoring files instead, or delete side chats you no longer need.";
 
-const unreadableFolderRestoreMessage = (title: string | null) =>
-  `File restore needs to know that no other thread uses this folder, and ${title === null ? "the folder of another thread" : `the folder of the thread "${title}"`} cannot be read. Set that thread's folder again or delete the thread, or rewind the conversation without restoring files instead.`;
+interface UnknownFolder {
+  readonly owner: "thread" | "project";
+  readonly title: string | null;
+  readonly problem: "read" | "checked";
+}
+
+const unknownFolderRestoreMessage = ({ owner, title, problem }: UnknownFolder) =>
+  `File restore needs to know that no other thread uses this folder, and the folder of ${title === null ? `another ${owner}` : `the ${owner} "${title}"`} cannot be ${problem}. Set that ${owner}'s folder again or delete the ${owner}, or rewind the conversation without restoring files instead.`;
 
 /**
  * Why the files of a checkpoint cannot be restored, or null when no other thread uses the folder.
@@ -51,7 +57,7 @@ export const checkpointRestoreRefusal = Effect.fn("orchestrationV2.checkpointRes
     };
     const worktreePath = thread.worktreePath;
     let shared = worktreePath == null;
-    let unreadable: RestoreIsolationThread | undefined;
+    let unknown: UnknownFolder | undefined;
     if (!shared && worktreePath !== null) {
       // Storage cleanup may have removed the worktree; rollback recreates it.
       const resolve = Effect.fnUntraced(function* (target: string) {
@@ -205,7 +211,10 @@ export const checkpointRestoreRefusal = Effect.fn("orchestrationV2.checkpointRes
           return true;
         });
         const checkedPaths = new Set<string>();
-        const projectRoots = new Map<RestoreIsolationThread["projectId"], string | null>();
+        const threadsProjects = new Map<
+          RestoreIsolationThread["projectId"],
+          ProjectStore.ProjectRow | null
+        >();
         const sessionCwds = yield* projections.getLiveSessionCwds();
         for (const otherThread of threads) {
           if (otherThread.id === thread.id) continue;
@@ -215,28 +224,52 @@ export const checkpointRestoreRefusal = Effect.fn("orchestrationV2.checkpointRes
             continue;
           }
           // It might be this folder. A thread that surely uses it still gives the better reason.
-          if (otherThread.folder === "unreadable") unreadable ??= otherThread;
-          const paths = [
+          const ownThread = { owner: "thread", title: otherThread.title } as const;
+          if (otherThread.folder === "unreadable") unknown ??= { ...ownThread, problem: "read" };
+          const paths: Array<Omit<UnknownFolder, "problem"> & { readonly cwd: string }> = [
             otherThread.folder === "unreadable" ? null : otherThread.worktreePath,
             ...(scopeCwds.get(otherThread.id) ?? []).map((scope) => scope.cwd),
             // Errored sessions can still stream. Shared sessions retain another thread's opening cwd;
             // turn worktrees and project roots are already covered here.
             ...(sessionCwds.get(otherThread.id) ?? []).map((session) => session.cwd),
-          ].filter((value): value is string => value !== null);
-          if (otherThread.worktreePath === null) {
-            let root = projectRoots.get(otherThread.projectId);
-            if (root === undefined) {
-              const project = yield* projects.get(otherThread.projectId, { includeDeleted: true });
-              root = Option.isSome(project) ? project.value.workspaceRoot : null;
-              projectRoots.set(otherThread.projectId, root);
+          ].flatMap((cwd) => (cwd === null ? [] : [{ cwd, ...ownThread }]));
+          if (otherThread.worktreePath === null && otherThread.folder === "readable") {
+            let project = threadsProjects.get(otherThread.projectId);
+            if (project === undefined) {
+              project = Option.getOrNull(
+                yield* projects.get(otherThread.projectId, { includeDeleted: true }),
+              );
+              threadsProjects.set(otherThread.projectId, project);
             }
-            if (root === null) return SHARED_WORKSPACE_RESTORE_MESSAGE;
-            paths.push(root);
+            if (project === null) return SHARED_WORKSPACE_RESTORE_MESSAGE;
+            const isUnreadable = (field: string) => project.unreadableFields?.includes(field);
+            const itsProject = {
+              owner: "project",
+              title: isUnreadable("title") ? null : project.title,
+            } as const;
+            if (isUnreadable("workspaceRoot")) unknown ??= { ...itsProject, problem: "read" };
+            else paths.push({ cwd: project.workspaceRoot, ...itsProject });
           }
-          for (const candidate of paths) {
+          for (const { cwd: candidate, owner, title } of paths) {
             if (checkedPaths.has(candidate)) continue;
             checkedPaths.add(candidate);
-            const otherCwd = yield* resolve(candidate);
+            const otherCwd = yield* resolve(candidate).pipe(
+              // A path that the system refuses says nothing about which folder it stands for.
+              Effect.catchTags({ PlatformError: () => Effect.succeed(null) }),
+            );
+            if (otherCwd === null) {
+              // Only a thread that was read in part comes with its title.
+              const titles =
+                unknown === undefined && owner === "thread" && title === null
+                  ? yield* projections.getThreadTitles([otherThread.id])
+                  : {};
+              unknown ??= {
+                owner,
+                title: titles[otherThread.id] ?? title,
+                problem: "checked",
+              };
+              continue;
+            }
             if (
               restored.some((folder) => contains(folder, otherCwd) || contains(otherCwd, folder))
             ) {
@@ -249,6 +282,6 @@ export const checkpointRestoreRefusal = Effect.fn("orchestrationV2.checkpointRes
       }
     }
     if (shared) return SHARED_WORKSPACE_RESTORE_MESSAGE;
-    return unreadable === undefined ? null : unreadableFolderRestoreMessage(unreadable.title);
+    return unknown === undefined ? null : unknownFolderRestoreMessage(unknown);
   },
 );
