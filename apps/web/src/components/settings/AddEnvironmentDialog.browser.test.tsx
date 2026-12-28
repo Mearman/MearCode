@@ -176,22 +176,21 @@ describe("AddEnvironmentDialog", () => {
       </ToastProvider>,
     );
 
+    // Notifications are dialogs too, so the form is found by its name.
+    const form = page.getByRole("dialog", { name: "Add Environment" });
     await openDialogOnSsh();
     await userEvent.fill(page.getByPlaceholder("Search hosts or type devbox"), "devbox");
-    await userEvent.click(
-      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
-    );
+    await userEvent.click(form.getByRole("button", { name: "Add environment" }));
     await expect.element(page.getByText(/^A slow machine can take/)).toBeVisible();
-    await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Close" }));
-    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(form).not.toBeInTheDocument();
 
     await openDialogOnSsh();
     await expect.element(page.getByPlaceholder("Search hosts or type devbox")).toBeEnabled();
     fail(AsyncResult.fail(new Error("devbox did not answer")));
     await expect.element(page.getByText("Could not add backend").first()).toBeInTheDocument();
     // The error belongs to the closed attempt, not to the form that is open now.
-    await expect
-      .element(page.getByRole("dialog", { name: "Add Environment" }).getByRole("alert"))
-      .not.toBeInTheDocument();
+    await expect.element(form).toBeVisible();
+    await expect.element(form.getByRole("alert")).not.toBeInTheDocument();
   });
 });
