@@ -3772,19 +3772,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           candidate.runId === queuedRun.id &&
           candidate.messageId === queuedRun.userMessageId,
       );
-      const storedProviderThread = projection.providerThreads.find(
+      const boundProviderThread = projection.providerThreads.find(
         (candidate) => candidate.id === providerThreadId,
       );
       const storedCheckpointScope = projection.checkpointScopes.find(
         (scope) => scope.id === rootNode?.checkpointScopeId,
       );
-      if (
-        rootNode === undefined ||
-        attempt === undefined ||
-        queuedMessage === undefined ||
-        storedProviderThread === undefined ||
-        (rootNode.checkpointScopeId !== null && storedCheckpointScope === undefined)
-      ) {
+      if (rootNode === undefined || attempt === undefined || queuedMessage === undefined) {
         return yield* new OrchestratorDispatchError({
           commandId,
           commandType: "message.dispatch",
@@ -3809,6 +3803,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
+      const reserveProviderThread = (nativeThreadId: string): OrchestrationV2ProviderThread => ({
+        id: idAllocator.derive.providerThread({ driver: targetAdapter.driver, nativeThreadId }),
+        driver: targetAdapter.driver,
+        providerInstanceId: queuedRun.providerInstanceId,
+        providerSessionId: null,
+        appThreadId: threadId,
+        ownerNodeId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "not_loaded",
+        firstRunOrdinal: null,
+        lastRunOrdinal: null,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      // A heal can have set aside the conversation that the run was queued on.
+      const storedProviderThread =
+        boundProviderThread ?? reserveProviderThread(`pending:${queuedRun.id}`);
       const followsCurrent = followsCurrentConversation(queuedMessage);
       const freshContext = queuedRun.freshContext === true;
       // A scheduled fresh run is a side conversation, so it must not drop the fork's context.
@@ -3832,6 +3846,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const followsLatestContext =
         !freshContext &&
         (followsCurrent ||
+          boundProviderThread === undefined ||
           storedProviderThread.providerInstanceId !== queuedRun.providerInstanceId ||
           providerThreadPredatesBoundary(storedProviderThread, contextBoundary) ||
           retiredByCompaction.has(storedProviderThread.id) ||
@@ -3857,32 +3872,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               storedProviderThread.nativeThreadRef !== null)
           ? undefined
           : storedProviderThread;
-      const queuedProviderThread: OrchestrationV2ProviderThread = targetProviderThread ?? {
-        id: idAllocator.derive.providerThread({
-          driver: targetAdapter.driver,
+      const queuedProviderThread =
+        targetProviderThread ??
+        reserveProviderThread(
           // The queue reserved `pending:<run>` for this run; another run may have taken it. An edit
           // that moved the run to another instance of the same driver must not replace that row.
-          nativeThreadId: freshContext
+          freshContext
             ? `pending:${queuedRun.id}:fresh`
             : storedProviderThread.providerInstanceId === queuedRun.providerInstanceId
               ? `pending:${queuedRun.id}`
               : `pending:${queuedRun.id}:${queuedRun.providerInstanceId}`,
-        }),
-        driver: targetAdapter.driver,
-        providerInstanceId: queuedRun.providerInstanceId,
-        providerSessionId: null,
-        appThreadId: threadId,
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
-        status: "not_loaded",
-        firstRunOrdinal: null,
-        lastRunOrdinal: null,
-        handoffIds: [],
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
-      };
+        );
       const rollback = changesProviderThread(projection.thread, queuedProviderThread)
         ? yield* pendingRollback(projection.thread)
         : undefined;
@@ -3900,7 +3900,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 Effect.suspend(() => {
                   if (rewindStarts.get(threadId) !== start) return Effect.void;
                   rewindStarts.delete(threadId);
-                  return startNextQueuedRun(threadId, options).pipe(Effect.asVoid);
+                  return startNextQueuedRunAfterCommit(threadId, options);
                 }),
               ),
             ),
@@ -4380,7 +4380,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             };
       const executionIdentityEvents: ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> =
         reusableCheckpointScope === undefined ||
-        storedProviderThread.id !== queuedProviderThread.id ||
+        providerThreadId !== queuedProviderThread.id ||
+        boundProviderThread === undefined ||
         attempt.providerInstanceId !== queuedRun.providerInstanceId
           ? [
               {
@@ -4609,10 +4610,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
     (effect, threadId, options?) =>
       effect.pipe(
-        Effect.catch((cause) =>
-          failQueuedRunStart(threadId, cause, options?.queuedRunId).pipe(
-            Effect.as({ _tag: "start_failed" as const }),
-          ),
+        Effect.catchIf(
+          // A heal repairs the thread and the start runs again, so the message has not failed.
+          (cause) => !isUndecodableRecord(cause),
+          (cause) =>
+            failQueuedRunStart(threadId, cause, options?.queuedRunId).pipe(
+              Effect.as({ _tag: "start_failed" as const }),
+            ),
         ),
       ),
   );
@@ -4625,6 +4629,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         outcome._tag === "held" && outcome.leftUnheld
           ? Effect.asVoid(startNextQueuedRunOnce(args[0]))
           : Effect.void,
+      ),
+    );
+
+  /** Takes the thread's lock, so it is only for a fiber that does not hold one. */
+  const startNextQueuedRunHealing = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
+    withHealing(args[0], threadDispatch.withLock(args[0], startNextQueuedRun(...args))).pipe(
+      // Such a fiber can be forked under a lock and inherit that it is held.
+      Effect.provideService(ThreadCommandExecutor.HeldThreadLock, undefined),
+    );
+
+  /**
+   * For after a command that has committed. A heal runs the command again, and a stored one does not
+   * start the queue again, so past an unreadable record the start follows once the lock is free.
+   */
+  const healedQueueStarts = yield* FiberSet.make<void>();
+  const startNextQueuedRunAfterCommit = (...args: Parameters<typeof startNextQueuedRunOnce>) =>
+    startNextQueuedRun(...args).pipe(
+      Effect.catchIf(isUndecodableRecord, () =>
+        startNextQueuedRunHealing(...args).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to start the queue after healing a thread", {
+              threadId: args[0],
+              cause,
+            }),
+          ),
+          FiberSet.run(healedQueueStarts),
+          Effect.asVoid,
+        ),
       ),
     );
 
@@ -4740,7 +4772,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   /** For after a command that has committed, whose refusal a failure here must not be taken for. */
   const startQueueAfterCommit = (threadId: ThreadId, after: string) =>
-    startNextQueuedRun(threadId, { latestRunEnded: true }).pipe(
+    startNextQueuedRunAfterCommit(threadId, { latestRunEnded: true }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.interrupt
@@ -4760,7 +4792,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     continuation.over.pipe(
       // Outside the thread's lock, which the continuation needs to start its run.
       Effect.andThen((): Effect.Effect<void, unknown> =>
-        threadDispatch.withLock(threadId, startNextQueuedRun(threadId, { latestRunEnded: true })),
+        startNextQueuedRunHealing(threadId, { latestRunEnded: true }),
       ),
       Effect.catchCause((cause) =>
         Effect.logWarning("Failed to start the queue after a restart continuation", {
@@ -4877,12 +4909,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const releaseUnattendedHolds = Effect.fn("Orchestrator.releaseUnattendedHolds")(function* (
     threadId: ThreadId,
     completedRunId: RunId,
+    /** For a run that a heal set aside, so that no row tells its place. */
+    setAsideOrdinal?: number,
   ) {
-    const held = yield* projectionStore.getHeldQueuedRuns(threadId);
+    // A heal that stopped the thread told the person that what is queued waits for them.
+    const held = (yield* projectionStore.getHeldQueuedRuns(threadId)).filter(
+      (run) => setAsideOrdinal === undefined || queueHoldCauseOf(run) !== "stopped",
+    );
     if (held.length === 0) return;
     const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
     const completedRun = runs.find((run) => run.id === completedRunId);
-    if (completedRun === undefined) return;
+    if (completedRun === undefined && setAsideOrdinal === undefined) return;
+    const ranAfter = (run: OrchestrationV2Run) =>
+      completedRun === undefined
+        ? setAsideOrdinal !== undefined && run.ordinal > setAsideOrdinal
+        : runRanAfter(run, completedRun);
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
       ["messages", "turnItems"],
@@ -4891,22 +4932,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turnItemTypes: ["run_interrupt_request"],
         turnItemStatuses: ["completed"],
         // A Stop can also name a continuation that a restart cut before it started.
-        turnItemRunIds: runs
-          .filter(
-            (run) =>
-              run.id === completedRunId ||
-              (run.status === "cancelled" &&
+        turnItemRunIds: [
+          completedRunId,
+          ...runs
+            .filter(
+              (run) =>
+                run.status === "cancelled" &&
                 run.startedAt === null &&
                 run.restartContinuationOfRunId !== undefined &&
-                runRanAfter(run, completedRun)),
-          )
-          .map((run) => run.id),
+                ranAfter(run),
+            )
+            .map((run) => run.id),
+        ],
       },
     );
     // Only the newest run completing shows the thread moved past the hold; a late or
     // bookkeeping update to an older run, overtaken by a failure or Stop, does not.
+    const latest = latestExecutedRun(runs);
     if (
-      latestExecutedRun(runs)?.id !== completedRunId ||
+      (completedRun === undefined
+        ? latest !== null && ranAfter(latest)
+        : latest?.id !== completedRunId) ||
       projection.turnItems.length > 0 ||
       worktreeSetupPending({ ...projection, runs })
     )
@@ -21698,7 +21744,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.type === "thread.runtime-mode.set" && runtimeModeCeiling !== undefined)
     ) {
       yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, {
+        startNextQueuedRunAfterCommit(command.threadId, {
           userStarted: command.type === "queue.resume" || command.type === "queued-run.start",
           ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
         }),
@@ -21738,7 +21784,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.handoff === null || command.handoff.state === "failed"))
     ) {
       yield* mapDispatchError(command)(
-        startNextQueuedRun(command.threadId, { latestRunEnded: true }),
+        startNextQueuedRunAfterCommit(command.threadId, { latestRunEnded: true }),
       );
     }
 
@@ -21759,7 +21805,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "thread.pull-request.unlink"
     ) {
       yield* requeueUnreadSteers(command.threadId).pipe(
-        Effect.andThen(startNextQueuedRun(command.threadId, { latestRunEnded: true })),
+        Effect.andThen(startNextQueuedRunAfterCommit(command.threadId, { latestRunEnded: true })),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
@@ -22211,57 +22257,60 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Before the parent hears of the failure: a pending continuation keeps the task open.
           const retries =
             run.status === "failed" &&
-            (yield* threadDispatch
-              .withLock(threadId, retryContinuationStart(threadId, run.id))
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Failed to schedule a restart continuation retry", {
-                    threadId,
-                    runId: run.id,
-                    cause,
-                  }).pipe(Effect.as(false)),
-                ),
-              ));
+            (yield* withHealing(
+              threadId,
+              threadDispatch.withLock(threadId, retryContinuationStart(threadId, run.id)),
+            ).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to schedule a restart continuation retry", {
+                  threadId,
+                  runId: run.id,
+                  cause,
+                }).pipe(Effect.as(false)),
+              ),
+            ));
           // The retry takes over what the run's load kept running.
           if (!retries) yield* endRestartLoad(threadId, run.id);
           // A continuation that failed for good leaves no completion to release the holds its
           // cut put on unattended messages, so a scheduled task would never run again.
           if (!retries && run.restartContinuationOfRunId !== undefined) {
-            yield* threadDispatch
-              .withLock(
+            yield* withHealing(
+              threadId,
+              threadDispatch.withLock(
                 threadId,
                 Effect.gen(function* () {
                   // Settling the pending one releases them.
                   if (yield* effectOutbox.hasPendingRestartContinuation(threadId)) return;
                   yield* releaseUnattendedHolds(threadId, run.id);
                 }),
-              )
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Failed to release holds after a failed continuation", {
-                    threadId,
-                    cause,
-                  }),
-                ),
-              );
+              ),
+            ).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to release holds after a failed continuation", {
+                  threadId,
+                  cause,
+                }),
+              ),
+            );
           }
         }
-        yield* threadDispatch
-          .withLock(
+        yield* withHealing(
+          threadId,
+          threadDispatch.withLock(
             threadId,
             finalizeDelegatedCompletionDelivery(threadId, run.id).pipe(
               Effect.andThen(reopenUnreadDelegatedSteers(threadId, run.id)),
             ),
-          )
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to settle a delegated completion delivery", {
-                threadId,
-                runId: run.id,
-                cause,
-              }),
-            ),
-          );
+          ),
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to settle a delegated completion delivery", {
+              threadId,
+              runId: run.id,
+              cause,
+            }),
+          ),
+        );
         yield* threadDispatch.withLock(threadId, retitleVoiceThread(threadId, run)).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to retitle a voice thread", {
@@ -22271,8 +22320,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           ),
         );
-        yield* threadDispatch
-          .withLock(
+        yield* withHealing(
+          threadId,
+          threadDispatch.withLock(
             threadId,
             (run.status === "completed"
               ? releaseUnattendedHolds(threadId, run.id)
@@ -22280,8 +22330,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ).pipe(
               Effect.andThen(
                 requeueUnreadSteers(threadId, [run.id]).pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("Failed to read unread steers", { threadId, cause }),
+                  Effect.catchIf(
+                    (cause) => !isUndecodableRecord(cause),
+                    (cause) =>
+                      Effect.logWarning("Failed to read unread steers", { threadId, cause }),
                   ),
                 ),
               ),
@@ -22301,12 +22353,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 }),
               ),
             ),
-          )
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
-            ),
-          );
+          ),
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
+          ),
+        );
         // Outside this thread's lock: the notice takes the sender's.
         yield* notifyDroppedSteerSenders(threadId, run.id).pipe(
           Effect.catchCause((cause) =>
@@ -22678,6 +22730,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 )
                   yield* settleRestartContinuation({ threadId, sourceRunId: run.id });
               }
+              // A heal can have set the cut run aside, before this or in its first attempt.
+              for (const sourceRunId of yield* effectOutbox.listUnsettledRestartContinuations(
+                threadId,
+              ))
+                if (!runs.some((run) => run.id === sourceRunId))
+                  yield* settleRestartContinuation({ threadId, sourceRunId });
             }).pipe(
               (settle) => withHealing(threadId, settle),
               Effect.catchCause((cause) =>
@@ -22736,6 +22794,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   /** Releases and starts the queue that waited for the thread's last pending continuation. */
   const settleQueueOnContinuation = Effect.fnUntraced(function* (
     threadId: ThreadId,
+    sourceRunId: RunId,
     source: OrchestrationV2Run | undefined,
   ) {
     // Another continuation goes ahead of the queue, and settling the last one releases it.
@@ -22766,7 +22825,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A run cancelled without a continuation keeps its queue held for the person.
     for (const run of cutRuns)
       release ||= run.status === "failed" || Option.isSome(yield* getRestartContinuation(run));
+    const setAside =
+      source === undefined
+        ? yield* projectionStore.getSetAsideCutRun(threadId, sourceRunId)
+        : undefined;
     if (latest !== null && release) yield* releaseUnattendedHolds(threadId, latest.id);
+    else if (setAside !== undefined)
+      yield* releaseUnattendedHolds(threadId, sourceRunId, setAside.ordinal);
     else if (source === undefined || !cut(source)) return;
     // What waited for a failed start's retry is held for that failure, as after the last retry.
     yield* startNextQueuedRun(threadId, { latestRunEnded: true });
@@ -22786,7 +22851,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 )
               : Effect.void;
           if (thread.deletedAt === null && thread.archivedAt === null)
-            yield* settleQueueOnContinuation(input.threadId, source).pipe(
+            yield* settleQueueOnContinuation(input.threadId, input.sourceRunId, source).pipe(
               // Nothing is being retried any more, so Stop must not stay on offer.
               Effect.tapError(() => clearMark),
             );

@@ -1253,6 +1253,32 @@ export const readSetAsideRuns = (sql: SqlClient.SqlClient, threadId: ThreadId) =
     ORDER BY ordinal
   `;
 
+/**
+ * The run, when it was set aside after a restart cut it, or as a failed continuation of a cut run,
+ * and no Stop asked to end it.
+ */
+export const readSetAsideCutRun = (sql: SqlClient.SqlClient, threadId: ThreadId, runId: RunId) =>
+  Effect.map(
+    sql<{ readonly ordinal: number }>`
+      SELECT json_extract(columns_json, '$.ordinal') AS ordinal
+      FROM fork_healed_records AS run
+      WHERE thread_id = ${threadId} AND record_kind = 'runs' AND record_id = ${runId}
+        AND discarded = 0 AND replacement_json IS NULL
+        AND (json_extract(columns_json, '$.status') = 'cancelled'
+          OR (json_extract(columns_json, '$.status') = 'failed'
+            AND CASE WHEN json_valid(payload_json)
+              THEN json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL END))
+        AND NOT EXISTS (
+          SELECT 1 FROM fork_healed_records AS stop
+          WHERE stop.thread_id = ${threadId} AND stop.record_kind = 'turn_items'
+            AND stop.unit = run.unit
+            AND json_extract(stop.columns_json, '$.type') = 'run_interrupt_request'
+            AND json_extract(stop.columns_json, '$.status') <> 'cancelled'
+        )
+    `,
+    ([run]) => run,
+  );
+
 // Every payload field by which an adapter finds where a turn starts in its conversation.
 const decodeTurnPlace = Schema.decodeUnknownOption(
   Schema.fromJsonString(

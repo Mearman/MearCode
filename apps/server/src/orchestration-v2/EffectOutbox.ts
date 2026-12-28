@@ -399,6 +399,10 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly error: string;
   }) => Effect.Effect<boolean, EffectOutboxError>;
+  /** The source runs of the thread's continuations whose stored result has not been settled. */
+  readonly listUnsettledRestartContinuations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<RunId>, EffectOutboxError>;
   /** Records that the thread's queue was settled on a continuation's stored result. */
   readonly markRestartContinuationSettled: (
     effectId: string,
@@ -1210,6 +1214,29 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "fail", effectId, cause }),
+            ),
+          ),
+      ),
+      listUnsettledRestartContinuations: Effect.fn(
+        "EffectOutbox.listUnsettledRestartContinuations",
+      )(
+        (threadId) =>
+          sql<{ readonly source_run_id: string }>`
+            SELECT json_extract(payload_json, '$.sourceRunId') AS source_run_id
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status NOT IN ('pending', 'running')
+              AND effect_type = 'provider-runtime.continue'
+              AND json_extract(payload_json, '$.unsettled') IS 1
+            ORDER BY created_at, effect_id
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.map((rows) => rows.map((row) => RunId.make(row.source_run_id))),
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "list-unsettled-continuations", cause }),
             ),
           ),
       ),

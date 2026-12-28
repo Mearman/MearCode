@@ -1538,6 +1538,11 @@ export interface ProjectionStoreV2Shape {
   readonly getSetAsideRuns: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<RecordHealing.SetAsideRun>, ProjectionStoreV2Error>;
+  /** The run, when a heal set it aside after it was cut and no Stop asked to end it. */
+  readonly getSetAsideCutRun: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<{ readonly ordinal: number } | undefined, ProjectionStoreV2Error>;
   /** The provider turns that the thread no longer shows but its agent still remembers. */
   readonly getSetAsideProviderTurns: (
     threadId: ThreadId,
@@ -8778,9 +8783,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "unsettled-continuations":
               return sql`
                 -- GLOB on the primary key reads only continuations, never every run's payload.
-                SELECT run.thread_id
+                -- A heal can have set the run aside, and its thread's queue still waits.
+                SELECT effect.thread_id
                 FROM orchestration_v2_effect_outbox AS effect
-                CROSS JOIN orchestration_v2_projection_runs AS run
+                LEFT JOIN orchestration_v2_projection_runs AS run
                   ON run.run_id = substr(effect.effect_id, length('effect:restart-continuation:') + 1)
                 WHERE effect.effect_id GLOB 'effect:restart-continuation:*'
                   AND effect.status NOT IN ('pending', 'running')
@@ -17002,6 +17008,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ),
       getSetAsideRuns: (threadId) =>
         RecordHealing.readSetAsideRuns(sql, threadId).pipe(
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        ),
+      getSetAsideCutRun: (threadId, runId) =>
+        RecordHealing.readSetAsideCutRun(sql, threadId, runId).pipe(
           Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
         ),
       getSetAsideProviderTurns: (threadId) =>
