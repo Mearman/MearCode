@@ -2,6 +2,7 @@ import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { isLiveProviderSession } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -18,11 +19,6 @@ import {
 export interface ProviderSwitchPlanV2 {
   readonly instanceChanged: boolean;
   readonly releaseProviderSessionIds: ReadonlyArray<ProviderSessionId>;
-  /**
-   * Every live session on the instance that a restart leaves, released or not. The restart resumes
-   * a native thread there, so it waits while any of them still works.
-   */
-  readonly restartedInstanceSessionIds: ReadonlyArray<ProviderSessionId>;
   readonly transition: ProviderSessionTransition;
 }
 
@@ -49,10 +45,6 @@ export class ProviderSwitchServiceV2 extends Context.Service<
   ProviderSwitchServiceV2,
   ProviderSwitchServiceV2Shape
 >()("t3/orchestration-v2/ProviderSwitchService/ProviderSwitchServiceV2") {}
-
-const isLiveProviderSession = (
-  session: OrchestrationV2ThreadProjection["providerSessions"][number],
-) => session.status !== "stopped" && session.status !== "error";
 
 export const layer: Layer.Layer<
   ProviderSwitchServiceV2,
@@ -182,10 +174,6 @@ export const layer: Layer.Layer<
           return {
             instanceChanged,
             releaseProviderSessionIds,
-            restartedInstanceSessionIds:
-              transition.type === "restart_and_resume"
-                ? currentSessions.filter(isLiveProviderSession).map((session) => session.id)
-                : [],
             transition,
           };
         },

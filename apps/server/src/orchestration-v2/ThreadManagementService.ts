@@ -2573,7 +2573,9 @@ const make = Effect.gen(function* () {
 
   // Mirrors what Orchestrator's thread.stop would change; a clause missing here leaves that work running.
   const childNeedsStop = (
-    child: ProjectionRecords<"runs" | "providerThreads" | "turnItems" | "subagents">,
+    child: ProjectionRecords<
+      "runs" | "providerThreads" | "providerSessions" | "turnItems" | "subagents"
+    >,
   ): boolean => {
     if (child.thread.deletedAt !== null) return false;
     const latestRun = child.runs.findLast((run) => run.status !== "queued");
@@ -2612,6 +2614,7 @@ const make = Effect.gen(function* () {
       derivePendingBackgroundWork({
         latestRun,
         providerThreads: child.providerThreads,
+        providerSessions: child.providerSessions,
         turnItems: child.turnItems,
         activeProviderThreadId: child.thread.activeProviderThreadId,
         runs: child.runs,
@@ -2707,7 +2710,7 @@ const make = Effect.gen(function* () {
         if (!shouldStop) {
           const child = yield* orchestrator.getThreadRecords(
             threadId,
-            ["runs", "providerThreads", "turnItems", "subagents"],
+            ["runs", "providerThreads", "providerSessions", "turnItems", "subagents"],
             {
               turnItemTypes: ["command_execution", "dynamic_tool", "subagent", "link_request"],
               turnItemStatuses: ["pending", "running", "waiting"],
