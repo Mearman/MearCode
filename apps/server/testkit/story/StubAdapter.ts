@@ -294,7 +294,8 @@ export const make = (input: {
           rememberTurn(turn, startedAt);
         }),
         compactThread: Effect.fn("Story.StubAdapter.compactThread")(function* (turn) {
-          const startedAt = yield* DateTime.now;
+          // Remembered before the answer: a provider can report the turn and then refuse the request.
+          rememberTurn(turn, yield* DateTime.now);
           yield* calls.suspend("compactThread", {
             ...base,
             threadId: turn.threadId,
@@ -302,7 +303,6 @@ export const make = (input: {
             text: turn.message.text,
             providerThreadId: turn.providerThread.id,
           });
-          rememberTurn(turn, startedAt);
         }),
         steerTurn: (steer) =>
           calls
