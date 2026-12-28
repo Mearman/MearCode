@@ -353,12 +353,18 @@ export const makeAttachmentSender = Effect.gen(function* () {
         const threads = yield* ThreadManagement.ThreadManagementService;
         if (!(yield* threads.hasAcceptedReceipt(input.commandId)))
           return yield* sendToThread(input);
-        const { runs } = yield* threads.getProjectThreadRecords(input, ["runs"], {
-          runForMessageId: input.messageId,
-        });
+        const { runs, turnItems } = yield* threads.getProjectThreadRecords(
+          input,
+          ["runs", "turnItems"],
+          {
+            runForMessageId: input.messageId,
+            firstUserMessageItemForMessageId: input.messageId,
+          },
+        );
         const run = runs[0];
         if (run === undefined) return yield* new AttachmentSendConflictError();
-        return { run };
+        const item = turnItems.find((candidate) => candidate.type === "user_message") ?? null;
+        return { run, delivery: ThreadManagement.sentMessageDelivery(item, input.mode) };
       }),
     );
   });

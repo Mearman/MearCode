@@ -91,6 +91,8 @@ export interface EnvironmentOptions {
   readonly trustedCertificates?: string;
   /** Fails a start that takes longer. Without it a start waits as long as its caller does. */
   readonly startLimit?: Duration.Duration;
+  /** Builds T3 Connect in, with its relay at this `https:` URL. Without it there is no T3 Connect. */
+  readonly relayUrl?: string;
 }
 
 /** A copy of an environment's database at one moment. */
@@ -154,6 +156,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     settings,
     featureFlags = "",
     trustedCertificates,
+    relayUrl,
     startLimit = Duration.infinity,
   }: EnvironmentOptions,
 ) {
@@ -203,9 +206,6 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
 
   // A pipe with no writer holds the server's read of it for as long as the test likes.
   const keybindings = path.join(stateDir, "keybindings.json");
-  if (holdStartup) {
-    yield* spawner.exitCode(ChildProcess.make("mkfifo", [keybindings]));
-  }
   const releaseStartup = fs.writeFileString(keybindings, "[]", { flag: "r+" });
 
   const timeSkipped = yield* Queue.unbounded<void>();
@@ -230,6 +230,13 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
           ...(trustedCertificates === undefined
             ? {}
             : { NODE_EXTRA_CA_CERTS: trustedCertificates }),
+          ...(relayUrl === undefined
+            ? {}
+            : {
+                T3CODE_RELAY_URL: relayUrl,
+                T3CODE_CLERK_PUBLISHABLE_KEY: "pk_test_example",
+                T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "example",
+              }),
         },
         stdin: "ignore",
         stdout: "pipe",
@@ -254,6 +261,14 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
   const whileStopped = Effect.suspend(() =>
     running === undefined ? Effect.void : Effect.fail(problem("has to be stopped first")),
   );
+  const holdNextStart = Effect.gen(function* () {
+    yield* whileStopped;
+    yield* fs.remove(keybindings, { force: true });
+    const exitCode = yield* spawner.exitCode(ChildProcess.make("mkfifo", [keybindings]));
+    if (Number(exitCode) !== 0) return yield* problem("could not make its startup wait");
+  });
+  if (holdStartup) yield* holdNextStart;
+
   /** Signals the server's process group. What the server spawns through Effect has groups of its own. */
   const signal = (pid: number, kind: NodeJS.Signals) =>
     Effect.sync(() => {
@@ -404,6 +419,11 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     start,
     /** Lets a server started with `holdStartup` finish starting. */
     releaseStartup,
+    /**
+     * Makes the next start of a server started with `holdStartup` wait as its first one did. Needs
+     * the server stopped or killed.
+     */
+    holdNextStart,
     /** Lets it shut down in order. */
     stop,
     /**
