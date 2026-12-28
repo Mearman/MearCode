@@ -1136,6 +1136,11 @@ const is = (behaviour) =>
   fs.existsSync(path.join(process.env.HOME ?? "", behaviour + "-" + process.pid));
 let closing = false;
 process.on("SIGTERM", () => {
+  // Begins to upgrade its database just as it is told to stop.
+  if (is("upgrades")) {
+    const log = fs.readFileSync(path.join(process.env.HOME, "upgrades-" + process.pid), "utf8");
+    fs.appendFileSync(log, "${DATABASE_MIGRATION_PROGRESS_MESSAGE}\\n");
+  }
   if (!closing && !is("stubborn")) process.exit(0);
 });
 let asked = false;
@@ -1713,7 +1718,12 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
   } as const;
   type ServerState = keyof typeof serverStates;
 
-  const recordServer = (state: ServerState, topology: (typeof topologies)[number]) =>
+  // A released app starts its server without an ID and records none.
+  const recordServer = (
+    state: ServerState,
+    topology: (typeof topologies)[number],
+    launchedBy: "this app" | "a released app" = "this app",
+  ) =>
     Effect.gen(function* () {
       const prepared = yield* prepare("an unrelated process");
       const { fs, home, fakeServer, stateDir } = prepared;
@@ -1738,6 +1748,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
             `${port}`,
             "--base-dir",
             `${home}/.t3`,
+            ...(launchedBy === "this app" ? ["--launch-id", `${port}-1`] : []),
           ],
           { env: { HOME: home }, extendEnv: true, detached: false },
         ),
@@ -1776,6 +1787,9 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
       yield* fs.writeFileString(`${stateDir}/port`, `${port}\n`);
       yield* fs.writeFileString(`${stateDir}/managed`, "managed\n");
       yield* fs.writeFileString(`${stateDir}/server.log`, `${log}\n`);
+      if (launchedBy === "this app") {
+        yield* fs.writeFileString(`${stateDir}/server-id`, `${recordedPid} ${port}-1\n`);
+      }
       if (start !== "none") {
         const startedAt =
           start === "fresh" ? Math.floor((yield* Clock.currentTimeMillis) / 1000) : 0;
@@ -1785,6 +1799,34 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         );
       }
       return { ...prepared, port, serverPid, recordedPid };
+    });
+
+  /**
+   * Hands the live server's record to another desktop's connection. This connection keeps the record
+   * of a server that is gone and had the same home and port.
+   */
+  const leaveDeadRecord = (
+    server: Effect.Success<ReturnType<typeof recordServer>>,
+    launchedBy: "this app" | "a released app",
+  ) =>
+    Effect.gen(function* () {
+      const { fs, home, port, stateDir } = server;
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const live = `${home}/.t3/ssh-launch/live-state`;
+      yield* fs.rename(stateDir, live);
+      yield* fs.writeFileString(`${live}/launcher`, `${"b".repeat(32)}\n`);
+      const gone = yield* realSpawner.spawn(ChildProcess.make(process.execPath, ["-e", ""]));
+      yield* gone.exitCode;
+      yield* fs.makeDirectory(stateDir);
+      yield* fs.writeFileString(`${stateDir}/launcher`, `${"a".repeat(32)}\n`);
+      yield* fs.writeFileString(`${stateDir}/pid`, `${gone.pid}\n`);
+      yield* fs.writeFileString(`${stateDir}/port`, `${port}\n`);
+      yield* fs.writeFileString(`${stateDir}/managed`, "managed\n");
+      if (launchedBy === "this app") {
+        yield* fs.writeFileString(`${stateDir}/server-id`, `${gone.pid} ${port}-2\n`);
+        yield* fs.writeFileString(`${stateDir}/starting`, `${gone.pid} - 0 timed-out\n`);
+      }
+      return live;
     });
 
   const eachTopology = <Row extends object>(rows: ReadonlyArray<Row>) =>
@@ -1827,6 +1869,61 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         assert.equal(Result.isSuccess(disconnected), killed);
         assert.equal(yield* isRunning(server.serverPid), !killed);
         assert.equal(yield* server.fs.exists(`${server.stateDir}/pid`), !killed);
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live.each([
+      { state: "answered", launchedBy: "this app" },
+      { state: "answered", launchedBy: "a released app" },
+      { state: "out of time", launchedBy: "this app" },
+      { state: "out of time", launchedBy: "a released app" },
+    ] as const)(
+      "with the record of a dead server of $launchedBy leaves another desktop's on the same port that is $state",
+      ({ state, launchedBy }) =>
+        Effect.gen(function* () {
+          const server = yield* recordServer(state, "below a wrapper");
+          const live = yield* leaveDeadRecord(server, launchedBy);
+          yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+            manager.disconnectEnvironment(target),
+          ).pipe(
+            Effect.provide(managerLayer(server.sshAsLocalShell, server.fakeServer, "a".repeat(32))),
+          );
+          assert.isFalse(yield* server.fs.exists(`${server.stateDir}/pid`));
+          assert.isTrue(yield* isRunning(server.serverPid));
+          assert.isTrue(yield* isRunning(server.recordedPid));
+          assert.equal(Number(yield* server.fs.readFileString(`${live}/pid`)), server.recordedPid);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live.each([
+      { topology: "on its own", stopped: true },
+      { topology: "below a wrapper", stopped: true },
+      // The released app had no way to tell whose such a server is, and left it running.
+      { topology: "left by its wrapper", stopped: false },
+    ] as const)(
+      "stops a server that a released app launched, $topology: $stopped",
+      ({ topology, stopped }) =>
+        Effect.gen(function* () {
+          const server = yield* recordServer("answered", topology, "a released app");
+          yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+            manager.disconnectEnvironment(target),
+          ).pipe(Effect.provide(managerLayer(server.sshAsLocalShell, server.fakeServer)));
+          assert.isFalse(yield* server.fs.exists(`${server.stateDir}/pid`));
+          assert.equal(yield* isRunning(server.serverPid), !stopped);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("does not kill a server that begins to upgrade as it is told to stop", () =>
+      Effect.gen(function* () {
+        const server = yield* recordServer("starting", "below a wrapper");
+        const { fs, home, serverPid, stateDir } = server;
+        yield* fs.writeFileString(`${home}/stubborn-${serverPid}`, "");
+        yield* fs.writeFileString(`${home}/upgrades-${serverPid}`, `${stateDir}/server.log`);
+        const disconnected = yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+          Effect.result(manager.disconnectEnvironment(target)),
+        ).pipe(Effect.provide(managerLayer(server.sshAsLocalShell, server.fakeServer)));
+        assert.isTrue(Result.isFailure(disconnected));
+        assert.isTrue(yield* isRunning(serverPid));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
 
@@ -1970,6 +2067,92 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         assert.equal(launch.exitCode, 0, launch.stderr);
         assert.isFalse(yield* isRunning(server.serverPid));
         assert.isFalse(yield* isRunning(server.recordedPid));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live.each(["this app", "a released app"] as const)(
+      "with the record of a dead server of %s adopts another desktop's on the same port",
+      (launchedBy) =>
+        Effect.gen(function* () {
+          const server = yield* recordServer("answered", "below a wrapper");
+          yield* leaveDeadRecord(server, launchedBy);
+          const key = server.stateDir.slice(server.stateDir.lastIndexOf("/") + 1);
+          // A newer app replaces its own server, but never this one.
+          const launch = yield* launchWith(server, {
+            key,
+            launcherId: "a".repeat(32),
+            runnerChanged: true,
+          });
+          assert.equal(launch.exitCode, 0, launch.stderr);
+          assert.include(launch.stdout, '"serverKind":"external"');
+          assert.isTrue(yield* isRunning(server.serverPid));
+          assert.isTrue(yield* isRunning(server.recordedPid));
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live.each([
+      { topology: "on its own", kind: "managed" },
+      { topology: "below a wrapper", kind: "managed" },
+      { topology: "left by its wrapper", kind: "external" },
+    ] as const)(
+      "uses a server that a released app launched, $topology, as $kind",
+      ({ topology, kind }) =>
+        Effect.gen(function* () {
+          const server = yield* recordServer("answered", topology, "a released app");
+          const key = server.stateDir.slice(server.stateDir.lastIndexOf("/") + 1);
+          const launch = yield* launchWith(server, { key });
+          assert.equal(launch.exitCode, 0, launch.stderr);
+          assert.include(launch.stdout, `"serverKind":"${kind}"`);
+          assert.isTrue(yield* isRunning(server.serverPid));
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("stops its recorded server, and not the one it adopts in its place", () =>
+      Effect.gen(function* () {
+        const server = yield* recordServer("starting", "below a wrapper");
+        const { fs, home, fakeServer } = server;
+        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const port = yield* freeLoopbackPort;
+        const adopted = yield* realSpawner.spawn(
+          ChildProcess.make(
+            process.execPath,
+            [
+              fakeServer,
+              "serve",
+              "--host",
+              "127.0.0.1",
+              "--port",
+              `${port}`,
+              "--base-dir",
+              `${home}/.t3`,
+              "--launch-id",
+              `${port}-1`,
+            ],
+            { env: { HOME: `${home}/elsewhere` }, extendEnv: true, detached: false },
+          ),
+        );
+        yield* adopted.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
+        const key = server.stateDir.slice(server.stateDir.lastIndexOf("/") + 1);
+        const launch = yield* launchWith(server, { key });
+        assert.equal(launch.exitCode, 0, launch.stderr);
+        assert.include(launch.stdout, `"remotePort":${port},"serverKind":"external"`);
+        assert.isTrue(yield* isRunning(Number(adopted.pid)));
+        assert.isFalse(yield* isRunning(server.serverPid));
+        assert.isFalse(yield* isRunning(server.recordedPid));
+        assert.isFalse(yield* fs.exists(`${server.stateDir}/pid`));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("does not kill a server that begins to upgrade as it is replaced", () =>
+      Effect.gen(function* () {
+        const server = yield* recordServer("out of time", "below a wrapper");
+        const { fs, home, serverPid, stateDir } = server;
+        yield* fs.writeFileString(`${home}/stubborn-${serverPid}`, "");
+        yield* fs.writeFileString(`${home}/upgrades-${serverPid}`, `${stateDir}/server.log`);
+        const key = stateDir.slice(stateDir.lastIndexOf("/") + 1);
+        const launch = yield* launchWith(server, { key });
+        assert.equal(launch.exitCode, 1);
+        assert.isTrue(yield* isRunning(serverPid));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
 

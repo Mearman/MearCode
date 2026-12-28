@@ -105,6 +105,18 @@ describe("isEntrypoint", () => {
 });
 
 describe("t3 CLI", () => {
+  it("serve accepts the ID by which the SSH launch script finds its server again", () => {
+    // The bad port ends it before it starts, and has to be all that it complains about.
+    const result = NodeChildProcess.spawnSync(
+      process.execPath,
+      [binPath, "serve", "--port", "none", "--launch-id", "1700000000-42"],
+      { encoding: "utf8" },
+    );
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain("port");
+    expect(`${result.stdout}${result.stderr}`).not.toContain("launch-id");
+  });
+
   // regression: #62813
   it.skipIf(!isLinux)("doctor restarts the service when its terminal hangs up", () => {
     const dir = makeTempDir();

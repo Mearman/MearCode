@@ -84,7 +84,11 @@ type OwnerTopology = "on its own" | "below a wrapper" | "left by its wrapper";
 
 // A process holding the ownership lock with the command line the SSH launch script starts. A host
 // wrapper passes no signal on to the server below it, and may have ended.
-const spawnSshLaunchedOwner = (userdata: string, topology: OwnerTopology = "on its own") =>
+const spawnSshLaunchedOwner = (
+  userdata: string,
+  topology: OwnerTopology = "on its own",
+  launchedBy: "this app" | "a released app" = "this app",
+) =>
   Effect.acquireRelease(
     Effect.promise(async () => {
       const hold = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(`${userdata}/server-owner.sqlite`)}); db.exec("BEGIN EXCLUSIVE"); console.log(process.pid); setInterval(() => {}, 1000);`;
@@ -101,6 +105,7 @@ const spawnSshLaunchedOwner = (userdata: string, topology: OwnerTopology = "on i
           "3999",
           "--base-dir",
           userdata.slice(0, -"/userdata".length),
+          ...(launchedBy === "this app" ? ["--launch-id", "1700000000-1"] : []),
         ],
         { stdio: ["ignore", "pipe", "inherit"] },
       );
@@ -290,6 +295,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
           yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
           yield* fs.writeFileString(`${launchDir}/pid`, `${child.pid}\n`);
           yield* fs.writeFileString(`${launchDir}/port`, "3999\n");
+          yield* fs.writeFileString(`${launchDir}/server-id`, `${child.pid} 1700000000-1\n`);
           if (start !== undefined) {
             yield* fs.writeFileString(`${launchDir}/starting`, `${child.pid} ${start}\n`);
           }
@@ -307,6 +313,49 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
           }
           // The home is free only once the server is gone, whatever happened to its wrapper.
           assert.equal(yield* DesktopHomeOwner.reclaimHomeFromSshServer(), reclaims);
+        }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.live.each(["this app", "a released app"] as const)(
+    "does not take a live server of %s for the dead one of another connection",
+    (launchedBy) =>
+      withTempHome((userdata) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const launches = `${userdata.slice(0, -"/userdata".length)}/ssh-launch`;
+          const { child, holder } = yield* spawnSshLaunchedOwner(
+            userdata,
+            "on its own",
+            launchedBy,
+          );
+          const gone = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]).pid;
+          const record = (key: string, files: Record<string, string>) =>
+            Effect.gen(function* () {
+              yield* fs.makeDirectory(`${launches}/${key}`, { recursive: true });
+              for (const [name, contents] of Object.entries(files)) {
+                yield* fs.writeFileString(`${launches}/${key}/${name}`, `${contents}\n`);
+              }
+            });
+          // Both had the same home and port. Only the dead one ran out of time to start.
+          yield* record("dead", {
+            managed: "managed",
+            pid: `${gone}`,
+            port: "3999",
+            "server-id": `${gone} 1700000000-2`,
+            starting: `${gone} 0.0.0 0 timed-out`,
+          });
+          yield* record("live", {
+            managed: "managed",
+            pid: `${child.pid}`,
+            port: "3999",
+            ...(launchedBy === "this app"
+              ? { "server-id": `${child.pid} 1700000000-1`, starting: `${child.pid} 0.0.0 0` }
+              : {}),
+          });
+          assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
+          assert.doesNotThrow(() => process.kill(holder, 0));
+          assert.isNull(child.exitCode ?? child.signalCode);
         }).pipe(Effect.scoped),
       ),
   );
