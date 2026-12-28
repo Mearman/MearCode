@@ -53,6 +53,7 @@ import { environmentCatalog } from "~/connection/catalog";
 import { assistantCitationNavigation } from "~/lib/assistantCitationNavigation";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "~/state/server";
 import { environmentThreadDetails } from "~/state/threads";
 import {
   composerFileNeedsReattach,
@@ -84,6 +85,7 @@ import {
   holdThreadFrames,
   itemBase,
   installFakeEnvironment,
+  pushProviderCheck,
   pushThreadEvent,
   rejectPendingCommand,
   threadWithHistory,
@@ -2190,6 +2192,18 @@ vi.mock(import("~/components/ChatView.logic"), async (original) => {
   return { ...logic, deriveTimelineWorking: vi.fn(logic.deriveTimelineWorking) };
 });
 
+/** Resolves once the browser went idle without the chat screen rendering again. */
+async function chatViewAtRest(): Promise<void> {
+  const { calls } = vi.mocked(deriveTimelineWorking).mock;
+  let seen: number;
+  do {
+    seen = calls.length;
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestIdleCallback(() => resolve()));
+    });
+  } while (calls.length !== seen);
+}
+
 it("a tool call's start and finish reach the timeline without rendering the chat screen", async () => {
   const history = threadWithHistory("tools", 1);
   const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
@@ -2238,6 +2252,28 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   await vi.waitFor(() => expect(delivered()).toContainEqual(["second", "completed"]));
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
+});
+
+it("a provider check that finds nothing new does not render the chat screen", async () => {
+  const thread = threadWithHistory("provider-check", 1);
+  using _environment = installFakeEnvironment([thread]);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  await chatViewAtRest();
+  const renders = vi.mocked(deriveTimelineWorking);
+  renders.mockClear();
+
+  const checkedAt = "2026-03-17T20:12:28.000Z";
+  pushProviderCheck(checkedAt);
+  await vi.waitFor(() =>
+    expect(
+      appAtomRegistry
+        .get(serverEnvironment.providersValueAtom(ENVIRONMENT_ID))
+        ?.map((provider) => provider.checkedAt),
+    ).toEqual([checkedAt]),
+  );
+  await chatViewAtRest();
+  expect(renders, "ChatView rendered for a provider check").not.toHaveBeenCalled();
 });
 
 // regression: #65493

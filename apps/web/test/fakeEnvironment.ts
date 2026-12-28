@@ -35,7 +35,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
-import { ServerConfig } from "@t3tools/contracts/server";
+import { ServerConfig, type ServerConfigStreamEvent } from "@t3tools/contracts/server";
 import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
 import type {
   ConnectionAttemptError,
@@ -514,9 +514,9 @@ const publishSnapshots = () => {
     Effect.runSync(Queue.offerAll(shellSubscriber, [shellSnapshot(), { kind: "synchronized" }]));
   }
 };
-const configSubscribers = new Set<Queue.Queue<ReturnType<typeof configSnapshot>>>();
+const configSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
 const subscribeConfig = () =>
-  subscribe([configSnapshot()], (queue) => {
+  subscribe<ServerConfigStreamEvent>([configSnapshot()], (queue) => {
     configSubscribers.add(queue);
     return () => {
       configSubscribers.delete(queue);
@@ -763,6 +763,17 @@ export function installFakeEnvironment(
 }
 
 /** Answers the oldest unanswered command with the server's rejection. */
+/** Delivers a provider check that changed nothing but its time. */
+export function pushProviderCheck(checkedAt: string): void {
+  const providers = baseServerConfig.providers.map((provider) => ({ ...provider, checkedAt }));
+  baseServerConfig = { ...baseServerConfig, providers };
+  for (const subscriber of configSubscribers) {
+    Effect.runSync(
+      Queue.offer(subscriber, { version: 1, type: "providerStatuses", payload: { providers } }),
+    );
+  }
+}
+
 /** Delivers a live event to the open thread's subscription, as the server streams one. */
 export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
   const subscriber = threadSubscribers.get(event.threadId);
