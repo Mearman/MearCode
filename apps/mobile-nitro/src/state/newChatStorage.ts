@@ -21,7 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { SavedDraftAttachment } from "./attachmentCache.ts";
+import { SavedDraftAttachment } from "./savedDraftAttachment.ts";
 
 /** Where versions before the shared outbox kept every chat. */
 const OLD_FILE = "thread-outbox.json";
