@@ -26,9 +26,8 @@ function failureRank(error: ConnectionAttemptError, answered: boolean): number {
   ) {
     return 6;
   }
+  if (error.failureCause === undefined) return error.hop === "server" ? 3 : 1;
   switch (error.failureCause) {
-    case undefined:
-      return error.hop === "server" ? 3 : 1;
     case "relay_error":
     case "not_linked":
     case "tunnel_not_enabled":
