@@ -17,6 +17,7 @@ import type {
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { cancelledBeforeStart, neverStarted } from "@t3tools/shared/threadConversation";
 import {
   type BackgroundWorkLossCause,
   awaitingProviderThreadId,
@@ -25,9 +26,7 @@ import {
   continuationFailedBeforePrompt,
   isAwaitedWork,
   isRestartContinuationSource,
-  cancelledBeforeStart,
   isRestartNoteSource,
-  neverStarted,
   restartCancelledBackgroundWorkNote,
   restartContinuationBlockReason,
   restartContinuationNote,

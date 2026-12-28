@@ -124,10 +124,15 @@ import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
+  cancelledBeforeStart,
   contextBoundaryOrdinal,
-  isScheduledFreshRun,
-  providerThreadsRetiredByCompaction,
+  conversationProviderThread,
+  providerThreadPredatesBoundary,
   scheduledRunTaskId,
+  startedByScheduledFreshRun,
+} from "@t3tools/shared/threadConversation";
+import {
+  providerThreadsRetiredByCompaction,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
@@ -215,7 +220,6 @@ import {
 } from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "@t3tools/provider-core/server/notification";
 import {
-  cancelledBeforeStart,
   carriesAwaitedWorkOf,
   continuationFailedBeforePrompt,
   continuationStartRetryDelayMs,
@@ -1842,64 +1846,6 @@ function appendContextHandoffId(
   return handoffId === null ? handoffIds : Array.from(new Set([...handoffIds, handoffId]));
 }
 
-/** The private session of a fresh-session schedule run, which never saw the thread's conversation. */
-function startedByScheduledFreshRun(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
-  providerThread: OrchestrationV2ProviderThread,
-): boolean {
-  const { runs, turnItems } = projection;
-  return runs.some(
-    (run) =>
-      run.ordinal === providerThread.firstRunOrdinal &&
-      (isScheduledFreshRun(run, turnItems) ||
-        // A fresh-session schedule that launched the thread sent its first run without freshContext;
-        // once another run continued that session, it is the thread's conversation.
-        (run.ordinal === 1 &&
-          providerThread.lastRunOrdinal === run.ordinal &&
-          runs.some(
-            (other) =>
-              other.status !== "queued" &&
-              !cancelledBeforeStart(other) &&
-              isScheduledFreshRun(other, turnItems) &&
-              scheduledRunTaskId(other, turnItems) === scheduledRunTaskId(run, turnItems),
-          ))),
-  );
-}
-
-/** The provider thread a message continues: the active one, unless a fresh-session schedule run started it or it predates the latest fresh start. */
-function conversationProviderThread(
-  projection: Pick<
-    OrchestrationV2ThreadProjection,
-    "thread" | "providerThreads" | "runs" | "turnItems"
-  >,
-): OrchestrationV2ProviderThread | undefined {
-  const active = projection.providerThreads.find(
-    (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-  );
-  if (active === undefined) return active;
-  const boundary = contextBoundaryOrdinal(projection);
-  // A pre-clear session that is still alive (background work) can become active again on its updates.
-  if (
-    !startedByScheduledFreshRun(projection, active) &&
-    !providerThreadPredatesBoundary(active, boundary)
-  ) {
-    return active;
-  }
-  return (
-    projection.providerThreads
-      .filter(
-        (candidate) =>
-          candidate.appThreadId === projection.thread.id &&
-          candidate.ownerNodeId === null &&
-          candidate.lastRunOrdinal !== null &&
-          !providerThreadPredatesBoundary(candidate, boundary) &&
-          !startedByScheduledFreshRun(projection, candidate),
-      )
-      .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
-    active
-  );
-}
-
 /** The session that asked a question, when a fresh scheduled run started it: only it knows what the answer is about. */
 function askingScheduledSession(
   projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
@@ -1955,17 +1901,6 @@ function dispatchProviderThread(
     !providerThreadPredatesBoundary(parentProviderThread, contextBoundaryOrdinal(projection))
     ? parentProviderThread
     : conversationProviderThread(projection);
-}
-
-/** Threads with no started run (imported, or reserved by another queued run) never cross it. */
-function providerThreadPredatesBoundary(
-  providerThread: Pick<OrchestrationV2ProviderThread, "firstRunOrdinal">,
-  boundary: number,
-): boolean {
-  return (
-    boundary > 0 &&
-    (providerThread.firstRunOrdinal === null || providerThread.firstRunOrdinal < boundary)
-  );
 }
 
 /** A provider that hosts one native thread per session keeps the old conversation alive otherwise. */

@@ -94,12 +94,11 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { isToolOutputExpired, projectTurnItemForDetail } from "./WireProjection.ts";
 import {
-  answeringRestartContinuation,
   cancelledBeforeStart,
+  contextBoundaryOrdinal,
   neverStarted,
-  restartContinuedRunIds,
-} from "./RestartBackgroundNote.ts";
-import { contextBoundaryOrdinal } from "./contextBoundary.ts";
+} from "@t3tools/shared/threadConversation";
+import { answeringRestartContinuation, restartContinuedRunIds } from "./RestartBackgroundNote.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import { linkCeilingOf, withLinkAnswer, withLinkAnswers } from "../policy/linkAccess.ts";
 import * as ServerSettings from "../serverSettings.ts";

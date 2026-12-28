@@ -19,6 +19,11 @@ import {
   usageLimitHoldsQueue,
 } from "./queueWait.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./queuedRunOrder.ts";
+import {
+  type ConversationProviderThread,
+  type ConversationRuns,
+  conversationProviderThread,
+} from "./threadConversation.ts";
 
 interface WorktreeSetupProjection {
   readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "worktreePath">;
@@ -72,18 +77,17 @@ export interface QueueHoldFacts {
 
 type QueueHoldProjection = QueueWaitProjection &
   WorktreeSetupProjection & {
-    readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "activeProviderThreadId">;
+    readonly thread: Pick<
+      OrchestrationV2ThreadProjection["thread"],
+      "id" | "activeProviderThreadId"
+    >;
+    readonly turnItems: ConversationRuns["turnItems"];
     readonly providerThreads: ReadonlyArray<
-      Pick<
-        OrchestrationV2ThreadProjection["providerThreads"][number],
-        | "id"
-        | "providerInstanceId"
-        | "providerSessionId"
-        | "ownerNodeId"
-        | "firstRunOrdinal"
-        | "lastRunOrdinal"
-        | "pendingBackgroundTasks"
-      >
+      ConversationProviderThread &
+        Pick<
+          OrchestrationV2ThreadProjection["providerThreads"][number],
+          "providerInstanceId" | "providerSessionId" | "pendingBackgroundTasks"
+        >
     >;
     readonly providerSessions: ReadonlyArray<
       Pick<
@@ -103,52 +107,9 @@ interface QueuePosition {
   readonly workInstanceIds: ReadonlyArray<ProviderInstanceId>;
 }
 
-function isScheduledFreshRun(
-  { messages }: Pick<QueueHoldProjection, "messages">,
-  run: OrchestrationV2Run,
-): boolean {
-  return (
-    run.freshContext === true &&
-    messages.find(({ id }) => id === run.userMessageId)?.scheduledTaskId !== undefined
-  );
-}
-
-/**
- * The provider thread that a message continues. A schedule's fresh run is a side conversation, so
- * while its thread is the active one the conversation is the latest other thread since a person's
- * last fresh start.
- */
-function conversationThread(
-  projection: QueueHoldProjection,
-): QueueHoldProjection["providerThreads"][number] | undefined {
-  const { thread, providerThreads, runs } = projection;
-  const active = providerThreads.find(({ id }) => id === thread.activeProviderThreadId);
-  const isSideConversation = ({ firstRunOrdinal }: (typeof providerThreads)[number]) =>
-    runs.some((run) => run.ordinal === firstRunOrdinal && isScheduledFreshRun(projection, run));
-  if (active === undefined || !isSideConversation(active)) return active;
-  const freshStart = runs.findLast(
-    (run) =>
-      run.freshContext === true &&
-      run.startedAt !== null &&
-      run.status !== "rolled_back" &&
-      !isScheduledFreshRun(projection, run),
-  );
-  return (
-    providerThreads
-      .filter(
-        (candidate) =>
-          candidate.ownerNodeId === null &&
-          candidate.lastRunOrdinal !== null &&
-          (candidate.firstRunOrdinal ?? 0) >= (freshStart?.ordinal ?? 0) &&
-          !isSideConversation(candidate),
-      )
-      .sort((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ?? active
-  );
-}
-
 function threadPosition(projection: QueueHoldProjection): QueuePosition {
   const { thread, providerThreads } = projection;
-  const conversation = conversationThread(projection);
+  const conversation = conversationProviderThread(projection);
   const instanceIds = [
     thread.modelSelection.instanceId,
     ...(conversation === undefined ? [] : [conversation.providerInstanceId]),
@@ -240,7 +201,11 @@ function positionAfter(
 ): QueuePosition {
   const selection = selectionAt(projection, run, position);
   // A schedule's fresh run is a side conversation: the thread's own stays where it was, still busy.
-  if (isScheduledFreshRun(projection, run)) return { ...position, selection };
+  // A queued run has no turn item yet, so its message tells who sent it.
+  const message = projection.messages.find(({ id }) => id === run.userMessageId);
+  if (run.freshContext === true && message?.scheduledTaskId !== undefined) {
+    return { ...position, selection };
+  }
   const { instanceId } = selection;
   const from = instanceLeftBy(projection, run, position);
   return {

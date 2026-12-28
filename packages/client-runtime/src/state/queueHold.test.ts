@@ -487,7 +487,7 @@ describe("the step that has to come before the queue can go on", () => {
         ...input,
         thread: { ...input.thread, activeProviderThreadId: active },
         providerThreads: [
-          { ...busy, providerSessionId, ownerNodeId: null },
+          { ...busy, appThreadId: threadId, providerSessionId, ownerNodeId: null },
           { id: active, providerInstanceId, providerSessionId: "other", ownerNodeId: null },
         ] as unknown as OrchestrationV2ThreadProjection["providerThreads"],
         providerSessions: [
@@ -501,9 +501,29 @@ describe("the step that has to come before the queue can go on", () => {
     });
 
     it.each([
-      ["resumes the busy one", "conversation", "Stop the background work or wait for it to finish"],
-      ["leaves the busy one alone", "older", null],
-    ])("asks for Stop only if the move %s", (_, busyThread, hint) => {
+      {
+        move: "resumes the busy one",
+        busyThread: "conversation",
+        hint: "Stop the background work or wait for it to finish",
+      },
+      { move: "leaves the busy one alone", busyThread: "older", hint: null },
+      {
+        move: "resumes the busy one, though a steer replaced the schedule's prompt",
+        busyThread: "conversation",
+        steered: true,
+        hint: "Stop the background work or wait for it to finish",
+      },
+      {
+        // Nobody replied to the launch, so the schedule's latest run is all the thread has.
+        move: "leaves the run alone with which the schedule launched the thread",
+        threads: ["conversation", "schedule"],
+        busyThread: "conversation",
+        launched: true,
+        hint: null,
+      },
+    ])("asks for Stop only if the move $move", (scenario) => {
+      const { busyThread, hint, steered = false, launched = false } = scenario;
+      const threads = scenario.threads ?? ["older", "conversation", "schedule"];
       // A schedule on another account ran last, and the picker is already on the message's account.
       const base = working(sameHistory);
       const schedule = {
@@ -513,38 +533,61 @@ describe("the step that has to come before the queue can go on", () => {
         ordinal: 5,
         freshContext: true,
       };
-      const input = projection([...base.runs, schedule], {
-        thread: {
-          ...base.thread,
-          modelSelection: sameHistory,
-          activeProviderThreadId: ProviderThreadId.make("schedule"),
-        },
-        providerThreads: ["older", "conversation", "schedule"].map((id, index) => ({
-          id,
-          providerInstanceId: id === "schedule" ? "own-history" : providerInstanceId,
-          providerSessionId: `session:${id}`,
-          ownerNodeId: null,
-          firstRunOrdinal: [0, 1, 5][index],
-          lastRunOrdinal: [0, 1, 5][index],
-          pendingBackgroundTasks: id === busyThread ? [{ taskId: "wakeup", kind: "command" }] : [],
-        })) as unknown as OrchestrationV2ThreadProjection["providerThreads"],
-        providerSessions: ["older", "conversation", "schedule"].map((id, index) => ({
-          id: `session:${id}`,
-          providerInstanceId: id === "schedule" ? "own-history" : providerInstanceId,
-          status: "ready",
-          updatedAt: DateTime.makeUnsafe(index),
-          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-        })) as unknown as OrchestrationV2ThreadProjection["providerSessions"],
+      const steer = MessageId.make("message:steer");
+      const ordinals: Record<string, number> = { older: 0, conversation: 1, schedule: 5 };
+      const prompt = (run: OrchestrationV2Run) => ({
+        ...limitFailure,
+        type: "user_message",
+        id: TurnItemId.make(`prompt:${run.id}`),
+        status: "completed",
+        runId: run.id,
+        ordinal: run.ordinal,
+        messageId: run.userMessageId,
+        inputIntent: "turn_start",
+        scheduledTaskId: ScheduledTaskId.make("task"),
       });
+      const input = projection(
+        [...base.runs, steered ? { ...schedule, userMessageId: steer } : schedule],
+        {
+          thread: {
+            ...base.thread,
+            modelSelection: sameHistory,
+            activeProviderThreadId: ProviderThreadId.make("schedule"),
+          },
+          providerThreads: threads.map((id) => ({
+            id,
+            appThreadId: threadId,
+            providerInstanceId: id === "schedule" ? "own-history" : providerInstanceId,
+            providerSessionId: `session:${id}`,
+            ownerNodeId: null,
+            firstRunOrdinal: ordinals[id],
+            lastRunOrdinal: ordinals[id],
+            pendingBackgroundTasks:
+              id === busyThread ? [{ taskId: "wakeup", kind: "command" }] : [],
+          })) as unknown as OrchestrationV2ThreadProjection["providerThreads"],
+          providerSessions: threads.map((id, index) => ({
+            id: `session:${id}`,
+            providerInstanceId: id === "schedule" ? "own-history" : providerInstanceId,
+            status: "ready",
+            updatedAt: DateTime.makeUnsafe(index),
+            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+          })) as unknown as OrchestrationV2ThreadProjection["providerSessions"],
+          turnItems: [
+            ...(launched ? [prompt(base.runs[0]!)] : []),
+            prompt(schedule),
+          ] as unknown as OrchestrationV2ThreadProjection["turnItems"],
+        },
+      );
       const messages = [
         ...input.messages
-          .filter(({ id }) => id !== schedule.userMessageId)
+          .filter(({ id }) => id !== schedule.userMessageId && id !== steer)
           .map((message) => ({ ...message, followsThreadSelection: true as const })),
         {
           ...input.messages[0]!,
           id: schedule.userMessageId,
           scheduledTaskId: ScheduledTaskId.make("task"),
         },
+        { ...input.messages[0]!, id: steer },
       ];
       expect(notice({ ...input, messages })?.hint).toBe(hint);
     });
