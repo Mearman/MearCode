@@ -1046,10 +1046,8 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * The last reply `runId` gave on the task's thread there, which is its
-   * result, read whole however long it is. A failed run gives its failure from
-   * the activity view, with its last reply marked as text from before it, and
-   * never takes another run's.
+   * The last reply `runId` gave on the task's thread there, read whole however long it is. A failed
+   * run gives its failure, with its last reply marked as text from before it, never another run's.
    * Led by a note when its provider reported running another model than it asked for.
    */
   const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
