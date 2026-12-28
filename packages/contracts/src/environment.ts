@@ -263,6 +263,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   mcpHostedApproval: Schema.optionalKey(Schema.Boolean),
   /** Answers `orchestration.getPendingRequests`; read the thread's newest page where absent. */
   pendingRequestsRead: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Answers `orchestration.resolveCommand`, and compares what a stored message or answer was
+   * written against (`seen`) with the thread. Never send either where absent.
+   */
+  storedCommands: Schema.optionalKey(Schema.Boolean),
   /** Server answers server.prepareTriage. */
   triage: Schema.optionalKey(Schema.Boolean),
   /** Server accepts `{ type: "once" }` scheduled tasks; older servers reject them on save. */
@@ -288,6 +293,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    */
   shellThreadFamilies: Schema.optionalKey(Schema.Boolean),
   shellOlderSettled: Schema.optionalKey(Schema.Boolean),
+  /** The server config's flag of the same name, so a cold thread is asked for before the config. */
+  threadSnapshotPagination: Schema.optionalKey(Schema.Boolean),
   /** Answers `server.getWrappedHistory`. */
   wrappedHistory: Schema.optionalKey(Schema.Boolean),
   htmlPreviewTheme: Schema.optionalKey(Schema.Boolean),

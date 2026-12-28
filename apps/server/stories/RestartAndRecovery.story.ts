@@ -1693,10 +1693,11 @@ describe("Spec: Turns cut by a lost provider", () => {
       Story.rejected("OrchestratorDispatchError", /Stop it before settling/),
       Story.when(Thread.interrupt(t1, { run: 1, holdQueue: true })),
       Story.when(Thread.settle(t1)),
-      Story.when(Thread.unsettle(t1)),
-      Story.advance("1 minute"),
+      // The stopped continuation holds back nothing that comes after it.
       Story.call(Provider.unloadThread),
       Story.succeed(Provider.unloadThread),
+      Story.when(Thread.unsettle(t1)),
+      Story.advance("1 minute"),
       Story.runs(t1, ["cancelled", "failed"]),
       Story.projection(t1, (p) => assert.include(notices(p)[0], "stopped")),
     );

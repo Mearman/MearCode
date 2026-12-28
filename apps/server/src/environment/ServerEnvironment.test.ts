@@ -15,14 +15,22 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
+import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 
+import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
   PUBLISH_AGENT_ACTIVITY_SECRET,
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
+import { ServiceLauncherHostProcess } from "../cloud/serviceLauncherClient.ts";
+import {
+  SERVICE_LAUNCHER_CONTEXT_ENV,
+  SERVICE_LAUNCHER_PROTOCOL,
+} from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
+import * as BlockedPaths from "../process/blockedPaths.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
@@ -264,6 +272,75 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
 
       expect(first).toBe(second);
       expect(persisted.trim()).toBe(first);
+    }),
+  );
+
+  it.effect.each([
+    { how: "the desktop app", mode: "desktop" as const, environment: {}, startedBy: "desktop" },
+    { how: "a terminal", mode: "web" as const, environment: {}, startedBy: "terminal" },
+    {
+      how: "SSH",
+      mode: "web" as const,
+      environment: { SSH_CONNECTION: "192.0.2.1 50000 192.0.2.2 22" },
+      startedBy: "ssh",
+    },
+    { how: "launchd", mode: "web" as const, environment: {}, startedBy: "service" },
+  ])("says that $how started it where macOS refuses a path", ({ mode, environment, startedBy }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const service = startedBy === "service";
+      const agents = `${home}/Library/LaunchAgents`;
+      yield* fs.makeDirectory(agents, { recursive: true });
+      yield* fs.writeFileString(
+        `${agents}/${PRODUCT_IDENTITY.launchdServiceLabel}.plist`,
+        "<plist><dict><key>ProgramArguments</key><array><string>/Users/me/a &amp; b/mearcode</string><string>__service-launcher</string></array></dict></plist>",
+      );
+      const config = yield* makeServerConfig(`${home}/.t3`);
+      yield* fs.makeDirectory(config.stateDir, { recursive: true });
+      const blockedPaths = BlockedPaths.makeBlockedPaths();
+      yield* Effect.gen(function* () {
+        yield* ServerEnvironment.ServerEnvironment;
+        blockedPaths.report({
+          path: "/Users/me/Documents",
+          operation: "read-folder",
+          cause: "privacy",
+        });
+        expect(blockedPaths.current()).toEqual([
+          expect.objectContaining({
+            startedBy,
+            ...(service ? { program: "/Users/me/a & b/mearcode" } : {}),
+          }),
+        ]);
+      }).pipe(
+        Effect.provide(
+          ServerEnvironment.layer.pipe(
+            Layer.provide(layerEmptySecretStore),
+            Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(ServerConfig.layer({ ...config, mode })),
+          ),
+        ),
+        Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.provideService(ServiceLauncherHostProcess, {
+          connected: service,
+          send: () => true,
+          on: () => {},
+          off: () => {},
+        }),
+        Effect.provideService(HostProcess.Environment, {
+          ...environment,
+          ...(service
+            ? {
+                [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify({
+                  protocol: SERVICE_LAUNCHER_PROTOCOL,
+                  childVersion: packageJson.version,
+                }),
+              }
+            : {}),
+        }),
+      );
     }),
   );
 

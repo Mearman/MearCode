@@ -32,6 +32,7 @@ export const Story = {
   resumeQueuedRuns: Step.resumeQueuedRuns,
   updateSettings: Step.updateSettings,
   failWrites: Step.failWrites,
+  changeModeUnrecorded: Step.changeModeUnrecorded,
   advance: Step.advance,
   reconcile: Step.reconcile,
   runningTurn: Step.runningTurn,

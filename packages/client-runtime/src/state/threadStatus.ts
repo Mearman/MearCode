@@ -1,4 +1,5 @@
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
+import { runLivenessKind } from "./runLiveness.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
 export type ThreadListStatus =
@@ -12,6 +13,8 @@ export type ThreadListStatus =
   | "preparing"
   | "working"
   | "waiting"
+  | "quiet"
+  | "not_started"
   | "failed"
   | "limited"
   | "ready";
@@ -24,6 +27,7 @@ export type ThreadListStatusInput = Pick<
   | "pendingGuestMessageCount"
   | "runtime"
   | "blockedOnThreadWait"
+  | "runLiveness"
   | "connectionPhase"
   | "remoteWorking"
 > & {
@@ -97,6 +101,10 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
     return "waiting";
   }
+  // A long command is still work, so only the notice above the composer names it.
+  const liveness = runLivenessKind(thread);
+  if (liveness === "quiet" || liveness === "not_started") return liveness;
+  if (liveness === "usage_limit" || liveness === "waiting_slot") return "waiting";
   if (thread.runtime?.status === "preparing") {
     return "preparing";
   }
@@ -142,6 +150,8 @@ export function shouldRecedeThreadListRow(input: {
     input.isSelected ||
     input.status === "input" ||
     input.status === "action" ||
+    input.status === "quiet" ||
+    input.status === "not_started" ||
     input.status === "request"
   ) {
     return false;

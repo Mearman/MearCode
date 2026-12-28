@@ -51,6 +51,21 @@ Shortcuts while a turn is running:
 
 Slash commands (such as `/compact` or `/context`) wait for the current turn to finish rather than steering into it. [Goal](#goals) commands are the exception.
 
+## When the agent goes quiet or never starts
+
+MearCode marks a thread **Quiet** when its agent has reported nothing for about 11 minutes, and **Not started** when a turn has not begun after 10. The notice above the composer says what was last seen. If an earlier step of the thread holds the message back, the notice says so, and a retry waits for that step too. A long command keeps the thread at work, and the notice names it.
+
+A delegated task that waits for a usage limit or for other agents to start is neither. It shows as **Waiting**, with the reset time if it is known, and starts by itself.
+
+Nothing is stopped, retried or moved for you, because a long build is quiet too. From the notice you can:
+
+- **Keep waiting**: hides the notice until the next silence.
+- **Retry** or **Stop and continue**: stops the turn and goes on where it was. If the message had already been sent, a retry can repeat work, and the notice says so.
+- **Switch provider**: continues the thread with another agent you have set up. Also offered at a usage limit.
+- **Stop and move**: continues the thread on a linked machine. The turn stops once you pick one. Offered when nothing is queued.
+
+Only the actions that can work are shown.
+
 ## Queue messages offline on mobile
 
 Mobile keeps local copies of draft attachments so you can preview them and queue messages offline. Uploads resume on reconnect, and drafts/queued messages survive app restarts and T3 Connect sign-out (restored when signing back into the same account).

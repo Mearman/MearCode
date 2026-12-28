@@ -28,6 +28,11 @@ export function shouldResubscribeAfterWakeup(reason: ConnectionWakeup): boolean 
   return reason === "application-active";
 }
 
+/** Whether the app was suspended, so that time passed in which nothing could arrive. */
+export function resumesFromSuspension(reason: ConnectionWakeup): boolean {
+  return reason === "application-active-probe" || reason === "application-active-long";
+}
+
 // A brief app switch (the mobile probe) does not justify listing the whole account again.
 export function shouldRelistAccountAfterWakeup(reason: ConnectionWakeup): boolean {
   return (

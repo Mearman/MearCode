@@ -14,8 +14,7 @@ import {
   type SourceControlDefinition,
   type SourceControlHostCredentials,
 } from "@t3tools/client-runtime/source-control-clients";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
+import { useSaveServerSettings } from "../../hooks/useSettings";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
@@ -44,9 +43,7 @@ export function SourceControlTokenSettings({
   const { tokens } = useEnvironmentSettings(environmentId, (settings) =>
     readHostCredentialSettings(settings, definition.kind),
   );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
-    label: `save ${definition.label} token`,
-  });
+  const updateSettings = useSaveServerSettings();
   const defaultHost = definition.publicHost ?? "";
   const [host, setHost] = useState(defaultHost);
   const secretSources = useSecretSources(environmentId);

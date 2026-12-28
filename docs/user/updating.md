@@ -4,7 +4,7 @@ MearCode clients and servers can run on different machines and must share a comp
 
 ## Update everything at once
 
-On a machine that is always on (up about 22 hours a day for two of the last three days), the desktop app and the MearCode background service download updates for their current track in advance. On other machines, such as laptops and new installs, updates download when you choose to update. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day. The desktop app also waits for you when Windows or NetworkManager marks the connection as metered.
+On a machine that is always on (up about 22 hours a day for two of the last three days), the desktop app and the MearCode background service download updates for their current track in advance. On other machines, such as laptops and new installs, updates download when you choose to update. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. The desktop app also waits for you when Windows or NetworkManager marks the connection as metered.
 
 Click the **Update** button at the bottom of the sidebar (web or desktop) to update outdated providers, behind servers, and the desktop app in one step.
 
@@ -12,12 +12,9 @@ Click the **Update** button at the bottom of the sidebar (web or desktop) to upd
 - Confirmation dialogs show which machines are skipped (offline, manual-only, or already refused by the server's own check) and how many active threads will pause/resume.
 - Choose **Later** on the desktop restart countdown to restart when ready.
 
-## Switch between Stable and Nightly
+## Update track
 
-In the desktop app, change **Settings → About → Update track** to switch connected machines together.
-
-- Moving a background service to an older Stable release requires running `mearcode update --channel stable --allow-downgrade` on that host.
-- A switch is blocked if the machine's database has schema changes the target track doesn't support yet. macOS desktop apps must switch on that Mac.
+MearCode publishes Stable releases only, so leave **Settings → About → Update track** on Stable.
 
 ## Continue threads after restarts
 
@@ -31,11 +28,11 @@ In the desktop app, change **Settings → About → Update track** to switch con
 
 ## Update a connected server manually
 
-| Situation                           | Action                                                                                                            |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Background service / desktop server | Click **Update server** in **Settings → Environments** (desktop hosts relaunch automatically).                    |
-| Installed `mearcode` CLI            | Run `mearcode update <version>` on the host (then `mearcode service restart` if you declined the restart prompt). |
-| Package manager (Nix, AUR)          | Update via your package manager.                                                                                  |
+| Situation                           | Action                                                                                                                                                                              |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Background service / desktop server | Click **Update server** in **Settings → Environments** (desktop hosts relaunch automatically).                                                                                      |
+| Installed `mearcode` CLI            | Run `mearcode update <version>` on the host (then `mearcode service restart` if you declined the restart prompt). Homebrew and Scoop installs use `brew upgrade` or `scoop update`. |
+| Package manager (Nix, AUR)          | Update via your package manager.                                                                                                                                                    |
 
 Each server checks npm/Homebrew/pnpm using its own local registry and proxy settings.
 
@@ -117,5 +114,5 @@ Then follow these steps in order:
      ```powershell
      mearcode update --yes --base-dir "$HOME\.mearcode"
      ```
-   Replace `~/.mearcode` / `$HOME\.mearcode` with your `<T3 home>` so an outside shell's `T3CODE_HOME` cannot redirect the update. Pass `--channel nightly` if this host tracks Nightly, or pass an exact release (`mearcode update <version> --yes --base-dir <T3 home>`).
+   Replace `~/.mearcode` / `$HOME\.mearcode` with your `<T3 home>` so an outside shell's `T3CODE_HOME` cannot redirect the update. To install a particular release, pass it (`mearcode update <version> --yes --base-dir <T3 home>`).
 6. **Check and repair the service**: With the updated `mearcode` CLI and the same `--base-dir`, check `mearcode service status --base-dir <T3 home>`. If the service is stopped, disabled, or missing (including on Windows after disabling the Task Scheduler task), run `mearcode service install --base-dir <T3 home>`. Once the service is running again, you can reconnect the MearCode SSH environments from step 1.

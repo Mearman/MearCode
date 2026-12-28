@@ -99,7 +99,7 @@ it("resolves automatic message delivery from authoritative provider capabilities
       { type: "start_immediately" },
       "auto",
     ),
-    { type: "queue_after_active" },
+    { type: "queue_after_active", because: "provider_cannot_steer" },
   );
   assert.deepEqual(
     CommandPolicy.resolveMessageDispatchIntent(
@@ -131,37 +131,56 @@ it.each(["preparing"] as const)(
         { type: "start_immediately" },
         "auto",
       ),
-      { type: "queue_after_active" },
+      { type: "queue_after_active", because: "turn_starting" },
     );
   },
 );
 
 it.each([
-  ["has completed", [{ runAttemptId: activeAttemptId, status: "completed" }]],
+  ["has completed", "turn_ending", [{ runAttemptId: activeAttemptId, status: "completed" }]],
   [
     "belongs to a previous attempt",
+    "turn_starting",
     [{ runAttemptId: RunAttemptId.make("previous-attempt"), status: "running" }],
   ],
-])("queues only automatic delivery when the active run's provider turn %s", (_, providerTurns) => {
-  const projection = {
-    ...dispatchProjection(baseCapabilities),
-    providerTurns,
-  } as unknown as OrchestrationV2ThreadProjection;
-  assert.deepEqual(
-    CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "auto"),
-    { type: "queue_after_active" },
-  );
-  assert.deepEqual(
-    CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "steer"),
-    { type: "steer_active", targetRunId: activeRunId },
-  );
+] as const)(
+  "queues only automatic delivery when the active run's provider turn %s",
+  (_, because, providerTurns) => {
+    const projection = {
+      ...dispatchProjection(baseCapabilities),
+      providerTurns,
+    } as unknown as OrchestrationV2ThreadProjection;
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "auto"),
+      { type: "queue_after_active", because },
+    );
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatchIntent(
+        projection,
+        { type: "start_immediately" },
+        "steer",
+      ),
+      { type: "steer_active", targetRunId: activeRunId },
+    );
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatchIntent(
+        projection,
+        { type: "start_immediately" },
+        "restart",
+      ),
+      { type: "restart_active", targetRunId: activeRunId },
+    );
+  },
+);
+
+it("does not blame the provider when its session is no longer known", () => {
   assert.deepEqual(
     CommandPolicy.resolveMessageDispatchIntent(
-      projection,
+      { ...dispatchProjection(baseCapabilities), providerSessions: [] },
       { type: "start_immediately" },
-      "restart",
+      "auto",
     ),
-    { type: "restart_active", targetRunId: activeRunId },
+    { type: "queue_after_active", because: "turn_ending" },
   );
 });
 
@@ -185,7 +204,7 @@ it("queues a steer for a provider that cannot steer either way", () => {
         { type: "start_immediately" },
         deliveryIntent,
       ),
-      { type: "queue_after_active" },
+      { type: "queue_after_active", because: "provider_cannot_steer" },
     );
   }
   assert.deepEqual(
@@ -193,7 +212,7 @@ it("queues a steer for a provider that cannot steer either way", () => {
       type: "steer_active",
       targetRunId: activeRunId,
     }),
-    { type: "queue_after_active" },
+    { type: "queue_after_active", because: "provider_cannot_steer" },
   );
   assert.deepEqual(
     CommandPolicy.resolveMessageDispatchIntent(
@@ -214,7 +233,7 @@ it("queues a steer for a provider that cannot steer either way", () => {
 
 // regression: #32606 a slash command steered into a running turn replaced the task
 it.each([
-  ["/compact", { type: "queue_after_active" }],
+  ["/compact", { type: "queue_after_active", because: "slash_command" }],
   ["/home/me/x.ts fails", { type: "steer_active", targetRunId: activeRunId }],
 ] as const)("steers %j only when it is not a slash command", (text, expected) => {
   const projection = dispatchProjection(baseCapabilities);
@@ -244,7 +263,7 @@ it.each(["/compact"])("queues a steer sent while %s runs", (text) => {
         { type: "start_immediately" },
         deliveryIntent,
       ),
-      { type: "queue_after_active" },
+      { type: "queue_after_active", because: "maintenance_turn" },
     );
   }
   assert.deepEqual(
@@ -252,7 +271,7 @@ it.each(["/compact"])("queues a steer sent while %s runs", (text) => {
       type: "steer_active",
       targetRunId: activeRunId,
     }),
-    { type: "queue_after_active" },
+    { type: "queue_after_active", because: "maintenance_turn" },
   );
   assert.deepEqual(
     CommandPolicy.resolveMessageDispatchIntent(

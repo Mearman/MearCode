@@ -32,6 +32,7 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderRuntimeRecovery from "./ProviderRuntimeRecoveryService.ts";
 import {
+  makeMessage,
   makeProviderSession,
   makeProviderThread,
   makeRun,
@@ -119,6 +120,177 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
 
       assert.equal(yield* Ref.get(executionCount), 1);
       assert.equal(Option.getOrThrow(yield* outbox.get(effect.id)).status, "succeeded");
+    }),
+  );
+
+  it.effect(
+    "names what an unclaimed start waits behind, and says when the turns lane is full",
+    () =>
+      Effect.gen(function* () {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make("thread:outbox-start-blockers");
+        const runId = RunId.make("run:outbox-start-blockers");
+        const enqueue = (
+          name: string,
+          request: EffectOutbox.OrchestrationEffectRequestV2,
+          on = threadId,
+        ) =>
+          outbox.enqueue([
+            {
+              id: `effect:${name}`,
+              commandId: CommandId.make(`command:${name}`),
+              threadId: on,
+              request,
+            },
+          ]);
+        const blockers = outbox.startBlockers(threadId, runId);
+        const claim = (lane: EffectOutbox.EffectLane) =>
+          outbox.claimNext({ workerId: "worker", lane }).pipe(Effect.map(Option.getOrThrow));
+
+        yield* enqueue("title", { type: "thread-title.generate", kind: { type: "regenerate" } });
+        yield* enqueue("rename", { type: "provider-session.apply-thread-title", title: "Name" });
+        yield* enqueue("start", { type: "provider-turn.start", runId });
+        yield* enqueue("later", { type: "terminal.cleanup" });
+        const renaming = {
+          earlierStep: "provider-session.apply-thread-title",
+          attempted: false,
+          stopsOldTurn: false,
+          delegated: false,
+          turnsLaneFull: false,
+        };
+        assert.deepEqual(yield* blockers, renaming);
+        const rename = yield* claim("control");
+        assert.deepEqual(yield* blockers, renaming);
+        yield* outbox.succeed({ effectId: rename.id, workerId: "worker" });
+        assert.deepEqual(yield* blockers, {
+          earlierStep: null,
+          attempted: false,
+          stopsOldTurn: false,
+          delegated: false,
+          turnsLaneFull: false,
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET available_at = '9999-01-01T00:00:00.000Z' WHERE effect_id = 'effect:start'`;
+
+        const stoppedThreadId = ThreadId.make("thread:outbox-stopped-continuation");
+        const resumedRunId = RunId.make("run:outbox-resumed");
+        yield* enqueue(
+          "continuation",
+          { type: "provider-runtime.continue", sourceRunId: RunId.make("run:outbox-stopped") },
+          stoppedThreadId,
+        );
+        yield* enqueue(
+          "resume",
+          { type: "provider-turn.start", runId: resumedRunId },
+          stoppedThreadId,
+        );
+        const resumeStep = outbox
+          .startBlockers(stoppedThreadId, resumedRunId)
+          .pipe(Effect.map(({ earlierStep }) => earlierStep));
+        assert.equal(yield* resumeStep, "provider-runtime.continue");
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, type, status, ordinal, updated_at, payload_json)
+          VALUES ('stop-request', ${stoppedThreadId}, 'run:outbox-stopped', 'run_interrupt_request',
+            'completed', 1, '2026-01-01T00:00:00.000Z', '{}')`;
+        assert.isNull(yield* resumeStep, "a stopped turn's continuation holds nothing up");
+        yield* outbox.cancelUnsettled({
+          threadId: stoppedThreadId,
+          effectTypes: ["provider-runtime.continue", "provider-turn.start"],
+          reason: "Test done.",
+        });
+
+        yield* Effect.forEach(
+          Array.from({ length: EffectOutbox.TURNS_LANE_HARD_CAP }, (_, index) => `other-${index}`),
+          (name, index) =>
+            Effect.gen(function* () {
+              assert.isFalse((yield* blockers).turnsLaneFull, `with ${index} turns starting`);
+              const request = {
+                type: "provider-turn.start",
+                runId: RunId.make(`run:${name}`),
+              } as const;
+              yield* enqueue(name, request, ThreadId.make(`thread:${name}`));
+              yield* claim("turns");
+            }),
+        );
+        assert.deepEqual(yield* blockers, {
+          earlierStep: null,
+          attempted: false,
+          stopsOldTurn: false,
+          delegated: false,
+          turnsLaneFull: true,
+        });
+
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'running' WHERE effect_id = 'effect:start'`;
+        const attempted = {
+          earlierStep: null,
+          attempted: true,
+          stopsOldTurn: false,
+          delegated: false,
+          turnsLaneFull: true,
+        };
+        assert.deepEqual(yield* blockers, attempted, "while it runs");
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'pending', attempt_count = 1 WHERE effect_id = 'effect:start'`;
+        assert.deepEqual(yield* blockers, attempted, "while it waits for its next attempt");
+      }).pipe(Effect.provide(layerIsolatedOutbox)),
+  );
+
+  it.effect("knows a delegate's first start from a message a person sent to its thread", () =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:outbox-delegate");
+      const parentThreadId = ThreadId.make("thread:outbox-delegate-parent");
+      yield* eventSink.write({
+        events: [
+          threadCreatedEvent(
+            "event:outbox-delegate-thread",
+            makeThread(threadId, now, {
+              lineage: {
+                parentThreadId,
+                relationshipToParent: "subagent",
+                rootThreadId: parentThreadId,
+              },
+            }),
+          ),
+        ],
+      });
+      for (const [ordinal, createdBy] of [
+        [1, "agent"],
+        [2, "user"],
+      ] as const) {
+        const runId = RunId.make(`run:outbox-delegate-${createdBy}`);
+        const run = makeRun(threadId, runId, now, { ordinal, status: "starting" });
+        const message = makeMessage(threadId, run.userMessageId, now, { role: "user", createdBy });
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`event:message:${runId}`),
+              type: "message.updated",
+              threadId,
+              occurredAt: now,
+              payload: message,
+            },
+            runEvent(`event:${runId}`, "run.created", run),
+          ],
+        });
+        yield* outbox.enqueue([
+          {
+            id: `effect:${runId}`,
+            commandId: CommandId.make(`command:${runId}`),
+            threadId,
+            request: { type: "provider-turn.start", runId },
+          },
+        ]);
+        const { delegated } = yield* outbox.startBlockers(threadId, runId);
+        assert.equal(delegated, createdBy === "agent");
+        yield* outbox.cancelUnsettled({
+          threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "Test done.",
+        });
+      }
     }),
   );
 

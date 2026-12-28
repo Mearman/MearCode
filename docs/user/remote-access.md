@@ -45,7 +45,7 @@ Free T3 Connect accounts can link up to **3 host machines** (phones and browsers
 ## Pair over a LAN or private network
 
 - **Desktop host**: Enable **Settings → Sharing & access → Network access** (restarts desktop) and create a one-time pairing link.
-- **CLI host**: Run `mearcode up --lan` (background service) or `mearcode serve --lan` (foreground), then run `mearcode pair` to generate a QR code / pairing URL (`t3code://pair` opens directly in the desktop app).
+- **CLI host**: Run `mearcode up --lan` (background service) or `mearcode serve --lan` (foreground), then run `mearcode pair` to generate a QR code / pairing URL (a `mearcode://pair` link opens directly in the desktop app).
 - **Hosted web app (`app.t3.codes`)**: Requires an HTTPS endpoint (T3 Connect or Tailscale HTTPS). For plain HTTP on a LAN, open the direct pairing URL in a local browser or pair from the desktop/mobile app. For custom CAs on Android, install the CA certificate in Android security settings.
 - **Session lifetime**: Paired devices stay signed in while active; sessions unused for 30 days must re-pair.
 
@@ -54,6 +54,14 @@ Free T3 Connect accounts can link up to **3 host machines** (phones and browsers
 A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connect). MearCode learns LAN and Tailscale routes from any host that has T3 Connect or network access on. It reconnects over the route that worked last, then moves to a higher-priority route once that one is connected, so switching never interrupts your session. Reorder or add routes in **Settings → Environments** (**Add route**).
 
 Routes MearCode finds for a machine you added through T3 Connect still sign in through T3 Connect, so they stop working within an hour if T3 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through T3 Connect. The button appears only when the machine runs a MearCode version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of T3 Connect, or switching accounts, removes these routes from the device.
+
+### Slow connections
+
+If replies from a machine keep taking a second or more, its row in **Settings → Environments** and its open threads say **Slow connection**. If you opened the app from that machine's own address, it has no row in the list. Its threads still say it, and so do its details on the map on wide screens. You stay connected and can keep working. Short stalls, unsteady Wi-Fi and moderate packet loss do not show it.
+
+The app checks about every ten seconds, and slow replies within one check count once. The note appears when four of the last twelve checks were slow, and goes away after twelve in a row that were not, so usually after about two minutes. While an agent streams without a pause there are fewer checks, so it usually takes about 4 minutes to appear and 15 minutes to go away. Leaving the app and coming back starts this over, and so does a change of network that the app notices.
+
+A machine that is overloaded can look the same, because its replies are late too. The note never appears for a machine this app reaches at `localhost`.
 
 ### Tailscale HTTPS
 

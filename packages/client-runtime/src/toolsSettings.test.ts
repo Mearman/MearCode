@@ -3,9 +3,13 @@ import {
   type AgentMcpServer,
   type McpServerConfig,
 } from "@t3tools/contracts/agentTools";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
-import { isAgentMcpServerInT3 } from "./toolsSettings.ts";
+import { isAgentMcpServerInT3, removeMcpServer } from "./toolsSettings.ts";
 
 const transport = { type: "http", url: "https://tracker.example/mcp", headers: [] } as const;
 const agentServer = (
@@ -66,6 +70,36 @@ describe("isAgentMcpServerInT3", () => {
       expect(
         isAgentMcpServerInT3(agentServer("s", found), { s: { enabled: true, transport: own } }),
       ).toBe(expected);
+    }
+  });
+});
+
+describe("removeMcpServer", () => {
+  it("signs out for the save that follows, and saves nothing if that is refused", async () => {
+    const projectId = ProjectId.make("project");
+    for (const source of [{ transport }, { transport, projectId }]) {
+      const signedOutFor: Array<ServerSettingsPatch | undefined> = [];
+      const saves: Array<ServerSettingsPatch> = [];
+      const save = async (patch: ServerSettingsPatch) => {
+        saves.push(patch);
+        return AsyncResult.success(undefined);
+      };
+      await removeMcpServer("tracker", source, {
+        signOut: async ({ forSave }) => {
+          signedOutFor.push(forSave);
+          return AsyncResult.success(undefined);
+        },
+        save,
+      });
+      expect(saves).toHaveLength(1);
+      expect(signedOutFor).toEqual(saves);
+
+      const refused = await removeMcpServer("tracker", source, {
+        signOut: async () => AsyncResult.failure(Cause.fail("refused")),
+        save,
+      });
+      expect(refused._tag).toBe("Failure");
+      expect(saves).toHaveLength(1);
     }
   });
 });

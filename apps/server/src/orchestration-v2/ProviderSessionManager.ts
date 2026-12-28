@@ -105,6 +105,7 @@ import {
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { pullRequestWatchWillWake } from "./pullRequestWatch.ts";
+import * as RunLiveness from "./RunLiveness.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 
@@ -560,6 +561,7 @@ export const layerWithOptions = (
   | ProviderInstallationGate.ProviderInstallationGate
   | ThreadCommandExecutor.ThreadCommandExecutor
   | AgentPullRequestEnds.AgentPullRequestEnds
+  | RunLiveness.RunActivity
   | ThreadViewers.ThreadViewers
 > =>
   Layer.effect(
@@ -602,6 +604,7 @@ export const layerWithOptions = (
         return agentTools(expanded.servers, tools.disabledSkills, tools.disabledAgentMcpServers);
       });
       const eventSink = yield* EventSink.EventSinkV2;
+      const runActivity = yield* RunLiveness.RunActivity;
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
       const promptSuggestionStore = yield* SubscriptionRef.make<
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
@@ -3742,6 +3745,11 @@ export const layerWithOptions = (
                 yield* Effect.sleep(window);
               } while (activeSinceCheck.has(item.providerTurnId));
               yield* stopStalledRetry(item);
+              // A stop that worked ends the turn within this time.
+              yield* Effect.sleep(PROVIDER_INTERRUPT_TIMEOUT_MS);
+              if (runningRetries.get(item.providerTurnId) === item) {
+                yield* runActivity.retryStalled(item.threadId, item.id);
+              }
             }).pipe(Effect.forkChild({ startImmediately: true }));
             stallTimers.set(item.providerTurnId, timer);
           }),
@@ -3862,9 +3870,19 @@ export const layerWithOptions = (
           Stream.interruptWhen(Deferred.await(sessionClosed)),
           Stream.runForEach((nativeEvent) => {
             if (shutdownSignal.received) return Effect.void;
+            const noteActivity = Ref.get(sessions).pipe(
+              Effect.flatMap((current) =>
+                runActivity.note(
+                  nativeEvent,
+                  current.get(sessionKey(entry.runtime.providerSessionId))?.attachedThreadIds ??
+                    entry.attachedThreadIds,
+                ),
+              ),
+            );
             // Live output bypasses persistence and subscribers so floods cannot delay domain events.
             if (nativeEvent.type === "command_output.delta") {
-              return refreshPinnedIdle(entry).pipe(
+              return noteActivity.pipe(
+                Effect.andThen(refreshPinnedIdle(entry)),
                 Effect.andThen(commandOutput.append(nativeEvent)),
               );
             }
@@ -3925,7 +3943,8 @@ export const layerWithOptions = (
               lastSessionStatus = event.providerSession.status;
               if (lastSessionStatus === "stopped") stoppedByProvider = true;
             }
-            return armRetryStall.pipe(
+            return noteActivity.pipe(
+              Effect.andThen(armRetryStall),
               Effect.andThen(
                 event.type === "provider_session.updated"
                   ? sessionUpdates.persist(event)

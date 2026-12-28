@@ -1,3 +1,4 @@
+import { openingThreadRows } from "@t3tools/client-runtime/state/opening-thread";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { RelayedQuestions } from "./RelayedQuestions";
@@ -30,6 +31,7 @@ import {
 } from "../../state/entities";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
+import { RunLivenessCard } from "./RunLivenessCard";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
@@ -224,6 +226,7 @@ import { stoppedRunIds } from "@t3tools/client-runtime/work-log/run-folds";
 import { acknowledgedThreadMessagesAtom } from "../../state/acknowledged-thread-messages";
 import { pendingThreadCreationMessage } from "../../state/pending-thread-creation";
 import {
+  useOpeningThread,
   useQuietThreadStructure,
   useQuietVisibleTurnItemsValue,
   useTimelineVisibleTurnItems,
@@ -503,7 +506,8 @@ function ThreadTimelineFeed(
   const { pendingCreationMessage, ...feedProps } = props;
   const resolve = useMessages();
   const locale = useLocale();
-  const timelineVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
+  const detailVisibleTurnItems = useTimelineVisibleTurnItems(feedProps.detailRef);
+  const opening = useOpeningThread(feedProps.detailRef);
   const structure = useQuietThreadStructure(feedProps.detailRef);
   const acknowledgedMessages = useAtomValue(acknowledgedThreadMessagesAtom);
   const threadKey = scopedThreadKey(feedProps.environmentId, feedProps.threadId);
@@ -523,6 +527,14 @@ function ThreadTimelineFeed(
     !projectedMessages?.some((message) => message.id === pendingCreationMessage.messageId)
       ? [pendingThreadCreationMessage(pendingCreationMessage)]
       : [];
+  const timelineVisibleTurnItems =
+    opening === null
+      ? detailVisibleTurnItems
+      : openingThreadRows(opening, [
+          ...feedProps.queuedMessages,
+          ...acknowledgedMessages,
+          ...(pendingCreationMessage === null ? [] : [pendingCreationMessage]),
+        ]);
   const baseFeed = buildThreadFeed(timelineVisibleTurnItems, {
     anchoredMessages: pendingCreation,
     attempts: structure?.projection.attempts,
@@ -2124,6 +2136,10 @@ function ThreadDetailBody(
                     >
                       <ThreadHandoffCard thread={props.selectedThread} />
                     </View>
+                    <RunLivenessCard
+                      key={`${props.selectedThread.id}:${props.selectedThread.runtime?.activeRunId}`}
+                      thread={props.selectedThread}
+                    />
                     <UsageLimitRecoveryCard
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}

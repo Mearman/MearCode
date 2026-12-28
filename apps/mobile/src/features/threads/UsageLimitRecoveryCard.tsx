@@ -17,10 +17,12 @@ import * as Clipboard from "expo-clipboard";
 import { useMessages, T, useGT } from "gt-react-native";
 
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
+import { RecoveryAction } from "./RecoveryAction";
+import { RunRecoveryActions } from "./RunLivenessCard";
 import { useDeadlinePassed, useNowAfter } from "../../lib/clock";
 import { notifyClipboardWriteStart } from "../../lib/clipboardWriteObserver";
 import { threadEnvironment } from "../../state/threads";
@@ -232,6 +234,7 @@ export function UsageLimitRecoveryCard({
             ) : null}
           </View>
         ) : null}
+        <RunRecoveryActions thread={thread} runId={runId} kind="limited" />
         {error ? (
           <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
             {error}
@@ -239,33 +242,5 @@ export function UsageLimitRecoveryCard({
         ) : null}
       </View>
     </View>
-  );
-}
-
-function RecoveryAction(props: {
-  readonly label: string;
-  readonly role?: "button" | "link";
-  readonly disabled: boolean;
-  readonly onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole={props.role ?? "button"}
-      accessibilityState={{ disabled: props.disabled }}
-      disabled={props.disabled}
-      hitSlop={{ left: 8, right: 8 }}
-      onPress={props.onPress}
-      className="min-h-11 justify-center active:opacity-70"
-    >
-      <Text
-        className={
-          props.disabled
-            ? "text-sm font-t3-medium text-foreground-muted"
-            : "text-sm font-t3-medium text-primary"
-        }
-      >
-        {props.label}
-      </Text>
-    </Pressable>
   );
 }
