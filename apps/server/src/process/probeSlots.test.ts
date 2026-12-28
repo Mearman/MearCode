@@ -272,22 +272,24 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "leaves room for healthy folders and secrets when the rechecks of a dead mount hang",
   () => {
     let hanging = 0;
-    const calls = { access: 0, statfs: 0 };
+    const asked = new Set<string>();
+    const hung = Deferred.makeUnsafe<void>();
     // Answers with an error once, and never again: a mount whose server went away for good.
-    const errorThenHang = (call: keyof typeof calls): Promise<never> => {
-      calls[call] += 1;
-      if (calls[call] === 1) {
+    const errorThenHang = (target: string): Promise<never> => {
+      if (!asked.has(target)) {
+        asked.add(target);
         return Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" }));
       }
       hanging += 1;
+      Deferred.doneUnsafe(hung, Effect.void);
       return new Promise(() => {});
     };
     let rounds = 0;
     const manyRounds = Deferred.makeUnsafe<void>();
     const recheckDelay = Effect.suspend(() => {
       rounds += 1;
-      if (rounds === 30) Deferred.doneUnsafe(manyRounds, Effect.void);
-      return Effect.sleep("20 millis");
+      if (rounds === 100) Deferred.doneUnsafe(manyRounds, Effect.void);
+      return rounds < 100 ? Effect.yieldNow : Effect.never;
     });
     return Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -303,7 +305,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       ).pipe(
         Effect.provide(NonBlockingSpawner.layer),
         Effect.provideService(NonBlockingSpawner.AccessProbe, (target, mode) =>
-          target.toString() === work ? errorThenHang("access") : access(target, mode),
+          target.toString() === work ? errorThenHang(work) : access(target, mode),
         ),
         Effect.flip,
       );
@@ -314,7 +316,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
             Layer.provide(
               Layer.succeed(HostResources.HostSystemProbes, {
                 ...HostResources.HostSystemProbes.defaultValue(),
-                statfs: () => errorThenHang("statfs"),
+                statfs: (target) => errorThenHang(target),
               }),
             ),
           ),
@@ -324,16 +326,17 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       yield* Deferred.await(manyRounds);
 
       expect(hanging).toBe(1);
-      expect(yield* probeWithDeadline("path", fileSystem.exists(healthy), stalled, healthy)).toBe(
-        true,
-      );
+      expect(
+        yield* probeWithDeadline("path", fileSystem.exists(healthy), stalled, healthy).pipe(
+          Effect.provideService(ProbeDeadline, Effect.never),
+        ),
+      ).toBe(true);
       const secrets = yield* ServerSecretStore.make;
       expect(Option.isNone(yield* secrets.get("absent"))).toBe(true);
     }).pipe(
       Effect.scoped,
       Effect.provideService(ProbeSlots, makeProbeSlots()),
-      Effect.provideService(ProbeDeadline, Effect.sleep("50 millis")),
-      Effect.provideService(ServerSecretStore.ReadDeadline, Effect.sleep("5 seconds")),
+      Effect.provideService(ProbeDeadline, Deferred.await(hung)),
       Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths()),
       Effect.provideService(BlockedPaths.RecheckDelay, recheckDelay),
       Effect.provideService(HostProcess.Platform, "linux"),

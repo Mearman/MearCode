@@ -23,7 +23,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -3495,7 +3494,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
 
   /**
    * A helper program that never answers reads and answers "touch" as a dead mount does. As the
-   * second process, it logs each start and does not get ready while the file `slow` exists.
+   * second process, it logs each start and does not get ready while the FIFO `slow` exists, which
+   * it holds open until it ends.
    */
   const makeFakeHelper = Effect.fn("AgentSessionScanner.test.makeFakeHelper")(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -3504,12 +3504,14 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
     const executable = path.join(directory, "helper.cjs");
     yield* fileSystem.writeFileString(
       executable,
-      `#!/usr/bin/env node
+      `#!${process.execPath}
 const fs = require("node:fs");
 const second = process.env.UV_THREADPOOL_SIZE === "64";
 if (second) fs.appendFileSync(__dirname + "/starts", process.pid + "\\n");
-if (second && fs.existsSync(__dirname + "/slow")) setInterval(() => {}, 1000);
-else {
+if (second && fs.existsSync(__dirname + "/slow")) {
+  fs.openSync(__dirname + "/slow", "w");
+  setInterval(() => {}, 1000);
+} else {
   process.on("message", ({ id, request }) => {
     if (request.op !== "touch") return;
     process.send({ id, error: { tag: "Unknown", method: "touch", message: "gone", code: "EIO" } });
@@ -3520,10 +3522,9 @@ else {
 `,
     );
     yield* fileSystem.chmod(executable, 0o755);
-    const starts = fileSystem.readFileString(path.join(directory, "starts")).pipe(
-      Effect.map((text) => text.trim().split("\n").map(Number)),
-      Effect.orElseSucceed((): ReadonlyArray<number> => []),
-    );
+    const starts = fileSystem
+      .readFileString(path.join(directory, "starts"))
+      .pipe(Effect.map((text) => text.trim().split("\n")));
     return { executable, slow: path.join(directory, "slow"), starts };
   });
 
@@ -3546,21 +3547,10 @@ else {
           .ask(path, "readFileString", { op: "readFileString", path })
           .pipe(Effect.provideService(ScannerFiles.AnswerDeadline, Effect.void), Effect.exit);
 
-      yield* fileSystem.writeFileString(slow, "");
+      NodeChildProcess.execFileSync("mkfifo", [slow]);
       yield* giveUpOn("/srv/first");
-      const ended = Effect.gen(function* () {
-        const [pid] = yield* starts;
-        if (pid === undefined) return false;
-        return yield* Effect.try(() => process.kill(pid, 0)).pipe(
-          Effect.as(false),
-          Effect.orElseSucceed(() => true),
-        );
-      });
-      yield* ended.pipe(
-        Effect.repeat({ until: (gone) => gone, schedule: Schedule.spaced("50 millis") }),
-        Effect.timeout("10 seconds"),
-      );
-
+      // Ends once nothing holds the FIFO open, so when the process that did not get ready is gone.
+      yield* Effect.promise(() => NodeFS.promises.readFile(slow));
       yield* fileSystem.remove(slow);
       yield* giveUpOn("/srv/second");
       const listed = yield* BlockedPaths.changes(blockedPaths).pipe(
@@ -3603,7 +3593,7 @@ else {
         Effect.suspend(() => {
           rounds += 1;
           if (rounds === 5) Deferred.doneUnsafe(manyRounds, Effect.void);
-          return Effect.sleep("10 millis");
+          return rounds < 5 ? Effect.yieldNow : Effect.never;
         }),
       ),
       Effect.provide(NodeServices.layer),
