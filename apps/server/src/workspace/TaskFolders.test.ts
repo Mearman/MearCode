@@ -656,8 +656,8 @@ it.live("refuses a forced removal while a folder that may be the worktree cannot
         sql`json_remove(payload_json, '$.worktreePath')`,
       ]) {
         yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${damaged}`;
-        assert.deepEqual(yield* taskFolders.worktreeThreadIds(worktreePath), [threadId]);
         assert.include(yield* refusal, 'the folder of the thread "Working here" cannot be read');
+        assert.deepEqual(yield* taskFolders.worktreeThreadIds(worktreePath), [threadId]);
         yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${whole}`;
       }
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'`;

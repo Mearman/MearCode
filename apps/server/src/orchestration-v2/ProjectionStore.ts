@@ -16141,7 +16141,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       // from localeCompare, so only JavaScript can decide which tied ids belong on the page.
       const rows = yield* sql<{
         readonly id: ThreadId | null;
-        readonly updated_at: string | null;
+        readonly updated_at: unknown;
         readonly total: number;
         readonly skipped: number;
       }>`
@@ -16167,9 +16167,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const total = rows[0]?.total ?? 0;
       const start = cursor - (rows[0]?.skipped ?? 0);
       const threads = rows.flatMap(({ id, updated_at }) =>
-        id === null || updated_at === null ? [] : [{ id, updatedAt: updated_at }],
+        id === null ? [] : [{ id, updatedAt: updated_at }],
       );
-      threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+      // SQLite puts a value that is no text above all text.
+      threads.sort(
+        (a, b) =>
+          (typeof a.updatedAt === "string" && typeof b.updatedAt === "string"
+            ? b.updatedAt.localeCompare(a.updatedAt)
+            : Number(typeof a.updatedAt === "string") - Number(typeof b.updatedAt === "string")) ||
+          b.id.localeCompare(a.id),
+      );
       return { total, threads: threads.slice(start, start + limit) };
     }, Effect.mapError(shellSnapshotReadError));
 

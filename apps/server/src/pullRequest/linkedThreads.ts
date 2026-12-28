@@ -21,6 +21,8 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { readListedRows } from "../orchestration-v2/ThreadRow.ts";
+
 const decodeLinkedThreads = Schema.decodeUnknownEffect(PullRequestLinkedThreadsResult);
 
 export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThreads")(
@@ -28,17 +30,17 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
     const key = normalizeThreadPullRequestKey(input);
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<{
-      id: string;
-      projectId: string;
-      title: string;
-      archivedAt: string | null;
+      thread_id: string;
+      project_id: unknown;
+      title: unknown;
+      archivedAt: unknown;
       settled: number;
       host: string;
       repository: string;
       number: number;
       url: string;
     }>`
-      SELECT t.thread_id AS id, t.project_id AS "projectId", t.title,
+      SELECT t.thread_id, t.project_id, t.title,
         t.archived_at AS "archivedAt",
         (json_extract(t.payload_json, '$.settledAt') IS NOT NULL
           OR json_extract(t.payload_json, '$.settledOverride') IS 'settled') AS settled,
@@ -59,18 +61,26 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
           ELSE 0
         END
-      ORDER BY "updatedAt" DESC, id ASC
+      ORDER BY "updatedAt" DESC, t.thread_id ASC
     `.pipe(NodeSqliteClient.readOnly);
     // Links stored before a forge's key canonicalization widened can name one pull request twice.
     const matching = new Map(
-      rows.filter((row) => threadPullRequestKeysEqual(row, key)).map((row) => [row.id, row]),
+      rows
+        .filter(
+          (row) =>
+            typeof row.host === "string" &&
+            typeof row.repository === "string" &&
+            threadPullRequestKeysEqual(row, key),
+        )
+        .map((row) => [row.thread_id, row]),
     );
-    const threads = [...matching.values()].map(({ id, projectId, title, archivedAt, settled }) => ({
+    const listed = yield* readListedRows(sql, [...matching.values()]);
+    const threads = listed.map(({ row, id, projectId, title }) => ({
       id,
       projectId,
       title,
-      archivedAt,
-      settled: settled === 1,
+      archivedAt: typeof row.archivedAt === "string" ? row.archivedAt : null,
+      settled: row.settled === 1,
     }));
     return yield* decodeLinkedThreads({ threads });
   },

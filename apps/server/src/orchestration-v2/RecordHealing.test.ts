@@ -22,6 +22,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadStreamItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
@@ -56,8 +57,10 @@ import {
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { markImportedHome } from "../homeImport/importedHome.ts";
+import { listLinkedIssueThreads } from "../issue/linkedThreads.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { listLinkedPullRequestThreads } from "../pullRequest/linkedThreads.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "./EventSink.ts";
@@ -1227,6 +1230,25 @@ it.effect.each([
     const listed = yield* projections.listActiveThreads();
     const links = yield* projections.getThreadLinkMetadata([healthy, ...damaged]);
     const titles = yield* projections.getThreadTitles([healthy, ...damaged]);
+    const page = yield* projections.listActiveThreadPage({ projectId: null, cursor: 0, limit: 99 });
+    assert.sameMembers(
+      page.threads.map((thread) => thread.id),
+      [healthy, ...damaged],
+    );
+    const issue = {
+      tracker: IssueTrackerKind.make("github"),
+      host: "github.com",
+      scope: "acme/shop",
+      key: "7",
+    };
+    const pullRequest = { host: "github.com", repository: "acme/shop", number: 7 } as const;
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json,
+      '$.issues', json(${JSON.stringify([issue])}),
+      '$.pullRequests', json(${JSON.stringify([{ ...pullRequest, source: "manual", url: "https://github.com/acme/shop/pull/7" }])}))`;
+    const linkedTo = {
+      issue: yield* listLinkedIssueThreads(issue),
+      pullRequest: yield* listLinkedPullRequestThreads(pullRequest),
+    };
     for (const id of [healthy, ...damaged]) {
       const shell = shells.get(id);
       assert.isDefined(shell, id);
@@ -1237,6 +1259,10 @@ it.effect.each([
       assert.deepEqual([entry?.projectId, entry?.title], [projectId, title], id);
       assert.deepEqual(links[id], { projectId, title }, id);
       assert.equal(titles[id], title, id);
+      for (const [name, { threads }] of Object.entries(linkedTo)) {
+        const linked = threads.find((thread) => thread.id === id);
+        assert.deepEqual([linked?.projectId, linked?.title], [projectId, title], `${name} ${id}`);
+      }
     }
   }).pipe(Effect.provide(layerTest)),
 );
