@@ -32,7 +32,7 @@ const section = async (name: string, body: () => Promise<void>) => {
 // The desktop app keeps its route in the hash and loads no page for a new one.
 const go = async (route: string) => { if (!desktop) return void (await page.goto(`${origin}${route}`)); await page.evaluate((next) => { location.hash = `#${next}`; }, route); await sleep(1000); };
 const route = () => { const at = new URL(page.url()); return desktop ? new URL(at.hash.slice(1) || "/", "http://desktop") : at; };
-const open = async (id: string) => { await go(`/${environmentId}/${id}`); await page.locator('[contenteditable="true"]:visible, button[aria-label="Expand composer"]:visible').last().waitFor({ timeout: 45000 }); await page.waitForFunction(() => !/is reconnecting|Saved copy/.test(document.body.innerText), undefined, { timeout: 45000 }); await sleep(2000); };
+const open = async (id: string) => { await go(`/${environmentId}/${id}`); await page.locator('[contenteditable="true"]:visible, button[aria-label="Expand composer"]:visible, :text("Which option should I use"):visible').last().waitFor({ timeout: 45000 }); await page.waitForFunction(() => !/is reconnecting|Saved copy/.test(document.body.innerText), undefined, { timeout: 45000 }); await sleep(2000); };
 const btn = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
 if (desktop) { await page.locator("[data-thread-item]").first().waitFor({ timeout: 120000 }); console.log("DESKTOP", page.url()); await sleep(3000); } else { await startServer(port);
 await page.goto(pairingUrl(port)); await page.waitForURL((u) => !u.pathname.startsWith("/pair"), { timeout: 60000 }).catch(() => {}); await sleep(3000); }
