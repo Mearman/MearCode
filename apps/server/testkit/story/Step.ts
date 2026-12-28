@@ -108,6 +108,7 @@ export type Step =
       readonly _tag: "Reconcile";
       readonly trigger: "startup" | "shutdown";
       readonly abortInFlightCalls: boolean;
+      readonly planned: boolean;
       readonly beforeEffects: ReadonlyArray<StoryCommand>;
     };
 
@@ -291,18 +292,21 @@ export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
 /**
  * `abortInFlightCalls` models a process death: in-flight provider calls never return.
+ * `planned` closes the live sessions before it reconciles, as a server that is told to stop does.
  * `beforeEffects` commands commit before any effect recovery queued, such as a continuation, runs.
  */
 export const reconcile = (
   trigger: "startup" | "shutdown" = "startup",
   options: {
     readonly abortInFlightCalls?: boolean;
+    readonly planned?: boolean;
     readonly beforeEffects?: ReadonlyArray<StoryCommand>;
   } = {},
 ): Step => ({
   _tag: "Reconcile",
   trigger,
   abortInFlightCalls: options.abortInFlightCalls === true,
+  planned: options.planned === true,
   beforeEffects: options.beforeEffects ?? [],
 });
 

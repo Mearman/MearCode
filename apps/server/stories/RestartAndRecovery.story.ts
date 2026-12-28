@@ -405,6 +405,251 @@ describe("Regressions: Restart Continuation", () => {
   );
 });
 
+describe("Spec: A turn waiting for a person survives a restart", () => {
+  const story = Story.make({ name: "restart-waiting", continueThreadsAfterServerUpdate: true });
+  const off = Story.make({ name: "restart-waiting-off", continueThreadsAfterServerUpdate: false });
+
+  const approval = (t: ThreadId) =>
+    Story.emit(Provider.approvalRequest(t, { id: `${t}:approval` }));
+  const question = (t: ThreadId) =>
+    Story.emit(Provider.userInputRequest(t, { id: `${t}:question`, question: "Which port?" }));
+  const answer = (t: ThreadId) =>
+    Thread.respond(t, `${t}:question`, { answers: { q: "Use 8080" } });
+  const answerText = /Which port\?\nUse 8080$/;
+  const askAgain = /That is not a refusal.*Continue where you left off/s;
+
+  const questionsOpen = (t: ThreadId, count: number) =>
+    Story.projection(t, (p) => {
+      const open = p.runtimeRequests.filter((request) => request.status === "pending");
+      assert.deepEqual(
+        open.map((request) => [request.kind, request.responseCapability.type]),
+        Array.from({ length: count }, () => ["user_input", "message"]),
+      );
+    });
+  const noticesOf = (p: OrchestrationV2ThreadProjection) =>
+    p.turnItems.flatMap((item) =>
+      item.type === "system_notice" && item.title === "Not continued" ? [item.message] : [],
+    );
+
+  const delegated = (parent: ThreadId, child: ThreadId) => [
+    Story.runningTurn(parent, "coordinate"),
+    Story.when(Thread.delegate(parent, "child job", { as: child, completionWake: "always" })),
+    Story.turnStarts(child, /child job/),
+    Story.emit(Provider.turnCompleted(parent)),
+  ];
+  const taskStaysOpen = (parent: ThreadId) =>
+    Story.projection(parent, (p) => {
+      assert.equal(p.runs.length, 1);
+      assert.isTrue(["running", "waiting"].includes(p.subagents[0]?.status ?? ""));
+    });
+  const childReports = (parent: ThreadId, child: ThreadId) => [
+    Story.emit(Provider.assistantMessage(child, "DONE")),
+    Story.emit(Provider.turnCompleted(child)),
+    Story.turnStarts(parent, /DONE/),
+    Story.emit(Provider.turnCompleted(parent)),
+    Story.projection(parent, (p) => {
+      assert.equal(p.subagents.length, 1);
+      assert.equal(p.subagents[0]?.status, "completed");
+    }),
+  ];
+
+  // A question without a stored card has nothing to answer it on, so the restart expires it.
+  const waits = [
+    { name: "an approval", ask: approval },
+    { name: "a secret", ask: (t: ThreadId) => Story.when(Thread.askSecret(t, `${t}:secret`)) },
+    {
+      name: "a question that expires",
+      ask: (t: ThreadId) => Story.emit(Provider.userInputRequest(t, { id: `${t}:question` })),
+    },
+  ];
+
+  it.effect.each(waits)("continues a thread that waited for $name", ({ name, ask }) => {
+    const t = Thread.ref(`waiting-${name.replaceAll(" ", "-")}`);
+    return story(
+      Story.runningTurn(t, "deploy"),
+      ask(t),
+      Story.reconcile("startup"),
+      Story.turnStarts(t, askAgain),
+      Story.runs(t, ["cancelled", "running"]),
+      Story.projection(t, (p) => {
+        assert.deepEqual(noticesOf(p), []);
+        assert.isTrue(p.runtimeRequests.every((request) => request.status === "expired"));
+        assert.isTrue(p.turnItems.every((item) => item.status !== "waiting"));
+      }),
+    );
+  });
+
+  it.effect.each(waits)(
+    "keeps a delegated task open while its child waited for $name",
+    ({ name, ask }) => {
+      const parent = Thread.ref(`waiting-parent-${name.replaceAll(" ", "-")}`);
+      const child = Thread.ref(`waiting-child-${name.replaceAll(" ", "-")}`);
+      return story(
+        ...delegated(parent, child),
+        ask(child),
+        Story.reconcile("startup"),
+        Story.turnStarts(child, askAgain),
+        taskStaysOpen(parent),
+        ...childReports(parent, child),
+      );
+    },
+  );
+
+  it.effect("refuses an answer to the approval that expired, and takes the new one", () => {
+    const t = Thread.ref("waiting-old-approval");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      approval(t),
+      Story.reconcile("startup"),
+      Story.turnStarts(t),
+      Story.when(Thread.respond(t, `${t}:approval`, { decision: "accept" })),
+      Story.rejected("OrchestratorDispatchError", /is expired/, "expired"),
+      Story.emit(Provider.approvalRequest(t, { id: "asked-again" })),
+      Story.when(Thread.respond(t, "asked-again", { decision: "accept" })),
+      Story.call(Provider.respondToRuntimeRequest, { threadId: t }),
+      Story.succeed(Provider.respondToRuntimeRequest),
+    );
+  });
+
+  it.effect("leaves a turn that waited only for a kept question to its answer", () => {
+    const t = Thread.ref("waiting-question");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      question(t),
+      Story.reconcile("startup"),
+      Story.advance("1 second"),
+      Story.reconcile("startup"),
+      Story.runs(t, ["cancelled"]),
+      questionsOpen(t, 1),
+      Story.projection(t, (p) => {
+        assert.equal(noticesOf(p).length, 1);
+        assert.include(noticesOf(p)[0], "waits for your answer");
+      }),
+      Story.when(answer(t)),
+      Story.turnStarts(t, answerText),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["cancelled", "completed"]),
+      questionsOpen(t, 0),
+    );
+  });
+
+  it.effect("lets a child go on with the answer to its kept question", () => {
+    const parent = Thread.ref("waiting-question-parent");
+    const child = Thread.ref("waiting-question-child");
+    return story(
+      ...delegated(parent, child),
+      question(child),
+      Story.reconcile("startup"),
+      Story.runs(child, ["cancelled"]),
+      questionsOpen(child, 1),
+      taskStaysOpen(parent),
+      Story.when(answer(child)),
+      Story.turnStarts(child, answerText),
+      taskStaysOpen(parent),
+      ...childReports(parent, child),
+    );
+  });
+
+  it.effect("continues a turn that waited for an approval beside a kept question", () => {
+    const t = Thread.ref("waiting-both");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      question(t),
+      approval(t),
+      Story.reconcile("startup"),
+      // Told that the question is open, or it would ask it a second time.
+      Story.turnStarts(t, /That is not a refusal.*Do not ask it again/s),
+      questionsOpen(t, 1),
+      // The question belongs to the first turn, so it does not keep the second from continuing.
+      Story.advance("1 second"),
+      Story.reconcile("startup"),
+      Story.turnStarts(t),
+      questionsOpen(t, 1),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(answer(t)),
+      Story.turnStarts(t, answerText),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["cancelled", "cancelled", "completed", "completed"]),
+    );
+  });
+
+  // The sessions close before the turn is cut, so the approval is gone when the turn is judged.
+  it.effect.each([
+    { name: "an approval", asks: [approval], continues: true, open: 0 },
+    { name: "a question", asks: [question], continues: false, open: 1 },
+    { name: "both", asks: [question, approval], continues: true, open: 1 },
+  ])(
+    "treats a turn that waited for $name the same after a planned restart",
+    ({ name, asks, continues, open }) => {
+      const t = Thread.ref(`waiting-planned-${name.replaceAll(" ", "-")}`);
+      return story(
+        Story.runningTurn(t, "deploy"),
+        ...asks.map((ask) => ask(t)),
+        Story.reconcile("shutdown", { planned: true }),
+        Story.advance("1 second"),
+        Story.reconcile("startup"),
+        ...(continues ? [Story.turnStarts(t, askAgain)] : []),
+        questionsOpen(t, open),
+        Story.runs(t, continues ? ["cancelled", "running"] : ["cancelled"]),
+        Story.projection(t, (p) => assert.equal(noticesOf(p).length, continues ? 0 : 1)),
+      );
+    },
+  );
+
+  it.effect("names lost background work to a turn that waited for an approval", () => {
+    const t = Thread.ref("waiting-lost-work");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      Story.emit(
+        Provider.backgroundTasks(t, [
+          { taskId: "build", kind: "command", description: "pnpm build", awaited: true },
+        ]),
+      ),
+      approval(t),
+      Story.reconcile("startup"),
+      Story.turnStarts(t, /cancelled before it finished.*pnpm build.*That is not a refusal/s),
+    );
+  });
+
+  it.effect("continues a turn that waited for an approval when its provider exits", () => {
+    const t = Thread.ref("waiting-provider-exit");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      approval(t),
+      Story.emit(
+        Provider.turnFailed(t, {
+          message: "The agent process exited.",
+          class: "transport_error",
+          runtimeLost: true,
+        }),
+      ),
+      Story.turnStarts(t, /Continue where you left off/),
+      Story.runs(t, ["cancelled", "running"]),
+    );
+  });
+
+  it.effect("offers to resume a turn that a restart cut with continuing off", () => {
+    const t = Thread.ref("waiting-off");
+    return off(
+      Story.runningTurn(t, "deploy"),
+      approval(t),
+      Story.reconcile("startup"),
+      Story.runs(t, ["cancelled"]),
+      Story.projection(t, (p) =>
+        assert.isTrue(
+          p.turnItems.some(
+            (item) => item.type === "system_notice" && item.title === "Server restarted",
+          ),
+        ),
+      ),
+      Story.when(Thread.continue(t)),
+      Story.turnStarts(t),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.runs(t, ["cancelled", "completed"]),
+    );
+  });
+});
+
 // A provider that dies under a turn leaves it as unfinished as a server restart does.
 describe("Spec: Turns cut by a lost provider", () => {
   const story = Story.make({

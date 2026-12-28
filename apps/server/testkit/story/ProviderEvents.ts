@@ -418,7 +418,12 @@ export const ProviderEvents = {
 
   userInputRequest: (
     threadId: ThreadId,
-    input: { readonly id: string; readonly responseMode?: "live" | "message" },
+    input: {
+      readonly id: string;
+      readonly responseMode?: "live" | "message";
+      /** Gives a live question the card and the node of its own that adapters store with it. */
+      readonly question?: string;
+    },
   ) =>
     builder(
       threadId,
@@ -428,6 +433,59 @@ export const ProviderEvents = {
         const requestId = RuntimeRequestId.make(input.id);
         if (input.responseMode !== "message") {
           const capability = { type: "live" as const, providerSessionId: turn.providerSessionId };
+          if (input.question !== undefined) {
+            const nodeId = NodeId.make(`node:${input.id}`);
+            const itemId = TurnItemId.make(`item:${input.id}`);
+            const shared = {
+              threadId: turn.threadId,
+              runId: turn.runId,
+              providerThreadId: turn.providerThreadId,
+              providerTurnId: turn.providerTurnId,
+              nativeItemRef: null,
+              status: "waiting" as const,
+              startedAt: now,
+              completedAt: null,
+            };
+            const request = runtimeRequest(turn, requestId, "user_input", capability, now);
+            return {
+              events: [
+                {
+                  type: "node.updated",
+                  driver: turn.driver,
+                  node: {
+                    ...shared,
+                    id: nodeId,
+                    parentNodeId: turn.rootNodeId,
+                    rootNodeId: turn.rootNodeId,
+                    kind: "user_input_request",
+                    countsForRun: false,
+                    runtimeRequestId: requestId,
+                    checkpointScopeId: null,
+                  },
+                },
+                { ...request, runtimeRequest: { ...request.runtimeRequest, nodeId } },
+                {
+                  type: "turn_item.updated",
+                  driver: turn.driver,
+                  turnItem: {
+                    ...shared,
+                    id: itemId,
+                    nodeId,
+                    parentItemId: null,
+                    ordinal: turn.runOrdinal * 100 + 50,
+                    title: null,
+                    updatedAt: now,
+                    type: "user_input_request",
+                    requestId,
+                    questions: [
+                      { id: "q", header: "Choice", question: input.question, options: [] },
+                    ],
+                  },
+                },
+              ],
+              ingested: turnItemIs(turn, itemId),
+            };
+          }
           return {
             events: [runtimeRequest(turn, requestId, "user_input", capability, now)],
             ingested: runtimeRequestIs(turn, requestId),
