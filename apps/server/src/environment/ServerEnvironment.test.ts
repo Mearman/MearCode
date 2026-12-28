@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- renders log messages with their fields.
 import * as NodeUtil from "node:util";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -663,9 +662,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
             Layer.provide(layerFull),
             Layer.provide(ServerSettings.layerTest()),
             Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+            Layer.provide(layerLog),
           ),
         ),
-        Effect.provide(layerLog),
       );
       expect(failed).not.toHaveProperty("identityKey");
       expect(failed.capabilities.machineIdentity).toBe(true);

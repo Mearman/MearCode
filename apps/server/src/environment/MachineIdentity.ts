@@ -24,7 +24,7 @@ export type MachineIdentityState =
   | { readonly status: "unavailable" }
   | { readonly status: "known"; readonly publicKey: string };
 
-const PENDING: MachineIdentityState = { status: "pending" };
+const makeState = SubscriptionRef.make<MachineIdentityState>({ status: "pending" });
 
 export class MachineIdentity extends Context.Service<
   MachineIdentity,
@@ -70,10 +70,10 @@ const readExisting = Effect.fn("MachineIdentity.readExisting")(function* (
   return yield* new ServerSecretStore.SecretStoreConcurrentReadError({ resource: RESOURCE });
 });
 
-const warn = (message: string) =>
-  Effect.tapError((error: ServerSecretStore.SecretStoreError) =>
-    Effect.logWarning(message, { error }),
-  );
+const warn =
+  (message: string) =>
+  <A, R>(effect: Effect.Effect<A, ServerSecretStore.SecretStoreError, R>) =>
+    effect.pipe(Effect.tapError((error) => Effect.logWarning(message, { error })));
 const warnUnreadable = warn(
   "The machine identity key could not be read, so this environment shows none. Restore the file or its permissions; the read is repeated.",
 );
@@ -111,7 +111,7 @@ const readOrCreate = Effect.fn("MachineIdentity.readOrCreate")(function* (
 const make = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const settled = yield* Deferred.make<void>();
-  const state = yield* SubscriptionRef.make(PENDING);
+  const state = yield* makeState;
 
   // In the background, because everything that needs no key has to work without it.
   yield* readOrCreate(secrets).pipe(
@@ -150,7 +150,5 @@ export const layer = Layer.effect(MachineIdentity, make);
  */
 export const layerAbsent = Layer.effect(
   MachineIdentity,
-  Effect.map(SubscriptionRef.make(PENDING), (state) =>
-    MachineIdentity.of({ state, settled: Effect.void }),
-  ),
+  Effect.map(makeState, (state) => MachineIdentity.of({ state, settled: Effect.void })),
 );
