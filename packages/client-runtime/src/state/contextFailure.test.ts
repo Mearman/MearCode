@@ -1,4 +1,11 @@
-import { MessageId, NodeId, RunId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  CheckpointId,
+  CheckpointScopeId,
+  MessageId,
+  NodeId,
+  RunId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderFailure,
   OrchestrationV2ThreadProjection,
@@ -49,6 +56,14 @@ const compaction = (status: "completed" | "failed"): Item => ({
   driver: ProviderDriverKind.make("codex"),
   status,
 });
+const checkpoint: Item = {
+  ...base(99),
+  type: "checkpoint",
+  status: "completed",
+  checkpointId: CheckpointId.make("checkpoint"),
+  scopeId: CheckpointScopeId.make("scope"),
+  files: [],
+};
 const later: Item = {
   ...base(3),
   type: "reasoning",
@@ -84,18 +99,19 @@ const select = (status: "completed" | "failed" | "running", turnItems: ReadonlyA
 describe("context failure", () => {
   it("gives a context that is too large and a failed compaction their own notice", () => {
     const large = select("failed", [error("context_too_large")]);
-    expect(large && presentContextFailure(large).title).toBe(
+    expect(large && presentContextFailure(large, { canCompact: true }).title).toBe(
       "The conversation is too large for the model",
     );
     const failed = select("failed", [error("compaction_failed")]);
-    expect(failed && presentContextFailure(failed).title).toBe(
+    expect(failed && presentContextFailure(failed, { canCompact: true }).title).toBe(
       "The conversation could not be compacted",
     );
   });
 
   it("reads a failed compaction that no error names, unless the turn went on after it", () => {
     expect(select("completed", [compaction("failed")])?.kind).toBe("compaction_failed");
-    expect(select("completed", [compaction("failed"), later])).toBeNull();
+    expect(select("completed", [compaction("failed"), checkpoint])?.kind).toBe("compaction_failed");
+    expect(select("completed", [compaction("failed"), later, checkpoint])).toBeNull();
     expect(select("completed", [compaction("completed")])).toBeNull();
     expect(select("running", [compaction("failed")])).toBeNull();
   });
@@ -123,6 +139,9 @@ describe("context failure", () => {
       canStartFresh: false,
       canStartThread: true,
     });
+    expect(failure && presentContextFailure(failure, { canCompact: false }).description).toBe(
+      "Go on without the earlier messages. Sending again fails the same way.",
+    );
     expect(contextFailureChoices({ ...input, canOperate: false })).toEqual({
       canCompact: false,
       canStartFresh: false,

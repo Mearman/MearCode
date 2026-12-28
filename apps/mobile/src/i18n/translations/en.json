@@ -7933,5 +7933,7 @@
   "dacc66d5f22c69d9": "The conversation could not be compacted",
   "cb60075ded00ee7e": "Try again, or go on without the earlier messages. Nothing was removed.",
   "a68d5d74846411f7": "Compact context",
-  "b04e043fafe2f780": "Fresh session"
+  "b04e043fafe2f780": "Fresh session",
+  "feb1fd5956ae6e9b": "Go on without the earlier messages. Sending again fails the same way.",
+  "112cff004a42bdbd": "Go on without the earlier messages. Nothing was removed."
 }

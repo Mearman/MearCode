@@ -57,7 +57,7 @@ export function ContextFailureCard({
     freshContext: config?.environment.capabilities.freshContext === true,
     canOperate,
   });
-  const notice = presentContextFailure(failure, m);
+  const notice = presentContextFailure(failure, choices, m);
   const compact = async () => {
     setPending(true);
     const result = await runRecovery.compact(threadRef);

@@ -33,9 +33,17 @@ export interface ContextFailure {
   readonly requestPending: boolean;
 }
 
+/** What a run holds besides the agent's work. The server ends every completed run on a checkpoint. */
+const NOT_WORK: ReadonlySet<ThreadStructure["turnItems"][number]["type"]> = new Set([
+  "user_message",
+  "checkpoint",
+  "notification",
+  "system_notice",
+] as const);
+
 /**
  * That the thread's newest run ended on its context. A provider can also end `/compact` as done and
- * report only the compaction as failed, so one with nothing after it in the run counts too.
+ * report only the compaction as failed, so one with no work after it in the run counts too.
  */
 export function selectContextFailure(
   projection: Pick<ThreadStructure, "runs" | "turnItems" | "runtimeRequests"> | null,
@@ -47,7 +55,7 @@ export function selectContextFailure(
   let kind = providerFailureKind(failure);
   if (kind === null && failure === null) {
     const last = projection.turnItems
-      .filter((item) => item.runId === run.id && item.type !== "user_message")
+      .filter((item) => item.runId === run.id && !NOT_WORK.has(item.type))
       .reduce<ThreadStructure["turnItems"][number] | null>(
         (latest, item) => (latest === null || item.ordinal > latest.ordinal ? item : latest),
         null,
@@ -65,23 +73,27 @@ export function selectContextFailure(
 
 export function presentContextFailure(
   { kind }: Pick<ContextFailure, "kind">,
+  { canCompact }: Pick<ContextFailureChoices, "canCompact">,
   resolve: M = mSource,
 ): { readonly title: string; readonly description: string } {
-  return kind === "context_too_large"
-    ? {
-        title: resolve(msg("The conversation is too large for the model")),
-        description: resolve(
-          msg(
-            "Compact it, or go on without the earlier messages. Sending again fails the same way.",
-          ),
-        ),
-      }
-    : {
-        title: resolve(msg("The conversation could not be compacted")),
-        description: resolve(
-          msg("Try again, or go on without the earlier messages. Nothing was removed."),
-        ),
-      };
+  if (kind === "context_too_large") {
+    return {
+      title: resolve(msg("The conversation is too large for the model")),
+      description: canCompact
+        ? resolve(
+            msg(
+              "Compact it, or go on without the earlier messages. Sending again fails the same way.",
+            ),
+          )
+        : resolve(msg("Go on without the earlier messages. Sending again fails the same way.")),
+    };
+  }
+  return {
+    title: resolve(msg("The conversation could not be compacted")),
+    description: canCompact
+      ? resolve(msg("Try again, or go on without the earlier messages. Nothing was removed."))
+      : resolve(msg("Go on without the earlier messages. Nothing was removed.")),
+  };
 }
 
 export interface ContextFailureChoices {

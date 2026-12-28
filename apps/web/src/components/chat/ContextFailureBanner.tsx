@@ -67,7 +67,7 @@ export function useContextFailureBannerItem(input: {
     id: `context-failure:${failure.runId}`,
     variant: "warning",
     icon: <Minimize2Icon />,
-    ...presentContextFailure(failure, m),
+    ...presentContextFailure(failure, choices, m),
     dismissLabel: m(msg("Dismiss")),
     onDismiss: () => setDismissed((current) => new Set(current).add(failure.runId)),
     actions: (
