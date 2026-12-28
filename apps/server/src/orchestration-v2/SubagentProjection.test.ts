@@ -402,6 +402,35 @@ it("exposes the provider failure rather than a progress message from the failed 
   assert.isNull(result.messageId);
 });
 
+it("marks the last reply of a failed run that recorded no error", () => {
+  const { projection, run } = taskFixture();
+  const reply = makeSubagentConversationArtifacts({
+    messageId: MessageId.make("reply"),
+    turnItemId: TurnItemId.make("reply"),
+    threadId: parentThreadId,
+    rootNodeId: NodeId.make("root"),
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    role: "assistant",
+    text: "All steps passed.",
+    ordinal: 1,
+    now: childCreatedAt,
+  });
+  const ended = {
+    ...projection,
+    messages: [{ ...reply.message, runId: run.id }],
+    turnItems: [{ ...reply.turnItem, runId: run.id }],
+  };
+  const result = subagentResultForRun(ended, { ...run, status: "failed" });
+  assert.equal(result.failure?.class, "unknown");
+  assert.equal(
+    result.text,
+    `${result.failure?.message}\n\nLast assistant message before the run failed:\n\nAll steps passed.`,
+  );
+  assert.isNull(subagentResultForRun(ended, run).failure);
+});
+
 it("orders a task's assistant messages by turn item, not by timestamps", () => {
   const { projection, run } = taskFixture();
   const at = DateTime.makeUnsafe("2026-07-24T10:05:00.000Z");

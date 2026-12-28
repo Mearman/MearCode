@@ -17,6 +17,22 @@ describe("subagentDetailPreview", () => {
     expect(subagentDetailPreview({ status: "pending" })).toBeNull();
   });
 
+  it("shows a failed task's failure in place of the text it wrote", () => {
+    const failure = {
+      class: "provider_error" as const,
+      message: "The provider gave up.",
+      code: null,
+      retryable: null,
+    };
+    const task = { status: "failed" as const, result: "Looks good so far" };
+    expect(subagentDetailPreview({ ...task, failure })).toBe("The provider gave up.");
+    const limited = { ...failure, class: "usage_limit" as const, resetAt: "2026-07-24T10:00:00Z" };
+    expect(subagentDetailPreview({ ...task, failure: limited }, undefined, () => "10:00")).toBe(
+      "Usage limit reached. Resets 10:00",
+    );
+    expect(subagentDetailPreview({ ...task, status: "completed", failure })).toBe(task.result);
+  });
+
   it("cuts long previews without splitting a grapheme", () => {
     const preview = (prefix: string, grapheme: string) =>
       subagentDetailPreview({

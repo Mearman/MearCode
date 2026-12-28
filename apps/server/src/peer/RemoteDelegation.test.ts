@@ -2229,14 +2229,18 @@ it.effect("reports the failed remote run's error instead of its earlier reply", 
       yield* Ref.set(thread.error, error);
       yield* Ref.set(thread.status, "failed");
       yield* Deferred.succeed(thread.finished, undefined);
+      const result = `${error}\n\nLast assistant message before the run failed:\n\nWorking before the provider failed.`;
+      const failure = { class: "provider_error", message: error };
       expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
         status: "failed",
-        result: error,
+        result,
+        failure,
       });
       const status = yield* a.call("task_status", { taskId: delegated.taskId });
       expect(status.structuredContent).toMatchObject({
         status: "failed",
-        summary: error,
+        summary: result,
+        failure,
         latestTerminalStatus: "failed",
         latestTerminalSummary: null,
       });
