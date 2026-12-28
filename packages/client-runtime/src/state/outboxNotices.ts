@@ -110,7 +110,8 @@ export const outboxNotices = ({
   const count = ids.length;
   return [
     ...entries.flatMap((entry) =>
-      entry.state !== "failed" || entry.failure === undefined
+      // An app shows its own entries itself. Answering a notice would delete their text.
+      entry.state !== "failed" || entry.failure === undefined || entry.local !== undefined
         ? []
         : [
             {

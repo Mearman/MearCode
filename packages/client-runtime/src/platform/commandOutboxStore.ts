@@ -39,6 +39,8 @@ export interface UnreadableEntry {
   readonly id: string;
   /** The person was told of it and chose to keep it. */
   readonly kept: boolean;
+  /** It has `local`, so it can be a message that still owns files on this device. */
+  readonly hasLocal?: true;
 }
 
 /**
@@ -55,14 +57,25 @@ export interface CommandOutboxStoreShape {
     ids: ReadonlyArray<string>,
     choice: "keep" | "delete",
   ) => Effect.Effect<CommandOutboxContents, CommandOutboxStorageError>;
-  /** For an environment that a person removed. Entries that cannot be read stay. */
+  /**
+   * Adds what an app kept in a queue of its own. One that is no entry is stored as it is and counts
+   * as unreadable. One that is already stored is left alone, so that a cut-off import can be
+   * repeated.
+   */
+  readonly importEntries: (
+    raws: ReadonlyArray<unknown>,
+  ) => Effect.Effect<void, CommandOutboxStorageError>;
+  /**
+   * For an environment that a person removed. Entries that cannot be read stay, and so do those
+   * with `local`: their app removes them, with the files they own.
+   */
   readonly clearEnvironment: (
     environmentId: EnvironmentId,
   ) => Effect.Effect<void, CommandOutboxStorageError>;
   /** Emits when another writer, such as another tab, changed what is stored. */
   readonly changes: Stream.Stream<void>;
-  /** Emits after `clearEnvironment` removed entries. */
-  readonly clears: Stream.Stream<void>;
+  /** Emits after `clearEnvironment` or `importEntries`, which bypass the outbox. */
+  readonly rewrites: Stream.Stream<void>;
   readonly keeping: Stream.Stream<OutboxKeeping>;
   /**
    * Adds a point the device is about to reach to the environment's attempted entries. It has to
@@ -161,6 +174,7 @@ const importedEntry = (raw: unknown): unknown =>
     },
   });
 
+const hasLocal = Schema.is(Schema.Struct({ local: Schema.Unknown }));
 const hasCommandId = Schema.is(Schema.Struct({ commandId: Schema.String }));
 /** Tells whether an entry is already stored, also one that cannot be decoded. */
 const identityOf = (raw: unknown) => (hasCommandId(raw) ? raw.commandId : JSON.stringify(raw));
@@ -187,9 +201,23 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
   // Platforms whose `modify` reads and writes in separate steps rely on this to not interleave.
   const lock = Semaphore.makeUnsafe(1);
   const newest = new Map<EnvironmentId, HistoryCursor>();
-  const clearListeners = new Set<() => void>();
+  const rewriteListeners = new Set<() => void>();
+  const announceRewrite = Effect.sync(() => {
+    for (const listener of rewriteListeners) listener();
+  });
   /** As this process last read or wrote it. */
   let known: CommandOutboxEntries = [];
+
+  /** Adds those of `raws` that are not stored yet, each as `entryOf` makes it. */
+  const addRaws = (raws: ReadonlyArray<unknown>, entryOf: (raw: unknown) => unknown) =>
+    storage.modify((stored) => {
+      const held = rawDocument(stored.entries);
+      const ids = new Set(held.entries.map(identityOf));
+      const added = raws.filter((raw) => !ids.has(identityOf(raw))).map(entryOf);
+      return added.length === 0
+        ? {}
+        : { entries: encodeDocument({ ...held, entries: [...held.entries, ...added] }) };
+    });
 
   const { legacy } = storage;
   const importNow =
@@ -198,16 +226,7 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
       : Effect.gen(function* () {
           const text = yield* legacy.read;
           if (text === null) return;
-          yield* storage.modify((stored) => {
-            const held = rawDocument(stored.entries);
-            const ids = new Set(held.entries.map(identityOf));
-            const added = rawDocument(text)
-              .entries.filter((raw) => !ids.has(identityOf(raw)))
-              .map(importedEntry);
-            return added.length === 0
-              ? {}
-              : { entries: encodeDocument({ ...held, entries: [...held.entries, ...added] }) };
-          });
+          yield* addRaws(rawDocument(text).entries, importedEntry);
           yield* legacy.remove(text);
         });
   // Before every read, so that nothing is delivered while its old copy could be imported again.
@@ -241,7 +260,14 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
                   const entry = Option.getOrUndefined(decodeEntry(raw));
                   if (entry === undefined) {
                     const id = identityOf(raw);
-                    unreadable.set({ id, kept: document.kept?.includes(id) === true }, raw);
+                    unreadable.set(
+                      {
+                        id,
+                        kept: document.kept?.includes(id) === true,
+                        ...(hasLocal(raw) ? { hasLocal: true as const } : {}),
+                      },
+                      raw,
+                    );
                     continue;
                   }
                   const cursors = (reached[entry.commandId] ?? []).reduce(
@@ -364,28 +390,28 @@ export function makeCommandOutboxStore(storage: CommandOutboxStorage): CommandOu
                 ids.includes(entry.id) ? { ...entry, kept: true } : entry,
               ),
       })),
-    clears: Stream.callback<void>((queue) =>
+    rewrites: Stream.callback<void>((queue) =>
       Effect.acquireRelease(
         Effect.sync(() => {
           const listener = () => void Queue.offerUnsafe(queue, undefined);
-          clearListeners.add(listener);
+          rewriteListeners.add(listener);
           return listener;
         }),
-        (listener) => Effect.sync(() => clearListeners.delete(listener)),
+        (listener) => Effect.sync(() => rewriteListeners.delete(listener)),
       ).pipe(Effect.asVoid),
     ),
+    importEntries: (raws) =>
+      raws.length === 0
+        ? Effect.void
+        : lock
+            .withPermits(1)(addRaws(raws, (raw) => raw))
+            .pipe(Effect.andThen(announceRewrite)),
     clearEnvironment: (environmentId) =>
-      update((entries) =>
-        entries.some((entry) => entry.environmentId === environmentId)
-          ? entries.filter((entry) => entry.environmentId !== environmentId)
-          : entries,
-      ).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            for (const listener of clearListeners) listener();
-          }),
-        ),
-      ),
+      update((entries) => {
+        const isCleared = (entry: CommandOutboxEntry) =>
+          entry.environmentId === environmentId && entry.local === undefined;
+        return entries.some(isCleared) ? entries.filter((entry) => !isCleared(entry)) : entries;
+      }).pipe(Effect.andThen(announceRewrite)),
     newestReached: (environmentId) => newest.get(environmentId),
     recordReached,
   };
