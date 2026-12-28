@@ -185,6 +185,8 @@ export interface EventSinkV2Shape {
     readonly keepStoredContextUsage?: boolean;
     /** Leaves out each provider-turn.updated whose stored turn has already ended. */
     readonly keepEndedProviderTurns?: boolean;
+    /** This run's run.updated changes only `liveness`; the rest is what the run holds at commit. */
+    readonly updateLivenessOnly?: boolean;
     /** Also refuse unless each of these turns is still stored as cancelled or interrupted. */
     readonly whileProviderTurnsStopped?: ReadonlyArray<ProviderTurnId>;
   }) => Effect.Effect<
@@ -764,6 +766,25 @@ const layerBase: Layer.Layer<
         return yield* runOutcomes.prepare(storedEvents);
       });
 
+    // The enclosing write span already traces this per-event projection merge.
+    const updateLivenessOnly = Effect.fnUntraced(function* (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+    ) {
+      return yield* Effect.forEach(events, (event) =>
+        Effect.gen(function* () {
+          if (event.type !== "run.updated") return event;
+          const { runs } = yield* projectionStore.getThreadRecords(event.threadId, ["runs"], {
+            runIds: [event.payload.id],
+          });
+          const current = runs[0];
+          if (current === undefined) return event;
+          const { liveness: _previous, ...rest } = current;
+          const { liveness } = event.payload;
+          return { ...event, payload: liveness === undefined ? rest : { ...rest, liveness } };
+        }),
+      );
+    });
+
     // The enclosing write or commit span already traces this per-event projection merge.
     const updateDelegatedCompletionOnly = Effect.fnUntraced(function* (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
@@ -1109,14 +1130,18 @@ const layerBase: Layer.Layer<
               }
             }
 
+            const updates =
+              input.updateLivenessOnly === true
+                ? yield* updateLivenessOnly(input.events)
+                : input.events;
             const requested =
               input.keepEndedProviderTurns === true
-                ? yield* Effect.filter(input.events, (event) =>
+                ? yield* Effect.filter(updates, (event) =>
                     event.type === "provider-turn.updated"
                       ? Effect.map(isStoredProviderTurnEnded(event.payload.id), (ended) => !ended)
                       : Effect.succeed(true),
                   )
-                : input.events;
+                : updates;
             const events =
               input.expectedStatus === "starting"
                 ? yield* Effect.forEach(requested, (event) =>

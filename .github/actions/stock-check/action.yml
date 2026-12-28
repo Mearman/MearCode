@@ -1,6 +1,9 @@
-name: Stock clients
-description: Drive an upstream release's web client against this build's server, and the reverse.
+name: Stock check
+description: Run this build beside an upstream release, by its web clients or by links between the servers.
 inputs:
+  check:
+    description: "`clients` to drive each web client against the other server, or `links` to link the servers"
+    required: true
   release:
     description: "`pinned` for the release in scripts/stock-decode/pin.json, or `newest`"
     required: true
@@ -13,29 +16,32 @@ runs:
     - name: Setup Vite+
       uses: ./.github/actions/setup-ci-deps
       with:
-        install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts... --filter=@t3tools/monorepo
+        install-args: --filter=t3... ${{ inputs.check == 'clients' && '--filter=@t3tools/web...' || '' }} --filter=@t3tools/scripts... --filter=@t3tools/monorepo
         # Lint saves the full store, and this install restores that one.
         save-pnpm-store: "false"
 
     # Same cache key as the web tests, which save it.
     - name: Resolve Playwright version
       id: playwright_version
+      if: inputs.check == 'clients'
       shell: bash
       run: echo "version=$(node -p "require('./scripts/node_modules/playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
 
     - name: Restore Chromium
       id: chromium_cache
+      if: inputs.check == 'clients'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
         key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
 
     - name: Install Chromium
-      if: steps.chromium_cache.outputs.cache-hit != 'true'
+      if: inputs.check == 'clients' && steps.chromium_cache.outputs.cache-hit != 'true'
       shell: bash
       run: node scripts/node_modules/playwright-core/cli.js install --only-shell chromium
 
     - name: Install missing Chromium system dependencies
+      if: inputs.check == 'clients'
       shell: bash
       run: |
         browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
@@ -45,6 +51,7 @@ runs:
         fi
 
     - name: Build the web client
+      if: inputs.check == 'clients'
       shell: bash
       run: vp run --filter @t3tools/web build
 
@@ -63,20 +70,21 @@ runs:
         key: stock-release-${{ steps.pin.outputs.sha256 }}
 
     # GH_TOKEN only lists upstream's releases: without it the runner shares an hourly limit.
-    - name: Drive each web client against the other server
+    - name: Run the check
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.release == 'newest' && github.token || '' }}
+        SCRIPT: ${{ inputs.check == 'clients' && 'stock-client-check' || 'stock-link-check' }}
         RELEASE: ${{ inputs.release }}
         FEATURES: ${{ inputs.features }}
       run: |
-        node scripts/stock-client-check.ts --release "$RELEASE" --features "$FEATURES" \
-          --artifacts-dir "$RUNNER_TEMP/stock-clients"
+        node "scripts/$SCRIPT.ts" --release "$RELEASE" --features "$FEATURES" \
+          --artifacts-dir "$RUNNER_TEMP/stock-check"
 
-    - name: Keep the screenshots and server logs of a failed run
+    - name: Keep what a failed run left
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: stock-clients-${{ inputs.release }}-features-${{ inputs.features }}
-        path: ${{ runner.temp }}/stock-clients
+        name: stock-${{ inputs.check }}-${{ inputs.release }}-features-${{ inputs.features }}
+        path: ${{ runner.temp }}/stock-check
         if-no-files-found: ignore

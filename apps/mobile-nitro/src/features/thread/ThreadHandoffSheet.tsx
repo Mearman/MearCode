@@ -1,10 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  runAtomCommand,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { stopAndMove } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -14,10 +11,10 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
-import { useIsFocused } from "../../lib/screenState.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { runRecovery } from "../../state/runRecovery.ts";
 import { threadOutboxAtom } from "../../state/threadOutbox.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -25,7 +22,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { impactHaptic } from "../../ui/uikit.ts";
+import { impactHaptic, showAlert } from "../../ui/uikit.ts";
 import { useHandoffProject } from "./useHandoffProject.tsx";
 
 /**
@@ -36,9 +33,8 @@ export function ThreadHandoffSheet() {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
-  const focused = useIsFocused();
   const params = useRoute().params as DetailRoutes["ThreadHandoff"];
-  const { environmentId, threadId } = params;
+  const { environmentId, threadId, stopRunId } = params;
   const targets = useAtomValue(
     threadHandoffEnvironment.options({ environmentId, input: { threadId } }),
   );
@@ -59,31 +55,33 @@ export function ThreadHandoffSheet() {
     impactHaptic();
     setStarting(target);
     setError(null);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      threadHandoffEnvironment.start,
-      {
-        environmentId,
-        input: {
-          threadId,
-          environmentId: target,
-          ...(projectId === undefined ? {} : { projectId }),
-        },
-      },
-      { reportFailure: false },
-    );
+    const failed = mNow(msg("Could not move the thread."));
+    await stopAndMove({
+      stop:
+        stopRunId === undefined
+          ? null
+          : () => runRecovery.stop({ environmentId, threadId }, stopRunId),
+      start: () =>
+        runAtomCommand(
+          appAtomRegistry,
+          threadHandoffEnvironment.start,
+          {
+            environmentId,
+            input: {
+              threadId,
+              environmentId: target,
+              ...(projectId === undefined ? {} : { projectId }),
+            },
+          },
+          { reportFailure: false },
+        ),
+      isOpen: () => navigation.isFocused(),
+      close: () => navigation.goBack(),
+      showInScreen: (reason) => setError(reason ?? failed),
+      showInApp: (reason) => void showAlert(failed, reason ?? ""),
+      resolve: mNow,
+    });
     setStarting(null);
-    if (result._tag === "Success") {
-      if (focused) navigation.goBack();
-      return;
-    }
-    if (isAtomCommandInterrupted(result)) return;
-    const failure = squashAtomCommandFailure(result);
-    setError(
-      failure instanceof Error
-        ? (thrownErrorMessage(failure, mNow) ?? failure.message)
-        : mNow(msg("Could not move the thread.")),
-    );
   };
 
   const options = targetsData?.options ?? [];
@@ -112,6 +110,11 @@ export function ThreadHandoffSheet() {
           ),
         )}
       </Text>
+      {stopRunId === undefined ? null : (
+        <Text fontSize={14} lineHeight={20} color={theme.secondary}>
+          {m(msg("The running turn is stopped once you choose where to move."))}
+        </Text>
+      )}
       {outboxWaiting ? (
         <Text fontSize={14} color={theme.danger}>
           {m(msg("A message is still waiting to send from this device. Send or discard it first."))}

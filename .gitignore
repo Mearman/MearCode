@@ -55,5 +55,6 @@ node_modules/
 # The upstream releases that `vp run stock:check` and `vp run stock:clients` fetch.
 .stock-release/
 
-# What a failed `vp run stock:clients` leaves.
+# What a failed `vp run stock:clients` or `vp run stock:links` leaves.
 /stock-client-check/
+/stock-link-check/

@@ -30,6 +30,8 @@ export interface EnvironmentConnectionPresentation {
    */
   readonly awaitingApproval?: true;
   readonly signInMissing?: true;
+  /** Set while connected over a slow link. The environment stays usable. */
+  readonly slow?: true;
 }
 
 /**
@@ -82,7 +84,12 @@ export function presentConnectionState(
         ...failureError(state.shownFailure ?? state.lastFailure),
       };
     case "connected":
-      return { phase: "connected", error: null, traceId: null };
+      return {
+        phase: "connected",
+        error: null,
+        traceId: null,
+        ...(state.slow ? { slow: true } : {}),
+      };
     case "backoff":
       return {
         phase: "reconnecting",
@@ -107,6 +114,14 @@ export function connectionErrorText(
     : connection.error;
 }
 
+/** Names a slow link, for a row or a thread of an environment that is connected. */
+export function slowConnectionLabel(
+  slow: boolean | undefined,
+  resolve: M = mSource,
+): string | null {
+  return slow ? resolve(msg("Slow connection")) : null;
+}
+
 export function connectionStatusText(
   connection: EnvironmentConnectionPresentation,
   resolve: M = mSource,
@@ -127,7 +142,10 @@ export function connectionStatusText(
         ? resolve(msg`Failed to connect. Reconnecting... Reason: ${{ error }}`)
         : resolve(msg("Reconnecting..."));
     case "connected":
-      return resolve(msg({ context: "connection status" })`Connected`);
+      return (
+        slowConnectionLabel(connection.slow, resolve) ??
+        resolve(msg({ context: "connection status" })`Connected`)
+      );
     case "unsupported":
       return resolve(msg("Client not supported"));
     case "error":

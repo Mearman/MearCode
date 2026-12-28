@@ -11,7 +11,7 @@ For each route: where it came from (typed in, a pairing link, reported by the ma
 A machine can have many saved routes of which one works: addresses of networks the device has left, addresses only the machine itself could use, a sleeping relay. The number of dead routes must not decide whether, or how soon, the live one is found.
 
 - **What worked last leads,** on every attempt and not only the first one after a connection was lost, until another route works. The saved order decides between routes nothing is known about.
-- **Routes are tried beside each other,** a few at a time and each a little after the one before. A dead route costs the others nothing. Every route gets its turn within one attempt, so waiting between attempts never multiplies with the number of routes.
+- **Routes are tried beside each other.** All are asked for the public description at once. Those that answer are signed in to a few at a time, each a little after the one before. A dead route costs the others nothing. Every route gets its turn within one attempt, so waiting between attempts never multiplies with the number of routes.
 - **A slow machine is not an absent one.** A machine under load can take seconds to answer. A short wait decides only which route is preferred while others are checked. An answer that comes later still counts, and patience grows with each attempt that ended in silence. A refused or impossible connection is given up at once.
 - **A refusal outranks silence.** If one route reached the machine and was refused, that is the result, whatever other routes timed out.
 
@@ -38,7 +38,7 @@ Each cause has a name, the place where it happened and the next step. Causes tha
 
 A likely cause is worded as likely.
 
-**Slow is a state of its own**, between connected and lost. It is judged from the round trips and losses of traffic that is flowing anyway, and enters and leaves with a margin so that it does not flicker. It never triggers a reconnect by itself.
+**Slow is a state of its own**, between connected and lost. It is judged from the round trips of traffic that is flowing anyway, and enters and leaves with a margin so that it does not flicker. A missing label is preferred to a wrong one on a healthy link, so loss shows only once it is heavy enough to hold replies up for a second. It never triggers a reconnect by itself.
 
 **What is on screen says what it is.** Content from a saved copy is marked as saved, with the time the device last knew it to be current. That time moves forward when the machine confirms that nothing changed, not only when something did.
 
@@ -77,7 +77,12 @@ A read behind a privacy prompt or a stalled network mount may never return, and 
 - Reads of the server's own secrets are shared by everyone who asks for the same one and fail after a limit. A place known to be stuck is not tried again while the first attempt is still stuck.
 - However many places are stuck, enough capacity stays free to answer unrelated requests.
 - **A secret that cannot be read is an error, never an absent secret.** Treating it as absent would create a new signing or identity key.
-- What is blocked is reported by path, operation and duration, to people allowed to manage the machine, and clears when it recovers.
+- What is blocked is reported by path, operation and duration, to people allowed to manage the machine, and clears when it recovers. Others see that something is blocked and not what. A place inside another that is blocked for the same reason is not listed apart, since one fix clears both.
+- A device that is gone may hang a call or answer it with an error, depending on the mount, so both count as blocked. A blocked place is asked again until it answers or no longer exists; a call that merely ends does not clear it. These repeats run one at a time, and none runs while any call hangs, so that a dead mount cannot take the threads that healthy folders and secrets need. While one hangs, another place that has recovered stays listed. A mount that never answers therefore keeps such places listed until the server restarts.
+- A project's folders are looked into when a client that shows blocked places connects, not only when work starts there: a share that died since is what the person needs to see. The round stops at a call that hangs, because each hanging call keeps one of the few threads that a turn elsewhere needs.
+- A session scan that times out may have met a slow query and not a dead path. The path alone is then asked for in a process of its own, and only a path that does not answer there is reported.
+- What macOS has to allow is the program that started the server, so a privacy refusal carries how that was.
+- A refusal is reported only for a project's own folders and the server's secrets. Any other folder may be unreadable on purpose. macOS lets a folder it protects be inspected and refuses only its listing, so the check lists it, and then enters it, since a folder may allow one without the other.
 
 ## Keeping a link's addresses current
 

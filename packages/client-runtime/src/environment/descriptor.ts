@@ -3,7 +3,7 @@ import * as HttpClient from "effect/http/HttpClient";
 
 import { environmentEndpointUrl } from "./endpoint.ts";
 import {
-  executeEnvironmentHttpRequest,
+  executePatientEnvironmentHttpRequest,
   hedgeIdempotentRequest,
   makeEnvironmentHttpApiGroupClient,
 } from "../rpc/http.ts";
@@ -22,7 +22,7 @@ export const fetchRemoteEnvironmentDescriptor = Effect.fn(
   const request = client
     .descriptor()
     .pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false));
-  return yield* executeEnvironmentHttpRequest(
+  return yield* executePatientEnvironmentHttpRequest(
     environmentEndpointUrl(input.httpBaseUrl, "/.well-known/t3/environment"),
     input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
     input.hedge === false ? request : hedgeIdempotentRequest(request),

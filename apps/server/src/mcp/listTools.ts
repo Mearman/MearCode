@@ -217,6 +217,7 @@ const LIST_TOOLS = {
       group: "shown",
       blockedOnThreadWait: "set",
       pendingBackgroundTasks: "set",
+      liveness: "set",
       waitingForInput: "set",
       parentThreadId: "set",
       relationshipToParent: "set",

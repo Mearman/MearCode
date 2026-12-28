@@ -27,6 +27,16 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 const INTERRUPT_CONFIRMATION_TIMEOUT = "2 seconds";
+/** For calls that only pass a setting on. The thread's next turn waits behind them. */
+const SETTING_TIMEOUT = "30 seconds";
+
+/** The rename or model change is stored already, so one the provider never answers is given up. */
+const giveUpUnanswered = (operation: string, threadId: ThreadId) =>
+  Effect.timeoutOrElse({
+    duration: SETTING_TIMEOUT,
+    orElse: () =>
+      Effect.logWarning("orchestration-v2.provider-setting.unanswered", { operation, threadId }),
+  });
 
 export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnControlError>()(
   "ProviderTurnControlError",
@@ -254,10 +264,9 @@ export const layer: Layer.Layer<
           }
           const session = yield* sessions.get(input.providerSessionId);
           if (Option.isNone(session) || session.value.applyModelSelection === undefined) return;
-          yield* session.value.applyModelSelection({
-            providerThread,
-            modelSelection: input.modelSelection,
-          });
+          yield* session.value
+            .applyModelSelection({ providerThread, modelSelection: input.modelSelection })
+            .pipe(giveUpUnanswered("applyModelSelection", input.threadId));
         },
       ),
       applyThreadTitle: Effect.fn("ProviderTurnControlService.applyThreadTitle")(function* (input) {
@@ -270,7 +279,9 @@ export const layer: Layer.Layer<
         if (!providerThread?.providerSessionId) return;
         const session = yield* sessions.get(providerThread.providerSessionId);
         if (Option.isNone(session) || session.value.applyThreadTitle === undefined) return;
-        yield* session.value.applyThreadTitle({ providerThread, title: input.title });
+        yield* session.value
+          .applyThreadTitle({ providerThread, title: input.title })
+          .pipe(giveUpUnanswered("applyThreadTitle", input.threadId));
       }),
       interrupt: Effect.fn("ProviderTurnControlService.interrupt")(
         function* (input) {

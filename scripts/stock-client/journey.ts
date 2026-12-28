@@ -73,7 +73,7 @@ export async function drive(journey: Journey): Promise<void> {
   step("open");
   // Closing Settings opens a new draft. Until it has, that navigation could follow this one.
   await page.waitForURL("**/draft/*");
-  // The other client works in a thread of this list at the same time, which moves the rows, and both clients drop a pointer press on a row that has just moved. A click without a pointer, as assistive technology sends, is not dropped.
+  // The rows can still move while the lists of both machines settle, and both clients drop a pointer press on a row that has just moved. A click without a pointer, as assistive technology sends, is not dropped.
   await row.locator("[data-sidebar-row]").dispatchEvent("click");
   await said("said opened");
 

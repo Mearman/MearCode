@@ -1,19 +1,16 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { defaultHandoffTarget } from "@t3tools/client-runtime/state/peerLinks";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { stopAndMove } from "@t3tools/client-runtime/state/run-recovery";
+import type { EnvironmentId, ProjectId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link } from "@tanstack/react-router";
-import { T, useGT, Var, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { useEnvironmentMachines } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
+import { runRecovery } from "~/state/runRecovery";
 import { threadHandoffDialog, threadHandoffEnvironment } from "~/state/threadHandoff";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { DialogWindow } from "../DialogWindow";
@@ -39,16 +36,22 @@ export function ThreadHandoffDialogHost() {
   const close = () => threadHandoffDialog.close(request);
   return (
     <DialogWindow key={request.id} onWindowClosed={close}>
-      <ThreadHandoffDialog threadRef={request.threadRef} onClose={close} />
+      <ThreadHandoffDialog
+        threadRef={request.threadRef}
+        stopRunId={request.stopRunId}
+        onClose={close}
+      />
     </DialogWindow>
   );
 }
 
 function ThreadHandoffDialog({
   threadRef,
+  stopRunId,
   onClose,
 }: {
   readonly threadRef: ScopedThreadRef;
+  readonly stopRunId: RunId | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -75,28 +78,33 @@ function ThreadHandoffDialog({
   );
 
   // The move outlasts the dialog: the thread's own notice shows how it goes.
-  const move = (projectId?: ProjectId) => {
+  const move = async (projectId?: ProjectId) => {
     if (chosen === undefined) return;
     onClose();
-    void start({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        environmentId: chosen.environmentId,
-        ...(projectId === undefined ? {} : { projectId }),
-      },
-    }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      const error = squashAtomCommandFailure(result);
+    const showError = (reason: string | null) =>
       toastManager.add(
         stackedThreadToast({
           type: "error",
           title: gt`Could not move the thread to ${{ machine: chosen.label }}`,
-          ...(error instanceof Error
-            ? { description: thrownErrorMessage(error, m) ?? error.message }
-            : {}),
+          ...(reason === null ? {} : { description: reason }),
         }),
       );
+    await stopAndMove({
+      stop: stopRunId === undefined ? null : () => runRecovery.stop(threadRef, stopRunId),
+      start: () =>
+        start({
+          environmentId: threadRef.environmentId,
+          input: {
+            threadId: threadRef.threadId,
+            environmentId: chosen.environmentId,
+            ...(projectId === undefined ? {} : { projectId }),
+          },
+        }),
+      isOpen: () => false,
+      close: onClose,
+      showInScreen: showError,
+      showInApp: showError,
+      resolve: m,
     });
   };
 
@@ -178,6 +186,11 @@ function ThreadHandoffDialog({
             </RadioGroup>
           )}
           {project.picker}
+          {stopRunId === undefined ? null : (
+            <p className="text-muted-foreground text-sm">
+              {m(msg("The running turn is stopped once you choose where to move."))}
+            </p>
+          )}
         </DialogPanel>
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={onClose}>
@@ -186,8 +199,8 @@ function ThreadHandoffDialog({
           <Button
             size="sm"
             onClick={() => {
-              if (project.clone) project.clone(move);
-              else move(project.projectId);
+              if (project.clone) project.clone((projectId) => void move(projectId));
+              else void move(project.projectId);
             }}
             disabled={
               chosen === undefined || (needsProject && !project.projectId && !project.clone)

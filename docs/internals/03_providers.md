@@ -59,6 +59,10 @@ and permission claims match what the protocol can enforce.
   turn is open; an open turn, even one being stopped, would read it as starting.
   Nothing an adapter emits during `openSession` is visible, because the session is not attached yet.
   Turn start republishes `runtime.providerSession`, so a phase that spans it must be on that record.
+- **An adapter's own silence limits end before the server's.** `RunLiveness` marks a run as not started
+  or quiet for every adapter and never ends it. An adapter that knows its own request went unanswered
+  still ends the turn itself, as a `transport_error`, within `PROVIDER_RETRY_BUDGET_MS`. A longer
+  limit would show that connection failure as a quiet run first.
 - **Reject conversation rollback before touching files** when the provider cannot roll back its
   conversation (see [checkpoints](./01_architecture.md#turn-completion-and-checkpoints)).
 
