@@ -175,6 +175,7 @@ describe("resolveIdleCompaction", () => {
 describe("ClientSettings saving threads ahead", () => {
   it("is off until the person turns it on", () => {
     expect(decodeClientSettings({}).saveThreadsAhead).toBe(false);
+    expect(decodeClientSettings({}).lowDataMode).toBe("off");
   });
 });
 

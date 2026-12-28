@@ -8,6 +8,11 @@ export interface FirstScreenRead {
   readonly sends: string;
   /** Asked of every machine with a thread listed, and not of the open thread's alone. */
   readonly everyMachine?: true;
+  /**
+   * Waits in low-data mode, since nobody asked for it: the app reads it through `inBackground`, or
+   * client-runtime does that for every app.
+   */
+  readonly waits?: "app" | "client-runtime";
   /** Files of `everyMachineFiles` that use it, but not for what the benchmark seeds. */
   readonly laterIn?: ReadonlyArray<string>;
 }
@@ -45,6 +50,7 @@ export const WEB_READS: AppReads = {
       read: "projectFaviconUrlAtom",
       sends: "assets.createUrl",
       everyMachine: true,
+      waits: "client-runtime",
     },
     {
       file: "state/projectClones.ts",
@@ -67,6 +73,7 @@ export const WEB_READS: AppReads = {
       file: "components/chat/usePromptSuggestion.ts",
       read: "orchestrationEnvironment.v2.promptSuggestion",
       sends: "orchestration.subscribePromptSuggestion",
+      waits: "app",
     },
     { file: "state/peerLinks.ts", read: "peerLinkEnvironment.names", sends: "peerLinks.names" },
     {
@@ -78,16 +85,19 @@ export const WEB_READS: AppReads = {
       file: "components/preview/usePreviewSession.ts",
       read: "createPreviewSessionSyncAtom(previewEnvironment)",
       sends: "preview.list",
+      waits: "app",
     },
     {
       file: "components/preview/usePreviewSession.ts",
       read: "previewEnvironment.events",
       sends: "subscribePreviewEvents",
+      waits: "app",
     },
     {
       file: "portDiscoveryState.ts",
       read: "previewEnvironment.discoveredServers",
       sends: "subscribeDiscoveredLocalServers",
+      waits: "app",
     },
     {
       file: "components/chat/ThreadDetailsPanel.tsx",
@@ -98,6 +108,7 @@ export const WEB_READS: AppReads = {
       file: "components/chat/ThreadAutomationsPanel.tsx",
       read: "serverEnvironment.scheduledTasksLive",
       sends: "scheduledTasks.subscribe",
+      waits: "app",
     },
     {
       file: "state/runtimeModeLimits.ts",
@@ -155,6 +166,7 @@ export const MOBILE_READS: AppReads = {
       read: "projectFaviconUrlAtom",
       sends: "assets.createUrl",
       everyMachine: true,
+      waits: "client-runtime",
     },
     {
       file: "state/projectClones.ts",
@@ -181,6 +193,7 @@ export const MOBILE_READS: AppReads = {
       file: "state/use-thread-composer-state.ts",
       read: "orchestrationEnvironment.v2.promptSuggestion",
       sends: "orchestration.subscribePromptSuggestion",
+      waits: "app",
     },
     { file: "state/peerLinks.ts", read: "peerLinkEnvironment.names", sends: "peerLinks.names" },
     {
@@ -188,11 +201,17 @@ export const MOBILE_READS: AppReads = {
       read: "previewEnvironment.htmlPreviewTheme",
       sends: "subscribeHtmlPreviewTheme",
     },
-    { file: "state/preview.ts", read: "previewEnvironment.list", sends: "preview.list" },
+    {
+      file: "state/preview.ts",
+      read: "previewEnvironment.list",
+      sends: "preview.list",
+      waits: "app",
+    },
     {
       file: "state/preview.ts",
       read: "previewEnvironment.events",
       sends: "subscribePreviewEvents",
+      waits: "app",
     },
     {
       file: "state/use-selected-thread-git-state.ts",
@@ -249,18 +268,21 @@ export const MOBILE_NITRO_READS: AppReads = {
       read: "projectFaviconUrlAtom",
       sends: "assets.createUrl",
       everyMachine: true,
+      waits: "client-runtime",
     },
     {
       file: "widgets/homeWidgetsRuntime.ts",
       read: "serverEnvironment.homeWidgetsLive",
       sends: "homeWidgets.subscribe",
       everyMachine: true,
+      waits: "app",
     },
     {
       file: "features/intents/intentsRuntime.ts",
       read: "serverEnvironment.scheduledTasksLive",
       sends: "scheduledTasks.subscribe",
       everyMachine: true,
+      waits: "app",
     },
     {
       file: "features/thread/git/threadGit.ts",
@@ -281,12 +303,19 @@ export const MOBILE_NITRO_READS: AppReads = {
       file: "features/thread/usePromptSuggestion.ts",
       read: "orchestrationEnvironment.v2.promptSuggestion",
       sends: "orchestration.subscribePromptSuggestion",
+      waits: "app",
     },
-    { file: "state/preview.ts", read: "previewEnvironment.list", sends: "preview.list" },
+    {
+      file: "state/preview.ts",
+      read: "previewEnvironment.list",
+      sends: "preview.list",
+      waits: "app",
+    },
     {
       file: "state/preview.ts",
       read: "previewEnvironment.events",
       sends: "subscribePreviewEvents",
+      waits: "app",
     },
   ],
   everyMachineFiles: [

@@ -213,6 +213,8 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         live: new Set(listed.map((thread) => thread.environmentId)),
         reading: new Set(),
         kept: new Set(),
+        paused: new Set(),
+        syncs: 0,
         ...change,
       };
       // The test clock waits for all that follows from a timer it lets go off.
@@ -314,6 +316,60 @@ describe("runThreadPageSaver", () => {
       const refused = yield* makeSaver({ limits, unavailable: new Set(["lost"]) });
       expect(yield* refused.show(listed)).toEqual(["lost"]);
       expect(yield* refused.later(30 * 60_000)).toEqual(["lost", "lost", "next"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a paused machine is asked for nothing, and goes on in order within its budget", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({
+        limits: { linkBytes: 3 * PAGE_BYTES, pageBytes: PAGE_BYTES, linkWindowMs: 60_000 },
+      });
+      const asks = RuntimeRequestId.make("request");
+      const paused = { paused: new Set([machineA]) };
+      const rows = (running: boolean) => [
+        ...many(4, (index) => row(`stops${index}`, 10 + index, { running })),
+        row("old", 1),
+        row("b", 1, { machine: machineB }),
+      ];
+      expect(yield* saver.show(rows(true), paused)).toEqual(["b"]);
+      const listed = [...rows(false), row("waits", 2, { asks })];
+      expect(yield* saver.show(listed, paused)).toEqual([]);
+      expect(yield* saver.later(60 * 60_000)).toEqual([]);
+
+      expect(yield* saver.show(listed)).toEqual(["waits", "stops3", "stops2"]);
+      expect(yield* saver.later(60_000)).toEqual(["stops1", "stops0", "old"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "with saving ahead off, a paused machine keeps the newest few that stop for later",
+    () =>
+      Effect.gen(function* () {
+        const saver = yield* makeSaver({});
+        const paused = { ahead: false, paused: new Set([machineA]) };
+        const rows = (running: number) =>
+          many(12, (index) => row(`a${index}`, index, { running: index >= running }));
+        yield* saver.show(rows(0), paused);
+        // They stop one after the other, so no update holds more than one.
+        for (let stopped = 1; stopped <= 12; stopped += 1) {
+          expect(yield* saver.show(rows(stopped), paused)).toEqual([]);
+        }
+        expect(yield* saver.show(rows(12), { ahead: false })).toEqual(
+          many(8, (index) => row(`a${index + 4}`, 0)).map(({ id }) => id),
+        );
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("asking to sync lets a paused machine finish what waited, and no more", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({});
+      const paused = { paused: new Set([machineA]) };
+      const listed = [row("new", 2), row("old", 1)];
+      expect(yield* saver.show(listed, paused)).toEqual([]);
+      expect(yield* saver.show(listed, { ...paused, syncs: 1 })).toEqual(["new", "old"]);
+      const later = [row("later", 3), ...listed];
+      expect(yield* saver.show(later, { ...paused, syncs: 1 })).toEqual([]);
+      expect(yield* saver.show(later, { ...paused, syncs: 2 })).toEqual(["later"]);
     }).pipe(Effect.scoped),
   );
 

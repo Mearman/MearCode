@@ -124,3 +124,13 @@ it.each([WEB_READS, MOBILE_READS, MOBILE_NITRO_READS])(
     }
   },
 );
+
+it.each([WEB_READS, MOBILE_READS, MOBILE_NITRO_READS])(
+  "$app leaves out what waits in low-data mode",
+  ({ app, firstScreen }) => {
+    for (const { file, read } of firstScreen.filter(({ waits }) => waits === "app")) {
+      const text = NodeFS.readFileSync(NodePath.join(ROOT, app, "src", file), "utf8");
+      expect(text, `${file} reads ${read} without inBackground`).toContain("inBackground(");
+    }
+  },
+);
