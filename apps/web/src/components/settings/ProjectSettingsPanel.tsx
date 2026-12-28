@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 
@@ -108,7 +109,7 @@ function CheckoutGroupingSelect({ member }: { member: SidebarProjectGroupMember 
     >
       <SelectTrigger
         size="sm"
-        aria-label={gt`Grouping rule for ${{ path: member.workspaceRoot }} on ${{
+        aria-label={gt`Grouping rule for ${{ path: shownFolder(member.workspaceRoot, m) }} on ${{
           environment: member.environmentLabel
             ? `${member.environmentLabel} (${member.environmentId})`
             : member.environmentId,
@@ -258,6 +259,7 @@ function ProjectDetail({
   hasOtherMembers: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate({ from: "/settings" });
   const router = useRouter();
   const isViewingGroup = () =>
@@ -373,7 +375,7 @@ function ProjectDetail({
           variant="outline"
           disabled={!editableIds.has(member.environmentId)}
           onClick={() => void removeMembers([member])}
-          aria-label={gt`Remove checkout ${{ path: member.workspaceRoot }}`}
+          aria-label={gt`Remove checkout ${{ path: shownFolder(member.workspaceRoot, m) }}`}
         >
           {gt({ context: "verb, removes a checkout" })`Remove`}
         </Button>
@@ -394,7 +396,7 @@ function ProjectDetail({
             <SettingsRow
               key={member.physicalProjectKey}
               title={member.environmentLabel ?? gt`Environment`}
-              description={member.workspaceRoot}
+              description={shownFolder(member.workspaceRoot, m)}
               control={checkoutControls(member)}
             />
           ));
@@ -420,9 +422,9 @@ function ProjectDetail({
                 {!hasMultiple ? (
                   <SharedTooltipTrigger
                     render={<span dir="ltr" className="block truncate" />}
-                    label={<TooltipPath>{firstMember.workspaceRoot}</TooltipPath>}
+                    label={<TooltipPath>{shownFolder(firstMember.workspaceRoot, m)}</TooltipPath>}
                   >
-                    {firstMember.workspaceRoot}
+                    {shownFolder(firstMember.workspaceRoot, m)}
                   </SharedTooltipTrigger>
                 ) : null}
               </>
@@ -443,9 +445,9 @@ function ProjectDetail({
                           className="min-w-0 max-w-full truncate text-xs text-muted-foreground/80"
                         />
                       }
-                      label={<TooltipPath>{member.workspaceRoot}</TooltipPath>}
+                      label={<TooltipPath>{shownFolder(member.workspaceRoot, m)}</TooltipPath>}
                     >
-                      {member.workspaceRoot}
+                      {shownFolder(member.workspaceRoot, m)}
                     </SharedTooltipTrigger>
                     <div className="shrink-0">{checkoutControls(member)}</div>
                   </div>

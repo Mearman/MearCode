@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -398,7 +399,7 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
           <TextBlock
             key={`${member.environmentId}:${member.id}`}
             title={labelOf(member) ?? m(msg("Environment"))}
-            lines={[member.workspaceRoot]}
+            lines={[shownFolder(member.workspaceRoot, m)]}
           />,
           ...(members.length > 1
             ? [

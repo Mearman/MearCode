@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   createTerminalPasteSession,
@@ -611,7 +612,9 @@ function ThreadTerminal(props: {
           title: m(msg("Open new terminal")),
           icon: "plus",
           subtitle: basename(workspaceRoot)
-            ? m(msg`Start another shell in ${{ folder: basename(workspaceRoot) }}`)
+            ? m(
+                msg`Start another shell in ${{ folder: basename(shownFolder(workspaceRoot ?? "", m)) }}`,
+              )
             : m(msg("Start another shell in this workspace")),
           disabled: !canOperate,
           onPress: openNewTerminal,

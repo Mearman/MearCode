@@ -1,3 +1,4 @@
+import { shownFolder } from "./state/threadPlace.ts";
 import {
   type AgentMcpServer,
   type AgentMcpServers,
@@ -23,7 +24,7 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { msg, part, plural, type Msg } from "gt-i18n";
+import { type M, mSource, msg, part, plural, type Msg } from "gt-i18n";
 
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import { type EnvironmentFormChoice, environmentFormTargets } from "./environmentForm.ts";
@@ -334,6 +335,7 @@ export function buildToolRows(
   environments: ReadonlyArray<ToolsEnvironment>,
   groups: ReadonlyArray<ToolsProjectGroup>,
   selected: ToolsProjectGroup | null,
+  resolve: M = mSource,
 ): ToolRow[] {
   const shownGroups = selected === null ? groups : [selected];
   const checkouts = shownGroups.flatMap((group) =>
@@ -415,7 +417,7 @@ export function buildToolRows(
             projectId: project.id,
             label:
               here.filter((other) => other.group === group).length > 1
-                ? project.workspaceRoot
+                ? shownFolder(project.workspaceRoot, resolve)
                 : group.label,
             kind:
               override.transport !== undefined

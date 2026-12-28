@@ -1,3 +1,4 @@
+import { shownFolder } from "./state/threadPlace.ts";
 import {
   isSuggestedMcpServerName,
   type AgentMcpServer,
@@ -15,7 +16,7 @@ import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/set
 import { isAgentMcpServerOff, isT3McpServer } from "@t3tools/shared/agentTools";
 import { fileDisplayName } from "@t3tools/shared/path";
 import * as Atom from "effect/reactivity/Atom";
-import { msg, type Msg } from "gt-i18n";
+import { type M, mSource, msg, type Msg } from "gt-i18n";
 
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import type { AtomCommandResult } from "./state/runtime.ts";
@@ -237,13 +238,20 @@ export function projectCheckouts(
       readonly workspaceRoot: string;
     }>;
   }>,
+  resolve: M = mSource,
 ): ReadonlyMap<ProjectId, { readonly label: string; readonly workspaceRoot: string }> {
   return new Map(
     groups.flatMap(({ label, projects }) => {
       const local = projects.filter((project) => project.environmentId === environmentId);
       return local.map(
         ({ id, workspaceRoot }) =>
-          [id, { label: local.length > 1 ? workspaceRoot : label, workspaceRoot }] as const,
+          [
+            id,
+            {
+              label: local.length > 1 ? shownFolder(workspaceRoot, resolve) : label,
+              workspaceRoot,
+            },
+          ] as const,
       );
     }),
   );

@@ -45,7 +45,7 @@ import { type ReactNode } from "react";
 import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
+import { readableThreadPlace, shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { Project, SidebarThreadSummary, Thread } from "../types";
 
 export const RECENT_THREAD_LIMIT = 12;
@@ -442,7 +442,7 @@ export function buildProjectActionItems(input: {
         ...(input.searchTerms?.(project) ?? []),
       ],
       title: project.displayName,
-      description: input.renderDescription?.(project) ?? project.workspaceRoot,
+      description: input.renderDescription?.(project) ?? shownFolder(project.workspaceRoot),
       descriptionBelow: true,
       icon: input.icon(project),
       ...(input.shortcutCommand !== undefined ? { shortcutCommand: input.shortcutCommand } : {}),

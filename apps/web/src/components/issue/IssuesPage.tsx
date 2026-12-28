@@ -234,6 +234,7 @@ export function IssuesPage() {
       capableEnvironments.some((e) => e.environmentId === project.environmentId),
     ),
     environmentLabels,
+    resolve,
   );
   const hiddenProjects = issueProjectKeys(search.hideProjects);
 

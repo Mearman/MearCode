@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { type MessageResolver } from "~/i18n/messages";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -266,6 +267,7 @@ function SetupDetails({
   snapshot,
   projectRoot,
 }: Pick<WorktreeSetupCardProps, "snapshot" | "projectRoot">) {
+  const m = useMessages();
   return (
     <dl className="mt-1 mb-1.5 ml-8 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
       {projectRoot ? (
@@ -274,7 +276,7 @@ function SetupDetails({
             <T>Project</T>
           </dt>
           <dd className="min-w-0 font-mono">
-            <MiddleTruncate value={projectRoot} className="flex" />
+            <MiddleTruncate value={shownFolder(projectRoot, m)} className="flex" />
           </dd>
         </>
       ) : null}
@@ -304,7 +306,7 @@ function SetupDetails({
             <T>Path</T>
           </dt>
           <dd className="min-w-0 font-mono">
-            <MiddleTruncate value={snapshot.worktreePath} className="flex" />
+            <MiddleTruncate value={shownFolder(snapshot.worktreePath, m)} className="flex" />
           </dd>
         </>
       ) : null}

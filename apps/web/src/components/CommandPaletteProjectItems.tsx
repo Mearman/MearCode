@@ -1,8 +1,9 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { projectSearchPathTerm } from "@t3tools/shared/paletteSearch";
-import { mSource, T, useGT } from "gt-react";
+import { mSource, T, useGT, useMessages } from "gt-react";
 import { MessageSquareDashedIcon } from "lucide-react";
 import { Fragment } from "react";
 
@@ -165,6 +166,7 @@ function ProjectLocationDescription(props: {
   readonly current?: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const location: CommandPaletteProjectLocation = props.location ?? {
     kind: "remote",
     label: gt({ context: "machine location" })`Remote`,
@@ -194,7 +196,7 @@ function ProjectLocationDescription(props: {
       </span>
       <CommandPaletteMetaDot />
       <span dir="ltr" className="min-w-0 flex-1 truncate">
-        {props.workspaceRoot}
+        {shownFolder(props.workspaceRoot, m)}
       </span>
     </span>
   );

@@ -167,6 +167,7 @@ import {
 import {
   branchForNewThread,
   readableThreadPlace,
+  shownFolder,
 } from "@t3tools/client-runtime/state/thread-place";
 import {
   threadListRowAccessibilityLabel,
@@ -2577,7 +2578,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       error={
         showsError
           ? {
-              text: thread.runtime?.lastError ?? "",
+              text: shownFolder(thread.runtime?.lastError ?? "", m),
               className: selected
                 ? selectedThreadRowColors.mutedForegroundClassName
                 : status === "limited"

@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
@@ -126,7 +127,7 @@ function CheckoutWorktreeLayout({
         )}
         {showCheckout ? (
           <span dir="ltr" className="mt-1 block truncate">
-            {member.environmentLabel ?? gt`Environment`} · {member.workspaceRoot}
+            {member.environmentLabel ?? gt`Environment`} · {shownFolder(member.workspaceRoot, m)}
           </span>
         ) : null}
       </p>

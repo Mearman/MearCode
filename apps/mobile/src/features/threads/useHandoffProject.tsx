@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   getCloneDirectoryName,
@@ -12,7 +13,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
 import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -29,6 +30,7 @@ export function useHandoffProject(
   turnItemId?: TurnItemId,
 ) {
   const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const thread = useThreadShell(threadRef);
   const source = useProject(
@@ -85,7 +87,7 @@ export function useHandoffProject(
             <ListChoiceRow
               key={candidate.id}
               label={candidate.title}
-              description={candidate.workspaceRoot}
+              description={shownFolder(candidate.workspaceRoot, m)}
               selected={project?.id === candidate.id}
               separated={index > 0}
               disabled={disabled}

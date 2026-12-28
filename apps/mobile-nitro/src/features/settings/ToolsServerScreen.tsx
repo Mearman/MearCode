@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import {
   matrixState,
@@ -323,7 +324,7 @@ function ServerPage(props: {
                   cell={cell}
                   title={
                     cells.length > 1 && cell.project
-                      ? `${title} · ${cell.project.workspaceRoot}`
+                      ? `${title} · ${shownFolder(cell.project.workspaceRoot, m)}`
                       : title
                   }
                   leading={leading}

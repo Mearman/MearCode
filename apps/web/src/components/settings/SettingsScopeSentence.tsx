@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtomValue } from "@effect/atom-react";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
@@ -601,6 +602,7 @@ function EnvironmentScopeMenu({
 
 function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) {
   const gt = useGT();
+  const m = useMessages();
   const group = groups.find((candidate) => candidate.projectKey === value.project);
   const checkouts = group ? settingsScopeCheckoutChoices(group, value) : [];
   if (checkouts.length === 0) return null;
@@ -631,8 +633,8 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
       getOptions={() =>
         checkouts.map((member) => ({
           value: member.physicalProjectKey,
-          label: fileDisplayName(member.workspaceRoot),
-          secondary: member.workspaceRoot,
+          label: fileDisplayName(shownFolder(member.workspaceRoot, m)),
+          secondary: shownFolder(member.workspaceRoot, m),
         }))
       }
     />
@@ -641,6 +643,7 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
 
 function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsScopeMenuProps) {
   const gt = useGT();
+  const m = useMessages();
   const selected = groups.find((group) => group.projectKey === value.project);
   const filteredGroups = projectScopeMenuGroups(groups, value);
   return (
@@ -668,12 +671,13 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
           const hasSameName = (nameCounts.get(group.displayName) ?? 0) > 1;
           const hasSameNameAndMachines =
             hasSameName && (nameMachineCounts.get(`${group.displayName}\0${machines}`) ?? 0) > 1;
+          const folder = shownFolder(group.workspaceRoot, m);
           const location = !hasSameName
             ? environments.length > 1
-              ? group.workspaceRoot
+              ? folder
               : ""
             : hasSameNameAndMachines
-              ? `${machines} · ${group.workspaceRoot}`
+              ? `${machines} · ${folder}`
               : machines;
           return {
             value: group.projectKey,

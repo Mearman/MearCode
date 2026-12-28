@@ -6,9 +6,8 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { isMoveThreadTarget } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
+import { shownThreadFolder, shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
@@ -43,6 +42,7 @@ export function MissingWorkspaceCard({
   readonly workspace: NonNullable<ReturnType<typeof useMissingWorkspace>>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const permitted = useCanMoveThreadWorkspace(thread.environmentId);
   const canMove =
@@ -62,9 +62,9 @@ export function MissingWorkspaceCard({
       <Text accessibilityRole="alert" className="font-t3-medium text-warning-foreground">
         <T>Workspace folder missing</T>
       </Text>
-      {isInUnreadableFolder(workspace.path) ? null : (
-        <Text className="font-mono text-xs text-warning-foreground">{workspace.path}</Text>
-      )}
+      <Text className="font-mono text-xs text-warning-foreground">
+        {shownFolder(workspace.path, m)}
+      </Text>
       {canMove ? (
         <View className="gap-2">
           <Button
@@ -166,7 +166,7 @@ export function ThreadWorkspaceSheet({ route }: StaticScreenProps<WorkspaceTarge
             <Pressable
               key={project.id}
               accessibilityRole="radio"
-              accessibilityLabel={`${project.title}, ${project.workspaceRoot}`}
+              accessibilityLabel={`${project.title}, ${shownFolder(project.workspaceRoot, m)}`}
               accessibilityState={{ checked: selection === project.id }}
               disabled={pending}
               onPress={() => setSelection(project.id)}
@@ -187,7 +187,7 @@ export function ThreadWorkspaceSheet({ route }: StaticScreenProps<WorkspaceTarge
                 <Text className="flex-1 font-t3-medium">{project.title}</Text>
               </View>
               <Text className="font-mono text-xs text-foreground-secondary">
-                {project.workspaceRoot}
+                {shownFolder(project.workspaceRoot, m)}
               </Text>
             </Pressable>
           ))}

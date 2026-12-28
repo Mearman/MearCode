@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import * as Dialog from "../../components/ui/Dialog";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import {
@@ -206,7 +207,7 @@ function TerminalHeader(props: {
                     title: gt`Open new terminal`,
                     icon: "plus",
                     subtitle: basename(props.workspaceRoot)
-                      ? gt`Start another shell in ${{ folder: basename(props.workspaceRoot) }}`
+                      ? gt`Start another shell in ${{ folder: basename(shownFolder(props.workspaceRoot, resolveMessage)) }}`
                       : gt`Start another shell in this workspace`,
                     onPress: props.onOpenNewTerminal,
                   },

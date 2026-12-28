@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import {
   matrixState,
   matrixStateLabel,
@@ -338,7 +339,7 @@ function ServerSections(props: {
                   cell={cell}
                   title={
                     cells.length > 1 && cell.project
-                      ? `${title} · ${cell.project.workspaceRoot}`
+                      ? `${title} · ${shownFolder(cell.project.workspaceRoot, m)}`
                       : title
                   }
                   leading={leading}

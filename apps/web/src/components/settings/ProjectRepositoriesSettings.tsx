@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import {
   filterFilesystemBrowseEntries,
   getFilesystemBrowsePath,
@@ -144,7 +145,7 @@ function CheckoutRepositories({ member }: { member: SidebarProjectGroupMember })
     <>
       <SettingsRow
         title={member.environmentLabel ?? gt`Environment`}
-        description={member.workspaceRoot}
+        description={shownFolder(member.workspaceRoot, m)}
         control={
           <Button
             size="xs"

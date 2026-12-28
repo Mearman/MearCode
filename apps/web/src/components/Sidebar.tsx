@@ -1,3 +1,4 @@
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
@@ -1542,7 +1543,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           api.contextMenu.show(
             [
               { id: "new-thread", label: gt`New thread` },
-              { id: "copy-path", label: gt`Copy path` },
+              ...(isInUnreadableFolder(group.workspaceRoot)
+                ? []
+                : [{ id: "copy-path" as const, label: gt`Copy path` }]),
               ...(canPinProject(group)
                 ? [
                     group.pinned

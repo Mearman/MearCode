@@ -906,11 +906,14 @@ function MenuPopover(props: {
                 m,
               ),
               ...modelItems(props.options, props.providers, pathQuery),
-              ...matchComposerProjectItems({
-                projects,
-                environmentId,
-                query: pathQuery,
-              }).map((item): CommandItem => ({ ...item, kind: "directory" })),
+              ...matchComposerProjectItems(
+                {
+                  projects,
+                  environmentId,
+                  query: pathQuery,
+                },
+                m,
+              ).map((item): CommandItem => ({ ...item, kind: "directory" })),
               ...pathSearch.entries.map((entry): CommandItem => {
                 const parts = entry.path.normalize("NFC").split("/");
                 return {

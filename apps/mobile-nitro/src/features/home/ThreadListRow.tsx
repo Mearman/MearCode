@@ -66,6 +66,7 @@ import { sameProjects } from "@t3tools/client-runtime/state/project-grouping";
 import {
   branchForNewThread,
   readableThreadPlace,
+  shownFolder,
 } from "@t3tools/client-runtime/state/thread-place";
 import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import { memo, type ReactNode, useRef } from "react";
@@ -813,12 +814,13 @@ function threadCardError(
   status: ThreadListStatus,
   theme: Theme,
   tone: ThreadRowTone,
+  m: MessageResolver,
 ) {
   const rawStatus = resolveThreadListStatus(thread);
   const text = thread.runtime?.lastError;
   return (rawStatus === "failed" || rawStatus === "limited") && text
     ? {
-        text,
+        text: shownFolder(text, m),
         color:
           tone.status !== null
             ? tone.muted
@@ -950,7 +952,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
           </>
         ) : undefined
       }
-      error={threadCardError(thread, card.status, theme, tone)}
+      error={threadCardError(thread, card.status, theme, tone, m)}
       belowTitle={
         context.searchMatch === undefined ? undefined : (
           <View layout={project === null ? SEARCH_FLUSH_LAYOUT : SEARCH_INSET_LAYOUT}>
@@ -1042,7 +1044,7 @@ function defaultThreadCard(
   const fadeStyle = card.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE;
   const project = context.project;
   const tone = props.tone ?? themeRowStyles(theme).screenTone;
-  const error = threadCardError(thread, card.status, theme, tone);
+  const error = threadCardError(thread, card.status, theme, tone, m);
   return (
     <>
       <View layout={TOP_ROW_LAYOUT}>

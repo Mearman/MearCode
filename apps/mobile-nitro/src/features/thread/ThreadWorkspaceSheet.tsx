@@ -11,9 +11,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
+import { shownThreadFolder, shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
-import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -66,11 +65,9 @@ export function MissingWorkspaceCard(props: {
       <Text fontSize={14} fontWeight="semibold" color={theme.warningForeground}>
         {m(msg("Workspace folder missing"))}
       </Text>
-      {isInUnreadableFolder(workspace.path) ? null : (
-        <Text fontSize={12} color={theme.warningForeground} numberOfLines={0}>
-          {workspace.path}
-        </Text>
-      )}
+      <Text fontSize={12} color={theme.warningForeground} numberOfLines={0}>
+        {shownFolder(workspace.path, m)}
+      </Text>
       {canMove ? (
         <View layout={{ gap: 8 }}>
           <Button
@@ -234,7 +231,7 @@ export function ThreadWorkspaceSheet() {
                     iosRenderer="label"
                     ellipsizeMode="tail"
                   >
-                    {project.workspaceRoot}
+                    {shownFolder(project.workspaceRoot, m)}
                   </Text>
                 </View>
                 <Icon

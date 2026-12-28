@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -330,7 +331,7 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
                             { other: part`${{ count: scope.projects.length }} workspaces` },
                           )}`,
                         )
-                      : project.workspaceRoot
+                      : shownFolder(project.workspaceRoot, m)
                   }
                   onPress={() => choose(project)}
                 />

@@ -1,3 +1,4 @@
+import { shownFolder } from "./threadPlace.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 
@@ -66,7 +67,7 @@ export function planProjectRemoval<
         : resolve(msg`Remove project "${{ label: targetLabel }}"?`),
     ...(singleMember
       ? [
-          resolve(msg`Path: ${{ path: singleMember.workspaceRoot }}`),
+          resolve(msg`Path: ${{ path: shownFolder(singleMember.workspaceRoot, resolve) }}`),
           ...(singleMember.environmentLabel
             ? [resolve(msg`Environment: ${{ environment: singleMember.environmentLabel }}`)]
             : []),

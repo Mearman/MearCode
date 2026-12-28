@@ -14,7 +14,7 @@ import {
   type ToolsProjectGroup,
 } from "@t3tools/client-runtime/tools-matrix";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { getMessages, msg } from "gt-react-native";
+import { getMessages, msg, useMessages } from "gt-react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -50,6 +50,7 @@ export function useToolsEnvironment(environmentId: EnvironmentId | null) {
  * `everywhere` leaves the filter out, for a server just added past it.
  */
 export function useTools(everywhere = false) {
+  const m = useMessages();
   const { projectGroups, ...filter } = useSettingsEnvironmentFilter();
   const selectedIds = everywhere ? null : filter.selectedIds;
   const selectedProjectKey = everywhere ? null : filter.selectedProjectKey;
@@ -74,7 +75,7 @@ export function useTools(everywhere = false) {
   return {
     environments,
     online: environments.filter((environment) => environment.online),
-    rows: buildToolRows(environments, groups, project),
+    rows: buildToolRows(environments, groups, project, m),
     projectSelected: project !== null,
   };
 }

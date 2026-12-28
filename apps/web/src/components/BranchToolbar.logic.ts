@@ -1,3 +1,4 @@
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { isUnreadable, readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, WorktreeSubmodules } from "@t3tools/contracts/environment";
@@ -158,7 +159,8 @@ export function resolveShownWorkspacePath(input: {
   const { activeWorktreePath } = input;
   const isPlanned = input.effectiveEnvMode === "worktree" && !activeWorktreePath;
   if (input.forceNewWorktree || isPlanned || !input.isFolderReadable) return null;
-  return activeWorktreePath ?? input.workspaceRoot;
+  const folder = activeWorktreePath ?? input.workspaceRoot;
+  return folder && isInUnreadableFolder(folder) ? null : folder;
 }
 
 export interface PreviousWorktreeSeed {

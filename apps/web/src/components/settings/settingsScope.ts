@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource, msg } from "gt-react";
 
@@ -132,7 +133,7 @@ export function resolveSettingsScope(
         group,
         checkout,
         environmentId: checkout.environmentId,
-        label: `${group.displayName} / ${checkoutEnvironment.label}${sharesEnvironment ? ` · ${checkout.workspaceRoot}` : ""}`,
+        label: `${group.displayName} / ${checkoutEnvironment.label}${sharesEnvironment ? ` · ${shownFolder(checkout.workspaceRoot, resolve)}` : ""}`,
         members,
         environmentIds: [checkout.environmentId],
       };

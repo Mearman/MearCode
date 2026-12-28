@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -314,6 +315,7 @@ function SavePlanToWorkspaceForm({
   onCancel: () => void;
   onSave: (path: string) => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const [savePath, setSavePath] = useState(initialPath);
   const savePathInputId = useId();
@@ -334,7 +336,7 @@ function SavePlanToWorkspaceForm({
             <T>
               Enter a path relative to{" "}
               <code>
-                <Var>{workspaceRoot}</Var>
+                <Var>{shownFolder(workspaceRoot, m)}</Var>
               </code>
               .
             </T>

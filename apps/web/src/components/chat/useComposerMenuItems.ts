@@ -259,11 +259,14 @@ export function useComposerMenuItems({
           modelOptionsByInstance: modelMentions.modelOptionsByInstance,
           query: pathTriggerQuery,
         }),
-        ...matchComposerProjectItems({
-          projects,
-          environmentId,
-          query: pathTriggerQuery,
-        }).map((item) => ({
+        ...matchComposerProjectItems(
+          {
+            projects,
+            environmentId,
+            query: pathTriggerQuery,
+          },
+          messages,
+        ).map((item) => ({
           ...item,
           pathKind: "directory" as const,
           searchTarget: { environmentId, cwd: gitCwd, query: pathTriggerQuery.trim() },

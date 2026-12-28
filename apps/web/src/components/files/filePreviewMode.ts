@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ProjectReadFileError } from "@t3tools/contracts/project";
@@ -38,7 +39,7 @@ export function filePreviewReadErrorMessage(
             msg("The file could not be accessed or read. It may be missing or inaccessible."),
           );
     default:
-      return error.message;
+      return shownFolder(error.message, resolve);
   }
 }
 

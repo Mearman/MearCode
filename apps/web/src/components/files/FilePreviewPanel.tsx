@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -2392,7 +2393,7 @@ function FilePreviewPanelContent({
                     <T>
                       Attempted path
                       <code className="block break-all font-mono text-foreground select-all">
-                        <Var>{attemptedPath}</Var>
+                        <Var>{shownFolder(attemptedPath, m)}</Var>
                       </code>
                     </T>
                   </p>
@@ -2402,7 +2403,7 @@ function FilePreviewPanelContent({
                     <T>
                       Workspace folder:{" "}
                       <code className="break-all font-mono select-all">
-                        <Var>{file.readError?.cwd ?? cwd}</Var>
+                        <Var>{shownFolder(file.readError?.cwd ?? cwd, m)}</Var>
                       </code>
                       . Check the link's path or locate the file in Files.
                     </T>

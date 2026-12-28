@@ -4,12 +4,13 @@ import {
   OrchestrationV2DispatchCommandError,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProjectListEntriesError } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { msg, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { errorDisplayMessage, thrownErrorMessage } from "../errors/index.ts";
-import { readableThreadPlace, shownThreadFolder } from "./threadPlace.ts";
+import { readableThreadPlace, shownFolder, shownThreadFolder } from "./threadPlace.ts";
 import {
   savesModelPickAtOnce,
   threadModeNeedsSaving,
@@ -78,6 +79,32 @@ it("a refusal for unreadable settings is shown in the reader's language", () => 
   expect(thrownErrorMessage(error, german)).toBe(translated);
   const other = new OrchestrationV2DispatchCommandError({ ...refused, reason: "moved" });
   expect(errorDisplayMessage(other, german)).toBe(refused.message);
+});
+
+describe("shownFolder", () => {
+  const standIn = "/dev/null/unreadable-folder";
+  const german = ((message: unknown) =>
+    message === msg("Unreadable folder") ? "Unlesbarer Ordner" : String(message)) as M;
+
+  it("names a folder that cannot be read, and shows every other path as it is", () => {
+    expect(shownFolder("/work/shop")).toBe("/work/shop");
+    expect(shownFolder(standIn)).toBe("Unreadable folder");
+    expect(shownFolder(`${standIn}/src/index.ts`, german)).toBe("Unlesbarer Ordner/src/index.ts");
+  });
+
+  it("gives no folder to copy for a thread in a project whose folder cannot be read", () => {
+    expect(shownThreadFolder({ worktreePath: null }, standIn)).toBeNull();
+    expect(shownThreadFolder({ worktreePath: null }, "/work/shop")).toBe("/work/shop");
+  });
+
+  it("keeps the stand-in out of an error", () => {
+    const error = new Error(`Git command failed in status (${standIn}): not a repository`);
+    const shown = "Git command failed in status (Unlesbarer Ordner): not a repository";
+    expect(errorDisplayMessage(error, german)).toBe(shown);
+    expect(thrownErrorMessage(error, german)).toBe(shown);
+    const listing = new ProjectListEntriesError({ cwd: standIn, failure: "workspace_root_not_found" });
+    expect(listing.message).toBe("Failed to list workspace entries in 'unreadable folder'.");
+  });
 });
 
 describe("unreadableThreadNotice", () => {

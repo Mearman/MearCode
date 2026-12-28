@@ -1,3 +1,4 @@
+import { nameUnreadableFolder } from "./unreadableFolder.ts";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
@@ -424,7 +425,7 @@ export class ProjectSearchEntriesError extends Schema.TaggedError<ProjectSearchE
       ...props,
       message:
         decodedProjectErrorMessage(props) ??
-        `Failed to search workspace entries in '${props.cwd}'.`,
+        `Failed to search workspace entries in '${nameUnreadableFolder(props.cwd)}'.`,
     } as any);
   }
 }
@@ -455,7 +456,7 @@ export class ProjectSearchContentsError extends Schema.TaggedError<ProjectSearch
       ...props,
       message:
         decodedProjectErrorMessage(props) ??
-        `Failed to search workspace contents in '${props.cwd}'.`,
+        `Failed to search workspace contents in '${nameUnreadableFolder(props.cwd)}'.`,
     } as any);
   }
 }
@@ -477,7 +478,8 @@ export class ProjectListEntriesError extends Schema.TaggedError<ProjectListEntri
     super({
       ...props,
       message:
-        decodedProjectErrorMessage(props) ?? `Failed to list workspace entries in '${props.cwd}'.`,
+        decodedProjectErrorMessage(props) ??
+        `Failed to list workspace entries in '${nameUnreadableFolder(props.cwd)}'.`,
     } as any);
   }
 }
@@ -559,7 +561,7 @@ export class ProjectReadFileError extends Schema.TaggedError<ProjectReadFileErro
       ...props,
       message:
         decodedProjectErrorMessage(props) ??
-        `Failed to read workspace file '${props.relativePath}' in '${props.cwd}'.`,
+        `Failed to read workspace file '${props.relativePath}' in '${nameUnreadableFolder(props.cwd)}'.`,
     } as any);
   }
 }
@@ -630,7 +632,7 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
       ...props,
       message:
         decodedProjectErrorMessage(props) ??
-        `Failed to write workspace file '${props.relativePath}' in '${props.cwd}'.`,
+        `Failed to write workspace file '${props.relativePath}' in '${nameUnreadableFolder(props.cwd)}'.`,
     } as any);
   }
 }
