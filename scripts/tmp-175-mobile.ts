@@ -239,12 +239,14 @@ await section("approval beside running tools", async () => {
   check("busy approval: shows while tool calls go on", shown && held(), { calls: (await server.view(id)).turnItems.length });
   await press(ALLOW, answered(id)); check("busy approval: allowing it reaches the agent", /"optionId":"allow"/.test(await server.outcome(id)));
 });
-await section("once the thread syncs", async () => {
-  const id = await server.launch("Synced later", "secret"); await show(id, "Synced later");
-  const shown = await seen(TOKEN); off("hold-thread");
-  const synced = await seen(/chk:secret/, 90_000); await sleep(3000); const list = await cap("synced");
-  const cards = list.filter((node) => /^(Save securely|Enter securely)$/i.test(node.label)).length;
-  check("sync: the secret card shows once after the thread arrives", shown && synced && cards === 1, { synced, cards });
+for (const [script, card] of [["secret", /^(Save securely|Enter securely)$/i], ["link", /^Choose machine/], ["secret", /^(Save securely|Enter securely)$/i]] as const) await section(`once the thread syncs, ${script}`, async () => {
+  const title = `Synced ${script} ${step}`; const id = await server.launch(title, script); await show(id, title);
+  const shown = await seen(card); await cap("before-sync"); off("hold-thread");
+  // The header names the project only once the thread itself has arrived.
+  const synced = await until(async () => !(await nodes()).some((node) => /Loading messages/.test(node.label)), 60_000); await sleep(12_000);
+  const list = await cap("synced"); const count = (all: Node[]) => all.filter((node) => card.test(node.label)).length;
+  check(`sync, ${script}: the card is still on screen, once`, shown && synced && count(list) === 1, { shown, synced, cards: count(list), scroll: has(list, /^Scroll to (bottom|end)$/i) });
+  if (count(list) === 0) { if (has(list, /^Scroll to (bottom|end)$/i)) await tap(/^Scroll to (bottom|end)$/i); await sleep(2000); const after = await cap("synced-scrolled"); check(`sync, ${script}: after scrolling to the end it is there once`, count(after) === 1, { cards: count(after) }); }
 });
 off("hold-thread");
 });

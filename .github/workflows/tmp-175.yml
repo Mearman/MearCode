@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ contains(github.event.head_commit.message, '[android-expo]') && fromJSON('["expo"]') || fromJSON('["expo", "nitro"]') }}
+        app: ${{ contains(github.event.head_commit.message, '[android-expo]') && fromJSON('["expo"]') || contains(github.event.head_commit.message, '[android-nitro]') && fromJSON('["nitro"]') || fromJSON('["expo", "nitro"]') }}
     env:
       CHECK_APP: ${{ matrix.app }}
       CHECK_PLATFORM: android
