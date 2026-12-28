@@ -182,6 +182,7 @@ import {
   threadLinkFor,
 } from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
+import { queuedSendDetails } from "./threadQueue.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import {
@@ -4673,6 +4674,11 @@ const make = Effect.gen(function* () {
         status: result.run.status,
         delivery: result.delivery,
         ...(result.read === undefined ? {} : { read: result.read }),
+        ...(yield* queuedSendDetails(
+          threadManagement,
+          { projectId: target.thread.projectId, threadId: input.threadId },
+          result,
+        ).pipe(Effect.provideService(ServerSettings.ServerSettingsService, serverSettings))),
         // Fresh and result-asking sends always wait for their own turn, so nothing can deliver them sooner.
         ...(input.mode === "queue" &&
         !input.freshContext &&

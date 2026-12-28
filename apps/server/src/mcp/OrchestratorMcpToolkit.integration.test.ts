@@ -414,7 +414,11 @@ describe("orchestrator MCP toolkit", () => {
         expect(queuedFollowup).toMatchObject({
           status: "queued",
           delivery: "queued",
+          position: 1,
+          waitReason: "active_run",
         });
+        // It asked to queue, so nothing kept it from steering.
+        expect(queuedFollowup.queuedBecause).toBeUndefined();
 
         const pendingProjection = yield* orchestrator.getThreadProjection(
           localChild(delegated.childThreadId),
