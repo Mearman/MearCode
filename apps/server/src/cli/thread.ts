@@ -1471,6 +1471,14 @@ const QueuedMessageRead = Schema.Struct({
 });
 const QueuedMessagePage = Schema.Struct({
   moved: OrchestratorMcpThreadMoved,
+  hold: Schema.optional(
+    Schema.Struct({
+      reason: Schema.String,
+      cause: Schema.optional(Schema.String),
+      messageCount: NonNegativeInt,
+      personMust: Schema.String,
+    }),
+  ),
   // A list leaves a field out when it has its usual value.
   items: Schema.Array(
     QueuedMessage.mapFields(Struct.mapPick(["text", "truncated"], Schema.optional)),
@@ -1491,7 +1499,7 @@ const queueListCommand = Command.make("list", {
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "List a thread's queued messages in send order, with why each waits and who sent it.",
+    "List a thread's queued messages in send order, with why each waits and who sent it. For a held queue, stderr says what a person has to do.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1508,6 +1516,12 @@ const queueListCommand = Command.make("list", {
               QueuedMessagePage,
             );
             if (cursor === 0 && page.moved !== undefined) yield* Console.error(page.moved.note);
+            if (cursor === 0 && page.hold !== undefined) {
+              const { reason, cause, messageCount, personMust } = page.hold;
+              yield* Console.error(
+                `Queue held (${cause ?? reason}), ${messageCount} waiting. A person must do this in the app: ${personMust}`,
+              );
+            }
             queued.push(...page.items);
             cursor = page.nextCursor;
           }
