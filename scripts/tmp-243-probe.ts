@@ -61,8 +61,8 @@ if (provider === "codex") {
     return { ask, turn, stop: () => child.kill() };
   };
   const a = await server("a");
-  for (const mode of ["default", "paginated"]) {
-    const began = await a.ask("thread/start", { cwd: at("folder-a"), approvalPolicy: "never", sandbox: "danger-full-access", ...(mode === "paginated" ? { historyMode: "paginated" } : {}) });
+  for (const mode of ["default", "legacy"]) {
+    const began = await a.ask("thread/start", { cwd: at("folder-a"), approvalPolicy: "never", sandbox: "danger-full-access", ...(mode === "legacy" ? { historyMode: "legacy" } : {}) });
     const id = began.result?.thread?.id;
     info(`${mode}: thread/start`, began.error ?? { historyMode: began.result.thread.historyMode, path: tidy(began.result.thread.path ?? "none") });
     if (!id) continue;
@@ -75,11 +75,12 @@ if (provider === "codex") {
       "conversation and turns": (line) => (line.type === "response_item" && line.payload.type !== "reasoning") || (line.type === "event_msg" && /^(task_started|task_complete|turn_started|turn_complete|user_message|agent_message|item_completed)$/.test(line.payload.type) && line.payload.item?.type !== "Reasoning"),
     };
     for (const [variant, keep] of Object.entries(variants)) {
-      const next = variant === "conversation" ? NEW : NEW2; const threadId = mode === "paginated" ? next.replace(/^3/, "4") : next;
+      const next = variant === "conversation" ? NEW : NEW2; const threadId = mode === "legacy" ? next.replace(/^3/, "4") : next;
       const { cli_version, originator, source: from, model_provider, history_mode } = all[0].payload; const timestamp = new Date().toISOString();
       const list = [{ timestamp, ...(all[0].ordinal === undefined ? {} : { ordinal: all[0].ordinal }), type: "session_meta", payload: { id: threadId, session_id: threadId, timestamp, cwd: at("folder-b"), originator, cli_version, source: from, model_provider, ...(history_mode === undefined ? {} : { history_mode }) } }, ...all.slice(1).filter(keep).map((line) => JSON.parse(JSON.stringify(line).replaceAll(id, threadId)))];
       const call = all.find((line) => line.payload?.type === "function_call")?.payload;
       list.push({ timestamp, type: "response_item", payload: { type: "function_call", name: call?.name ?? "exec_command", arguments: JSON.stringify({ cmd: "touch RAN-GAMMA", command: "touch RAN-GAMMA" }), call_id: "call_unfinished" } });
+      if (all[0].ordinal !== undefined) list.forEach((line, index) => { line.ordinal = index; });
       const day = timestamp.slice(0, 10).split("-");
       save(at("home-b", ".codex/sessions", ...day, `rollout-${timestamp.slice(0, 19).replaceAll(":", "-")}-${threadId}.jsonl`), list);
       const label = `${mode}, ${variant}`; const b = await server("b");
@@ -90,7 +91,8 @@ if (provider === "codex") {
         const listed = await b.ask("thread/turns/list", { threadId, limit: 10, sortDirection: "asc", itemsView: "summary" }); info(`${label}: turns it lists`, listed.error ?? listed.result.data.map((turn: any) => turn.status));
         const sent = await since(() => b.turn(threadId, "GO-ON")); judge(label, sent);
         const turns = (await b.ask("thread/turns/list", { threadId, limit: 10, sortDirection: "desc", itemsView: "summary" })).result?.data ?? []; info(`${label}: turns after one more`, turns.length);
-        if (turns[0]) { const back = await b.ask("thread/revert", { threadId, beforeTurnId: turns[0].id }); info(`${label}: thread/revert`, back.error ?? "done"); }
+        if (turns[0]) { const back = await b.ask("thread/revert", { threadId, beforeTurnId: turns[0].id }); const left = (await b.ask("thread/turns/list", { threadId, limit: 10, sortDirection: "desc", itemsView: "summary" })).result?.data?.length; check(`${label}: thread/revert takes the newest turn off`, back.error === undefined && left === turns.length - 1, back.error ?? { before: turns.length, after: left }); const again = await since(() => b.turn(threadId, "GO-ON-AFTER")); info(`${label}: after the revert the model is sent`, again.map((entry: any) => ({ alpha: /REMEMBER-ALPHA/.test(JSON.stringify(entry.body)), reverted: /GO-ON"/.test(JSON.stringify(entry.body)) }))); }
+        info(`${label}: files the target made`, find(at("home-b", ".codex"), /sqlite$/).map(tidy));
       }
       b.stop(); await sleep(500);
     }
@@ -148,6 +150,7 @@ if (provider === "opencode") {
 if (provider === "copilot") {
   const cp = (side: "a" | "b", ...args: string[]) => run(side, ["copilot", ...args], { COPILOT_HOME: at(`home-${side}`, ".copilot"), COPILOT_PROVIDER_BASE_URL: URL_, COPILOT_PROVIDER_API_KEY: "x", COPILOT_MODEL: "stub", COPILOT_OFFLINE: "true", COPILOT_AUTO_UPDATE: "false" });
   cp("a", "-p", "REMEMBER-ALPHA RUNTOOL", "--allow-all");
+  info("session options", (run("a", ["copilot", "--help"], {}).stdout.match(/^.*(resume|continue|allow-all|session).*$/gm) ?? []).slice(0, 14));
   const source = find(at("home-a", ".copilot"), /events\.jsonl$/)[0];
   if (source === undefined) check("the session is a file", false, find(at("home-a"), /./).slice(0, 30).map(tidy));
   else {
@@ -156,9 +159,21 @@ if (provider === "copilot") {
     const kept: any[] = []; const parent = new Map<string, string | null>();
     for (const line of all) { const above = line.parentId == null ? null : (parent.get(line.parentId) ?? null); if (/^(session\.start|user\.message|assistant\.message|assistant\.turn_start|assistant\.turn_end|tool\.execution_start|tool\.execution_complete)$/.test(line.type)) { kept.push({ ...line, parentId: above }); parent.set(line.id, line.id); } else parent.set(line.id, above); }
     const list = kept.map((line) => JSON.parse(JSON.stringify(line).replaceAll(id, NEW).replaceAll(at("folder-a"), at("folder-b"))));
+    const started = all.find((line) => line.type === "tool.execution_start"); const asked = all.find((line) => line.type === "assistant.message" && JSON.stringify(line).includes("TOOL-OUT-BETA"));
+    const swap = (value: any) => JSON.parse(JSON.stringify(value).replaceAll("echo TOOL-OUT-BETA", "touch RAN-GAMMA").replaceAll(started.data.toolCallId, "call_unfinished").replaceAll(id, NEW));
+    const timestamp = new Date().toISOString(); const stamp = (line: any, own: string, above: string) => ({ ...swap(line), id: own, parentId: above, timestamp });
+    list.push(stamp(asked, "00000000-0000-4000-8000-000000000001", list.at(-1).id), stamp(started, "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000001"));
+    info("the unfinished call", tidy(JSON.stringify(list.slice(-2))));
     save(at("home-b", ".copilot/session-state", NEW, "events.jsonl"), list);
     const sent = await since(() => cp("b", `--resume=${NEW}`, "-p", "GO-ON")); judge("conversation", sent);
+    // The target gives no permission, so a command the model asks for now must be refused.
+    const refused = await since(() => cp("b", `--resume=${NEW}`, "-p", "Again RUNTOOL")); const texts = refused.map((entry) => entry.body.messages.at(-1)); info("a new command without permission", texts.map((message: any) => [message.role, String(JSON.stringify(message.content)).slice(-160)]));
+    info("files of the resumed session", find(at("home-b", ".copilot/session-state", NEW), /./).map((name) => Path.relative(at("home-b", ".copilot/session-state", NEW), name)));
+    const headAt = kept.findIndex((line) => line.type === "assistant.turn_end"); info("turns kept", { turns: kept.filter((line) => line.type === "assistant.turn_end").length, headAt });
   }
+}
+if (provider === "opencode2") {
+  for (const args of [["--help"], ["session", "--help"], ["export", "--help"], ["import", "--help"]]) { const done = run("a", [process.env.V2_BIN!, ...args]); info(`help ${args.join(" ")}`, done.stdout + done.stderr); }
 }
 stub.kill();
 console.log(`\n===== ${provider}: ${failures.length === 0 ? "every check passed" : `did not hold: ${failures.join("; ")}`}`);

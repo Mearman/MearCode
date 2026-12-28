@@ -14,15 +14,17 @@ jobs:
       matrix:
         include:
           - { provider: codex, package: "@openai/codex@0.166.0" }
-          - { provider: pi, package: "@earendil-works/pi-coding-agent@1.10.0" }
-          - { provider: opencode, package: "opencode-ai@1.19.6" }
+          - { provider: opencode2, package: "@opencode/cli" }
           - { provider: copilot, package: "@github/copilot@1.0.127" }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - run: npm install --global ${{ matrix.package }}
-      - run: ${{ matrix.provider }} --version
+      - run: |
+          npm ls --global --depth 0
+          bin=$(node -p "Object.keys([].concat(require('$(npm root --global)/${{ matrix.provider == 'opencode2' && '@opencode/cli' || matrix.provider == 'codex' && '@openai/codex' || '@github/copilot' }}/package.json').bin || {}).length ? Object.keys(require('$(npm root --global)/${{ matrix.provider == 'opencode2' && '@opencode/cli' || matrix.provider == 'codex' && '@openai/codex' || '@github/copilot' }}/package.json').bin)[0] : ''")
+          echo "V2_BIN=$bin" >> "$GITHUB_ENV"
       - run: node --version && node --experimental-strip-types scripts/tmp-243-probe.ts ${{ matrix.provider }}
         env:
           CHECK_ROOT: /tmp/probe
