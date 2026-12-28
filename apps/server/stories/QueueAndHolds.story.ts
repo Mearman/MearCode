@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
@@ -111,6 +113,10 @@ describe("Spec: Queue and Holds", () => {
         Story.emit(Provider.turnRunning(thread)),
         Story.when(Thread.queue(thread, "go on")),
       ];
+      const noTurnLeft = (p: OrchestrationV2ThreadProjection) =>
+        assert.isFalse(
+          p.providerTurns.some((turn) => turn.status === "running" || turn.status === "pending"),
+        );
       const goesOn = (thread: ReturnType<typeof Thread.ref>) => [
         Story.turnStarts(thread, "go on"),
         Story.emit(Provider.turnCompleted(thread)),
@@ -120,6 +126,7 @@ describe("Spec: Queue and Holds", () => {
             p.turnItems.filter((item) => item.type === "error"),
             1,
           );
+          noTurnLeft(p);
         }),
       ];
 
@@ -159,6 +166,57 @@ describe("Spec: Queue and Holds", () => {
         );
       });
 
+      it.effect("the message waits until a turn left by a refused start was stopped", () => {
+        const t1 = Thread.ref("compaction-refused-while-running");
+        return story(
+          ...sent(t1),
+          Story.emit(Provider.turnRunning(t1)),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.fail(Provider.compactThread, Provider.startError("connection lost")),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.notCalled(Provider.startTurn),
+          Story.succeed(Provider.interruptTurn),
+          ...goesOn(t1),
+        );
+      });
+
+      it.effect("one whose provider session does not open holds nothing back", () => {
+        const opening = Story.make({
+          name: `unopened-idle-compaction-${on ? "on" : "off"}`,
+          continueThreadsAfterServerUpdate: on,
+          providers: { codex: { scriptOpenSession: true } },
+        });
+        const t1 = Thread.ref("compaction-session-not-opened");
+        const opens = [
+          Story.call(Provider.openSession, { threadId: t1 }),
+          Story.succeed(Provider.openSession),
+        ];
+        return opening(
+          Story.when(Thread.create(t1)),
+          Story.when(Thread.send(t1, "hello")),
+          ...opens,
+          Story.turnStarts(t1, "hello"),
+          Story.emit(Provider.turnCompleted(t1)),
+          // The process exits between the turns, so the compaction has to open a session.
+          Story.emit(Provider.streamEnded(t1)),
+          Story.when(Thread.send(t1, "/compact", { idleCompaction: "onReturn" })),
+          Story.call(Provider.openSession, { threadId: t1 }),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.fail(
+            Provider.openSession,
+            ({ driver, providerSessionId }) =>
+              new ProviderAdapter.ProviderAdapterOpenSessionError({
+                driver,
+                providerSessionId,
+                requiresSignIn: true,
+                cause: new Error("Signed out"),
+              }),
+          ),
+          ...opens,
+          ...goesOn(t1),
+        );
+      });
+
       // Recovery notes the restart in the thread, so it leaves no error row.
       const goesOnAfterRestart = (thread: ReturnType<typeof Thread.ref>) => [
         Story.turnStarts(thread, "go on"),
@@ -169,9 +227,7 @@ describe("Spec: Queue and Holds", () => {
             p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.title] : [])),
             ["Server restarted"],
           );
-          assert.isFalse(
-            p.providerTurns.some((turn) => turn.status === "running" || turn.status === "pending"),
-          );
+          noTurnLeft(p);
         }),
       ];
 
@@ -198,6 +254,20 @@ describe("Spec: Queue and Holds", () => {
           Story.when(Thread.queue(t1, "go on")),
           Story.reconcile("startup", { abortInFlightCalls: true }),
           ...goesOnAfterRestart(t1),
+        );
+      });
+
+      it.effect("a server that restarts just after it ended holds nothing back", () => {
+        const t1 = Thread.ref("compaction-ended-crash");
+        return story(
+          ...compacting(t1),
+          // The message starts once the effects of the ended run have run.
+          Story.emitBeforeEffects(Provider.turnCompleted(t1)),
+          Story.runs(t1, ["completed", "completed", "queued"]),
+          Story.reconcile("startup"),
+          Story.turnStarts(t1, "go on"),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.runs(t1, ["completed", "completed", "completed"]),
         );
       });
 
@@ -249,6 +319,32 @@ describe("Spec: Queue and Holds", () => {
       });
     },
   );
+
+  it.effect("a restart under an unaccepted compaction still continues lost background work", () => {
+    const story = Story.make({
+      name: "idle-compaction-background-work",
+      continueThreadsAfterServerUpdate: true,
+      providers: { claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true } },
+    });
+    const t1 = Thread.ref("compaction-background-work");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+      Story.when(Thread.send(t1, "/compact", { idleCompaction: "onReturn" })),
+      Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
+      Story.when(Thread.queue(t1, "go on")),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.turnStarts(t1, /b8sleep180/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "go on"),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
 
   it.effect("releases held agent messages once a later run completes, not the user's", () => {
     const story = Story.make({ name: "queue-release-held-agent" });
