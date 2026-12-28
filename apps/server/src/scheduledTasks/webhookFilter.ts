@@ -6,7 +6,6 @@ import type {
 
 import {
   hasWebhookWildcard,
-  isCredentialPath,
   isWebhookRawNumber,
   webhookExpressionResolver,
   type WebhookRequest,
@@ -78,6 +77,34 @@ export function describeFailedWebhookFilter(failed: FailedWebhookFilter): string
   return `Filter ${failed.index + 1} (${failed.path}) did not match.`;
 }
 
+const CREDENTIAL_WORDS =
+  /(?:^|-)(?:authorization|authentication|bearer|cookies?|jwt|sig|otp|pwd|client-?state)(?:-|$)|(?:^|-)hmac|(?:auth|token|secret|signature|password|passwd|passphrase|passcode|credential|assertion)s?(?:-|$)|(?:api|access|private|secret|signing|auth|shared|encryption|webhook|hook|client|consumer|session|app|application|account|routing|storage|pass|hmac|master|service|integration|subscription|license)-?keys?(?:-|$)|auth-?code(?:-|$)/;
+
+/** The words of a name such as `x-api-key`, `accessToken` or `APIKey`, with a hyphen between them. */
+const wordsOf = (name: string) =>
+  name
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1-$2")
+    .toLowerCase()
+    .replace(/[^a-z]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+/**
+ * Whether `path`, such as `headers.x-gitlab-token`, names a credential. A `key` in a body is that of
+ * an issue or a project; in a header or a query it opens an API.
+ */
+const isCredentialPath = (path: string): boolean => {
+  const [root, ...names] = path.split(".").map((name) => name.trim());
+  return names.some((name) => {
+    const words = wordsOf(name);
+    return (
+      CREDENTIAL_WORDS.test(words) ||
+      /^x-t3-relay-/i.test(name) ||
+      (root !== "body" && /(?:^|-)key(?:-|$)/.test(words))
+    );
+  });
+};
+
 /** `schedule` as an agent may read it: a filter on a credential keeps the value to itself. */
 export const withoutFilterCredentials = (schedule: ScheduledTaskSchedule): ScheduledTaskSchedule =>
   schedule.type !== "webhook" || schedule.filters === undefined
@@ -92,11 +119,54 @@ export const withoutFilterCredentials = (schedule: ScheduledTaskSchedule): Sched
         }),
       };
 
-/** Whether `schedule` holds a value as it was read, which would replace the credential itself. */
-export const hasWithheldFilter = (schedule: ScheduledTaskUpsertSchedule | undefined): boolean =>
-  schedule?.type === "webhook" &&
-  (schedule.filters ?? []).some(
-    (filter) =>
-      filter.op !== "exists" &&
-      (filter.op === "in" ? filter.value.includes(WITHHELD) : filter.value === WITHHELD),
+const isWithheld = (filter: ScheduledTaskWebhookFilter): boolean =>
+  filter.op !== "exists" &&
+  (filter.op === "in" ? filter.value.includes(WITHHELD) : filter.value === WITHHELD);
+
+/**
+ * `schedule` with each filter value that was sent back as it was shown taken from the filter in
+ * `stored` with the same path and op. Undefined where there is none, or where there are several and
+ * no telling which one is meant.
+ */
+export const withStoredFilterValues = (
+  schedule: ScheduledTaskUpsertSchedule,
+  stored: ScheduledTaskSchedule | undefined,
+): ScheduledTaskUpsertSchedule | undefined => {
+  if (schedule.type !== "webhook" || schedule.filters === undefined) return schedule;
+  const { filters } = schedule;
+  const storedFilters = (stored?.type === "webhook" ? (stored.filters ?? []) : []).filter(
+    (filter) => !isWithheld(filter),
   );
+  const resolved: Array<ScheduledTaskWebhookFilter> = [];
+  for (const filter of filters) {
+    if (!isWithheld(filter)) {
+      resolved.push(filter);
+      continue;
+    }
+    const isSame = ({ path, op }: ScheduledTaskWebhookFilter) =>
+      path === filter.path && op === filter.op;
+    const asked = filters.filter((other) => isSame(other) && isWithheld(other));
+    const candidates = storedFilters.filter(isSame);
+    // Those with one path and op keep their order.
+    const match =
+      candidates.length === asked.length ? candidates[asked.indexOf(filter)] : undefined;
+    if (match === undefined) return undefined;
+    resolved.push(
+      match.op === "in" && filter.op === "in"
+        ? {
+            ...match,
+            value: [
+              ...new Set(
+                filter.value.flatMap((value) => (value === WITHHELD ? match.value : [value])),
+              ),
+            ],
+          }
+        : match,
+    );
+  }
+  return { ...schedule, filters: resolved };
+};
+
+/** Whether `schedule` sends back the marker for a signing secret, which would replace the secret. */
+export const hasWithheldSecret = (schedule: ScheduledTaskUpsertSchedule): boolean =>
+  schedule.type === "webhook" && schedule.signature?.secret === WITHHELD;

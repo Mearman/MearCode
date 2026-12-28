@@ -208,7 +208,11 @@ import {
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
 import { withoutToolInputSecrets, withoutToolOutputSecrets } from "./toolInputSecrets.ts";
-import { hasWithheldFilter, withoutFilterCredentials } from "../scheduledTasks/webhookFilter.ts";
+import {
+  hasWithheldSecret,
+  withoutFilterCredentials,
+  withStoredFilterValues,
+} from "../scheduledTasks/webhookFilter.ts";
 import { withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -2921,15 +2925,25 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const requireFilterValues = (schedule: ScheduledTaskUpsertInput["schedule"] | undefined) =>
-    hasWithheldFilter(schedule)
-      ? Effect.fail(
-          failure(
-            "invalid_request",
-            "A webhook filter has the value [withheld], which stands for a credential that is not shown. Give the real value, or omit `filters` in an update to keep the stored ones.",
-          ),
-        )
-      : Effect.void;
+  /** The schedule to save, where a caller may send back values that were not shown to it. */
+  const withStoredSecrets = Effect.fn("OrchestratorMcpService.withStoredSecrets")(function* (
+    schedule: ScheduledTaskUpsertInput["schedule"],
+    stored: ScheduledTask["schedule"] | undefined,
+  ) {
+    if (hasWithheldSecret(schedule)) {
+      return yield* failure(
+        "invalid_request",
+        "`signature.secret` is [withheld], which stands for a secret that is not shown. Give the real one, or omit `secret` in an update to keep the stored one.",
+      );
+    }
+    return (
+      withStoredFilterValues(schedule, stored) ??
+      (yield* failure(
+        "invalid_request",
+        "A webhook filter has the value [withheld], which stands for one that is not shown, and no single stored filter has its path and op. Give the real value, or omit `filters` in an update to keep the stored ones.",
+      ))
+    );
+  });
 
   const requireScheduledTaskWithinLimits = Effect.fn(
     "OrchestratorMcpService.requireScheduledTaskWithinLimits",
@@ -2975,7 +2989,7 @@ const make = Effect.gen(function* () {
 
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
-      yield* requireFilterValues(input.schedule);
+      const schedule = yield* withStoredSecrets(input.schedule, undefined);
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
@@ -3011,7 +3025,7 @@ const make = Effect.gen(function* () {
         title,
         prompt: input.prompt,
         enabled: input.enabled ?? true,
-        schedule: input.schedule,
+        schedule,
         projectId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
         threadMode: input.freshSession
@@ -3082,7 +3096,6 @@ const make = Effect.gen(function* () {
     ),
     updateScheduledTask: Effect.fn("OrchestratorMcpService.updateScheduledTask")(
       function* (scope, input) {
-        yield* requireFilterValues(input.schedule);
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
@@ -3126,7 +3139,10 @@ const make = Effect.gen(function* () {
           title: firstLineTitle(input.title) ?? existing.title,
           prompt: input.prompt ?? existing.prompt,
           enabled: input.enabled ?? existing.enabled,
-          schedule: input.schedule ?? existing.schedule,
+          schedule:
+            input.schedule === undefined
+              ? existing.schedule
+              : yield* withStoredSecrets(input.schedule, existing.schedule),
           projectId: existing.projectId,
           threadId,
           threadMode:
