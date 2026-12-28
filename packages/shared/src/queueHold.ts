@@ -1,5 +1,6 @@
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
@@ -76,27 +77,70 @@ type QueueHoldProjection = QueueWaitProjection &
     >;
   };
 
-/**
- * Whether starting the run ends the session to resume its native thread on another instance, which
- * has to wait for its background work. A provider with its own history gets a session beside the
- * busy one, and no adapter restarts a session for another model of the same instance.
- */
-function restartsSession(
+/** Where a queued run starts from. The run before it moves both, so only the first starts from the thread's own. */
+interface QueuePosition {
+  /** The thread's selection, which a run that follows the thread takes. */
+  readonly selection: ModelSelection;
+  /** The instance whose session holds the conversation. The picker can be ahead of it. */
+  readonly sessionInstanceId: ProviderInstanceId | undefined;
+}
+
+function threadPosition({ thread, providerThreads }: QueueHoldProjection): QueuePosition {
+  return {
+    selection: thread.modelSelection,
+    sessionInstanceId: providerThreads.find(({ id }) => id === thread.activeProviderThreadId)
+      ?.providerInstanceId,
+  };
+}
+
+function selectionAt(
+  { thread, messages }: QueueHoldProjection,
+  run: OrchestrationV2Run,
+  { selection }: QueuePosition,
+): ModelSelection {
+  return queuedRunModelSelection(
+    { messages, thread: { ...thread, modelSelection: selection } },
+    run,
+  );
+}
+
+function positionAfter(
   projection: QueueHoldProjection,
   run: OrchestrationV2Run,
+  position: QueuePosition,
+): QueuePosition {
+  const selection = selectionAt(projection, run, position);
+  const message = projection.messages.find(({ id }) => id === run.userMessageId);
+  // A schedule's fresh run is a side conversation, so the thread's own stays where it was.
+  const isSideConversation = run.freshContext === true && message?.scheduledTaskId !== undefined;
+  return {
+    selection,
+    sessionInstanceId: isSideConversation ? position.sessionInstanceId : selection.instanceId,
+  };
+}
+
+/**
+ * Whether starting the run ends a busy session to resume its native thread on another instance,
+ * which has to wait for its background work. A provider with its own history gets a session beside
+ * the busy one, and no adapter restarts a session for another model of the same instance.
+ */
+function restartsBusySession(
+  projection: QueueHoldProjection,
+  run: OrchestrationV2Run,
+  position: QueuePosition,
   sharesNativeThread: QueueHoldFacts["sharesNativeThread"],
 ): boolean {
   if (run.freshContext === true) return false;
-  const { thread } = projection;
-  const { instanceId } = queuedRunModelSelection(projection, run);
+  const { instanceId } = selectionAt(projection, run, position);
   const message = projection.messages.find(({ id }) => id === run.userMessageId);
-  // A run that follows the thread can find the picker ahead of the session it would continue.
   const current = followsCurrentConversation(message)
-    ? projection.providerThreads.find(({ id }) => id === thread.activeProviderThreadId)
-        ?.providerInstanceId
-    : thread.modelSelection.instanceId;
+    ? position.sessionInstanceId
+    : position.selection.instanceId;
+  // The work runs where the thread was before the queue moved it, not in a session a queued run opens.
+  const { selection, sessionInstanceId } = threadPosition(projection);
   return (
     current !== undefined &&
+    (current === selection.instanceId || current === sessionInstanceId) &&
     current !== instanceId &&
     sharesNativeThread?.(current, instanceId) === true
   );
@@ -110,14 +154,15 @@ function restartsSession(
 function reheldAt(
   projection: QueueHoldProjection,
   run: OrchestrationV2Run,
+  position: QueuePosition,
   facts: Omit<QueueHoldFacts, "now">,
 ): Extract<QueueReleaseStep, { kind: "enable_provider" | "end_background_work" }> | null {
-  const { instanceId } = queuedRunModelSelection(projection, run);
+  const { instanceId } = selectionAt(projection, run, position);
   if (facts.isProviderDisabled?.(instanceId) === true) {
     return { kind: "enable_provider", providerInstanceId: instanceId };
   }
   return queueHoldCauseOf(run) === "background_work" &&
-    restartsSession(projection, run, facts.sharesNativeThread) &&
+    restartsBusySession(projection, run, position, facts.sharesNativeThread) &&
     facts.hasBackgroundWork?.() === true
     ? { kind: "end_background_work" }
     : null;
@@ -130,9 +175,14 @@ export function heldRunsStartedBySend(
 ): ReadonlyArray<OrchestrationV2Run> {
   const released = new Set(heldRunsReleasedBySend(projection));
   if (released.size === 0) return [];
-  const queued = queuedRunsInDeliveryOrder(projection);
-  const stop = queued.findIndex((run) => reheldAt(projection, run, facts) !== null);
-  return (stop === -1 ? queued : queued.slice(0, stop)).filter((run) => released.has(run));
+  const started: Array<OrchestrationV2Run> = [];
+  let position = threadPosition(projection);
+  for (const run of queuedRunsInDeliveryOrder(projection)) {
+    if (reheldAt(projection, run, position, facts) !== null) break;
+    if (released.has(run)) started.push(run);
+    position = positionAfter(projection, run, position);
+  }
+  return started;
 }
 
 export interface QueueHold {
@@ -178,7 +228,7 @@ export function describeQueueHold(
     if (limitedRun !== null) return { kind: "continue_limited_run", runId: limitedRun.id };
     if (worktreeRun !== undefined) return { kind: "retry_worktree", runId: worktreeRun.id };
     if (facts.workspaceMissing === true) return { kind: "restore_workspace" };
-    return reheldAt(projection, next, facts) ?? { kind: "resume" };
+    return reheldAt(projection, next, threadPosition(projection), facts) ?? { kind: "resume" };
   };
   return {
     reason: held.length > 0 ? "held" : "usage_limit",
