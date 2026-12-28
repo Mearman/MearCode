@@ -927,6 +927,20 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     return SubscriptionRef.update(state, (current) => ({ ...current, confirmedResumes }));
   });
 
+  // Only shown: a slow link never ends a session or starts an attempt.
+  const setLinkSlow = (lease: ConnectedLease, slow: boolean) =>
+    SubscriptionRef.updateSome(state, (current) => {
+      if (current.phase !== "connected" || current.generation !== lease.generation) {
+        return Option.none();
+      }
+      const { slow: _previous, ...rest } = current;
+      return Option.some(slow ? { ...rest, slow: true as const } : rest);
+    });
+
+  const judgeLinkAnew = Ref.get(activeLease).pipe(
+    Effect.flatMap((lease) => Option.getOrUndefined(lease)?.session.judgeLinkAnew ?? Effect.void),
+  );
+
   const signal = (next: SupervisorSignal) => Queue.offer(signals, next).pipe(Effect.asVoid);
 
   const logManagedRelayAccountChange = Effect.logInfo(
@@ -1449,6 +1463,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       Stream.runForEach(() => requestBetterRouteCheck(lease)),
       Effect.forkScoped,
     );
+    if (lease.session.linkSlow !== undefined) {
+      yield* lease.session.linkSlow.pipe(
+        Stream.runForEach((slow) => setLinkSlow(lease, slow)),
+        Effect.forkScoped,
+      );
+    }
     const routeKind = yield* leaseRouteKind(lease);
     // Skip idle ticks. Keep the same sampling times so a request must still
     // span two checks without an inbound frame before we probe.
@@ -2148,6 +2168,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       Effect.flatMap((changed) =>
         changed
           ? (network === "offline" ? Effect.void : forgetSilentRoutes).pipe(
+              // The session can outlive the change, on a link that may be another one.
+              Effect.andThen(judgeLinkAnew),
               Effect.andThen(signal({ _tag: "NetworkChanged", network })),
             )
           : Effect.void,
@@ -2172,7 +2194,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         reason === "application-active-long"
           ? forgetSilentRoutes
           : Effect.void
-        ).pipe(Effect.andThen(signal({ _tag: "Wakeup", reason }))),
+        ).pipe(
+          // On any return to the app, since a page cannot tell whether it was suspended.
+          Effect.andThen(
+            ConnectionWakeups.resetsRetryBackoff(reason) ? judgeLinkAnew : Effect.void,
+          ),
+          Effect.andThen(signal({ _tag: "Wakeup", reason })),
+        ),
       ),
     ),
   );

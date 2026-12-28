@@ -3838,6 +3838,7 @@
   "3aebd53b885b54da": "Die gespeicherten Bearer-Zugangsdaten sind nicht verfügbar.",
   "b621c5f18bf15dbe": ["Aktualisiere T3 Code auf ", ["host"], " manuell; es kann sich nicht selbst aktualisieren."],
   "eb5348123c451d7e": [["host"], " ist nicht mit einer kompatiblen T3-Code-Version zurückgekommen."],
+  "1ab495f576141794": "Langsame Verbindung",
   "967e098b5f1cd486": "Verfügbar",
   "e5178e2feb17b236": "Verbinde...",
   "fc6c336587b4276a": "Wartet auf Genehmigung durch den Host",

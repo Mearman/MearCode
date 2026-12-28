@@ -1,4 +1,4 @@
-import { CircleAlertIcon, HistoryIcon, RefreshCwIcon } from "lucide-react";
+import { CircleAlertIcon, HistoryIcon, RefreshCwIcon, SnailIcon } from "lucide-react";
 import {
   createContext,
   use,
@@ -157,6 +157,16 @@ export function SavedCopyStatus(props: { readonly lastConfirmedAt: number | unde
     <div className={cn(lineClassName, "pb-0")} role="status" data-composer-saved-copy>
       <HistoryIcon aria-hidden />
       <span className="truncate">{label}</span>
+    </div>
+  );
+}
+
+/** The thread's machine is connected, but replies take long to arrive. */
+export function SlowConnectionStatus(props: { readonly label: string }) {
+  return (
+    <div className={cn(lineClassName, "pb-0")} role="status" data-composer-slow-connection>
+      <SnailIcon aria-hidden />
+      <span className="truncate">{props.label}</span>
     </div>
   );
 }

@@ -3800,6 +3800,7 @@
   "3aebd53b885b54da": "La credencial bearer guardada no está disponible.",
   "b621c5f18bf15dbe": ["Actualiza T3 Code en ", ["host"], " manualmente; no puede actualizarse solo."],
   "eb5348123c451d7e": [["host"], " no volvió con una versión compatible de T3 Code."],
+  "1ab495f576141794": "Conexión lenta",
   "967e098b5f1cd486": "Disponible",
   "e5178e2feb17b236": "Conectando...",
   "fc6c336587b4276a": "Esperando aprobación en el host",

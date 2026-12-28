@@ -34,6 +34,7 @@ import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -64,6 +65,7 @@ import {
   withoutEnvironmentThemes,
 } from "../state/serverConfigProjection.ts";
 import { environmentMismatchError } from "../connection/errors.ts";
+import { crossesNetwork, makeLinkQuality } from "../connection/linkQuality.ts";
 import { recordServerClock } from "../clock.ts";
 import * as Persistence from "../platform/persistence.ts";
 
@@ -72,6 +74,13 @@ const DEFAULT_PING_INTERVAL = Duration.seconds(5);
 const MAX_PING_REPLY_GRACE_NANOS = Duration.toNanosUnsafe("5 seconds");
 const MIN_COALESCED_PING_IDLE_NANOS = Duration.toNanosUnsafe("1 second");
 const CLIENT_PING_FRAME = '{"_tag":"Ping"}';
+const SERVER_PONG_FRAME = '{"_tag":"Pong"}';
+
+// Their handlers only touch memory, so the time to a reply is the link's and not the work's.
+const LINK_TIMED_REQUESTS: ReadonlySet<string> = new Set([
+  WS_METHODS.serverProbe,
+  WS_METHODS.serverReportClientActivity,
+]);
 
 const minBigInt = (a: bigint, b: bigint) => (a < b ? a : b);
 const maxBigInt = (a: bigint, b: bigint) => (a > b ? a : b);
@@ -91,6 +100,7 @@ function withIdleOnlyClientPings(
     readonly pingInterval: Duration.Duration;
     readonly pingTimeout: Duration.Duration;
     readonly onPingTimeout: () => void;
+    readonly onPingSent: (at: bigint) => void;
     readonly pingCohort: PingCohort;
   },
 ): Socket.Socket {
@@ -151,6 +161,7 @@ function withIdleOnlyClientPings(
       // Only a due ping wakes the cohort, so early pings never cascade.
       const sendPing = (now: bigint, due: boolean) => {
         lastPingSentNanos = now;
+        options.onPingSent(now);
         if (due) {
           for (const wake of pingCohort) {
             if (wake !== wakeForCoalescedPing) wake();
@@ -308,6 +319,10 @@ export interface RpcSession {
   readonly awaitingReply: Effect.Effect<boolean>;
   /** Wakes the supervisor on the first request after a frame, including one already sent. */
   readonly awaitRequest?: Effect.Effect<void>;
+  /** Whether the link has become slow, or no longer is, on each change. Has one reader. */
+  readonly linkSlow?: Stream.Stream<boolean>;
+  /** Forgets how the link was judged so far. */
+  readonly judgeLinkAnew?: Effect.Effect<void>;
   readonly closed: Effect.Effect<never, ConnectionAttemptError>;
 }
 
@@ -575,11 +590,29 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     // from this session's one socket.
     let inboundFrames = 0;
     const awaitingReply = yield* Latch.make();
+    const linkClock = yield* Clock.Clock;
+    const linkQuality = makeLinkQuality();
+    const judgesLink = crossesNetwork(connection);
+    const linkSlowChanges = yield* Queue.sliding<boolean>(1);
+    let linkSlow = false;
+    const publishLinkSlow = (slow: boolean) => {
+      if (!judgesLink || slow === linkSlow) return;
+      linkSlow = slow;
+      Queue.offerUnsafe(linkSlowChanges, slow);
+    };
+    const pingsSentAt: Array<bigint> = [];
+    const timedRequestsSentAt = new Map<string, bigint>();
     const countingWebSocketConstructor: typeof webSocketConstructor = (url, options) => {
       const socket = webSocketConstructor(url, options);
-      socket.addEventListener("message", () => {
+      socket.addEventListener("message", (event) => {
         inboundFrames += 1;
         awaitingReply.closeUnsafe();
+        // Read here because joined frame parts reach the ping loop as pongs too.
+        if (event.data !== SERVER_PONG_FRAME) return;
+        const sentAt = pingsSentAt.shift();
+        if (sentAt !== undefined) {
+          publishLinkSlow(linkQuality.roundTrip(sentAt, linkClock.monotonicTimeNanosUnsafe()));
+        }
       });
       return socket;
     };
@@ -596,6 +629,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
           pingTimeout: PING_TIMEOUT_DURATION,
           onPingTimeout: () => {
             pingTimedOut = true;
+          },
+          onPingSent: (at) => {
+            pingsSentAt.push(at);
           },
           pingCohort,
         });
@@ -636,6 +672,13 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
                   const id = String(message.requestId);
                   byteWindowedRequests.delete(id);
                   ackedChunksByRequest.delete(id);
+                  const sentAt = timedRequestsSentAt.get(id);
+                  if (sentAt !== undefined) {
+                    timedRequestsSentAt.delete(id);
+                    publishLinkSlow(
+                      linkQuality.roundTrip(sentAt, linkClock.monotonicTimeNanosUnsafe()),
+                    );
+                  }
                 } else if (message._tag === "Defect" || message._tag === "ClientProtocolError") {
                   byteWindowedRequests.clear();
                   ackedChunksByRequest.clear();
@@ -651,6 +694,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
                 if (SOCKET_BYTE_WINDOWED_STREAMS.has(request.tag)) {
                   byteWindowedRequests.add(id);
                 }
+                if (LINK_TIMED_REQUESTS.has(request.tag)) {
+                  timedRequestsSentAt.set(id, linkClock.monotonicTimeNanosUnsafe());
+                }
                 return protocol.send(clientId, request, transferables).pipe(
                   Effect.onError(() =>
                     Effect.sync(() => {
@@ -664,6 +710,11 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
                 const id = String(request.requestId);
                 byteWindowedRequests.delete(id);
                 ackedChunksByRequest.delete(id);
+                const sentAt = timedRequestsSentAt.get(id);
+                if (sentAt !== undefined) {
+                  timedRequestsSentAt.delete(id);
+                  publishLinkSlow(linkQuality.gaveUp(sentAt, linkClock.monotonicTimeNanosUnsafe()));
+                }
                 if (!Deferred.isDoneUnsafe(connected)) {
                   return Effect.void;
                 }
@@ -1122,6 +1173,8 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       inboundFrames: Effect.sync(() => inboundFrames),
       awaitingReply: Effect.sync(() => awaitingReply.isOpen()),
       awaitRequest: awaitingReply.await,
+      linkSlow: Stream.fromQueue(linkSlowChanges),
+      judgeLinkAnew: Effect.sync(() => publishLinkSlow(linkQuality.startOver())),
       // The config stream also fails on disconnect, and only it can report a decode failure.
       closed: Deferred.await(configSubscriptionClosed),
     } satisfies RpcSession;
