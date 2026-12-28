@@ -399,7 +399,7 @@ function serverExited() {
     const now = Date.now();
     if (result === "refused") {
       // Nothing listens any more, so a late answer comes from a server that is closing.
-      for (const request of [...pending]) {
+      for (const request of pending) {
         pending.delete(request);
         request.destroy();
       }

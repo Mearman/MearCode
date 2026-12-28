@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- port probes are Promise helpers over raw node:net sockets and a node:http request
 // oxlint-disable effecttsgo/global-timers -- wait-ready polls in a plain async loop that sleeps between probes
-// oxlint-disable effecttsgo/global-date-in-effect -- the wait-ready deadline is tracked inside a plain async loop wrapped in Effect.promise
+// oxlint-disable effecttsgo/global-date -- the wait-ready deadline is tracked inside a plain async loop
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
@@ -98,11 +98,9 @@ const serverExited = (pid: number) => {
 };
 
 /**
- * Resolves to the exit code the launcher reads: 0 once the server answers, 2 once its port has
- * refused every connection for `refusedTimeoutMs` or since process `pid` (0 for none) exited, and
- * 1 when neither happened within `timeoutMs`. A probe that gets no answer stays open while others
- * join it at doubling gaps. REMOTE_WAIT_READY_SCRIPT in packages/ssh is the copy for hosts without
- * the archive.
+ * Resolves to the launcher's exit code: 0 once the server answers, 2 once its port has refused every
+ * connection for `refusedTimeoutMs` or since process `pid` (0 for none) exited, 1 after `timeoutMs`.
+ * Unanswered probes stay open. REMOTE_WAIT_READY_SCRIPT in packages/ssh is the archive-free copy.
  */
 const waitUntilReady = async (input: {
   readonly port: number;
@@ -115,7 +113,7 @@ const waitUntilReady = async (input: {
   const start = Date.now();
   const pending = new Set<NodeHttp.ClientRequest>();
   const abandon = () => {
-    for (const request of [...pending]) {
+    for (const request of pending) {
       pending.delete(request);
       request.destroy();
     }

@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/global-timers -- the fake servers answer late from plain node:http callbacks
 // oxlint-disable effecttsgo/node-builtin-import -- the probe under test speaks raw node:http, so the test serves a real truncated response.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeHttp from "node:http";
@@ -120,7 +121,7 @@ it.live("wait-ready ends as soon as the awaited server has exited", () =>
     yield* Effect.promise(() => new Promise((resolve) => server.close(resolve)));
     // Waiting out these limits would exceed the test's own.
     assert.strictEqual(
-      yield* waitReady([String(port), "60000", "100", "127.0.0.1", "60000", String(exited)]),
+      yield* waitReady([String(port), "600000", "100", "127.0.0.1", "600000", String(exited)]),
       2,
     );
   }),

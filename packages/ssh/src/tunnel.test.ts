@@ -24,7 +24,6 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Sink from "effect/Sink";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
@@ -1091,7 +1090,12 @@ const http = require("node:http");
 const path = require("node:path");
 const args = process.argv.slice(2);
 const flag = (name) => args[args.indexOf(name) + 1];
+let asked = false;
 const server = http.createServer((request, response) => {
+  // Tells a test that reads this pipe that the launch now waits for an answer.
+  const pipe = path.join(process.env.HOME ?? "", "asked");
+  if (!asked && fs.existsSync(pipe)) fs.writeFile(pipe, "asked", () => {});
+  asked = true;
   // Closes the listener but stays up, like a server stuck in its teardown.
   if (request.url === "/stop") {
     server.close();
@@ -1181,144 +1185,133 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
       };
     });
 
-  it.live(
-    "a reconnect replaces a previous server stuck shutting down",
-    () =>
-      Effect.gen(function* () {
-        const { fs, fakeServer, sshAsLocalShell, stateDir } =
-          yield* prepare("an unrelated process");
-        const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
-          nodeScriptPath: fakeServer,
-        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+  it.live("a reconnect replaces a previous server stuck shutting down", () =>
+    Effect.gen(function* () {
+      const { fs, fakeServer, sshAsLocalShell, stateDir } = yield* prepare("an unrelated process");
+      const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
 
-        const first = yield* launch;
-        const stuckPid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            try {
-              process.kill(stuckPid, "SIGKILL");
-            } catch {}
-          }),
-        );
-        yield* HttpClient.get(`http://127.0.0.1:${first.remotePort}/stop`).pipe(
-          Effect.flatMap((response) => response.text),
-          Effect.provide(FetchHttpClient.layer),
-        );
+      const first = yield* launch;
+      const stuckPid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(stuckPid, "SIGKILL");
+          } catch {}
+        }),
+      );
+      yield* HttpClient.get(`http://127.0.0.1:${first.remotePort}/stop`).pipe(
+        Effect.flatMap((response) => response.text),
+        Effect.provide(FetchHttpClient.layer),
+      );
 
-        const second = yield* launch;
-        const newPid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            try {
-              process.kill(newPid, "SIGKILL");
-            } catch {}
-          }),
-        );
-        assert.equal(second.remoteServerKind, "managed");
-        assert.notEqual(newPid, stuckPid);
-        assert.isFalse(yield* isRunning(stuckPid), "the stuck server was left running");
-      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    // The launch waits out two real limits of 2 s each.
-    15_000,
+      const second = yield* launch;
+      const newPid = Number((yield* fs.readFileString(`${stateDir}/pid`)).trim());
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(newPid, "SIGKILL");
+          } catch {}
+        }),
+      );
+      assert.equal(second.remoteServerKind, "managed");
+      assert.notEqual(newPid, stuckPid);
+      assert.isFalse(yield* isRunning(stuckPid), "the stuck server was left running");
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.live(
-    "a server that is slow over every answer is launched once and then reused",
-    () =>
-      Effect.gen(function* () {
-        const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
-          yield* prepare("an unrelated process");
-        const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
-          nodeScriptPath: fakeServer,
-        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
-        const readPid = fs.readFileString(`${stateDir}/pid`).pipe(Effect.map(Number));
+  it.live("a server that is slow over every answer is launched once and then reused", () =>
+    Effect.gen(function* () {
+      const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+        yield* prepare("an unrelated process");
+      const launch = SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+      const readPid = fs.readFileString(`${stateDir}/pid`).pipe(Effect.map(Number));
 
-        yield* fs.writeFileString(`${home}/answer-delay-ms`, "1500");
-        const first = yield* launch;
-        const pid = yield* readPid;
+      yield* fs.writeFileString(`${home}/answer-delay-ms`, "1500");
+      const first = yield* launch;
+      const pid = yield* readPid;
+      yield* killAfterTest(pid);
+
+      yield* fs.writeFileString(`${home}/answer-delay-ms`, "2500");
+      assert.deepEqual(yield* launch, first);
+      assert.equal(yield* readPid, pid);
+      assert.isTrue(yield* isRunning(pid));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("disconnecting stops a launch that waits for its server, and that server", () =>
+    Effect.gen(function* () {
+      const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+        yield* prepare("an unrelated process");
+      yield* fs.writeFileString(`${home}/answer-delay-ms`, "600000");
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const run = (command: string, ...args: ReadonlyArray<string>) =>
+        realSpawner.spawn(ChildProcess.make(command, args)).pipe(
+          Effect.flatMap((child) => child.exitCode),
+          Effect.map((exitCode) => assert.equal(Number(exitCode), 0, command)),
+        );
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({
+          resolveCliRunner: Effect.succeed({ nodeScriptPath: fakeServer }),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* run("mkfifo", `${home}/asked`);
+        const connecting = yield* Effect.forkChild(
+          Effect.result(manager.ensureEnvironment(target)),
+        );
+        yield* run("cat", `${home}/asked`);
+        const pid = Number(yield* fs.readFileString(`${stateDir}/pid`));
         yield* killAfterTest(pid);
-
-        yield* fs.writeFileString(`${home}/answer-delay-ms`, "2500");
-        assert.deepEqual(yield* launch, first);
-        assert.equal(yield* readPid, pid);
-        assert.isTrue(yield* isRunning(pid));
-      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    30_000,
+        yield* manager.disconnectEnvironment(target);
+        assert.isTrue(Result.isFailure(yield* Fiber.join(connecting)));
+        assert.isFalse(yield* isRunning(pid));
+        // The launch itself gives up the lock instead of starting another server.
+        const launchLock = `${home}/.t3/ssh-launch/.launch.lock`;
+        yield* run("flock", `${launchLock}.guard`, "true");
+        assert.isFalse(yield* fs.exists(launchLock));
+        assert.isFalse(yield* fs.exists(`${stateDir}/pid`));
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.live(
-    "disconnecting stops a launch that waits for its server, and that server",
-    () =>
-      Effect.gen(function* () {
-        const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
-          yield* prepare("an unrelated process");
-        yield* fs.writeFileString(`${home}/answer-delay-ms`, "600000");
-        const layer = Layer.mergeAll(
-          NodeServices.layer,
-          NodeCrypto.layer,
-          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
-          Layer.succeed(HttpClient.HttpClient, testHttpClient),
-          Layer.succeed(NetService.NetService, testNetService),
-          SshAuth.SshPasswordPrompt.disabledLayer,
-          SshTunnel.SshEnvironmentManager.layer({
-            resolveCliRunner: Effect.succeed({ nodeScriptPath: fakeServer }),
-          }),
-        );
-        yield* Effect.gen(function* () {
-          const manager = yield* SshTunnel.SshEnvironmentManager;
-          const connecting = yield* Effect.forkChild(
-            Effect.result(manager.ensureEnvironment(target)),
-          );
-          const pid = yield* fs.readFileString(`${stateDir}/pid`).pipe(
-            Effect.map(Number),
-            Effect.filterOrFail((value) => value > 0),
-            Effect.retry(Schedule.spaced("50 millis")),
-          );
-          yield* killAfterTest(pid);
-          yield* manager.disconnectEnvironment(target);
-          assert.isTrue(Result.isFailure(yield* Fiber.join(connecting)));
-          assert.isFalse(yield* isRunning(pid));
-          // The launch itself gives up the lock instead of starting another server.
-          yield* fs.exists(`${home}/.t3/ssh-launch/.launch.lock`).pipe(
-            Effect.filterOrFail((held) => !held),
-            Effect.retry(Schedule.spaced("50 millis")),
-          );
-          assert.isFalse(yield* fs.exists(`${stateDir}/pid`));
-        }).pipe(Effect.provide(layer));
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    15_000,
-  );
+  it.live("adopts a slow server started elsewhere instead of starting a second one", () =>
+    Effect.gen(function* () {
+      const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+        yield* prepare("an unrelated process");
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      yield* fs.writeFileString(`${home}/answer-delay-ms`, "2500");
+      const external = yield* realSpawner.spawn(
+        ChildProcess.make("node", [fakeServer, "--port", "0", "--base-dir", `${home}/.t3`], {
+          env: { HOME: home },
+          extendEnv: true,
+        }),
+      );
+      const externalPort = Number(
+        Option.getOrThrow(
+          yield* external.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
+        ),
+      );
 
-  it.live(
-    "adopts a slow server started elsewhere instead of starting a second one",
-    () =>
-      Effect.gen(function* () {
-        const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
-          yield* prepare("an unrelated process");
-        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        yield* fs.writeFileString(`${home}/answer-delay-ms`, "2500");
-        const external = yield* realSpawner.spawn(
-          ChildProcess.make("node", [fakeServer, "--port", "0", "--base-dir", `${home}/.t3`], {
-            env: { HOME: home },
-            extendEnv: true,
-          }),
-        );
-        const externalPort = Number(
-          Option.getOrThrow(
-            yield* external.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
-          ),
-        );
-
-        const result = yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, {
-          nodeScriptPath: fakeServer,
-        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
-        if (yield* fs.exists(`${stateDir}/pid`)) {
-          yield* killAfterTest(Number(yield* fs.readFileString(`${stateDir}/pid`)));
-        }
-        assert.equal(result.remoteServerKind, "external");
-        assert.equal(result.remotePort, externalPort);
-      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-    30_000,
+      const result = yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, {
+        nodeScriptPath: fakeServer,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell));
+      if (yield* fs.exists(`${stateDir}/pid`)) {
+        yield* killAfterTest(Number(yield* fs.readFileString(`${stateDir}/pid`)));
+      }
+      assert.equal(result.remoteServerKind, "external");
+      assert.equal(result.remotePort, externalPort);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.live.each([
@@ -2009,19 +2002,15 @@ describe("SSH launch during desktop update", () => {
     ];
   });
 
-  it.effect(
-    "names the process that holds the home without answering",
-    () =>
-      Effect.gen(function* () {
-        const result = runLauncher(yield* captureLauncher, {
-          serviceServing: true,
-          allowFailure: true,
-        });
-        assert.equal(result.status, 1);
-        assert.include(result.stderr, `(PID ${process.pid})`);
-      }),
-    // One fake second at a time for the whole owner wait.
-    20_000,
+  it.effect("names the process that holds the home without answering", () =>
+    Effect.gen(function* () {
+      const result = runLauncher(yield* captureLauncher, {
+        serviceServing: true,
+        allowFailure: true,
+      });
+      assert.equal(result.status, 1);
+      assert.include(result.stderr, `(PID ${process.pid})`);
+    }),
   );
 
   it.effect.skipIf(noMachineId)(
