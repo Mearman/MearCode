@@ -2619,54 +2619,108 @@ const decodeWaitingLinks = Schema.decodeSync(
 /** Longest message text a shell row carries, in code points. The thread's detail holds the rest. */
 export const SHELL_LATEST_MESSAGE_MAX_CHARS = 280;
 
+/** How far before the cut a Markdown link is looked for. Read from SQL, never sent. */
+const SHELL_MESSAGE_LINK_LOOKBACK_CHARS = 4096;
+const SHELL_MESSAGE_WINDOW_CHARS =
+  SHELL_LATEST_MESSAGE_MAX_CHARS + 1 + SHELL_MESSAGE_LINK_LOOKBACK_CHARS;
+/** A row far down a longer list of files is below the edge of any screen. */
+const SHELL_LATEST_MESSAGE_MAX_ATTACHMENTS = 20;
+
 /**
  * The end of a message, since a thread opens at its end: the loaded message then fills in above
  * the text already on screen. `trimmed` is the message without the whitespace around it, or its
- * last code points when they number at least one more than the limit. That extra one shows the
- * message was cut and can itself be whitespace, so it must not be trimmed again.
+ * last `SHELL_MESSAGE_WINDOW_CHARS` code points. Those can start with whitespace, so they must not
+ * be trimmed again.
  */
 function clipShellMessageText(trimmed: string): string {
   // A code point is at most two UTF-16 units, so a huge body is never spread whole.
-  const points = Array.from(trimmed.slice(-2 * (SHELL_LATEST_MESSAGE_MAX_CHARS + 1)));
+  const points = Array.from(trimmed.slice(-2 * SHELL_MESSAGE_WINDOW_CHARS)).slice(
+    -SHELL_MESSAGE_WINDOW_CHARS,
+  );
   if (points.length <= SHELL_LATEST_MESSAGE_MAX_CHARS) return trimmed;
+  const before = points.slice(0, -SHELL_LATEST_MESSAGE_MAX_CHARS).join("");
   const tail = points.slice(-SHELL_LATEST_MESSAGE_MAX_CHARS).join("");
   // From a whole line, so Markdown keeps its shape, unless that drops most of the text.
   const line = tail.indexOf("\n");
   const fromLine = line >= 0 && line <= tail.length / 2;
   const word = tail.indexOf(" ");
-  const shown = fromLine
-    ? tail.slice(line + 1).trimStart()
-    : word < 0 || word > tail.length / 2
-      ? tail
-      : tail.slice(word + 1);
+  const cut = fromLine ? line + 1 : word < 0 || word > tail.length / 2 ? 0 : word + 1;
+  const shown = tail.slice(cut);
   // An odd fence closes a code block whose opening was cut.
-  if ((shown.match(/^\s*```/gm)?.length ?? 0) % 2 === 1) return `…\n\n\`\`\`\n${shown}`;
-  return `…${fromLine ? "\n\n" : ""}${withoutCutLink(shown)}`;
+  if ((shown.match(/^\s*```/gm)?.length ?? 0) % 2 === 1) {
+    return `…\n\n\`\`\`\n${fromLine ? shown.trimStart() : shown}`;
+  }
+  const text = withoutCutLinks(before + tail, before.length + cut);
+  return `…${fromLine ? "\n\n" : ""}${text.trimStart()}`;
 }
 
+// The rest of an inline link after its label: a destination, then maybe a title.
+const LINK_TARGET =
+  /\]\(\s*(?:<[^<>\n]*>|(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.)*\))*)(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?\s*\)/y;
+
 /**
- * `text` with the rest of a Markdown link that started before it made readable: the rest of a
- * label stays as plain text, and the rest of a destination goes.
+ * `text` from `cut` on, with every link that starts before the cut and ends after it made
+ * readable. What is left of its label stays, as plain text, and the target after it goes. A cut
+ * past the label starts after the link. An image in a link is two links, one in the other.
  */
-function withoutCutLink(text: string): string {
-  // Only a destination has an unmatched `)` before any space and looks like an address.
-  const destination = /^(?:[^\s()\\]|\\.|\([^\s()]*\))*\)/.exec(text)?.[0];
-  if (destination !== undefined && /[/:]/.test(destination) && !destination.includes("](")) {
-    return text.slice(destination.length).trimStart();
-  }
-  let depth = 0;
+function withoutCutLinks(text: string, cut: number): string {
+  const opened: Array<number> = [];
+  const across: Array<{ readonly label: number; readonly target: number; readonly end: number }> =
+    [];
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
     if (char === "\\") index += 1;
-    else if (char === "[") depth += 1;
-    else if (char === "]" && depth > 0) depth -= 1;
+    else if (char === "[") opened.push(index);
     else if (char === "]") {
-      const target = /^\]\((?:[^()\\]|\\.|\([^()]*\))*\)/.exec(text.slice(index))?.[0];
-      if (target !== undefined) return text.slice(0, index) + text.slice(index + target.length);
+      const open = opened.pop();
+      if (open === undefined) continue;
+      LINK_TARGET.lastIndex = index;
+      const target = LINK_TARGET.exec(text)?.[0];
+      if (target === undefined) continue;
+      const end = index + target.length;
+      const start = text[open - 1] === "!" ? open - 1 : open;
+      if (start < cut && cut < end) across.push({ label: open + 1, target: index, end });
+      index = end - 1;
     }
   }
-  return text;
+  // Inner links close first, so each one sees the cut its inner link left.
+  let from = cut;
+  const removed: Array<{ readonly target: number; readonly end: number }> = [];
+  for (const link of across) {
+    if (from > link.target) from = Math.max(from, link.end);
+    else {
+      from = Math.max(from, link.label);
+      removed.push(link);
+    }
+  }
+  let kept = "";
+  for (const { target, end } of removed) {
+    kept += text.slice(from, target);
+    from = end;
+  }
+  kept += text.slice(from);
+  // A message that is one long link shows the end of its label.
+  const outer = across.at(-1);
+  return kept.trim() === "" && outer !== undefined
+    ? Array.from(text.slice(outer.label, outer.target))
+        .slice(-SHELL_LATEST_MESSAGE_MAX_CHARS)
+        .join("")
+    : kept;
 }
+
+/** What gives a reply's attachments their place and size below its text, without their source. */
+const shellMessageAttachments = (attachments: ReadonlyArray<ChatAttachment> | null | undefined) =>
+  attachments && attachments.length > 0
+    ? {
+        attachments: attachments
+          .slice(0, SHELL_LATEST_MESSAGE_MAX_ATTACHMENTS)
+          .map((attachment): ChatAttachment => {
+            if (!("source" in attachment)) return attachment;
+            const { source: _source, ...listed } = attachment;
+            return listed;
+          }),
+      }
+    : {};
 
 /** Starts the message id of an answer to an agent's question; the question's request id follows. */
 const QUESTION_ANSWER_MESSAGE_PREFIX = "async-answer:";
@@ -2709,9 +2763,7 @@ function latestVisibleMessageForShell(
     id: row.messageId,
     role: row.type === "user_message" ? "user" : "assistant",
     text: clipShellMessageText(row.text.trim()),
-    ...(row.type === "assistant_message" && row.attachments && row.attachments.length > 0
-      ? { attachments: row.attachments }
-      : {}),
+    ...(row.type === "assistant_message" ? shellMessageAttachments(row.attachments) : {}),
     updatedAt: row.updatedAt,
   };
 }
@@ -14367,7 +14419,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         'id', json_extract(shown.payload_json, '$.messageId'),
         'role', CASE shown.type WHEN 'user_message' THEN 'user' ELSE 'assistant' END,
         'text', substr(
-          ${trimmedMessageText("shown")}, ${-(SHELL_LATEST_MESSAGE_MAX_CHARS + 1)}
+          ${trimmedMessageText("shown")}, ${-SHELL_MESSAGE_WINDOW_CHARS}
         ),
         'attachments', CASE WHEN shown.type = 'assistant_message'
           THEN json(shown.payload_json -> '$.attachments') END,
@@ -15544,9 +15596,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   id: latestMessage.id,
                   role: latestMessage.role,
                   text: clipShellMessageText(latestMessage.text),
-                  ...(latestMessage.attachments !== null && latestMessage.attachments.length > 0
-                    ? { attachments: latestMessage.attachments }
-                    : {}),
+                  ...shellMessageAttachments(latestMessage.attachments),
                   updatedAt: DateTime.makeUnsafe(latestMessage.updatedAt),
                 },
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,

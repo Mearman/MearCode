@@ -26,7 +26,11 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import { type ChatAttachment, ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import {
+  type ChatAttachment,
+  ChatAttachmentId,
+  type ChatImageAttachment,
+} from "@t3tools/contracts/chatAttachment";
 import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -10336,7 +10340,28 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         else assert.match(clipped, /^…(Opening )?line\. (.|\n)*- one\n- two$/);
       }
 
+      // The word right after the cut, whatever it looks like: ordinary text is never dropped.
+      const filler = "It is done. ".repeat(limit);
+      for (const word of ["src/foo/bar.ts)", "10:30)", "https://example.com/a)", 'said")']) {
+        for (const separator of [" ", "\n"]) {
+          const after = `${word} and then ${filler}`;
+          const text = `${"x".repeat(limit)} (see${separator}${after}`;
+          const kept = after.slice(0, limit - 4).trimEnd();
+          yield* applyItem("streaming", 5, newRunId, {
+            type: "assistant_message",
+            text: `${text.slice(0, text.indexOf(after))}${kept}`,
+            streaming: false,
+          });
+          assert.equal(
+            (yield* latest)?.text,
+            separator === " " ? `…${kept}` : `…\n\n${kept}`,
+            `${word} after a cut at ${separator === " " ? "a word" : "a line"}`,
+          );
+        }
+      }
+
       const rest = "It is done. ".repeat(18).trim();
+      const long = "path/".repeat(60);
       for (const [name, text, shown] of [
         [
           "a label",
@@ -10348,10 +10373,36 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           `${opening}[${"a dropped file ".repeat(4)}](t3-context://v1/file/abc) ${rest}`,
           new RegExp(`^…[a-z ]+ ${rest}$`),
         ],
+        ["a destination", `[notes](https://example.com/${long}) Read them.`, /^…Read them\.$/],
         [
-          "a destination",
-          `[notes](https://example.com/${"path/".repeat(60)}) Read them.`,
+          "a title",
+          `${opening}[notes](https://example.com "${"all the notes ".repeat(5)}") ${rest}`,
+          new RegExp(`^…${rest}$`),
+        ],
+        [
+          "the label of a link with a title",
+          `${opening}[${"the parser notes ".repeat(4)}](https://example.com "Notes (old)") ${rest}`,
+          new RegExp(`^…[a-z ]+ ${rest}$`),
+        ],
+        [
+          "a badge's alternative text",
+          `${opening}[![${"build is passing ".repeat(4)}](https://example.com/a.svg)](https://example.com) ${rest}`,
+          new RegExp(`^…[a-z ]+ ${rest}$`),
+        ],
+        [
+          "a badge's image address",
+          `[![build](https://example.com/${long}.svg)](https://example.com) Read them.`,
           /^…Read them\.$/,
+        ],
+        [
+          "a badge's own address",
+          `[![build](https://example.com/a.svg)](https://example.com/${long}) Read them.`,
+          /^…Read them\.$/,
+        ],
+        [
+          "a message that is one link",
+          `See [the build notes](https://example.com/${long})`,
+          /^…the build notes$/,
         ],
         [
           "a whole link after the cut",
@@ -10371,7 +10422,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         });
         assert.match((yield* latest)?.text ?? "", shown, `a cut in ${name}`);
       }
-
       yield* applyRun(newRunId, 2, "rolled_back");
       assert.equal((yield* latest)?.text, "Fix the build");
     }),
@@ -10511,12 +10561,22 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           assert.equal(yield* latest, "Fix the build", "a message of files alone");
         }
 
-        const chart: ChatAttachment = {
+        const chart: ChatImageAttachment = {
           type: "image",
           id: ChatAttachmentId.make("chart"),
           name: "chart.png",
           mimeType: "image/png",
           sizeBytes: 1,
+        };
+        const captured: ChatAttachment = {
+          ...chart,
+          source: {
+            kind: "snap-shot",
+            capturedAt: "2026-01-01T00:00:00.000Z",
+            appName: "Editor",
+            windowTitle: "notes",
+            accessibleText: "Everything the window said",
+          },
         };
         const applyReply = (attachments: ReadonlyArray<ChatAttachment>) =>
           apply(
@@ -10530,11 +10590,16 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               attachments,
             }),
           );
-        for (const attachments of [[chart], []]) {
+        for (const [attachments, listed] of [
+          [[chart], [chart]],
+          [[captured], [chart]],
+          [Array.from({ length: 50 }, () => chart), Array.from({ length: 20 }, () => chart)],
+          [[], []],
+        ] as const) {
           yield* applyReply(attachments);
           assert.equal(yield* latest, "Here is the chart");
           const shell = yield* projectionStore.getThreadShell(threadId);
-          assert.deepEqual(shell?.latestVisibleMessage?.attachments ?? [], attachments);
+          assert.deepEqual(shell?.latestVisibleMessage?.attachments ?? [], listed);
         }
         ordinal += 1;
 
