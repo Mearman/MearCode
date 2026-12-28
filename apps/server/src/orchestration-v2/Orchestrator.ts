@@ -17698,7 +17698,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
       // The run has settled without a provider turn, but another session of the thread still works.
-      if (!isActiveRun(run) && run.status !== "queued" && otherProviderInterrupts.length > 0) {
+      const [interrupted] = otherProviderInterrupts.flatMap(({ request }) =>
+        request.type === "provider-turn.interrupt" ? [request] : [],
+      );
+      if (!isActiveRun(run) && run.status !== "queued" && interrupted !== undefined) {
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: command.threadId,
@@ -17706,7 +17709,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           nodeId: rootNode.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: interruptRequestItem,
+          payload: {
+            ...interruptRequestItem,
+            // A request that names no turn reads as a Stop that interrupted nothing.
+            providerThreadId: interrupted.providerThreadId,
+            providerTurnId: interrupted.providerTurnId,
+          },
         });
         yield* stopRemainingWork();
         yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
@@ -18205,12 +18213,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const enqueued = yield* Ref.get(interruptEffects);
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
-        if (named !== undefined && named.id !== target.id && named.status !== "queued") {
+        // The target can be a removed message, newer than the last run that executed. Without a
+        // request on that run, its next update would release the messages that Stop holds.
+        for (const run of [named, latestExecutedRun(projection.runs)]) {
+          if (run == null || run.id === target.id || run.status === "queued" || isLiveRun(run)) {
+            continue;
+          }
           yield* markStoppedRun({
             command,
             events,
             thread: projection.thread,
-            run: named,
+            run,
             now: yield* DateTime.now,
           });
         }

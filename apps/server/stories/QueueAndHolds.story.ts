@@ -316,7 +316,16 @@ describe("Spec: Queue and Holds", () => {
         Story.rejected("OrchestratorDispatchError", /background agents or commands/),
         Story.when(Thread.stop(t)),
         threads.interruptOf(0),
-        Story.projection(t, () => {
+        Story.projection(t, ({ providerTurns, turnItems }) => {
+          // Without this turn, an agent that stops the thread is told that nothing was running.
+          assert.deepEqual(
+            turnItems.flatMap((item) =>
+              item.type === "run_interrupt_request" && item.providerTurnId !== null
+                ? [item.providerTurnId]
+                : [],
+            ),
+            providerTurns.map(({ id }) => id),
+          );
           work.running = false;
         }),
         Story.succeed(Provider.interruptTurn),
@@ -458,6 +467,51 @@ describe("Spec: Queue and Holds", () => {
         Story.runs(t1, ["completed", "cancelled:held", "running"]),
       );
     });
+
+    it.effect.each([
+      { account: "another account", modelSelection: altModel },
+      { account: "the same account", modelSelection: codexModel },
+    ])(
+      "keeps an agent's message held after Stop when a queued message for $account was removed",
+      ({ account, modelSelection }) => {
+        const work = { running: true };
+        const name = `stop-holds-${account.replaceAll(" ", "-")}`;
+        const story = twoSessions(name, work);
+        const t1 = Thread.ref(name);
+        const child = Thread.ref(`${name}-child`);
+        return story(
+          Story.runningTurn(t1, "active"),
+          Story.when(Thread.delegate(t1, "review diff", { as: child, completionWake: "always" })),
+          Story.turnStarts(child, /review diff/),
+          Story.when(
+            Thread.queue(t1, "agent report", {
+              createdBy: "agent",
+              creationSource: "mcp",
+              modelSelection: altModel,
+            }),
+            Thread.queue(t1, "never mind", { modelSelection }),
+          ),
+          Story.advance("1 second"),
+          Story.emit(Provider.turnCompleted(t1)),
+          // On the busy account the message could start at once, so only the hold keeps it back.
+          Story.when(
+            Thread.editQueued(t1, 0, { text: "agent report", modelSelection: codexModel }),
+          ),
+          Story.when(Thread.cancelQueued(t1, 1)),
+          Story.when(Thread.stop(t1)),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.projection(t1, () => {
+            work.running = false;
+          }),
+          Story.succeed(Provider.interruptTurn),
+          ...Story.turnInterrupts(child),
+          Story.runs(t1, ["completed", "queued:held", "cancelled:held"]),
+          Story.projection(t1, ({ runs }) => {
+            assert.equal(runs[1]?.queueHoldCause, "stopped");
+          }),
+        );
+      },
+    );
 
     it.effect("stops the work after a scheduled fresh run failed to open its session", () => {
       const work = { running: true };
