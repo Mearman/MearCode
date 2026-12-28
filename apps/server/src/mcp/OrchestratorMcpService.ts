@@ -128,6 +128,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
@@ -979,6 +980,8 @@ function pageShowsRunResult(
   // Provider turns only name the model in the result's text, which is not compared.
   const result = subagentResultForRun({ ...child, providerTurns: [] }, run);
   if (result.messageId === null && result.turnItemId === null) return false;
+  // A failed run without an error: its page shows a reply, and nothing that says it failed.
+  if (result.failure !== null && result.messageId !== null) return false;
 
   const ownRows = rows.flatMap(({ sourceThreadId, item }, index) =>
     sourceThreadId === child.thread.id ? [{ item, shown: items[index] }] : [],
@@ -1642,6 +1645,9 @@ function timelineItem(input: {
       : {}),
     textTruncated,
     ...(textTruncated ? { nextTextOffset: end } : {}),
+    ...(item.type === "error"
+      ? { failure: Struct.omit(item.failure, ["message", "verificationUrl"]) }
+      : {}),
     updatedAt: DateTime.formatIso(input.row.item.updatedAt),
   };
 }
@@ -2562,7 +2568,7 @@ const make = Effect.gen(function* () {
       ].flatMap((run) => run?.activeAttemptId ?? []),
       latestProviderTurnPerAttempt: true,
     });
-    const resultText = (run: OrchestrationV2Run) =>
+    const resultOf = (run: OrchestrationV2Run) =>
       subagentResultForRun(
         {
           providerTurns,
@@ -2571,10 +2577,12 @@ const make = Effect.gen(function* () {
           runs: run.id === taskResultRun?.id ? [...reportRuns.values()] : [],
         },
         run,
-      ).text;
-    const derivedResult = summaryRun === undefined ? task.result : resultText(summaryRun);
+      );
+    const derived = summaryRun === undefined ? undefined : resultOf(summaryRun);
+    const derivedResult = derived === undefined ? task.result : derived.text;
+    const taskFailure = derived === undefined ? task.failure : (derived.failure ?? undefined);
     const latestTerminalSummary =
-      latestSummaryRun === undefined ? null : resultText(latestSummaryRun);
+      latestSummaryRun === undefined ? null : resultOf(latestSummaryRun).text;
     const terminalTransfers = canExposeTaskRunResult(terminalRun)
       ? (yield* loadChildRecords(childThreadId, ["contextTransfers"], {
           resultTransferOfRun: { parentThreadId: scope.thread.threadId, runId: terminalRun.id },
@@ -2616,6 +2624,7 @@ const make = Effect.gen(function* () {
       executedModel: runExecutedModel({ providerTurns }, executionRun),
       options: modelSelection.options ?? [],
       summary: derivedResult,
+      ...(status === "failed" && taskFailure !== undefined ? { failure: taskFailure } : {}),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -2769,6 +2778,7 @@ const make = Effect.gen(function* () {
       executedModel: task.executedModel ?? null,
       options: task.modelSelection?.options ?? [],
       summary: task.result,
+      ...(status === "failed" && task.failure !== undefined ? { failure: task.failure } : {}),
       resultContextTransferId: null,
       latestTerminalRunId: null,
       latestTerminalStatus: terminal

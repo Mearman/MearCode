@@ -1439,6 +1439,13 @@ function legacyPullRequestLink(
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
 const QUEUED_TURN_STEER_WINDOW_MS = 5 * 60_000;
 
+/** In the label, so that it is there when the result is too long to be sent along. */
+function delegatedFailureNote({ status, failure }: OrchestrationV2Subagent): string {
+  if (status !== "failed" || failure === undefined) return "";
+  const resets = failure.resetAt == null ? "" : `, resets at ${failure.resetAt}`;
+  return `, a failure, not an answer: ${failure.class}${resets}`;
+}
+
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
@@ -1453,7 +1460,7 @@ function delegatedCompletionWakeDetail(
       const label =
         task === undefined
           ? `Delegated task ${taskId} reached a terminal state`
-          : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})`;
+          : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})${delegatedFailureNote(task)}`;
       if (task?.result != null) {
         const detail = `${label}:\n${task.result}`;
         const bytes = Buffer.byteLength(detail);
@@ -13438,6 +13445,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       remoteChild,
       status: command.status,
       result: command.result,
+      ...(command.failure === undefined ? {} : { failure: command.failure }),
       ...(command.remoteResultRunId === undefined
         ? {}
         : { remoteResultRunId: command.remoteResultRunId }),
@@ -13483,6 +13491,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...item,
           status: command.status,
           result: command.result,
+          ...(command.failure === undefined ? {} : { failure: command.failure }),
           completedAt: now,
           updatedAt: now,
         } as OrchestrationV2TurnItem,
@@ -19246,13 +19255,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const parentNode = parentTask.nodes.find((candidate) => candidate.id === task.id);
       const parentTurnItem = parentTask.turnItems.find(
-        (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
+        (candidate): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "subagent" }> =>
+          candidate.type === "subagent" && candidate.subagentId === task.id,
       );
       const updatedTask: OrchestrationV2Subagent = {
         ...task,
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
         result: result.text,
+        ...(result.failure === null ? {} : { failure: result.failure }),
         completedAt: now,
         updatedAt: now,
         // The cancelling parent gets no wake, and the task records the run it settled from.
@@ -19346,6 +19357,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   ...parentTurnItem,
                   status: terminalStatus,
                   result: result.text,
+                  ...(result.failure === null ? {} : { failure: result.failure }),
                   completedAt: now,
                   updatedAt: now,
                 },
