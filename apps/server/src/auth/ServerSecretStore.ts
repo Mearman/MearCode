@@ -24,7 +24,7 @@ import {
   type PlaceState,
   stateOfExit,
 } from "../process/blockedPaths.ts";
-import { acquireProbeSlot, ProbeSlots } from "../process/probeSlots.ts";
+import { acquireProbeSlot, ProbeSlots, recheckAlone } from "../process/probeSlots.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -332,7 +332,9 @@ export const make = Effect.gen(function* () {
             state: stateOfRead(exit),
             listed,
             listsRefusals: true,
-            recheck: Effect.map(Effect.exit(sharedRead(name, secretPath)), stateOfRead),
+            recheck: recheckAlone(
+              Effect.map(Effect.exit(sharedRead(name, secretPath)), stateOfRead),
+            ),
           });
         });
         yield* acquireProbeSlot(slots, "secret").pipe(

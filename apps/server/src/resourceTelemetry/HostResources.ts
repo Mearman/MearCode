@@ -834,6 +834,7 @@ const make = Effect.fn("makeHostResources")(function* () {
             listsRefusals: false,
             recheck: recheckInSlot(
               "disk",
+              directory,
               Effect.promise(() => call().then(() => "usable" as const, stateOf)),
             ),
           }),

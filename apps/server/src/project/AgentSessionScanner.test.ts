@@ -3400,6 +3400,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        startDeadlineMs: 30_000,
         platform: HostProcess.Platform.defaultValue(),
         blockedPaths: BlockedPaths.makeBlockedPaths(),
       });
@@ -3457,6 +3458,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("ScannerFiles h
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        startDeadlineMs: 30_000,
         platform: HostProcess.Platform.defaultValue(),
         blockedPaths,
       });
@@ -3622,6 +3624,7 @@ else {
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        startDeadlineMs: 30_000,
         platform: HostProcess.Platform.defaultValue(),
         blockedPaths: BlockedPaths.makeBlockedPaths(),
       });

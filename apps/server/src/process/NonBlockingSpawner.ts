@@ -206,9 +206,10 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
       Effect.context<never>(),
     ]),
     ([probeAccess, slots, deadline, blockedPaths, platform, context]) => {
-      // The check of whether a folder can be entered names it as `folder/.`.
       const place = {
-        path: path.replace(/(?<=.)\/\.$/, ""),
+        // A lookup asks for each command in each PATH folder, and a broken folder has one fix. The
+        // check of whether a folder can be entered names it as `folder/.`.
+        path: mode === NodeFS.constants.X_OK ? directory : path.replace(/(?<=.)\/\.$/, ""),
         operation: "start-process" as const,
       };
       const stateOf = (error: CheckResult) =>
@@ -236,6 +237,7 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
                 listsRefusals: false,
                 recheck: recheckInSlot(
                   "spawn",
+                  place.path,
                   Effect.promise((signal) => access(path, mode, cwd, probeAccess, signal)).pipe(
                     Effect.map(stateOf),
                   ),

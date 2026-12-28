@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Semaphore from "effect/Semaphore";
 
 import {
   afterCall,
@@ -31,8 +32,10 @@ export interface ProbeSlots {
   readonly releases: (kind: ProbeKind) => number;
   /** Marks a call that holds a slot past its deadline, until the returned function is called. */
   readonly overdue: (kind: ProbeKind, path?: string) => () => void;
-  /** Whether a call of `kind` holds a slot past its deadline. */
-  readonly anyOverdue: (kind: ProbeKind) => boolean;
+  /** Whether a call, of `kind` when given, holds a slot past its deadline. */
+  readonly anyOverdue: (kind?: ProbeKind) => boolean;
+  /** Held by the one recheck of a blocked place that may run at a time. */
+  readonly recheck: Semaphore.Semaphore;
   /** Whether waiting is pointless: overdue calls hold every slot `kind` could get, or `path`. */
   readonly blocked: (kind: ProbeKind, path?: string) => boolean;
 }
@@ -90,7 +93,8 @@ export const makeProbeSlots = (): ProbeSlots => {
         if (entry !== undefined) latePaths.delete(entry);
       };
     },
-    anyOverdue: (kind) => late[kind] > 0,
+    anyOverdue: (kind) => (kind === undefined ? total(late) : late[kind]) > 0,
+    recheck: Semaphore.makeUnsafe(1),
     blocked: (kind, path) =>
       late[kind] >= SLOTS_PER_KIND ||
       total(late) >= TOTAL_SLOTS ||
@@ -197,20 +201,33 @@ const callInSlot = Effect.fn("probeSlots.callInSlot")(function* <A, E, R, E2>(ca
   );
 });
 
+/**
+ * Runs one recheck at a time, and none while any call hangs: nobody waits for a recheck, and each
+ * one that hangs keeps a slot that a healthy folder or secret needs.
+ */
+export const recheckAlone = (recheck: Effect.Effect<PlaceState>): Effect.Effect<PlaceState> =>
+  Effect.flatMap(ProbeSlots, (slots) =>
+    slots.recheck.withPermit(
+      Effect.suspend(() => (slots.anyOverdue() ? Effect.succeed("unknown" as const) : recheck)),
+    ),
+  );
+
 /** Asks about a blocked place again in a slot; an answer that does not come leaves it as it was. */
 export const recheckInSlot = (
   kind: ProbeKind,
+  path: string,
   recheck: Effect.Effect<PlaceState>,
-  path?: string,
 ): Effect.Effect<PlaceState> =>
-  callInSlot({
-    kind,
-    call: recheck,
-    onStall: Effect.fail("unanswered" as const),
-    path,
-    listOverdue: () => undefined,
-    onEnd: () => Effect.void,
-  }).pipe(Effect.orElseSucceed(() => "unknown" as const));
+  recheckAlone(
+    callInSlot({
+      kind,
+      call: recheck,
+      onStall: Effect.fail("unanswered" as const),
+      path,
+      listOverdue: () => undefined,
+      onEnd: () => Effect.void,
+    }).pipe(Effect.orElseSucceed(() => "unknown" as const)),
+  );
 
 /**
  * Runs `call` in a slot, as `callInSlot` says. With `path`, a call that outlives the deadline or
@@ -247,7 +264,7 @@ export const probeWithDeadline = Effect.fnUntraced(function* <A, E, R, E2>(
     Effect.map((exit) => stateOfExit(exit, platform)),
     Effect.provide(context),
   );
-  const recheck = recheckInSlot(kind, ask, path);
+  const recheck = recheckInSlot(kind, path, ask);
   return yield* callInSlot({
     kind,
     call,

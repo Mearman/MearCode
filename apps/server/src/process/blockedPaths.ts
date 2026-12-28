@@ -30,13 +30,13 @@ export interface BlockedListing {
   readonly clear: () => void;
   /** False once cleared, or once the place was forgotten. */
   readonly active: () => boolean;
+  /** Takes on the rechecks of the place until cleared; false while another listing has them. */
+  readonly claimRechecks: (kind: string) => boolean;
 }
 
 export interface BlockedPaths {
   readonly report: (blocked: BlockedPlace & { readonly cause: BlockedCause }) => BlockedListing;
-  /** Claims the rechecks of a place, or returns undefined while another caller has them. */
-  readonly claimRechecks: (key: string) => (() => void) | undefined;
-  /** Drops the folders that `matches` accepts, for folders nothing works in any more. */
+  /** Drops what was read or started in the folders that `matches` accepts, once unused. */
   readonly forgetFolders: (matches: (path: string) => boolean) => void;
   readonly setServerStart: (start: ServerStart) => void;
   /** Oldest first, and the same array until something changes. */
@@ -56,9 +56,10 @@ export const makeBlockedPaths = (): BlockedPaths => {
       readonly place: BlockedPlace;
       readonly since: string;
       readonly causes: Map<symbol, BlockedCause>;
+      /** Who asks again, by what they ask. */
+      readonly rechecks: Map<string, symbol>;
     }
   >();
-  const rechecked = new Set<string>();
   const listeners = new Set<() => void>();
   let serverStart: ServerStart = {};
   let listed: ReadonlyArray<BlockedPath> = [];
@@ -90,10 +91,10 @@ export const makeBlockedPaths = (): BlockedPaths => {
       let entry = places.get(key);
       if (entry === undefined) {
         const since = DateTime.formatIso(DateTime.makeUnsafe(clock.currentTimeMillisUnsafe()));
-        entry = { place: { path, operation }, since, causes: new Map() };
+        entry = { place: { path, operation }, since, causes: new Map(), rechecks: new Map() };
         places.set(key, entry);
       }
-      const { causes } = entry;
+      const { causes, rechecks } = entry;
       causes.set(id, cause);
       changed();
       return {
@@ -104,21 +105,23 @@ export const makeBlockedPaths = (): BlockedPaths => {
         },
         clear: () => {
           if (!causes.delete(id)) return;
+          for (const [kind, owner] of rechecks) if (owner === id) rechecks.delete(kind);
           if (causes.size === 0) places.delete(key);
           changed();
         },
         active: () => causes.has(id),
+        claimRechecks: (kind) => {
+          if (rechecks.has(kind)) return false;
+          rechecks.set(kind, id);
+          return true;
+        },
       };
-    },
-    claimRechecks: (key) => {
-      if (rechecked.has(key)) return undefined;
-      rechecked.add(key);
-      return () => void rechecked.delete(key);
     },
     forgetFolders: (matches) => {
       let forgot = false;
       for (const [key, { place, causes }] of places) {
-        if (place.operation !== "read-folder" || !matches(place.path)) continue;
+        const inFolder = place.operation === "read-folder" || place.operation === "start-process";
+        if (!inFolder || !matches(place.path)) continue;
         causes.clear();
         places.delete(key);
         forgot = true;
@@ -269,11 +272,10 @@ export const afterCall = Effect.fnUntraced(function* (call: {
   const lists = state === "stalled" || (listsRefusals && state !== "unknown");
   if (listed === undefined && !lists) return;
   const blocked = yield* BlockedPaths;
-  const release = blocked.claimRechecks(`${place.operation}\0${listsRefusals}\0${place.path}`);
-  // Whoever rechecks the place already keeps it listed.
-  if (release === undefined) return listed?.clear();
   const listing =
     listed ?? blocked.report({ ...place, cause: state === "unknown" ? "stalled" : state });
+  // Whoever rechecks the place already keeps it listed.
+  if (!listing.claimRechecks(listsRefusals ? "access" : "device")) return listing.clear();
   if (state !== "unknown") listing.update(state);
   const delay = yield* RecheckDelay;
   const again = Effect.gen(function* () {
@@ -286,12 +288,7 @@ export const afterCall = Effect.fnUntraced(function* (call: {
   });
   yield* again.pipe(
     Effect.repeat({ while: (blockedStill) => blockedStill }),
-    Effect.ensuring(
-      Effect.sync(() => {
-        listing.clear();
-        release();
-      }),
-    ),
+    Effect.ensuring(Effect.sync(listing.clear)),
     Effect.interruptible,
     Effect.forkDetach({ startImmediately: true }),
   );

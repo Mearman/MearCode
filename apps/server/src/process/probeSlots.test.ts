@@ -561,6 +561,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         executable: process.execPath,
         isExecutable: false,
         environment: process.env,
+        startDeadlineMs: 30_000,
         platform: HostProcess.Platform.defaultValue(),
         blockedPaths,
       });
