@@ -43,7 +43,7 @@ When the person turns it on, unread and recent threads on every machine are save
 
 - Fetching is a single bounded read. It is never a subscription, because a server treats a subscriber as someone watching and keeps the provider session loaded for them.
 - A copy of a running thread is a point in time with its position. It is marked as such, and opening it continues from there.
-- Fetching ahead has a byte budget for each link and gives way to everything above it. A spent budget holds up neither a thread that waits for the person nor one that just finished, which is saved without this as well. Both count, and once the page of one has broken off, it is asked for again only within the budget.
+- Fetching ahead has a byte budget for each link and gives way to everything above it. A spent budget holds up neither a thread that waits for the person nor one that just finished, which is saved without this as well. Both count, and once a page was fetched in vain, broken off or whole, it is asked for again only within the budget.
 - Copies have a size limit on the device. The least useful go first: old, read, settled. The open thread, threads waiting for the person and threads with unsent messages are not removed.
 - It is off until a person turns it on, on each device. Off, the app saves only what it saved before and removes nothing.
 

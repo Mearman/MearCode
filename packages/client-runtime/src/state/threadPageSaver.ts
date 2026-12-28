@@ -29,6 +29,11 @@ export interface ThreadPageLimits {
    * larger than this cannot be saved anyway.
    */
   readonly pageBytes: number;
+  /**
+   * What failed tries for one state of a thread may use beyond a spent budget. Above what an error
+   * answer takes, and far below a page.
+   */
+  readonly failedBytes: number;
   /** What the saved copies of all machines may take, as they are stored. */
   readonly storedBytes: number;
 }
@@ -37,6 +42,7 @@ export const THREAD_PAGE_LIMITS: ThreadPageLimits = {
   linkBytes: 32 * MIB,
   linkWindowMs: 60 * 60_000,
   pageBytes: THREAD_CACHE_MAX_JSON_LENGTH,
+  failedBytes: 16 * 1024,
   storedBytes: 64 * MIB,
 };
 
@@ -149,12 +155,12 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
   const versions = new Map<string, string>();
   /** The version of each row that was dealt with, also where nothing could be saved. */
   const done = new Map<string, string>();
-  /** Threads that stopped working since their page was saved, though the row may look the same. */
-  const stopped = new Set<string>();
-  /** Those of them that stopped while `ahead` was on. */
+  /** When each thread stopped working since its page was saved, though its row may look the same. */
+  const stopped = new Map<string, number>();
+  /** Those that stopped while `ahead` was on and would have been saved with it off as well. */
   const justFinished = new Set<string>();
-  /** The version whose page broke off, which used the link beyond a spent budget once. */
-  const brokeOff = new Map<string, string>();
+  /** The version of each thread whose page was asked for in vain, and what that used of the link. */
+  const wasted = new Map<string, { readonly version: string; readonly bytes: number }>();
   /** With `ahead` off, the pages still to save. */
   const idle = new Map<EnvironmentId, ScopedThreadRef[]>();
   const copies = new Map<EnvironmentId, Map<string, SavedThreadCopy>>();
@@ -204,7 +210,11 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       if (total <= limits.storedBytes) break;
       const dropped = yield* threads.dropSavedCopy(ref, () => {
         const thread = rows().get(key);
-        return view?.kept.has(key) !== true && (thread === undefined || !waitsForPerson(thread));
+        return (
+          view?.ahead === true &&
+          !view.kept.has(key) &&
+          (thread === undefined || !waitsForPerson(thread))
+        );
       });
       if (!dropped) continue;
       copies.get(ref.environmentId)?.delete(ref.threadId);
@@ -215,13 +225,17 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
   });
 
   /**
-   * Whether a spent budget does not hold the thread up: it waits for the person, or was just seen
-   * to finish and would be saved with `ahead` off as well. Once its page has broken off it is held
-   * up like the rest, or a link that keeps failing would have no limit.
+   * Whether a spent budget does not hold the thread up: it waits for the person, or has just
+   * finished. Once failed tries have used `failedBytes` it is held up like the rest, or a page that
+   * keeps failing would have no limit.
    */
-  const isUrgent = (key: string, [tier]: Rank) =>
-    (tier === Tier.Waiting || (justFinished.has(key) && tier !== Tier.PutAway)) &&
-    brokeOff.get(key) !== versions.get(key);
+  const isUrgent = (key: string, [tier]: Rank) => {
+    if (tier !== Tier.Waiting && (tier === Tier.PutAway || !justFinished.has(key))) return false;
+    const tries = wasted.get(key);
+    return (
+      tries === undefined || tries.version !== versions.get(key) || tries.bytes < limits.failedBytes
+    );
+  };
 
   /** The next thread to fetch. */
   const nextAhead = (
@@ -236,10 +250,12 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         if (thread.environmentId !== environmentId || isEmpty(thread)) return false;
         if (held.get(key) === versions.get(key)) return false;
         if (threads.isHeld({ environmentId, threadId: thread.id })) return false;
-        if (stopped.has(key)) return true;
-        if (done.get(key) === versions.get(key)) return false;
         const copy = saved?.get(thread.id);
-        return copy === undefined || !savedCopyIsCurrent(copy, thread);
+        const isCurrent = copy !== undefined && savedCopyIsCurrent(copy, thread);
+        const stoppedAt = stopped.get(key);
+        // Its reader may have saved it since.
+        if (stoppedAt !== undefined) return !isCurrent || copy.savedAt < stoppedAt;
+        return done.get(key) !== versions.get(key) && !isCurrent;
       })
       .map(([key, thread]) => ({ key, thread, rank: rankOf(thread, now) }))
       .filter(({ key, rank }) => !urgentOnly || isUrgent(key, rank))
@@ -323,14 +339,16 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       const ref = { environmentId, threadId: thread.id };
       const key = threadKey(ref);
       const version = versionOf(thread);
-      const hadStopped = stopped.delete(key);
+      const stoppedAt = stopped.get(key);
+      stopped.delete(key);
       const hadJustFinished = justFinished.delete(key);
       const fetchLater = () => {
-        if (hadStopped) stopped.add(key);
+        if (stoppedAt !== undefined && !stopped.has(key)) stopped.set(key, stoppedAt);
         if (hadJustFinished && view?.ahead === true) justFinished.add(key);
       };
       const window = spent.get(environmentId);
       let unfinished = 0;
+      let received = 0;
       const result = yield* threads.saveLatestPage(ref, {
         ahead: true,
         onResponse: () => {
@@ -338,6 +356,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         },
         onBytes: (bytes) => {
           unfinished -= 1;
+          received += bytes;
           if (window !== undefined) window.bytes += bytes;
         },
       });
@@ -348,8 +367,11 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       }
       if (result._tag === "unavailable") {
         // A page that broke off used the link, and nothing says how much of it.
-        if (window !== undefined) window.bytes += unfinished * limits.pageBytes;
-        if (unfinished > 0) brokeOff.set(key, version);
+        const lost = unfinished * limits.pageBytes;
+        if (window !== undefined) window.bytes += lost;
+        const earlier = wasted.get(key);
+        const bytes = received + lost + (earlier?.version === version ? earlier.bytes : 0);
+        if (bytes > 0) wasted.set(key, { version, bytes });
         const failed = (failures.get(key) ?? 0) + 1;
         failures.set(key, failed);
         if (failed >= UNAVAILABLE_TRIES) done.set(key, version);
@@ -358,12 +380,13 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         continue;
       }
       failures.delete(key);
-      brokeOff.delete(key);
+      wasted.delete(key);
       done.set(key, version);
       // Switched off meanwhile, nothing makes room any more.
       if (view?.ahead !== true) break;
       if (result._tag === "saved") {
-        copies.get(environmentId)?.set(thread.id, result.copy);
+        // As old as the request, since the thread may have stopped again while it was answered.
+        copies.get(environmentId)?.set(thread.id, { ...result.copy, savedAt: nowMs });
         // It was larger than most. What comes after it is worth less and would go as well.
         if (yield* makeRoom(ref)) {
           pending.delete(environmentId);
@@ -399,12 +422,17 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       if (next.threads !== previous?.threads) {
         // Streaming changes one row at a time, and one that kept its object was looked at before.
         const changed = next.threads.filter((thread, index) => thread !== previous?.threads[index]);
-        const now = DateTime.formatIso(yield* DateTime.now);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const now = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
         const went = threadsThatWentIdle(seen, changed, now);
         seen = went.seen;
+        // Whatever finished before has moved on.
+        for (const thread of changed) {
+          if (versions.get(keyOf(thread)) !== versionOf(thread)) justFinished.delete(keyOf(thread));
+        }
+        for (const ref of next.ahead ? went.idle : []) justFinished.add(threadKey(ref));
         for (const ref of went.stopped) {
-          stopped.add(threadKey(ref));
-          if (next.ahead) justFinished.add(threadKey(ref));
+          stopped.set(threadKey(ref), nowMs);
           pending.add(ref.environmentId);
           changedMachines.add(ref.environmentId);
         }

@@ -2,6 +2,7 @@ import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contr
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -68,10 +69,14 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
   /** Threads whose page cannot be had, and those whose page breaks off once it has begun. */
   readonly unavailable?: ReadonlySet<string>;
   readonly cutShort?: ReadonlySet<string>;
+  /** Threads whose page arrives whole and is then lost, as when the store refuses it. */
+  readonly lostOnArrival?: ReadonlySet<string>;
   /** Threads that someone opens while their page is on its way. */
   readonly openedMeanwhile?: ReadonlySet<string>;
   /** Pages arrive once this is done. */
   readonly arrival?: Deferred.Deferred<void>;
+  /** The store takes until then to remove a copy. */
+  readonly removal?: Deferred.Deferred<void>;
   /** Pages of another size than `PAGE_BYTES`. */
   readonly bytes?: Readonly<Record<string, number>>;
 }) {
@@ -118,6 +123,7 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         const bytes = options.bytes?.[ref.threadId] ?? PAGE_BYTES;
         saveOptions?.onResponse?.();
         saveOptions?.onBytes?.(bytes);
+        if (options.lostOnArrival?.has(ref.threadId)) return { _tag: "unavailable" } as const;
         const run = thread.latestRun;
         if (run?.completedAt === null && saveOptions?.ahead !== true) {
           return { _tag: "unchanged" } as const;
@@ -125,7 +131,7 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         const copy = {
           threadId: ref.threadId,
           bytes,
-          savedAt: 0,
+          savedAt: yield* Clock.currentTimeMillis,
           runs: run === null ? [] : [{ id: run.runId, finished: run.completedAt !== null }],
           asks: thread.waitingRequestId === undefined ? [] : [thread.waitingRequestId],
         };
@@ -141,7 +147,8 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
       }),
     isHeld: (ref) => open.has(threadKey(ref)),
     dropSavedCopy: (ref, wanted) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        if (options.removal !== undefined) yield* Deferred.await(options.removal);
         const key = threadKey(ref);
         if (open.has(key) || !wanted()) return false;
         dropped.push(ref.threadId);
@@ -160,6 +167,19 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
   let running = yield* run();
   return {
     dropped,
+    /** Closes a thread for good, which its reader saved as it stands. */
+    closeSaved: Effect.fn("closeSaved")(function* (thread: EnvironmentThreadShell) {
+      const { environmentId, id: threadId, latestRun } = thread;
+      const key = threadKey({ environmentId, threadId });
+      open.delete(key);
+      closed.add(key);
+      const runs = latestRun === null ? [] : [{ id: latestRun.runId, finished: true }];
+      const savedAt = yield* Clock.currentTimeMillis;
+      store.set(key, {
+        environmentId,
+        copy: { threadId, bytes: PAGE_BYTES, savedAt, runs, asks: [] },
+      });
+    }),
     /** Closes a thread for good. */
     close: (ref: ScopedThreadRef) => {
       open.delete(threadKey(ref));
@@ -378,6 +398,68 @@ describe("runThreadPageSaver", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("a page that arrives whole and is then lost goes past the budget once as well", () =>
+    Effect.gen(function* () {
+      const limits = {
+        linkBytes: 2 * PAGE_BYTES,
+        pageBytes: PAGE_BYTES,
+        failedBytes: PAGE_BYTES / 2,
+      };
+      const listed = [
+        row("waits", 1, { asks: RuntimeRequestId.make("request") }),
+        ...many(3, (index) => row(`old${index}`, index)),
+      ];
+      const lost = yield* makeSaver({ limits, lostOnArrival: new Set(["waits"]) });
+      expect(yield* lost.show(listed)).toEqual(["waits"]);
+      expect(yield* lost.later(5 * 60_000)).toEqual(["waits"]);
+      for (let reconnect = 0; reconnect < 3; reconnect += 1) {
+        yield* lost.show(listed, { live: new Set() });
+        expect(yield* lost.show(listed)).toEqual([]);
+        expect(yield* lost.later(60_000)).toEqual([]);
+      }
+
+      // A short answer, such as an error, does not use it up until there were many.
+      const refused = yield* makeSaver({
+        limits,
+        lostOnArrival: new Set(["waits"]),
+        bytes: { waits: PAGE_BYTES / 10 },
+      });
+      yield* refused.show(listed);
+      expect(yield* refused.later(5 * 60_000)).toEqual(["waits", "waits", "old2"]);
+      yield* refused.show(listed, { live: new Set() });
+      expect(yield* refused.show(listed)).toEqual(["waits"]);
+      expect(yield* refused.later(5 * 60_000)).toEqual(["waits"]);
+      yield* refused.show(listed, { live: new Set() });
+      expect(yield* refused.show(listed)).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a spent budget is passed by no more threads than are saved with the switch off", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({
+        limits: { linkBytes: 2 * PAGE_BYTES, pageBytes: PAGE_BYTES },
+      });
+      const rows = (running: boolean) => many(12, (index) => row(`a${index}`, index, { running }));
+      expect(yield* saver.show(rows(true))).toHaveLength(2);
+      expect(yield* saver.show(rows(false))).toEqual(
+        many(8, (index) => row(`a${11 - index}`, 0)).map(({ id }) => id),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not fetch again what a reader saved after the thread finished", () =>
+    Effect.gen(function* () {
+      const openedMeanwhile = new Set<string>();
+      const saver = yield* makeSaver({ openedMeanwhile });
+      expect(yield* saver.show([row("opened", 1, { running: true })])).toEqual(["opened"]);
+      openedMeanwhile.add("opened");
+      const finished = row("opened", 2);
+      expect(yield* saver.show([finished])).toEqual(["opened"]);
+      yield* saver.closeSaved(finished);
+      expect(yield* saver.show([finished, row("other", 1)])).toEqual(["other"]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("removes the least useful copies, and does not fetch what would be next to go", () =>
     Effect.gen(function* () {
       const asks = RuntimeRequestId.make("request");
@@ -487,6 +569,27 @@ describe("runThreadPageSaver", () => {
       yield* saver.later(1);
       expect(saver.stored()).toEqual(["unlisted", "new"]);
       expect(saver.dropped).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("switched off while it makes room, removes nothing more", () =>
+    Effect.gen(function* () {
+      const removal = yield* Deferred.make<void>();
+      const saver = yield* makeSaver({
+        limits: { storedBytes: PAGE_BYTES },
+        stored: [{ environmentId: machineA, threadId: ThreadId.make("unlisted") }],
+        removal,
+      });
+      const listed = [row("new", 1)];
+      expect(yield* saver.show(listed)).toEqual(["new"]);
+      yield* saver.show(listed, { ahead: false });
+      yield* Effect.sleep(1).pipe(
+        Effect.andThen(Deferred.succeed(removal, undefined)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* saver.later(1);
+      expect(saver.dropped).toEqual([]);
+      expect(saver.stored()).toEqual(["unlisted", "new"]);
     }).pipe(Effect.scoped),
   );
 
