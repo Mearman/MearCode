@@ -183,13 +183,16 @@ export function subagentFailureLabel(
     : null;
 }
 
-/** Why a delegated task failed. Null when it did not, and from a server that does not say. */
+/**
+ * Why a delegated task failed. Null when it did not, from a server that does not say, and for a
+ * failure of no known class, where the result says as much and also holds what the child wrote.
+ */
 export function subagentFailureText(
   { status, failure }: SubagentFailureInput,
   resolve: M = mSource,
   upcoming: (iso: string) => string = formatReset,
 ): string | null {
-  if (status !== "failed" || failure === undefined) return null;
+  if (status !== "failed" || failure === undefined || failure.class === "unknown") return null;
   return failure.class === "usage_limit" && failure.resetAt != null
     ? resolve(msg`Usage limit reached. Resets ${{ time: upcoming(failure.resetAt) }}`)
     : failure.message;

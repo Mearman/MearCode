@@ -1404,7 +1404,7 @@ const QUEUED_TURN_STEER_WINDOW_MS = 5 * 60_000;
 function delegatedFailureNote({ status, failure }: OrchestrationV2Subagent): string {
   if (status !== "failed" || failure === undefined) return "";
   const resets = failure.resetAt == null ? "" : `, resets at ${failure.resetAt}`;
-  return `, a provider failure, not an answer: ${failure.class}${resets}`;
+  return `, a failure, not an answer: ${failure.class}${resets}`;
 }
 
 function delegatedCompletionWakeDetail(

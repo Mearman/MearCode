@@ -3,7 +3,6 @@ import {
   resolveSubagentMetadata,
   subagentCardDetail,
   subagentCardPreview,
-  subagentFailureLabel,
 } from "@t3tools/client-runtime/state/subagent-display";
 import {
   isActiveSubagentStatus,
@@ -96,9 +95,7 @@ export function resolveSubagentRowPresentation(
   return {
     title: rowTitle(subagent, resolve),
     detail: subagentCardPreview(subagent, resolve),
-    statusLabel:
-      subagentFailureLabel(subagent, resolve) ??
-      rowStatusLabel(orchestrationV2SubagentDisplayStatus(subagent), resolve),
+    statusLabel: rowStatusLabel(orchestrationV2SubagentDisplayStatus(subagent), resolve),
     tone: rowTone(subagent.status),
     live,
     canOpenThread:

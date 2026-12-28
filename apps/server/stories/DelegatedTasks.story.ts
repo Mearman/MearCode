@@ -645,7 +645,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       // The wake says which it is and when the limit ends, and keeps the text apart from both.
       Story.turnStarts(
         parent,
-        /provider failure, not an answer: usage_limit, resets at \d{4}-[^\n]*\nYou have used your allowance\.\n\nLast assistant message before the run failed:\n\nHALF_THE_AUDIT/,
+        /a failure, not an answer: usage_limit, resets at \d{4}-[^\n]*\nYou have used your allowance\.\n\nLast assistant message before the run failed:\n\nHALF_THE_AUDIT/,
       ),
       Story.emit(Provider.turnCompleted(parent)),
       Story.projection(parent, (p) => {
