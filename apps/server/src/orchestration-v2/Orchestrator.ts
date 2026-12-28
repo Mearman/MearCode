@@ -6172,7 +6172,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? "has a queued message. Send it or remove it from the queue before settling."
             : awaitedSessionWorkExists
               ? "is still running background agents or commands, and settling would end them. Wait for them to finish, or press Stop, then settle."
-              : null;
+              : (yield* threadOwesContinuation(command.threadId).pipe(mapDispatchError(command)))
+                ? "is about to continue its last turn. Stop it before settling."
+                : null;
       if (blocker !== null) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -18495,6 +18497,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const awaitsRestartContinuation = (run: OrchestrationV2Run) =>
     getRestartContinuation(run).pipe(Effect.map(Option.exists(isPendingRestartContinuation)));
+
+  /** A stopped turn's continuation stays stored until it is due, but is then refused. */
+  const threadOwesContinuation = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (!(yield* effectOutbox.hasPendingRestartContinuation(threadId))) return false;
+    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+    for (const run of runs)
+      if (
+        (yield* awaitsRestartContinuation(run)) &&
+        !(yield* projectionStore.hasRunInterruptRequest(threadId, run.id))
+      )
+        return true;
+    return false;
+  });
 
   /** Records what the thread's pending continuations would have said had they come due archived. */
   const refuseArchivedContinuations = Effect.fnUntraced(
