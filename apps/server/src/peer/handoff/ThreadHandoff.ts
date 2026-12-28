@@ -1261,17 +1261,21 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       ));
     // The move would refuse it once accepted, so no destination is offered.
+    if (cwd !== undefined && isInUnreadableFolder(cwd)) {
+      return { stays: new HandoffGit.HandoffNotARepositoryError({ cwd }).message, scratch: false };
+    }
     const notGit = cwd !== undefined && !(yield* git.canPack(cwd));
-    const unreadable = cwd !== undefined && isInUnreadableFolder(cwd);
     const scratch =
       notGit &&
-      !unreadable &&
       thread.worktreePath !== null &&
       (yield* managedFolders.isScratchProject(thread.projectId));
-    const reason = unreadable
-      ? new HandoffGit.HandoffNotARepositoryError({ cwd }).message
-      : "This thread's folder is not a Git repository with a commit, so it cannot move.";
-    return { stays: notGit && !scratch ? reason : null, scratch };
+    return {
+      stays:
+        notGit && !scratch
+          ? "This thread's folder is not a Git repository with a commit, so it cannot move."
+          : null,
+      scratch,
+    };
   });
 
   const destinationFor = (
