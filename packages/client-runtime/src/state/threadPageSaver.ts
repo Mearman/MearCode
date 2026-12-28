@@ -164,6 +164,11 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
   /** With `ahead` off, the pages still to save. */
   const idle = new Map<EnvironmentId, ScopedThreadRef[]>();
   const copies = new Map<EnvironmentId, Map<string, SavedThreadCopy>>();
+  /**
+   * When each copy that was fetched here was asked for, and when the store wrote it. It is as old
+   * as the request, since the thread may have stopped again while that was answered.
+   */
+  const fetched = new Map<string, { readonly askedAt: number; readonly writtenAt: number }>();
   const spent = new Map<EnvironmentId, { from: number; bytes: number }>();
   /** Tries that got no answer. Forgotten when the machine comes back. */
   const failures = new Map<string, number>();
@@ -174,7 +179,16 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
     environmentId: EnvironmentId,
   ) {
     const listed = yield* threads.savedCopies(environmentId);
-    copies.set(environmentId, new Map(listed.map((copy) => [copy.threadId, copy])));
+    copies.set(
+      environmentId,
+      new Map(
+        listed.map((copy) => {
+          const fetch = fetched.get(threadKey({ environmentId, threadId: copy.threadId }));
+          const savedAt = fetch?.writtenAt === copy.savedAt ? fetch.askedAt : copy.savedAt;
+          return [copy.threadId, { ...copy, savedAt }];
+        }),
+      ),
+    );
   });
 
   /** Every stored copy with its thread's place in the order; undefined for one that must stay. */
@@ -344,34 +358,46 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       const hadJustFinished = justFinished.delete(key);
       const fetchLater = () => {
         if (stoppedAt !== undefined && !stopped.has(key)) stopped.set(key, stoppedAt);
-        if (hadJustFinished && view?.ahead === true) justFinished.add(key);
+        // A run that began meanwhile is not the one that finished.
+        const isSame = versions.get(key) === version;
+        if (hadJustFinished && isSame && view?.ahead === true) justFinished.add(key);
       };
       const window = spent.get(environmentId);
       let unfinished = 0;
       let received = 0;
-      const result = yield* threads.saveLatestPage(ref, {
-        ahead: true,
-        onResponse: () => {
-          unfinished += 1;
-        },
-        onBytes: (bytes) => {
-          unfinished -= 1;
-          received += bytes;
-          if (window !== undefined) window.bytes += bytes;
-        },
-      });
-      if (result._tag === "held") {
-        held.set(key, version);
-        fetchLater();
-        continue;
-      }
-      if (result._tag === "unavailable") {
+      const result = yield* threads
+        .saveLatestPage(ref, {
+          ahead: true,
+          onResponse: () => {
+            unfinished += 1;
+          },
+          onBytes: (bytes) => {
+            unfinished -= 1;
+            received += bytes;
+            if (window !== undefined) window.bytes += bytes;
+          },
+        })
+        .pipe(
+          Effect.catchDefect((defect) =>
+            Effect.logWarning("Could not save a thread ahead.", defect).pipe(
+              Effect.as({ _tag: "unavailable" } as const),
+            ),
+          ),
+        );
+      if (result._tag === "held" || result._tag === "unavailable") {
         // A page that broke off used the link, and nothing says how much of it.
         const lost = unfinished * limits.pageBytes;
         if (window !== undefined) window.bytes += lost;
         const earlier = wasted.get(key);
         const bytes = received + lost + (earlier?.version === version ? earlier.bytes : 0);
         if (bytes > 0) wasted.set(key, { version, bytes });
+      }
+      if (result._tag === "held") {
+        held.set(key, version);
+        fetchLater();
+        continue;
+      }
+      if (result._tag === "unavailable") {
         const failed = (failures.get(key) ?? 0) + 1;
         failures.set(key, failed);
         if (failed >= UNAVAILABLE_TRIES) done.set(key, version);
@@ -385,7 +411,7 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       // Switched off meanwhile, nothing makes room any more.
       if (view?.ahead !== true) break;
       if (result._tag === "saved") {
-        // As old as the request, since the thread may have stopped again while it was answered.
+        fetched.set(key, { askedAt: nowMs, writtenAt: result.copy.savedAt });
         copies.get(environmentId)?.set(thread.id, { ...result.copy, savedAt: nowMs });
         // It was larger than most. What comes after it is worth less and would go as well.
         if (yield* makeRoom(ref)) {

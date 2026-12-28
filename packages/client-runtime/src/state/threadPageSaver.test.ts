@@ -71,6 +71,8 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
   readonly cutShort?: ReadonlySet<string>;
   /** Threads whose page arrives whole and is then lost, as when the store refuses it. */
   readonly lostOnArrival?: ReadonlySet<string>;
+  /** Threads whose request ends in a defect. */
+  readonly broken?: ReadonlySet<string>;
   /** Threads that someone opens while their page is on its way. */
   readonly openedMeanwhile?: ReadonlySet<string>;
   /** Pages arrive once this is done. */
@@ -108,6 +110,7 @@ const makeSaver = Effect.fn("makeSaver")(function* (options: {
         const thread = rows.get(key);
         asked.push(ref.threadId);
         if (saveOptions !== undefined) aheadRequests.push(ref.threadId);
+        if (options.broken?.has(ref.threadId)) return yield* Effect.die("broken");
         if (options.arrival !== undefined) yield* Deferred.await(options.arrival);
         if (options.openedMeanwhile?.has(ref.threadId) && !closed.has(key)) {
           open.add(key);
@@ -457,6 +460,71 @@ describe("runThreadPageSaver", () => {
       expect(yield* saver.show([finished])).toEqual(["opened"]);
       yield* saver.closeSaved(finished);
       expect(yield* saver.show([finished, row("other", 1)])).toEqual(["other"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("fetches a thread again that stopped a second time while its page was on its way", () =>
+    Effect.gen(function* () {
+      const arrival = yield* Deferred.make<void>();
+      const saver = yield* makeSaver({
+        limits: { linkBytes: PAGE_BYTES, pageBytes: PAGE_BYTES },
+        arrival,
+      });
+      // Work in the background ends without a new run, so the row says nothing of a newer page.
+      const runId = RunId.make("run-background");
+      const working = { activeRunId: runId, activityRunStatus: "running" } as const;
+      const listed = (change: Partial<OrchestrationV2ThreadShell>) => [
+        row("background", 1, { change: { ...settled.change, ...change } }),
+      ];
+      expect(yield* saver.show(listed(working))).toEqual(["background"]);
+      yield* saver.later(10);
+      expect(yield* saver.show(listed({}))).toEqual([]);
+      yield* saver.later(10);
+      yield* Effect.sleep(1).pipe(
+        Effect.andThen(Deferred.succeed(arrival, undefined)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      expect(yield* saver.later(1)).toEqual([]);
+      expect(yield* saver.later(60 * 60_000)).toEqual(["background"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a new run does not pass a spent budget in place of the one that finished", () =>
+    Effect.gen(function* () {
+      const arrival = yield* Deferred.make<void>();
+      const lostOnArrival = new Set<string>();
+      const options: { arrival?: Deferred.Deferred<void> } = {};
+      const saver = yield* makeSaver(
+        Object.assign(options, {
+          limits: { linkBytes: 2 * PAGE_BYTES, pageBytes: PAGE_BYTES },
+          lostOnArrival,
+        }),
+      );
+      const old = many(3, (index) => row(`old${index}`, index));
+      expect(yield* saver.show([row("busy", 20, { running: true }), ...old])).toEqual([
+        "busy",
+        "old2",
+      ]);
+      options.arrival = arrival;
+      lostOnArrival.add("busy");
+      expect(yield* saver.show([row("busy", 21), ...old])).toEqual(["busy"]);
+      const next = RunId.make("run-next");
+      const change = { latestRunId: next, activeRunId: next };
+      yield* saver.show([row("busy", 22, { running: true, change }), ...old]);
+      yield* Effect.sleep(1).pipe(
+        Effect.andThen(Deferred.succeed(arrival, undefined)),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* saver.later(1);
+      expect(yield* saver.later(5 * 60_000)).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a request that ends in a defect is given up like one without an answer", () =>
+    Effect.gen(function* () {
+      const saver = yield* makeSaver({ broken: new Set(["broken"]) });
+      expect(yield* saver.show([row("broken", 2), row("fine", 1)])).toEqual(["broken"]);
+      expect(yield* saver.later(5 * 60_000)).toEqual(["broken", "broken", "fine"]);
     }).pipe(Effect.scoped),
   );
 
