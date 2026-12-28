@@ -67,7 +67,7 @@ export const withServer = async (body: (server: Check) => Promise<void>) => {
               const now = await view(id);
               const open = now.runtimeRequests.filter((entry: any) => entry.status === "pending").length +
                 now.turnItems.filter((item: any) => /^(secret|link)_request$/.test(item.type) && item.status === "waiting").length;
-              if (open >= wanted) return id;
+              if (open >= wanted) { console.log(`INFO ${script}: the thread's mode is ${now.thread.runtimeMode}`); return id; }
               if (now.runs.some((entry: any) => ["failed", "completed"].includes(entry.status)))
                 throw new Error(`${script} ended early: ${JSON.stringify(now.messages.at(-1)?.text)?.slice(0, 400)} ${JSON.stringify(now.turnItems.filter((item: any) => item.type === "error"))?.slice(0, 400)}`);
               await sleep(500);
