@@ -25,7 +25,7 @@ On mobile, startup crashes from the last 7 days are recorded under **Settings �
 
 ## When a machine cannot read a folder
 
-When MearCode cannot read a project folder, a disk or a saved secret, it says so with the path and what to do about it. For the machine you are on, look under **Settings → Sharing & access**. For another machine, look at its row in the environment list. The usual causes are a disconnected network drive and a macOS privacy permission that was never granted. The notice goes away by itself once the path can be read again.
+When MearCode cannot read a project folder, a disk or a saved secret, it says so with the path and what to do about it. For the machine you are on, look under **Settings → Sharing & access**. For another machine, look at its row in the environment list. The usual causes are a disconnected network drive and a macOS privacy permission that was never granted. The notice goes away by itself once the path can be read again. If one drive never answers, notices for other paths that work again stay until that drive answers or MearCode is restarted there.
 
 What macOS has to allow depends on how MearCode was started there: the desktop app, the terminal app, SSH or the [background service](./background-service.md). The notice names the right one.
 

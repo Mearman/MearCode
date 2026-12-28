@@ -45,6 +45,8 @@ interface PendingCheck {
   readonly slots: ProbeSlots;
   /** Clears the mark of a call that outlived its caller's deadline. */
   clearOverdue?: () => void;
+  /** What the call asks about now: the folder of a command first, then the command. */
+  asks: "folder" | "path";
   /** The entry of a path that outlived a deadline in the list of blocked paths. */
   listed?: BlockedListing;
   /** Keeps a blocked path listed until it answers. Runs once, when the call has ended. */
@@ -157,6 +159,13 @@ const access = async (
   }
 };
 
+// Entering the folder shows whether it works, as each command in it needs that.
+const enter = (directory: string, probeAccess: typeof NodeFSP.access): Promise<CheckResult> =>
+  probeAccess(`${directory}/.`, NodeFS.constants.F_OK).then(
+    () => undefined,
+    (error: NodeJS.ErrnoException) => error,
+  );
+
 const takeFirst = (queue: Set<PendingCheck> | undefined) => {
   const [first] = queue ?? [];
   if (first !== undefined) queue?.delete(first);
@@ -206,12 +215,14 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
       Effect.context<never>(),
     ]),
     ([probeAccess, slots, deadline, blockedPaths, platform, context]) => {
-      const place = {
-        // A lookup asks for each command in each PATH folder, and a broken folder has one fix. The
-        // check of whether a folder can be entered names it as `folder/.`, and PATH may do so too.
-        path: (mode === NodeFS.constants.X_OK ? directory : path).replace(/(?<=.)\/\.?$/, ""),
+      // A broken folder has one fix, however many commands are looked up in it. PATH may name it as
+      // `folder/`, and the check of whether it can be entered as `folder/.`.
+      const placeOf = (asks: PendingCheck["asks"]) => ({
+        path: (asks === "folder" ? directory : path)
+          .replace(/(?<=.)\/\.?$/, "")
+          .replace(/\/(?:\.?\/)+/g, "/"),
         operation: "start-process" as const,
-      };
+      });
       const stateOf = (error: CheckResult) =>
         error === undefined ? ("usable" as const) : stateOfCode(error.code, platform);
       let current: PendingCheck | undefined;
@@ -223,12 +234,30 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
           key,
           directory,
           slots,
-          run: (signal) => access(path, mode, cwd, probeAccess, signal),
+          asks: mode === NodeFS.constants.X_OK ? "folder" : "path",
+          run: async (signal) => {
+            // In the slot of the command's own check: a dead folder must not take a second one.
+            if (entry.asks === "folder") {
+              const error = await enter(directory, probeAccess);
+              if (error !== undefined) return error;
+              entry.asks = "path";
+              entry.listed?.clear();
+              delete entry.listed;
+              if (signal.aborted) return undefined;
+            }
+            return access(path, mode, cwd, probeAccess, signal);
+          },
           abort: new AbortController(),
           callers: new Set(),
           ended: (error) => {
             const state = stateOf(error);
             if (state === "usable") return entry.listed?.clear();
+            const { asks } = entry;
+            const place = placeOf(asks);
+            const recheck = (signal: AbortSignal) =>
+              asks === "folder"
+                ? enter(directory, probeAccess)
+                : access(path, mode, cwd, probeAccess, signal);
             Effect.runForkWith(context)(
               afterCall({
                 place,
@@ -238,9 +267,7 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
                 recheck: recheckInSlot(
                   "spawn",
                   place.path,
-                  Effect.promise((signal) => access(path, mode, cwd, probeAccess, signal)).pipe(
-                    Effect.map(stateOf),
-                  ),
+                  Effect.promise(recheck).pipe(Effect.map(stateOf)),
                 ),
               }),
             );
@@ -276,7 +303,10 @@ const check = (directory: string, path: string, mode: number, cwd?: string) =>
               if (running) {
                 if (current !== undefined && current.settled !== true) {
                   current.clearOverdue ??= slots.overdue("spawn");
-                  current.listed ??= blockedPaths.report({ ...place, cause: "stalled" });
+                  current.listed ??= blockedPaths.report({
+                    ...placeOf(current.asks),
+                    cause: "stalled",
+                  });
                 }
                 return Effect.succeed(
                   Object.assign(new Error(`access '${path}' timed out`), { code: "ETIMEDOUT" }),
