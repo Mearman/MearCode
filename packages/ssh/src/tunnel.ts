@@ -77,6 +77,7 @@ const SSH_TUNNEL_REUSE_TIMEOUT_MS = 5_000;
 // slow one needs far longer.
 const SSH_READY_PROBE_GAP_MS = 1_000;
 const TUNNEL_SHUTDOWN_TIMEOUT_MS = 2_000;
+const MAX_OPEN_LAUNCHES = 16;
 const TUNNEL_STDERR_TAIL_CHARS = 16_384;
 const REMOTE_READY_TIMEOUT_MS = 60_000;
 // Extra time for a new server that is migrating its database or listens without answering yet.
@@ -391,6 +392,7 @@ function probe() {
 }
 
 // An exited server that nobody reaped still accepts signal 0.
+let psDueAt = 0;
 function serverExited() {
   if (pid === 0) return false;
   try {
@@ -401,7 +403,9 @@ function serverExited() {
   try {
     return /^State:.[ZX]/m.test(fs.readFileSync("/proc/" + pid + "/status", "utf8"));
   } catch {
-    // macOS has no /proc.
+    // macOS has no /proc. Starting ps for every probe would load a host that is slow already.
+    if (Date.now() < psDueAt) return false;
+    psDueAt = Date.now() + 1000;
     return /^Z/.test(spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "");
   }
 }
@@ -850,10 +854,20 @@ process_parents() {
     ps -A -o pid= -o ppid= 2>/dev/null
   fi
 }
-# Prints $1 and the servers below it: a host wrapper can spawn the server instead of replacing itself.
+# Prints the processes below $1, without those in $2 and whatever is below them.
+process_tree() {
+  process_parents | awk -v root="$1" -v skip=" \${2:-} " '{ parent[$1] = $2 }
+    END { for (pid in parent) {
+      up = pid
+      for (n = 0; n < 64 && up != root && up in parent && !index(skip, " " up " "); n++) up = parent[up]
+      if (up == root && pid != root) print pid
+    } }' 2>/dev/null
+}
+# Prints $1 and the servers below it: a host wrapper can spawn the server instead of replacing
+# itself. $1 is there even where no process list can be read, or it would count as stopped.
 server_tree() {
-  for TREE_PID in $(process_parents | awk -v root="$1" '{ parent[$1] = $2 }
-    END { for (pid in parent) { up = pid; for (n = 0; n < 64 && up != root && up in parent; n++) up = parent[up]; if (up == root) print pid } }'); do
+  printf '%s ' "$1"
+  for TREE_PID in $(process_tree "$1"); do
     if managed_server_running "$TREE_PID"; then printf '%s ' "$TREE_PID"; fi
   done
 }
@@ -880,7 +894,14 @@ wait_servers_exit() {
 # DIR/starting names a server that has not answered yet, as "PID version start-time", with
 # "timed-out" added once a launch gave it its whole time to start. Such a server has done no work.
 # The version is "-" when it is not a release. The host's desktop app reads the file too
-# (DesktopHomeOwner.ts).
+# (DesktopHomeOwner.ts). It may answer after its launch gave up. Its runtime record then names it,
+# or the server below its wrapper, and the file no longer applies.
+start_answered() {
+  PUBLISHED_PID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$HOME/${PRODUCT_IDENTITY.homeDirName}/userdata/server-runtime.json" 2>/dev/null | head -n 1)"
+  [ -n "$PUBLISHED_PID" ] || return 1
+  case " $(server_tree "$START_PID")" in *" $PUBLISHED_PID "*) return 0 ;; esac
+  return 1
+}
 unfinished_start() {
   START_PID=""
   START_VERSION="-"
@@ -888,7 +909,11 @@ unfinished_start() {
   START_STATE=""
   { read -r START_PID START_VERSION START_TIME START_STATE <"$1/starting"; } 2>/dev/null || true
   case "$START_TIME" in "" | *[!0-9]*) START_TIME=0 ;; esac
-  [ -n "$REMOTE_PID" ] && [ "$START_PID" = "$REMOTE_PID" ]
+  [ -n "$REMOTE_PID" ] && [ "$START_PID" = "$REMOTE_PID" ] || return 1
+  if start_answered; then
+    rm -f "$1/starting"
+    return 1
+  fi
 }
 # SERVER_LOG is the log of the launch that started the server. A migration can take minutes before HTTP starts.
 server_migrating() {
@@ -1047,11 +1072,18 @@ managed_server_stopping() {
 }
 start_timed_out() {
   printf '%s %s %s timed-out\\n' "$REMOTE_PID" "$START_VERSION" "$START_TIME" >"$1/starting"
+  still_starting
+}
+still_starting() {
   printf 'Remote T3 server (PID %s) has not finished starting. It was left running. Retry the connection; a later one replaces it if it still does not answer.\\n' "$REMOTE_PID" >&2
 }
 START_BUDGET_FILE="$DEFAULT_SERVER_HOME/ssh-launch/.start-budget"
+# Kept with the version it was learned for, since another one may start faster.
 start_budget() {
-  START_BUDGET="$(cat "$START_BUDGET_FILE" 2>/dev/null || true)"
+  START_BUDGET=""
+  BUDGET_VERSION=""
+  { read -r START_BUDGET BUDGET_VERSION <"$START_BUDGET_FILE"; } 2>/dev/null || true
+  [ "$BUDGET_VERSION" = "@@T3_START_VERSION@@" ] || START_BUDGET=""
   case "$START_BUDGET" in "" | 0* | *[!0-9]*) START_BUDGET=@@T3_START_BUDGET_SECONDS@@ ;; esac
 }
 # A clock that went back counts as time enough.
@@ -1113,7 +1145,8 @@ await_unpublished_server() {
       exit 1
     fi
     if [ "$START_STATE" != timed-out ] || ! start_expired; then
-      start_timed_out "$1"
+      # The brief wait for a further alias is not a server's whole time to start.
+      if [ "$FURTHER_ALIAS" = 1 ]; then still_starting; else start_timed_out "$1"; fi
       exit 1
     fi
     if ! stop_recorded_server "$1"; then
@@ -1122,7 +1155,7 @@ await_unpublished_server() {
     fi
     START_BUDGET=$((START_BUDGET * 2))
     if [ "$START_BUDGET" -gt @@T3_START_BUDGET_MAX_SECONDS@@ ]; then START_BUDGET=@@T3_START_BUDGET_MAX_SECONDS@@; fi
-    (printf '%s\\n' "$START_BUDGET" >"$START_BUDGET_FILE") 2>/dev/null || true
+    (printf '%s %s\\n' "$START_BUDGET" "@@T3_START_VERSION@@" >"$START_BUDGET_FILE") 2>/dev/null || true
   fi
   rm -f "$1/pid" "$1/port" "$1/managed" "$1/starting"
   return 1
@@ -1645,13 +1678,33 @@ fi
 for LAUNCH_ID in $CANCELLED_LAUNCHES; do
   : >"$STATE_DIR/cancelled.$LAUNCH_ID"
 done
+# Without a known launcher ID, only launches that had none either, and the ones cancelled above.
 launch_ours() {
   pid_ours "$1" || return 1
   LAUNCH_ARGS="$(ps -ww -o args= -p "$1" 2>/dev/null || tr '\\000' ' ' <"/proc/$1/cmdline" 2>/dev/null || true)"
-  case "$LAUNCH_ARGS " in
-    *" -s -- @@T3_STATE_KEY@@\${LAUNCHER_ID:+ $LAUNCHER_ID} "*) return 0 ;;
+  case "$LAUNCH_ARGS" in
+    *" -s -- @@T3_STATE_KEY@@" | *" -s -- @@T3_STATE_KEY@@ "*) ;;
+    *) return 1 ;;
   esac
-  return 1
+  LAUNCH_ARGS="\${LAUNCH_ARGS##* -s -- @@T3_STATE_KEY@@}"
+  for OUR_ID in "\${LAUNCHER_ID:--}" $CANCELLED_LAUNCHES; do
+    case "$LAUNCH_ARGS " in *" $OUR_ID "*) return 0 ;; esac
+  done
+  [ -z "$LAUNCHER_ID" ] && [ -z "$(printf '%s' "$LAUNCH_ARGS" | tr -d '[:space:]')" ]
+}
+# A shell acts on a signal only once the command it waits for ends, and that can be another shell
+# that waits for a download. So everything below a launch is signalled too, but not a server it
+# has started or what that runs: the record below names that one.
+signal_below_launches() {
+  for LAUNCH_PID in $LAUNCHES; do
+    LAUNCH_SERVERS=""
+    for CHILD_PID in $(process_tree "$LAUNCH_PID"); do
+      if managed_server_running "$CHILD_PID"; then LAUNCH_SERVERS="$LAUNCH_SERVERS $CHILD_PID"; fi
+    done
+    for CHILD_PID in $(process_tree "$LAUNCH_PID" "$LAUNCH_SERVERS"); do
+      kill "$CHILD_PID" 2>/dev/null || true
+    done
+  done
 }
 LAUNCHES=""
 for LAUNCH_FILE in "$STATE_DIR"/launching.*; do
@@ -1663,17 +1716,13 @@ for LAUNCH_FILE in "$STATE_DIR"/launching.*; do
     rm -f "$LAUNCH_FILE"
   fi
 done
+LAUNCHES_LEFT=""
 if [ -n "$LAUNCHES" ]; then
-  # A shell acts on the signal only once the command it waits for ends, so end that too.
-  # A server it has started is left for the record below.
-  ALL_PARENTS="$(process_parents)"
-  for LAUNCH_PID in $LAUNCHES; do
-    for CHILD_PID in $(printf '%s\\n' "$ALL_PARENTS" | awk -v parent="$LAUNCH_PID" '$2 == parent { print $1 }'); do
-      if ! managed_server_running "$CHILD_PID"; then kill "$CHILD_PID" 2>/dev/null || true; fi
-    done
-  done
   LAUNCH_WAITED=0
   while [ "$LAUNCH_WAITED" -lt 50 ]; do
+    # Again later, for a command that began just as the first signals were sent. Not at once:
+    # that would hit the commands with which a shell cleans up.
+    case "$LAUNCH_WAITED" in 0 | 20 | 40) signal_below_launches ;; esac
     LAUNCHES_LEFT=""
     for LAUNCH_PID in $LAUNCHES; do
       if launch_ours "$LAUNCH_PID"; then LAUNCHES_LEFT="$LAUNCHES_LEFT $LAUNCH_PID"; fi
@@ -1682,14 +1731,19 @@ if [ -n "$LAUNCHES" ]; then
     LAUNCH_WAITED=$((LAUNCH_WAITED + 1))
     sleep 0.1
   done
+fi
+# A launch that is still there acts on its signal as soon as its command ends, so it starts no
+# server any more. The recorded one is stopped all the same, and the caller told.
+exit_if_launch_left() {
   if [ -n "$LAUNCHES_LEFT" ]; then
-    printf 'The connection attempt on the host (PID%s) did not stop, so its server was not stopped either. Retry.\\n' "$LAUNCHES_LEFT" >&2
+    printf 'The connection attempt on the host (PID%s) has not ended yet. Retry.\\n' "$LAUNCHES_LEFT" >&2
     exit 1
   fi
-fi
+}
 RECORDED_LAUNCHER="$(cat "$STATE_DIR/launcher" 2>/dev/null || true)"
 # Another desktop with the same connection details launched this server.
 if [ -n "$LAUNCHER_ID" ] && [ -n "$RECORDED_LAUNCHER" ] && [ "$RECORDED_LAUNCHER" != "$LAUNCHER_ID" ]; then
+  exit_if_launch_left
   printf '{"stopped":false}\\n'
   exit 0
 fi
@@ -1713,7 +1767,8 @@ if [ "$REMOTE_MANAGED" != "external" ] && managed_server_running "$REMOTE_PID"; 
     exit 1
   fi
 fi
-rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE" "$STATE_DIR/starting"
+rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE" "$STATE_DIR/starting" "$STATE_DIR/../.start-budget"
+exit_if_launch_left
 printf '{"stopped":true}\\n'
 `;
 
@@ -2456,6 +2511,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
 
   // Launches that may still be running on the host, per target. One is over only once ssh has
   // returned its result: a lost or cancelled ssh can leave its shell running, or yet to begin.
+  // Only the latest are kept, since an outage adds one with every attempt.
   const openLaunches = new Map<string, Set<string>>();
 
   // Connections in progress or queued, per target. A disconnect ends them instead of waiting.
@@ -2677,6 +2733,10 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     const launchId = (yield* (yield* SecureRandom.SecureRandom).uuidV4()).replaceAll("-", "");
     const launches = openLaunches.get(input.key) ?? new Set<string>();
     openLaunches.set(input.key, launches.add(launchId));
+    for (const oldest of launches) {
+      if (launches.size <= MAX_OPEN_LAUNCHES) break;
+      launches.delete(oldest);
+    }
     const closeLaunch = Effect.sync(() => {
       launches.delete(launchId);
       if (launches.size === 0 && openLaunches.get(input.key) === launches) {

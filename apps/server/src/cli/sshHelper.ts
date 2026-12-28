@@ -84,22 +84,27 @@ export const probe = (port: number, host: string, pending = new Set<NodeHttp.Cli
   });
 
 // An exited server that nobody reaped still accepts signal 0.
-const serverExited = (pid: number) => {
-  if (pid === 0) return false;
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    return error instanceof Error && "code" in error && error.code === "ESRCH";
-  }
-  try {
-    return /^State:.[ZX]/m.test(NodeFS.readFileSync(`/proc/${pid}/status`, "utf8"));
-  } catch {
-    // macOS has no /proc.
-    const ps = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
-      encoding: "utf8",
-    });
-    return /^Z/.test(ps.stdout ?? "");
-  }
+const makeServerExited = (pid: number) => {
+  let psDueAt = 0;
+  return () => {
+    if (pid === 0) return false;
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      return error instanceof Error && "code" in error && error.code === "ESRCH";
+    }
+    try {
+      return /^State:.[ZX]/m.test(NodeFS.readFileSync(`/proc/${pid}/status`, "utf8"));
+    } catch {
+      // macOS has no /proc. Starting ps for every probe would load a host that is slow already.
+      if (Date.now() < psDueAt) return false;
+      psDueAt = Date.now() + 1_000;
+      const ps = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+        encoding: "utf8",
+      });
+      return /^Z/.test(ps.stdout ?? "");
+    }
+  };
 };
 
 /**
@@ -116,6 +121,7 @@ const waitUntilReady = async (input: {
   readonly pid: number;
 }): Promise<0 | 1 | 2> => {
   const start = Date.now();
+  const serverExited = makeServerExited(input.pid);
   const pending = new Set<NodeHttp.ClientRequest>();
   const abandon = () => {
     for (const request of pending) {
@@ -149,7 +155,7 @@ const waitUntilReady = async (input: {
         // Nothing listens any more, so a late answer comes from a server that is closing.
         abandon();
         refusedSince ??= now;
-        if (now - refusedSince >= input.refusedTimeoutMs || serverExited(input.pid)) return 2;
+        if (now - refusedSince >= input.refusedTimeoutMs || serverExited()) return 2;
       } else {
         refusedSince = undefined;
       }

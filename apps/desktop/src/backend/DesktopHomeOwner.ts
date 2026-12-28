@@ -218,8 +218,8 @@ const findYieldingSshServer = Effect.fn("DesktopHomeOwner.findYieldingSshServer"
 export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeFromSshServer")(
   function* () {
     if (!(yield* isHomeOwnershipLocked())) return false;
-    const server = yield* findYieldingSshServer();
-    if (server === undefined) return false;
+    const candidate = yield* findYieldingSshServer();
+    if (candidate === undefined) return false;
 
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -240,8 +240,10 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
     );
     if (!locked) return false;
     yield* Effect.addFinalizer(() => releaseLock);
-    // A launch that held the lock may have replaced that server.
-    if ((yield* findYieldingSshServer())?.pid !== server.pid) {
+    // While this waited, a launch may have replaced that server, or it may have answered and now
+    // needs to shut down instead of being killed.
+    const server = yield* findYieldingSshServer();
+    if (server === undefined || server.pid !== candidate.pid) {
       yield* releaseLock;
       return false;
     }
