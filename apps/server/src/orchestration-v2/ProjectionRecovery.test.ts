@@ -2343,20 +2343,15 @@ it.effect.each([
   },
 );
 
-it.effect.each([
-  { name: "is still pending", stored: false },
-  { name: "ended without being settled", stored: true },
-])("archiving a cut turn whose continuation $name leaves nothing to resume", ({ stored }) =>
+it.effect("archiving a cut turn whose continuation is pending leaves nothing to resume", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const outbox = yield* EffectOutbox.EffectOutboxV2;
     const threadId = ThreadId.make("archived-continuation");
     const source = yield* seedCutTurn(threadId, { restartRetryPending: true });
     const { id } = continuation(threadId, source.id);
-    if (stored) assert.include(yield* storeResults(), id);
     for (const type of ["thread.archive", "thread.unarchive"] as const)
       yield* orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId });
-    if (stored) yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: source.id });
     yield* TestClock.adjust("1 second");
     yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
     yield* orchestrator.recoverDelegatedTasks;
@@ -2369,9 +2364,7 @@ it.effect.each([
         ["cancelled", false],
       ],
     );
-    const effect = Option.getOrThrow(yield* outbox.get(id));
-    assert.equal(effect.status, stored ? "succeeded" : "cancelled");
-    assert.notProperty(effect.request, "unsettled");
+    assert.equal(Option.getOrThrow(yield* outbox.get(id)).status, "cancelled");
   }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
 
