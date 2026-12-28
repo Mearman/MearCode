@@ -32,6 +32,10 @@ it("withholds the secrets an agent can pass to a T3 tool, called directly or by 
 });
 
 it("withholds values under a name that means a secret and nothing else", () => {
+  // A provider can report a call without the tool's name.
+  assert.deepEqual(withoutToolInputSecrets(null, { password: "SECRET" }), {
+    password: "[withheld]",
+  });
   assert.deepEqual(
     withoutToolInputSecrets("mcp__other__login", {
       user: "ada",

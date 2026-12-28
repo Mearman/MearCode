@@ -43,10 +43,10 @@ const withoutNamedSecrets = (value: unknown): unknown => {
  * that means one, and T3's own inputs whose names do not say so. `toolName` may carry a server
  * prefix. A secret inside other text, such as a shell command, cannot be told apart and stays.
  */
-export const withoutToolInputSecrets = (toolName: string, input: unknown): unknown => {
+export const withoutToolInputSecrets = (toolName: string | null, input: unknown): unknown => {
   if (!isRecord(input)) return input;
   const tool = /(?:^|__|[./:])(tool_call|request_secret|t3_mcp_server_update)$/.exec(
-    toolName.trim(),
+    toolName?.trim() ?? "",
   )?.[1];
   const shown = withoutNamedSecrets(input);
   if (!isRecord(shown)) return shown;
