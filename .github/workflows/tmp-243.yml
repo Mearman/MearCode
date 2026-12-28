@@ -1,0 +1,28 @@
+name: Temporary session copy probe for 243
+on:
+  push:
+    branches: [tmp/n243-session-copy]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.provider }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { provider: codex, package: "@openai/codex@0.166.0" }
+          - { provider: pi, package: "@earendil-works/pi-coding-agent@1.10.0" }
+          - { provider: opencode, package: "opencode-ai@1.19.6" }
+          - { provider: copilot, package: "@github/copilot@1.0.127" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: npm install --global ${{ matrix.package }}
+      - run: ${{ matrix.provider }} --version
+      - run: node --version && node --experimental-strip-types scripts/tmp-243-probe.ts ${{ matrix.provider }}
+        env:
+          CHECK_ROOT: /tmp/probe
