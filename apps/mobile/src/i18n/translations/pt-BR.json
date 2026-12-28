@@ -8425,6 +8425,8 @@
   "a7f8bfc94f9b610f": "Mostra mais conversas do grupo.",
   "6aa6f5c0366f2336": [["label"], ", mostrando todas as conversas"],
   "33312173e5d08a50": [["label"], ", mostrando threads em andamento"],
+  "c04f288910b851ca": "Salvar conversas antes de abri-las",
+  "e2bf4a2fefae6574": "Mantém neste dispositivo as conversas recentes, não lidas e em espera, para que abram na hora e possam ser lidas sem conexão. Usa mais dados.",
   "b866285175236a69": "Contexto grande demais",
   "f542987c889853a5": "A conversa é grande demais para o modelo",
   "33aa53d690e25a7c": "Compacte-a ou continue sem as mensagens anteriores. Enviar de novo falhará da mesma forma.",

@@ -9113,6 +9113,8 @@
   "a7f8bfc94f9b610f": "Pokazuje więcej wątków grupy.",
   "6aa6f5c0366f2336": [["label"], ", wszystkie wątki widoczne"],
   "33312173e5d08a50": [["label"], ", wyświetlane są pracujące wątki"],
+  "c04f288910b851ca": "Zapisuj wątki przed otwarciem",
+  "e2bf4a2fefae6574": "Przechowuje na tym urządzeniu najnowsze, nieprzeczytane i oczekujące wątki, aby otwierały się od razu i dały się czytać bez połączenia. Zużywa więcej danych.",
   "b866285175236a69": "Kontekst jest za duży",
   "f542987c889853a5": "Rozmowa jest za duża dla modelu",
   "33aa53d690e25a7c": "Skompaktuj ją albo kontynuuj bez wcześniejszych wiadomości. Ponowne wysłanie zakończy się tak samo.",

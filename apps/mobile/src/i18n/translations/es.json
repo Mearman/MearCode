@@ -8461,6 +8461,8 @@
   "a7f8bfc94f9b610f": "Muestra más hilos del grupo.",
   "6aa6f5c0366f2336": [["label"], ", mostrando todos los hilos"],
   "33312173e5d08a50": [["label"], ", mostrando hilos en curso"],
+  "c04f288910b851ca": "Guardar los hilos antes de abrirlos",
+  "e2bf4a2fefae6574": "Conserva en este dispositivo los hilos recientes, sin leer y en espera, para que se abran al instante y puedan leerse sin conexión. Usa más datos.",
   "b866285175236a69": "Contexto demasiado grande",
   "f542987c889853a5": "La conversación es demasiado grande para el modelo",
   "33aa53d690e25a7c": "Compáctala o continúa sin los mensajes anteriores. Si la envías de nuevo, fallará igual.",
