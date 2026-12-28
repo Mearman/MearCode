@@ -7,6 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { mergeUpdateManifestFiles, type UpdateManifestPlatform } from "./merge-update-manifests.ts";
 
@@ -43,6 +44,7 @@ function pairArchitectures(
 
 function planReleaseUpdateManifestMerges(
   fileNames: ReadonlyArray<string>,
+  platforms: ReadonlyArray<UpdateManifestPlatform>,
 ): ReadonlyArray<ReleaseUpdateManifestMerge> {
   const macArm64 = new Map<string, string>();
   const macX64 = new Map<string, string>();
@@ -70,32 +72,35 @@ function planReleaseUpdateManifestMerges(
 
   // electron-builder names the macOS arm64 manifest without an arch suffix,
   // so the merged macOS feed keeps that name; Windows gets `<channel>.yml`.
-  return [
-    ...pairArchitectures("macOS", macArm64, macX64).map(
-      ({ arm64, x64 }): ReleaseUpdateManifestMerge => ({
-        platform: "mac",
-        primary: arm64,
-        secondary: x64,
-        output: arm64,
-      }),
-    ),
-    ...pairArchitectures("Windows", winArm64, winX64).map(
-      ({ channel, arm64, x64 }): ReleaseUpdateManifestMerge => ({
-        platform: "win",
-        primary: x64,
-        secondary: arm64,
-        output: `${channel}.yml`,
-      }),
-    ),
-  ];
+  return platforms.flatMap((platform): ReadonlyArray<ReleaseUpdateManifestMerge> =>
+    platform === "mac"
+      ? pairArchitectures("macOS", macArm64, macX64).map(({ arm64, x64 }) => ({
+          platform,
+          primary: arm64,
+          secondary: x64,
+          output: arm64,
+        }))
+      : pairArchitectures("Windows", winArm64, winX64).map(({ channel, arm64, x64 }) => ({
+          platform,
+          primary: x64,
+          secondary: arm64,
+          output: `${channel}.yml`,
+        })),
+  );
 }
 
 export const mergeReleaseUpdateManifestFiles = Effect.fn("mergeReleaseUpdateManifestFiles")(
-  function* (releaseAssetsDirArg: string) {
+  function* (
+    releaseAssetsDirArg: string,
+    platforms: ReadonlyArray<UpdateManifestPlatform> = ["mac", "win"],
+  ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const releaseAssetsDir = path.resolve(releaseAssetsDirArg);
-    const plans = planReleaseUpdateManifestMerges(yield* fs.readDirectory(releaseAssetsDir));
+    const plans = planReleaseUpdateManifestMerges(
+      yield* fs.readDirectory(releaseAssetsDir),
+      platforms,
+    );
 
     yield* Effect.forEach(
       plans,
@@ -124,8 +129,13 @@ export const mergeReleaseUpdateManifestsCommand = Command.make(
     releaseAssetsDir: Argument.String("release-assets-dir").pipe(
       Argument.withDescription("Directory containing every desktop release artifact."),
     ),
+    windowsOnly: Flag.Boolean("windows-only").pipe(
+      Flag.withDescription("For a release that publishes no macOS update feed."),
+      Flag.withDefault(false),
+    ),
   },
-  ({ releaseAssetsDir }) => mergeReleaseUpdateManifestFiles(releaseAssetsDir),
+  ({ releaseAssetsDir, windowsOnly }) =>
+    mergeReleaseUpdateManifestFiles(releaseAssetsDir, windowsOnly ? ["win"] : undefined),
 ).pipe(
   Command.withDescription("Require and merge complete arm64/x64 desktop updater manifest pairs."),
 );
