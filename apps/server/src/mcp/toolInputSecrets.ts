@@ -1,7 +1,10 @@
+import {
+  OrchestratorMcpRequestSecretInput,
+  OrchestratorMcpSaveScheduledTaskInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 
 import { WITHHELD } from "../scheduledTasks/webhookUrlToken.ts";
 
@@ -12,8 +15,9 @@ const SECRET_NAME =
 const CURSOR_NAME = /(?:page|next|continuation)token$/;
 /** Names an environment variable, and is no secret itself. */
 const REFERENCE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
+/** After any server prefix, or `Run`. Other text with spaces is the title of something else. */
 const SECRET_TOOL =
-  /(?:^|[^A-Za-z0-9])(tool_call|request_secret|t3_mcp_server_update|t3_mcp_servers_read|update_scheduled_task|schedule_task)(?:\s+completed?)?\s*$/i;
+  /^(?:Run(?:ning)?\s+)?(?:.*\.|.*\s·\s*|(?:mcp[-_]{1,2})?t3[-_ ]?code\s|\S*[^A-Za-z0-9\s])?(tool_call|request_secret|t3_mcp_server_update|t3_mcp_servers_read|update_scheduled_task|schedule_task)(?:\s+completed?)?\??\s*$/i;
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -47,83 +51,125 @@ const alsoInText = (value: unknown, rule: (value: unknown) => unknown): unknown 
 
 /** Which of T3's tools with secrets this is, whatever server prefix the name carries. */
 const secretToolOf = (toolName: string | null) =>
-  SECRET_TOOL.exec(toolName ?? "")?.[1]?.toLowerCase();
+  SECRET_TOOL.exec(resolveT3McpToolId(toolName) ?? toolName ?? "")?.[1]?.toLowerCase();
 
-/** Where threads saved before keep what an agent sent: its report of the call, a file or a command. */
-const WRAPPER_FIELDS = ["arguments", "Arguments", "tool_input", "content", "command", "args"];
+/** Where threads saved before can keep the input of a call, in the report of an agent. */
+const WRAPPER_FIELDS = ["arguments", "Arguments", "tool_input"];
 
 /**
- * The tool that a `tool_call` calls. A thread saved before can hold only what was sent to that tool,
- * and a `name` there can be that of a tool server.
+ * The T3 tool that a `tool_call` calls. A thread saved before can hold only what was sent to that
+ * tool, and a `name` there can be that of a tool server.
  */
-const calledToolOf = (input: Readonly<Record<string, unknown>>) =>
-  typeof input.name === "string" &&
-  ("arguments" in input ||
-    (Object.keys(input).length === 1 && resolveT3McpToolId(input.name.trim()) !== null))
-    ? input.name
-    : undefined;
+const calledToolOf = (input: Readonly<Record<string, unknown>>) => {
+  const onlyNames = Object.keys(input).every((key) => key === "name" || key === "toolSummary");
+  return typeof input.name === "string" && ("arguments" in input || onlyNames)
+    ? resolveT3McpToolId(input.name.trim())
+    : null;
+};
 
-const withoutScheduleSecrets = (schedule: unknown) => {
+type Rule = (value: unknown) => unknown;
+
+const withhold: Rule = (value) => (value == null ? value : WITHHELD);
+const onlyText: Rule = (value) => (typeof value === "string" ? value : withhold(value));
+
+/** Shows the fields that `rules` names, each by its rule. An object still, as a model's API takes no other input. */
+const onlyFields = (
+  input: Readonly<Record<string, unknown>>,
+  rules: ReadonlyMap<string, Rule>,
+): Readonly<Record<string, unknown>> =>
+  Object.fromEntries(
+    Object.entries(input).map(([field, value]) => [
+      field,
+      holdsSecret(field, value) ? WITHHELD : (rules.get(field) ?? withhold)(value),
+    ]),
+  );
+
+const withoutScheduleSecrets: Rule = (schedule) => {
   const shown = withoutNamedSecrets(schedule);
   return isRecord(shown) && typeof shown.signature === "string"
     ? { ...shown, signature: alsoInText(shown.signature, withoutNamedSecrets) }
     : shown;
 };
 
-/** The fields of a T3 tool's own input whose names do not say that they hold a secret. */
-const withheldFields = (
-  tool: string,
-  input: Readonly<Record<string, unknown>>,
-): Readonly<Record<string, unknown>> => {
-  switch (tool) {
-    case "tool_call":
-      return "arguments" in input && typeof input.name === "string"
-        ? { arguments: withoutToolInputSecrets(input.name, input.arguments) }
-        : {};
-    case "schedule_task":
-    case "update_scheduled_task":
-      return "schedule" in input
-        ? { schedule: alsoInText(input.schedule, withoutScheduleSecrets) }
-        : {};
-    case "request_secret":
-      return input.value === undefined ? {} : { value: WITHHELD };
-    // An address, an argument or a variable of a tool server can each be its credential.
-    case "t3_mcp_server_update":
-      return input.server == null ? {} : { server: WITHHELD };
-    default:
-      return {};
-  }
-};
+const SECRET_FIELD_RULES = new Map<string, Rule>(
+  ["name", "label", "placeholder", "secret", "optional"].map((field) => [
+    field,
+    withoutNamedSecrets,
+  ]),
+);
+
+const SCHEDULE_RULES = new Map<string, Rule>([
+  ...Object.keys(OrchestratorMcpSaveScheduledTaskInput.fields).map(
+    (field) => [field, withoutNamedSecrets] as const,
+  ),
+  ["schedule", (value) => alsoInText(value, withoutScheduleSecrets)],
+]);
+
+/** The fields of each tool that can be shown. Any other can hold a secret, also by mistake. */
+const SHOWN_FIELDS: ReadonlyMap<string, ReadonlyMap<string, Rule>> = new Map([
+  ["schedule_task", SCHEDULE_RULES],
+  ["update_scheduled_task", SCHEDULE_RULES],
+  [
+    "request_secret",
+    new Map<string, Rule>([
+      ...Object.keys(OrchestratorMcpRequestSecretInput.fields).map(
+        (field) => [field, withoutNamedSecrets] as const,
+      ),
+      ["value", withhold],
+      [
+        "fields",
+        (value) =>
+          Array.isArray(value)
+            ? value.map((field) =>
+                isRecord(field) ? onlyFields(field, SECRET_FIELD_RULES) : withhold(field),
+              )
+            : withhold(value),
+      ],
+    ]),
+  ],
+  [
+    "t3_mcp_server_update",
+    new Map<string, Rule>([
+      ["name", onlyText],
+      ["projectId", onlyText],
+      ["environmentId", onlyText],
+    ]),
+  ],
+]);
 
 /**
  * A tool call's input as it may be read elsewhere, with its secrets withheld: values under a name
- * that means one, and T3's own inputs whose names do not say so. `toolName` may carry a server
- * prefix. A secret inside other text, such as a shell command, cannot be told apart and stays.
+ * that means one, and all that T3's own tools with secrets do not list as shown. `toolName` may
+ * carry a server prefix. A secret inside other text, such as a shell command, cannot be told apart
+ * and stays.
  */
 export const withoutToolInputSecrets = (toolName: string | null, input: unknown): unknown => {
   const tool = secretToolOf(toolName);
+  if (tool === undefined || tool === "t3_mcp_servers_read") return withoutNamedSecrets(input);
   // Some agents send objects as text, and a call that was refused for it is in the history too.
-  if (typeof input === "string" && tool !== undefined) {
+  if (typeof input === "string") {
     return alsoInText(input, (decoded) => withoutToolInputSecrets(toolName, decoded));
   }
-  // A command can be a list of its words.
-  if (Array.isArray(input) && tool !== undefined) return WITHHELD;
-  if (!isRecord(input)) return input;
-  const shown = withoutNamedSecrets(input);
-  if (!isRecord(shown) || tool === undefined) return shown;
-  const isNamed = tool === "tool_call" && calledToolOf(input) !== undefined;
-  const wrapped = isNamed ? [] : WRAPPER_FIELDS.filter((field) => field in input);
-  if (tool === "tool_call" && !isNamed && wrapped.length === 0) {
-    // An object still, as a model's API takes no other input.
-    return Object.fromEntries(Object.keys(input).map((field) => [field, WITHHELD]));
+  if (!isRecord(input)) return withhold(input);
+  const called = tool === "tool_call" ? calledToolOf(input) : null;
+  if (called !== null) {
+    return onlyFields(
+      input,
+      new Map<string, Rule>([
+        ["name", onlyText],
+        ["arguments", (value) => withoutToolInputSecrets(called, value)],
+      ]),
+    );
   }
-  return {
-    ...shown,
-    ...withheldFields(tool, input),
-    ...Object.fromEntries(
-      wrapped.map((field) => [field, withoutToolInputSecrets(toolName, input[field])]),
-    ),
-  };
+  return onlyFields(
+    input,
+    new Map<string, Rule>([
+      ...(SHOWN_FIELDS.get(tool) ?? []),
+      ...WRAPPER_FIELDS.map(
+        (field) => [field, (value: unknown) => withoutToolInputSecrets(toolName, value)] as const,
+      ),
+    ]),
+  );
 };
 
 /** Whether the result of this call shows tool servers, whose definitions can hold credentials. */
@@ -131,9 +177,9 @@ export const showsToolServers = (toolName: string | null, input: unknown): boole
   const tool = secretToolOf(toolName);
   if (tool === "tool_call") {
     const call = typeof input === "string" ? Option.getOrUndefined(decodeJson(input)) : input;
-    const called = isRecord(call) ? calledToolOf(call) : undefined;
+    const called = isRecord(call) ? calledToolOf(call) : null;
     // Without the name of the tool there is no telling what it shows.
-    return !isRecord(call) || called === undefined || showsToolServers(called, call.arguments);
+    return !isRecord(call) || called === null || showsToolServers(called, call.arguments);
   }
   return tool === "t3_mcp_server_update" || tool === "t3_mcp_servers_read";
 };

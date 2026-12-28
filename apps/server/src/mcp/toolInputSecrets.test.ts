@@ -68,7 +68,7 @@ it("withholds the secrets an agent can pass to a T3 tool, called directly or by 
     // Threads saved before keep the wrapper that an agent reported the call in.
     for (const wrapper of ["arguments", "Arguments", "tool_input"]) {
       assert.deepEqual(withoutToolInputSecrets(`t3-code.${tool}`, { tool, [wrapper]: input }), {
-        tool,
+        tool: "[withheld]",
         [wrapper]: shown,
       });
     }
@@ -116,17 +116,116 @@ it("withholds all of a tool_call that does not say which tool it calls", () => {
         arguments: { name: "request_secret", arguments: { label: "Key", value: "SECRET" } },
       }),
       {
-        tool: "tool_call",
+        tool: "[withheld]",
         arguments: { name: "request_secret", arguments: { label: "Key", value: "[withheld]" } },
       },
     );
   }
 });
 
+it("shows only the fields that are known to hold no secret", () => {
+  const env = { DATABASE_URL: "postgres://u:SECRET@h/db" };
+  const launch = { command: "npx", args: ["--key", "SECRET"], env };
+  const hidden = { command: "[withheld]", args: "[withheld]", env: "[withheld]" };
+  for (const [tool, input, shown] of [
+    ["tool_call", { name: "tracker", ...launch }, { name: "[withheld]", ...hidden }],
+    [
+      "tool_call",
+      { name: "tracker", arguments: { name: "tracker", ...launch }, env },
+      { name: "[withheld]", arguments: { name: "[withheld]", ...hidden }, env: "[withheld]" },
+    ],
+    [
+      "tool_call",
+      { name: "t3_mcp_server_update", arguments: { name: "tracker", ...launch } },
+      { name: "t3_mcp_server_update", arguments: { name: "tracker", ...hidden } },
+    ],
+    [
+      "tool_call",
+      { name: "request_secret", arguments: { label: "Key" }, value: "SECRET" },
+      { name: "request_secret", arguments: { label: "Key" }, value: "[withheld]" },
+    ],
+    [
+      "t3_mcp_server_update",
+      { environmentId: "e", projectId: "p", name: { env }, url: "https://x.test?key=SECRET" },
+      { environmentId: "e", projectId: "p", name: "[withheld]", url: "[withheld]" },
+    ],
+    [
+      "request_secret",
+      {
+        label: "Login",
+        fields: [
+          { name: "pin", label: "PIN", value: "SECRET" },
+          { name: "user", secret: false },
+          { name: "key", secret: "SECRET" },
+        ],
+        pin: "SECRET",
+      },
+      {
+        label: "Login",
+        fields: [
+          { name: "pin", label: "PIN", value: "[withheld]" },
+          { name: "user", secret: false },
+          { name: "key", secret: "[withheld]" },
+        ],
+        pin: "[withheld]",
+      },
+    ],
+    [
+      "schedule_task",
+      { prompt: "Triage", enabled: false, signature: { header: "x", value: "SECRET" } },
+      { prompt: "Triage", enabled: false, signature: "[withheld]" },
+    ],
+  ] as const) {
+    assert.deepEqual(withoutToolInputSecrets(`mcp__t3-code__${tool}`, input), shown);
+  }
+});
+
+it("knows a tool_call by each name that an agent gives it", () => {
+  const input = { name: "request_secret", arguments: { value: "SECRET" } };
+  const shown = { name: "request_secret", arguments: { value: "[withheld]" } };
+  const servers = { name: "t3_mcp_servers_read", arguments: {} };
+  for (const toolName of [
+    "tool_call",
+    "mcp__t3-code__tool_call",
+    "mcp__t3_code_direct__tool_call",
+    "t3_code/tool_call",
+    "t3-code · tool_call",
+    "t3-code-thread_1_tool_call",
+    "t3-code:tool_call completed",
+    "t3 code tool_call",
+    "Running tool_call",
+    "Run tool_call?",
+  ]) {
+    assert.deepEqual(withoutToolInputSecrets(toolName, input), shown, toolName);
+    assert.equal(withoutToolOutputSecrets(toolName, servers, "SECRET"), "[withheld]", toolName);
+  }
+});
+
+it("reads a tool_call that also says what it is for", () => {
+  const input = { name: "device_list", toolSummary: "Listing devices" };
+  assert.deepEqual(withoutToolInputSecrets("tool_call", input), {
+    name: "device_list",
+    toolSummary: "[withheld]",
+  });
+  assert.equal(withoutToolOutputSecrets("tool_call", input, "2 devices"), "2 devices");
+});
+
+it("takes no title that ends in the name of a T3 tool for a call to it", () => {
+  const input = { command: "rg schedule_task", path: "/repo" };
+  for (const title of ["rg schedule_task", "cat docs/t3_mcp_server_update", "Find tool_call"]) {
+    assert.deepEqual(withoutToolInputSecrets(title, input), input);
+    assert.equal(withoutToolOutputSecrets(title, input, "3 matches"), "3 matches");
+  }
+  // A tool server's name can have spaces.
+  assert.deepEqual(withoutToolInputSecrets("My T3.request_secret", { value: "SECRET" }), {
+    value: "[withheld]",
+  });
+});
+
 it("withholds a call saved as the text that carried it", () => {
   const input = { path: "xd://mcp__t3_code_request_secret", content: '{"value":"SECRET' };
   assert.deepEqual(withoutToolInputSecrets("t3-code.request_secret", input), {
-    ...input,
+    path: "[withheld]",
     content: "[withheld]",
   });
   const command = "mcp__t3_code_request_secret --value SECRET";
@@ -136,7 +235,7 @@ it("withholds a call saved as the text that carried it", () => {
       [{ command: ["bash", "-lc", command] }, { command: "[withheld]" }],
       [
         { executable: "bash", args: ["-lc", command] },
-        { executable: "bash", args: "[withheld]" },
+        { executable: "[withheld]", args: "[withheld]" },
       ],
     ] as const) {
       assert.deepEqual(withoutToolInputSecrets(toolName, saved), shown);
