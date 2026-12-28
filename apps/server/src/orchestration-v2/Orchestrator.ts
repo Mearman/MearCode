@@ -4934,12 +4934,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const releaseUnattendedHolds = Effect.fn("Orchestrator.releaseUnattendedHolds")(function* (
     threadId: ThreadId,
     completedRunId: RunId,
-    /** For a run that a heal set aside, so that no row tells its place. */
-    setAsideOrdinal?: number,
+    options: {
+      /** For a run that a heal set aside, so that no row tells its place. */
+      readonly setAsideOrdinal?: number | undefined;
+      /** No turn completed: what a heal stopped still waits, as its note told the person. */
+      readonly keepsStopped?: boolean;
+    } = {},
   ) {
-    // A heal that stopped the thread told the person that what is queued waits for them.
+    const { setAsideOrdinal, keepsStopped = false } = options;
     const held = (yield* projectionStore.getHeldQueuedRuns(threadId)).filter(
-      (run) => setAsideOrdinal === undefined || queueHoldCauseOf(run) !== "stopped",
+      (run) => !keepsStopped || queueHoldCauseOf(run) !== "stopped",
     );
     if (held.length === 0) return;
     const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
@@ -22863,12 +22867,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       source === undefined
         ? yield* projectionStore.getSetAsideCutRun(threadId, sourceRunId)
         : undefined;
-    if (latest !== null && release) yield* releaseUnattendedHolds(threadId, latest.id);
+    if (latest !== null && release)
+      yield* releaseUnattendedHolds(threadId, latest.id, { keepsStopped: true });
     else if (setAside !== undefined)
-      yield* releaseUnattendedHolds(threadId, sourceRunId, setAside.ordinal);
+      yield* releaseUnattendedHolds(threadId, sourceRunId, {
+        setAsideOrdinal: setAside.ordinal,
+        keepsStopped: true,
+      });
     else if (source === undefined || !cut(source)) return;
-    // What waited for a failed start's retry is held for that failure, as after the last retry.
-    yield* startNextQueuedRun(threadId, { latestRunEnded: true });
+    // What waited for a failed start's retry is held for that failure, as after the last retry. A
+    // failure from before a turn that was set aside held nothing back when that turn started.
+    yield* startNextQueuedRun(threadId, {
+      latestRunEnded:
+        setAside === undefined || (latest !== null && latest.ordinal > setAside.ordinal),
+    });
   });
 
   const settleRestartContinuation = Effect.fn("Orchestrator.settleRestartContinuation")(

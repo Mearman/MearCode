@@ -116,17 +116,19 @@ const layerTest = serverOf("a").pipe(Layer.provideMerge(layerDatabase));
 
 const STARTED = ["preparing", "starting", "running"];
 
-/** Ends the thread's first turn with the status. */
+/** Ends the thread's turn, its first unless `ordinal` says otherwise, with the status. */
 const turnEnded = (
   threadId: ThreadId,
   now: DateTime.Utc,
   status: "completed" | "failed" | "cancelled",
+  ordinal = 1,
 ) => {
-  const ids = turnIds(threadId, 1);
+  const ids = turnIds(threadId, ordinal);
   return runEvent(
     `event:${ids.run}:${status}`,
     "run.updated",
     makeRun(threadId, ids.run, now, {
+      ordinal,
       status,
       completedAt: now,
       userMessageId: ids.message,
@@ -137,8 +139,19 @@ const turnEnded = (
   );
 };
 
-/** Fails the thread's first turn at a usage limit that has not reset yet. */
-const limitTurn = Effect.fnUntraced(function* (threadId: ThreadId) {
+const USAGE_LIMIT = {
+  class: "usage_limit",
+  message: "Limit reached.",
+  resetAt: "2999-01-01T00:00:00.000Z",
+  code: "usageLimitExceeded",
+  retryable: null,
+} as const;
+
+/** Fails the thread's first turn, at a usage limit that has not reset yet unless told otherwise. */
+const failTurn = Effect.fnUntraced(function* (
+  threadId: ThreadId,
+  failure: Extract<OrchestrationV2TurnItem, { type: "error" }>["failure"] = USAGE_LIMIT,
+) {
   const sink = yield* EventSink.EventSinkV2;
   const now = yield* DateTime.now;
   const ids = yield* storeTurn(threadId);
@@ -146,21 +159,15 @@ const limitTurn = Effect.fnUntraced(function* (threadId: ThreadId) {
     events: [
       turnEnded(threadId, now, "failed"),
       turnItemUpdatedEvent(
-        `event:${ids.run}:limit`,
-        makeTurnItem(threadId, TurnItemId.make(`limit:${threadId}`), now, {
+        `event:${ids.run}:failure`,
+        makeTurnItem(threadId, TurnItemId.make(`failure:${threadId}`), now, {
           type: "error",
           runId: ids.run,
           nodeId: ids.node,
           ordinal: 102,
           status: "failed",
-          title: "Usage limit reached",
-          failure: {
-            class: "usage_limit",
-            message: "Limit reached.",
-            resetAt: "2999-01-01T00:00:00.000Z",
-            code: "usageLimitExceeded",
-            retryable: null,
-          },
+          title: failure.message,
+          failure,
         }),
       ),
     ],
@@ -609,7 +616,7 @@ it.effect.each(DAMAGED)("starts and reads usage limits past $kind", ({ payload }
     const limited = Effect.fnUntraced(function* (name: string) {
       const threadId = ThreadId.make(`thread:${name}`);
       yield* createThread(threadId);
-      yield* limitTurn(threadId);
+      yield* failTurn(threadId);
       return threadId;
     });
     const healthy = yield* limited("healthy");
@@ -2108,8 +2115,8 @@ const readQueued = (threadId: ThreadId) =>
     Effect.map(({ runs }) => runs.find((run) => run.userMessageId === `message:send:${threadId}`)),
   );
 
-const continuationId = (threadId: ThreadId) =>
-  `effect:restart-continuation:${turnIds(threadId, 1).run}`;
+const continuationId = (threadId: ThreadId, ordinal = 1) =>
+  `effect:restart-continuation:${turnIds(threadId, ordinal).run}`;
 
 /** A server that has not started its reactions yet, so that only what a test calls starts a queue. */
 const layerStarting = serverOf("a").pipe(
@@ -2121,16 +2128,17 @@ const layerStarting = serverOf("a").pipe(
 const seedCutTurn = Effect.fnUntraced(function* (
   threadId: ThreadId,
   createdBy: "agent" | "user" = "user",
+  ordinal = 1,
 ) {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
-  yield* createThread(threadId);
-  const ids = yield* storeTurn(threadId, 1, "running");
+  if (ordinal === 1) yield* createThread(threadId);
+  const ids = yield* storeTurn(threadId, ordinal, "running");
   yield* send(threadId, "send", { type: "queue_after_active" }, createdBy);
   yield* (yield* EventSink.EventSinkV2).writeWithEffects({
-    events: [turnEnded(threadId, yield* DateTime.now, "cancelled")],
+    events: [turnEnded(threadId, yield* DateTime.now, "cancelled", ordinal)],
     effects: [
       {
-        id: continuationId(threadId),
+        id: continuationId(threadId, ordinal),
         commandId: CommandId.make(`continue:${threadId}`),
         threadId,
         request: { type: "provider-runtime.continue", sourceRunId: ids.run },
@@ -2141,7 +2149,7 @@ const seedCutTurn = Effect.fnUntraced(function* (
   while (Option.isSome(yield* outbox.claimNext({ workerId }))) {
     // Claims what was stored before it too.
   }
-  assert.isTrue(yield* outbox.succeed({ effectId: continuationId(threadId), workerId }));
+  assert.isTrue(yield* outbox.succeed({ effectId: continuationId(threadId, ordinal), workerId }));
   return ids;
 });
 
@@ -2289,6 +2297,32 @@ it.effect.each([
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       assert.deepEqual(yield* projections.getRecoveryThreadIds("unsettled-continuations"), []);
     }).pipe(Effect.provide(layerStarting)),
+);
+
+it.effect("an earlier failed turn does not hold the queue of a cut turn that was set aside", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:failed-before");
+    yield* createThread(threadId);
+    yield* failTurn(threadId, {
+      class: "provider_error",
+      message: "The provider failed.",
+      code: null,
+      retryable: null,
+    });
+    const ids = yield* seedCutTurn(threadId, "agent", 2);
+    yield* (yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService).recover;
+    assert.isTrue((yield* readQueued(threadId))?.queueHeld);
+    yield* damageRecord("runs", ids.run);
+    yield* sql`
+      UPDATE orchestration_events SET payload_json = '{}'
+      WHERE json_extract(payload_json, '$.id') = ${ids.run}
+    `;
+    yield* orchestrator.settleRestartContinuation({ threadId, sourceRunId: ids.run });
+    assert.equal((yield* originals(threadId, "runs")).length, 1);
+    assert.equal((yield* readQueued(threadId))?.status, "starting");
+  }).pipe(Effect.provide(layerStarting)),
 );
 
 it.effect("a cut turn with an unreadable row still says why it was not continued", () =>
