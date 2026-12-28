@@ -191,6 +191,18 @@ it("finds a cited HTML preview by its tool item id", () => {
     });
   expect(step(item.id)).toMatchObject({ _tag: "show", entry: { itemId: item.id } });
   expect(step("not-loaded")).toEqual({ _tag: "load" });
+  const provisional = buildThreadFeed([
+    projected({ ...assistantMessage(), id: TurnItemId.make("provisional:answer"), runId: null }, 0),
+  ]);
+  expect(
+    threadMessageJumpStep({
+      sourceId: assistantMessage().messageId,
+      feed: provisional,
+      presented: deriveThreadFeedPresentation(provisional, null, new Set()),
+      latestRun: null,
+    }),
+    "a provisional row is not where a jump ends",
+  ).toEqual({ _tag: "load" });
   const early = {
     ...assistantMessage(),
     id: TurnItemId.make("early"),

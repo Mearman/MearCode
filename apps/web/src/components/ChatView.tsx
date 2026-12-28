@@ -372,6 +372,7 @@ import {
   useThreadLastVisitedAt,
   useQuietThreadVisibleTurnItems,
   useThreadError,
+  useOpeningThread,
   useThreadLastConfirmedAt,
   useThreadStatus,
   useThreadHistory,
@@ -496,6 +497,7 @@ import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-reque
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import {
+  OpeningThreadStatus,
   ThreadNow,
   ThreadSyncStatus,
   SavedCopyStatus,
@@ -767,6 +769,7 @@ export default function ChatView(props: ChatViewProps) {
   const threadStatus = useThreadStatus(routeThreadDetailRef);
   const threadSyncError = useThreadError(routeThreadDetailRef);
   const threadLastConfirmedAt = useThreadLastConfirmedAt(routeThreadDetailRef);
+  const openingThread = useOpeningThread(routeThreadDetailRef);
   const threadSyncPhase = resolveThreadSyncPhase({
     detailExists: serverProjection !== null,
     shellExists: serverThread !== null,
@@ -4441,7 +4444,13 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   footerStatus={
                     shownThreadSyncPhase !== null ? (
-                      <ThreadSyncStatus phase={shownThreadSyncPhase} loadError={threadLoadError} />
+                      <ThreadSyncStatus
+                        phase={shownThreadSyncPhase}
+                        loadError={threadLoadError}
+                        opening={openingThread}
+                      />
+                    ) : openingThread !== null && activeEnvironmentUnavailable ? (
+                      <OpeningThreadStatus opening={openingThread} />
                     ) : showsSavedCopy ? (
                       <SavedCopyStatus lastConfirmedAt={threadLastConfirmedAt} />
                     ) : slowConnection !== null ? (

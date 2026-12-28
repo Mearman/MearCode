@@ -324,6 +324,13 @@ export interface EffectOutboxV2Shape {
   readonly hasPendingRestartContinuation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  /** The unsettled continuations of the thread's cut turns, oldest first. */
+  readonly listPendingRestartContinuations: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly effectId: string; readonly sourceRunId: RunId }>,
+    EffectOutboxError
+  >;
   /** What a run's start or restart waits for, while its provider has not been asked for a turn. */
   readonly startBlockers: (
     threadId: ThreadId,
@@ -498,6 +505,19 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       AND (json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
         OR json_extract(t.payload_json, '$.delegatedFrom') IS NOT NULL)
     `;
+    /** A continuation of a turn that was stopped starts nothing once it is due, so nothing waits. */
+    const isStoppedContinuation = (alias: string) => sql`(
+      ${sql(alias)}.effect_type = 'provider-runtime.continue'
+      AND ${sql(alias)}.status = 'pending'
+      AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS stop_request
+          INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+        WHERE stop_request.thread_id = ${sql(alias)}.thread_id
+          AND stop_request.run_id = json_extract(${sql(alias)}.payload_json, '$.sourceRunId')
+          AND stop_request.type = 'run_interrupt_request'
+          AND stop_request.status <> 'cancelled'
+      )
+    )`;
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
       availableBefore?: string,
@@ -594,6 +614,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               candidate.effect_type = 'provider-turn.interrupt'
               AND active.effect_type = 'provider-turn.steer'
             )
+            AND NOT ${isStoppedContinuation("active")}
         )
       `;
 
@@ -716,6 +737,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 WHERE own.status = 'pending'
                   AND earlier.thread_id = own.thread_id
                   AND earlier.effect_type != 'thread-title.generate'
+                  AND NOT ${isStoppedContinuation("earlier")}
                   AND (
                     earlier.status = 'running'
                     OR (earlier.status = 'pending' AND earlier.rowid < own.rowid)
@@ -783,6 +805,30 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             Effect.mapError(
               (cause) =>
                 new EffectOutboxError({ operation: "has-pending-restart-continuation", cause }),
+            ),
+          ),
+      ),
+      listPendingRestartContinuations: Effect.fn("EffectOutbox.listPendingRestartContinuations")(
+        (threadId) =>
+          sql<{ readonly effect_id: string; readonly source_run_id: string }>`
+            SELECT effect_id, json_extract(payload_json, '$.sourceRunId') AS source_run_id
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type = 'provider-runtime.continue'
+            ORDER BY created_at, effect_id
+          `,
+        (effect) =>
+          effect.pipe(
+            Effect.map((rows) =>
+              rows.map((row) => ({
+                effectId: row.effect_id,
+                sourceRunId: RunId.make(row.source_run_id),
+              })),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "list-pending-restart-continuations", cause }),
             ),
           ),
       ),

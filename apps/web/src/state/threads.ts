@@ -1,3 +1,4 @@
+import { createOpeningThreadAtoms } from "@t3tools/client-runtime/state/opening-thread";
 import {
   createChildThreadApprovalsAtom,
   createChildThreadLoadFailuresAtom,
@@ -69,6 +70,10 @@ export const environmentThreadDetails = {
   ...threadDetails,
   pendingRequestsAtom: pendingRequestAtoms.pendingRequestsAtom,
   waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
+  ...createOpeningThreadAtoms({
+    threadShellAtom: (ref) => environmentThreadShells.threadShellAtom(ref),
+    detail: threadDetails,
+  }),
 };
 export const pendingLoadFailedAtom = pendingRequestAtoms.loadFailedAtom;
 export const childLoadFailedAtom = pendingRequestAtoms.childLoadFailedAtom;

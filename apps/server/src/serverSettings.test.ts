@@ -1,14 +1,23 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { type McpServerConfig, McpServerName } from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { SimlockDeviceHostConfig } from "@t3tools/contracts/device";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProjectScript } from "@t3tools/contracts/project";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderInstanceMutation,
+} from "@t3tools/contracts/providerInstance";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
   DEFAULT_SERVER_SETTINGS,
+  MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+  ProjectSettingsOverrides,
+  resolveProjectProviderInstanceEnabled,
+  resolveProviderInstanceEnabled,
   ServerSettings,
   ServerSettingsPatch,
   UsageLimitSourceConfig,
@@ -16,9 +25,11 @@ import {
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
+import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -35,10 +46,25 @@ import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSe
 import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { readSourceControlHostSettings } from "@t3tools/source-control-core/shared/definition";
+import * as GitHubDefinition from "@t3tools/source-control-github/shared/definition";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
+import { deletedProjectOverridePatch } from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as ServerSettingsModule from "./serverSettings.ts";
-import { SECRET_REDACTED } from "./settingsSecrets.ts";
+import {
+  entriesLostByEdit,
+  entryName,
+  mergeWaitingProviderSettings,
+  PersistedServerSettings,
+} from "./settingsFileEntries.ts";
+import {
+  PROVIDER_SECRET_SHAPES,
+  SECRET_REDACTED,
+  SOURCE_CONTROL_SECRET_SHAPES,
+} from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import { BUILT_IN_DRIVERS } from "./provider/builtInDrivers.ts";
+import { deriveProviderInstanceConfigMap } from "./provider/ProviderInstanceRegistryHydration.ts";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 // Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.
@@ -1326,6 +1352,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           );
         }
       }
+
+      const withoutAddress = (config: Readonly<Record<string, SettingsSecretValue>>) =>
+        service.updateSettings({
+          providerInstances: {
+            [openCode]: { driver: ProviderDriverKind.make("opencode"), config },
+          },
+        });
+      yield* withoutAddress({ serverPassword: "saved-fixture" });
+      for (const address of [{ serverUrl: "" }, {}]) {
+        const next = yield* withoutAddress({ ...address, serverPassword: SECRET_REDACTED });
+        assert.equal(secrets(next)[0], "saved-fixture");
+      }
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
@@ -1972,7 +2010,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
 
   it.effect.each([
     { label: "malformed JSON", broken: '{"defaultAutoPull": tru' },
-    { label: "invalid retention", broken: '{"usageHistoryRetentionDays": 0}' },
+    { label: "unreadable project overrides", broken: '{"projectSettingsOverrides": [1]}' },
+    {
+      label: "unreadable browser access restrictions",
+      broken: '{"projectAgentBrowserAccessOverrides": [1]}',
+    },
+    { label: "unreadable old auto pull overrides", broken: '{"projectAutoPullOverrides": [1]}' },
+    { label: "unreadable old script overrides", broken: '{"projectScriptOverrides": "none"}' },
+    {
+      label: "unreadable project provider restrictions",
+      broken: '{"projectSettingsOverrides": {"project": {"providerInstances": [1]}}}',
+    },
   ])("leaves settings.json with $label untouched and disables destructive defaults", ({ broken }) =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
@@ -2827,9 +2875,17 @@ it.effect(
       const report = yield* ServerSettingsModule.readServerSettingsFileReport;
       assert.isTrue(Option.isSome(report));
       if (Option.isSome(report)) {
-        assert.equal(report.value._tag, "SkippedProviderInstances");
-        if (report.value._tag === "SkippedProviderInstances") {
-          assert.deepEqual(report.value.skippedProviderInstanceIds, [longId, badPrefId, badGenId]);
+        assert.equal(report.value._tag, "SkippedEntries");
+        if (report.value._tag === "SkippedEntries") {
+          assert.sameMembers(
+            [...report.value.skippedEntries],
+            [
+              `providerInstances.${longId}`,
+              `providerModelPreferences.${badPrefId}`,
+              `textGenerators.${badGenId}`,
+              `projectSettingsOverrides.${projectId}.providerInstances.${longId}`,
+            ],
+          );
         }
       }
 
@@ -2856,4 +2912,2035 @@ it.effect(
         ),
       ),
     ),
+);
+
+const decodeSettingsOption = Schema.decodeUnknownOption(PersistedServerSettings);
+
+const layerSettingsFile = Layer.mergeAll(layerServerSettings(), ManagedPolicy.layerTest()).pipe(
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+const skippedSettingsEntries = ServerSettingsModule.readServerSettingsFileReport.pipe(
+  Effect.map((report) =>
+    Option.isSome(report) && report.value._tag === "SkippedEntries"
+      ? [...report.value.skippedEntries]
+      : [],
+  ),
+);
+
+it.effect(
+  "one invalid value anywhere in settings.json costs only that entry, and stays on disk",
+  () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      type Wrong = { readonly name: string; readonly value: unknown };
+      // Some settings accept a number or any text.
+      const wrongAt = (fileWith: (value: unknown) => unknown): ReadonlyArray<unknown> =>
+        [7.5, "wrong"]
+          .filter((value) => Option.isNone(decodeSettingsOption(fileWith(value))))
+          .slice(0, 1);
+      const settingShapes = [
+        { suffix: "", wrap: (value: unknown) => value, key: [] },
+        { suffix: ".member", wrap: (value: unknown) => ({ member: value }), key: ["member"] },
+        { suffix: ".0", wrap: (value: unknown) => [value], key: [0] },
+      ];
+      const kept = "threadTitleInstructions";
+      const oldProjectMaps: Readonly<Record<string, string>> = {
+        projectAgentBrowserAccessOverrides: "enableAgentBrowserAccess",
+        projectAutoPullOverrides: "defaultAutoPull",
+        projectScriptOverrides: "defaultProjectScripts",
+      };
+
+      for (const { suffix, wrap, key: entryKey } of settingShapes) {
+        const wrongSettings = (
+          fields: object,
+          prefix: string,
+          fileWith: (setting: unknown) => unknown,
+        ): ReadonlyArray<readonly [string, Wrong]> =>
+          Object.keys(fields)
+            // Unreadable as a whole, these hide a restriction, so the file is rejected.
+            .filter(
+              (key) =>
+                suffix === ".member" ||
+                (!(key in oldProjectMaps) && (prefix === "" || key !== "providerInstances")),
+            )
+            // The server owns these flags and writes them again.
+            .filter(
+              (key) => key !== "projectSettingsFolded" && key !== "providerDisplayNamesMigrated",
+            )
+            .filter((key) => key !== kept && key !== "projectSettingsOverrides")
+            .flatMap((key) =>
+              wrongAt((value) => fileWith({ [key]: wrap(value) })).map(
+                (value) => [key, { name: `${prefix}${key}`, value: wrap(value) }] as const,
+              ),
+            );
+        const settings = wrongSettings(ServerSettings.fields, "", (file) => file);
+        const project = wrongSettings(
+          ProjectSettingsOverrides.fields,
+          "projectSettingsOverrides.project.",
+          (overrides) => ({ projectSettingsOverrides: { project: overrides } }),
+        );
+        const file = {
+          [kept]: "kept",
+          ...Object.fromEntries(settings.map(([key, { value }]) => [key, value])),
+          projectSettingsOverrides: {
+            project: {
+              [kept]: "kept",
+              ...Object.fromEntries(project.map(([key, { value }]) => [key, value])),
+            },
+            wrong: 7.5,
+          },
+        };
+        yield* fs.writeFileString(settingsPath, JSON.stringify(file));
+
+        const names = yield* skippedSettingsEntries;
+        const wrong = [...settings, ...project].map(([, { name }]) => name);
+        assert.isAbove(wrong.length, 2);
+        // A wrong value inside a setting that is one whole value costs that setting.
+        const owners = names.map((name) =>
+          suffix !== "" && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name,
+        );
+        assert.sameMembers(owners, [...wrong, "projectSettingsOverrides.wrong"]);
+        for (const map of [
+          "providerInstances",
+          "mcpServers",
+          "secretProviders",
+          "textGenerators",
+          "projectSettingsOverrides.project.mcpServers",
+          "projectSettingsOverrides.project.disabledSkills",
+        ]) {
+          if (suffix === ".member") assert.include(names, `${map}.member`);
+        }
+        if (suffix === ".0") assert.includeMembers(names, ["deviceHosts.0", "disabledSkills.0"]);
+
+        const loaded = yield* ServerSettingsModule.readServerSettingsFromDisk;
+        assert.equal(loaded[kept], "kept");
+        assert.equal(loaded.projectSettingsOverrides[ProjectId.make("project")]?.[kept], "kept");
+
+        yield* service.updateSettings({ [kept]: "changed" });
+        const onDisk = JSON.parse(yield* fs.readFileString(settingsPath));
+        assert.equal(onDisk[kept], "changed");
+        // Settings derived from the project overrides gain other members, so only the entry compares.
+        const entry = (setting: unknown) =>
+          entryKey.reduce<unknown>((node, key) => Object(node)[key], setting);
+        for (const [key, { value }] of settings) {
+          const newKey = oldProjectMaps[key];
+          const saved =
+            newKey === undefined
+              ? entry(onDisk[key])
+              : onDisk.projectSettingsOverrides.member[newKey];
+          assert.deepEqual(saved, entry(value), key);
+        }
+        const { project: savedProject, wrong: savedWrong } = onDisk.projectSettingsOverrides;
+        for (const [key, { value }] of project) {
+          assert.deepEqual(entry(savedProject[key]), entry(value), key);
+        }
+        assert.equal(savedWrong, 7.5);
+      }
+    }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect(
+  "a skipped settings entry never grants more, and an edit beside it leaves it as it is",
+  () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const codex = ProviderInstanceId.make("codex");
+      const claude = ProviderInstanceId.make("claudeAgent");
+      const project = ProjectId.make("project");
+      const badCodex = { driver: "codex", enabled: false, accentColor: 5 };
+      const claudeInstance = {
+        driver: "claudeAgent",
+        environment: [
+          {
+            name: "TOKEN",
+            value: "",
+            sensitive: true,
+            secret: { provider: "vault", reference: "token" },
+          },
+        ],
+      };
+      const presets = [
+        { kind: "after", minutes: 5 },
+        { kind: "wrong" },
+        { kind: "after", minutes: 10 },
+      ];
+      yield* fs.writeFileString(
+        settingsPath,
+        JSON.stringify({
+          defaultRuntimeMode: "full-access",
+          enableAgentDeviceAccess: true,
+          worktreeCleanup: { mode: "of" },
+          workflowSkippedRunsKept: "all",
+          // Migrations at load would otherwise fill these in over the skipped values.
+          providers: { codex: { binaryPath: "/legacy/codex" } },
+          github: { enterpriseHosts: ["legacy.example.com"] },
+          sourceControlHosts: { github: 5 },
+          projectSettingsFolded: "no",
+          sidebarAutoSettleKeepPullRequests: "yes",
+          projectAutoPullOverrides: { [project]: true },
+          providerInstances: { [codex]: badCodex, [claude]: claudeInstance },
+          secretProviders: { vault: { kind: 5, label: "Vault" } },
+          mcpServers: {
+            pasted: { command: "npx", args: ["server"] },
+            wrong: { httpAddress: "https://example.com/mcp" },
+          },
+          snoozePresets: presets,
+          projectSettingsOverrides: {
+            [project]: {
+              defaultRuntimeMode: "approval",
+              enableAgentDeviceAccess: "no",
+              defaultAutoPull: "no",
+              branchNamePrefix: "kept",
+              providerInstances: { [claude]: { enabled: "no" } },
+            },
+          },
+        }),
+      );
+
+      const loaded = yield* service.getSettings;
+      assert.equal(loaded.defaultRuntimeMode, "full-access");
+      assert.deepEqual(loaded.worktreeCleanup, { mode: "off" });
+      // Any smaller number would delete runs the unreadable one may keep.
+      assert.equal(loaded.workflowSkippedRunsKept, MAX_WORKFLOW_SKIPPED_RUNS_KEPT);
+      assert.isFalse(loaded.providerInstances[codex]?.enabled);
+      assert.deepEqual(Object.keys(loaded.mcpServers), ["pasted"]);
+      assert.lengthOf(loaded.snoozePresets, 2);
+      const overrides = loaded.projectSettingsOverrides[project];
+      assert.equal(overrides?.defaultRuntimeMode, "approval-required");
+      assert.isFalse(overrides?.enableAgentDeviceAccess);
+      assert.isFalse(overrides?.defaultAutoPull);
+      assert.isTrue(loaded.sidebarAutoSettleKeepPullRequests);
+      assert.isFalse(overrides?.providerInstances?.[claude]?.enabled);
+      assert.equal(overrides?.branchNamePrefix, "kept");
+
+      const migrated = JSON.parse(yield* fs.readFileString(settingsPath));
+      // The old blocks wait for the entries they belong in, and neither value replaces the other.
+      assert.deepEqual(migrated.providerInstances.codex, badCodex);
+      assert.deepEqual(migrated.providerSettingsWaiting, {
+        codex: { binaryPath: "/legacy/codex" },
+      });
+      assert.equal(migrated.sourceControlHosts.github, 5);
+      assert.deepEqual(migrated.github, { enterpriseHosts: ["legacy.example.com"] });
+      // Restoring this flag would migrate, and write the watched file, on every load.
+      assert.isTrue(migrated.projectSettingsFolded);
+      assert.equal(migrated.projectSettingsOverrides.project.defaultAutoPull, "no");
+      assert.deepEqual(migrated.snoozePresets, presets);
+
+      yield* service.updateSettings({
+        projectSettingsOverrides: {
+          [project]: { ...overrides, defaultRuntimeMode: "auto-accept-edits" },
+        },
+      });
+      const edited = JSON.parse(yield* fs.readFileString(settingsPath));
+      assert.equal(edited.projectSettingsOverrides.project.defaultRuntimeMode, "auto-accept-edits");
+      assert.equal(edited.projectSettingsOverrides.project.enableAgentDeviceAccess, "no");
+      assert.deepEqual(edited.providerInstances.codex, badCodex);
+      assert.deepEqual(edited.providerSettingsWaiting, migrated.providerSettingsWaiting);
+      assert.deepEqual(edited.providerInstances.claudeAgent, claudeInstance);
+      assert.deepEqual(edited.mcpServers.wrong, { httpAddress: "https://example.com/mcp" });
+    }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const layerSettingsFileWithSecrets = Layer.mergeAll(
+  layerServerSettingsWithSecrets(),
+  ManagedPolicy.layerTest(),
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+const settingsFile = Effect.gen(function* () {
+  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const service = yield* ServerSettingsModule.ServerSettingsService;
+  return {
+    write: (file: unknown) => fs.writeFileString(settingsPath, JSON.stringify(file)),
+    text: fs.readFileString(settingsPath),
+    read: Effect.map(fs.readFileString(settingsPath), (text) => JSON.parse(text)),
+    /** Every update reads the file again first, so this is an unrelated save after an edit by hand. */
+    save: (threadTitleInstructions: string) => service.updateSettings({ threadTitleInstructions }),
+    service,
+  };
+});
+
+const encodeName = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+
+it.effect.each([
+  {
+    label: "one speech key",
+    broken: { cloudSpeechCredentials: { openai: 5, xai: "saved" } },
+    names: ["voice-cloud-openai", "voice-cloud-xai"],
+  },
+  {
+    label: "every speech key",
+    broken: { cloudSpeechCredentials: "wrong" },
+    names: ["voice-cloud-openai", "voice-cloud-xai"],
+  },
+  {
+    label: "a provider with an old settings block",
+    broken: {
+      providers: { opencode: { serverPassword: "" } },
+      providerInstances: {
+        opencode: { driver: "opencode", accentColor: 5, config: { serverPassword: "saved" } },
+      },
+    },
+    names: [
+      `provider-config-${encodeName("opencode")}-${encodeName("opencode")}-${encodeName("serverPassword")}`,
+    ],
+  },
+  {
+    label: "a source control host with an old settings block",
+    broken: { github: { tokens: { "github.com": "saved" } }, sourceControlHosts: { github: 5 } },
+    names: [
+      `github-token-${encodeName("github.com")}`,
+      sourceControlHostSecretName({ kind: "github", field: "tokens", serverHost: "github.com" }),
+    ],
+  },
+])("no save deletes a stored secret while $label is skipped", ({ broken, names }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const value = (name: string) => new TextEncoder().encode(`stored ${name}`);
+    for (const name of names) yield* secrets.set(name, value(name));
+    yield* file.write(JSON.parse(JSON.stringify(broken).replaceAll("saved", SECRET_REDACTED)));
+
+    yield* file.save("changed");
+    yield* file.save("changed again");
+
+    for (const name of names) {
+      assert.deepEqual(yield* secrets.get(name), Option.some(value(name)), name);
+    }
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("an invalid entry in an old project map stays strict until its correction is used", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const project = ProjectId.make("project");
+    const script = { id: "setup", name: "Setup", command: "make", icon: "play" as const };
+    const correct = { ...script, runOnWorktreeCreate: false };
+    yield* file.write({
+      defaultAutoPull: true,
+      enableAgentBrowserAccess: true,
+      defaultProjectScripts: [correct],
+      projectAutoPullOverrides: { [project]: "no" },
+      projectAgentBrowserAccessOverrides: { [project]: "no" },
+      projectScriptOverrides: { [project]: "none" },
+    });
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      "projectAutoPullOverrides.project",
+      "projectAgentBrowserAccessOverrides.project",
+      "projectScriptOverrides.project",
+    ]);
+
+    const strict = (yield* file.service.getSettings).projectSettingsOverrides[project];
+    assert.deepEqual(strict, {
+      defaultAutoPull: false,
+      enableAgentBrowserAccess: false,
+      defaultProjectScripts: [],
+    });
+    yield* file.save("changed");
+    const saved = yield* file.read;
+    assert.deepEqual(saved.projectSettingsOverrides[project], {
+      defaultAutoPull: "no",
+      enableAgentBrowserAccess: "no",
+      defaultProjectScripts: "none",
+    });
+    // Reported where the values are now, which is where a correction has an effect.
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      "projectSettingsOverrides.project.defaultAutoPull",
+      "projectSettingsOverrides.project.enableAgentBrowserAccess",
+      "projectSettingsOverrides.project.defaultProjectScripts",
+    ]);
+
+    const corrected = {
+      defaultAutoPull: true,
+      enableAgentBrowserAccess: true,
+      defaultProjectScripts: [correct],
+    };
+    yield* file.write({ ...saved, projectSettingsOverrides: { [project]: corrected } });
+    const loaded = yield* file.save("corrected");
+    assert.deepEqual(loaded.projectSettingsOverrides[project], corrected);
+    assert.deepEqual((yield* file.read).projectSettingsOverrides[project], corrected);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("a migration never replaces an invalid map, and runs once the map is corrected", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const invalid = {
+      providerInstances: [{ driver: "claudeAgent", displayName: "Work" }],
+      sourceControlHosts: [{ gitlab: {} }],
+    };
+    const legacy = {
+      providers: { codex: { enabled: false, binaryPath: "/legacy/codex" } },
+      github: { enterpriseHosts: ["legacy.example.com"] },
+    };
+    yield* file.write({ ...invalid, ...legacy });
+
+    const loaded = yield* file.service.getSettings;
+    assert.isFalse(loaded.providerInstances[ProviderInstanceId.make("codex")]?.enabled);
+    yield* file.save("changed");
+    const saved = yield* file.text;
+    const { providerInstances, sourceControlHosts, providers, github } = JSON.parse(saved);
+    assert.deepEqual({ providerInstances, sourceControlHosts }, invalid);
+    assert.deepEqual({ providers, github }, legacy);
+    // The server watches this file, so a load that wrote it each time would never stop.
+    yield* file.service.updateSettings({}, () => false);
+    assert.equal(yield* file.text, saved);
+
+    yield* file.write({
+      ...JSON.parse(saved),
+      providerInstances: { work: { driver: "claudeAgent", displayName: "Work" } },
+      sourceControlHosts: { gitlab: {} },
+    });
+    yield* file.save("corrected");
+    const corrected = yield* file.read;
+    assert.deepEqual(corrected.providerInstances.codex, {
+      driver: "codex",
+      enabled: false,
+      config: { binaryPath: "/legacy/codex" },
+    });
+    assert.equal(corrected.providerInstances.work.displayName, "Work");
+    assert.deepEqual(corrected.sourceControlHosts.github, legacy.github);
+    assert.isUndefined(corrected.providers);
+    assert.isUndefined(corrected.github);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("one invalid tool switch of a project lifts no other, and reads as off", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const server = { transport: { type: "stdio", command: "server", args: [], env: [] } };
+    const project = {
+      mcpServers: { valid: { enabled: false }, wrong: { enabled: "no" } },
+      disabledSkills: { valid: true, wrong: "yes" },
+    };
+    yield* file.write({
+      mcpServers: { valid: server, wrong: server, other: server },
+      disabledSkills: ["valid", 5],
+      projectSettingsOverrides: { project, unreadable: { mcpServers: [1] } },
+    });
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      "disabledSkills.1",
+      "projectSettingsOverrides.project.mcpServers.wrong",
+      "projectSettingsOverrides.project.disabledSkills.wrong",
+      "projectSettingsOverrides.unreadable.mcpServers",
+    ]);
+
+    const loaded = yield* file.save("changed");
+    const overrides = loaded.projectSettingsOverrides[ProjectId.make("project")];
+    assert.deepEqual(overrides?.mcpServers, {
+      valid: { enabled: false },
+      wrong: { enabled: false },
+    });
+    assert.deepEqual(overrides?.disabledSkills, { valid: true, wrong: true });
+    assert.deepEqual(
+      Object.values(
+        loaded.projectSettingsOverrides[ProjectId.make("unreadable")]?.mcpServers ?? {},
+      ).map(({ enabled }) => enabled),
+      [false, false, false],
+    );
+    const saved = yield* file.read;
+    assert.deepEqual(saved.disabledSkills, ["valid", 5]);
+    assert.deepEqual(saved.projectSettingsOverrides.project, project);
+    assert.deepEqual(saved.projectSettingsOverrides.unreadable, { mcpServers: [1] });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect(
+  "only a deleted project loses its invalid entries, as a client that clears one does not see them",
+  () =>
+    Effect.gen(function* () {
+      const file = yield* settingsFile;
+      const cleared = ProjectId.make("cleared");
+      const invalid = { branchNamePrefix: 5 };
+      const deleted = ProjectId.make("deleted");
+      const kept = ProjectId.make("kept");
+      const badCleanup = { mode: "of", keep: "all" };
+      yield* file.write({
+        projectSettingsOverrides: {
+          [cleared]: { ...invalid, defaultAutoPull: true },
+          [deleted]: { mcpServers: { docs: { enabled: "no" } } },
+          [kept]: { worktreeCleanup: badCleanup, providerInstances: { codex: { enabled: "no" } } },
+        },
+      });
+      yield* file.service.updateSettings({ projectSettingsOverrides: { [cleared]: null } });
+      const { projectSettingsOverrides } = yield* file.service.getSettings;
+      yield* file.service.updateSettings(
+        {
+          projectSettingsOverrides: {
+            [deleted]: null,
+            [kept]: deletedProjectOverridePatch(projectSettingsOverrides[kept]),
+          },
+        },
+        undefined,
+        { projectsDeleted: true },
+      );
+      assert.deepEqual((yield* file.read).projectSettingsOverrides, {
+        [cleared]: invalid,
+        [kept]: { worktreeCleanup: badCleanup, providerInstances: {} },
+      });
+    }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const insertProjectRow = Effect.fn(function* (projectId: string, scripts: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO projection_projects (
+      project_id, title, workspace_root, auto_pull, scripts_json, created_at, updated_at
+    )
+    VALUES (
+      ${projectId}, ${"Project"}, ${`/tmp/${projectId}`}, ${1}, ${scripts},
+      ${"2026-08-25T00:00:00.000Z"}, ${"2026-08-25T00:00:00.000Z"}
+    )
+  `;
+});
+
+it.effect.each([
+  { label: "whole entry", invalid: 7, correct: { branchNamePrefix: "fixed" } },
+  {
+    label: "own values",
+    invalid: { defaultProjectScripts: "none", defaultAutoPull: "yes", branchNamePrefix: "fixed" },
+    correct: { branchNamePrefix: "fixed" },
+  },
+])("a project's old settings wait while its $label cannot be read", ({ invalid, correct }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const script = { id: "setup", name: "Setup", command: "make", icon: "play" };
+    const scripts = [{ ...script, runOnWorktreeCreate: false }];
+    // `other` has the same old values, and must get them now, and only once.
+    for (const id of ["blocked", "other"]) {
+      yield* insertProjectRow(id, JSON.stringify([{ ...scripts[0], command: "database" }]));
+    }
+    yield* file.write({
+      projectSettingsOverrides: { blocked: invalid },
+      projectScriptOverrides: { blocked: scripts, other: scripts },
+    });
+
+    const loaded = yield* file.service.getSettings;
+    const old = { defaultAutoPull: true, defaultProjectScripts: scripts };
+    assert.deepEqual<unknown>(loaded.projectSettingsOverrides[ProjectId.make("other")], old);
+    const strict = loaded.projectSettingsOverrides[ProjectId.make("blocked")];
+    assert.isFalse(strict?.defaultAutoPull);
+    assert.deepEqual(strict?.defaultProjectScripts, []);
+    yield* file.service.updateSettings({
+      projectSettingsOverrides: { [ProjectId.make("other")]: null },
+    });
+    const saved = yield* file.text;
+    assert.deepEqual(JSON.parse(saved).projectSettingsOverrides, { blocked: invalid });
+    // The server watches this file, so a load must not write it again.
+    yield* file.service.updateSettings({}, () => false);
+    assert.equal(yield* file.text, saved);
+
+    yield* file.write({
+      ...JSON.parse(saved),
+      projectSettingsOverrides: { blocked: correct },
+    });
+    yield* file.save("corrected");
+    const corrected = yield* file.read;
+    assert.deepEqual(corrected.projectSettingsOverrides, { blocked: { ...correct, ...old } });
+    // Applied once, so a reset stays a reset.
+    yield* file.service.updateSettings({
+      projectSettingsOverrides: { [ProjectId.make("blocked")]: null },
+    });
+    yield* file.save("reset");
+    assert.isUndefined((yield* file.read).projectSettingsOverrides);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("the old settings that wait for an unreadable project go only when it is deleted", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const project = ProjectId.make("project");
+    yield* insertProjectRow(project, "[]");
+    yield* file.write({
+      projectSettingsOverrides: { [project]: 7 },
+      projectAgentBrowserAccessOverrides: { [project]: "no" },
+    });
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      "projectSettingsOverrides.project",
+      "projectAgentBrowserAccessOverrides.project",
+    ]);
+    const waiting = yield* file.save("changed").pipe(Effect.andThen(file.read));
+    assert.deepEqual(waiting.projectSettingsWaiting, {
+      project: { enableAgentBrowserAccess: "no", defaultAutoPull: true },
+    });
+    const clear = { projectSettingsOverrides: { [project]: null } };
+    const refused = yield* Effect.flip(file.service.updateSettings(clear));
+    assert.sameMembers(
+      [...(refused.invalidEntries ?? [])],
+      [
+        "projectSettingsOverrides.project",
+        "projectSettingsWaiting.project.enableAgentBrowserAccess",
+        "projectSettingsWaiting.project.defaultAutoPull",
+      ],
+    );
+    yield* file.service.updateSettings(clear, undefined, { projectsDeleted: true });
+    yield* file.save("changed again");
+    const cleared = yield* file.read;
+    assert.isUndefined(cleared.projectSettingsOverrides);
+    assert.isUndefined(cleared.projectSettingsWaiting);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const insertProviderUse = Effect.fn(function* (driver: string, instanceId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO provider_session_runtime (
+      thread_id, provider_name, provider_instance_id, adapter_key, runtime_mode, status, last_seen_at
+    )
+    VALUES (
+      ${`thread-${instanceId}`}, ${driver}, ${instanceId}, ${driver}, ${"full-access"},
+      ${"stopped"}, ${"2026-08-25T00:00:00.000Z"}
+    )
+  `;
+});
+
+it.effect.each([
+  { id: "cursor", providers: {} },
+  { id: "cursor", providers: { cursor: { binaryPath: "/old/cursor" } } },
+  { id: "cursor_work", providers: {} },
+  { id: "cursor_work", providers: { codex: { binaryPath: "/old/codex" } } },
+])("only the unreadable $id waits to be turned on again, with $providers", ({ id, providers }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const skipped = ProviderInstanceId.make(id);
+    const opencode = ProviderInstanceId.make("opencode");
+    yield* insertProviderUse("cursor", id);
+    yield* insertProviderUse("opencode", "opencode");
+    const invalid = { driver: "cursor", accentColor: 5 };
+    yield* file.write({ providers, providerInstances: { [id]: invalid } });
+
+    const loaded = yield* file.service.getSettings;
+    assert.isTrue(loaded.providerInstances[opencode]?.enabled);
+    assert.isFalse(loaded.providerInstances[skipped]?.enabled);
+    yield* file.service.updateProviderInstance({ operation: "remove", instanceId: opencode });
+    const saved = yield* file.text;
+    yield* file.service.updateSettings({}, () => false);
+    assert.equal(yield* file.text, saved);
+
+    const { providerInstances, ...rest } = JSON.parse(saved);
+    assert.deepEqual(providerInstances[id], invalid);
+    yield* file.write({
+      ...rest,
+      providerInstances: { ...providerInstances, [id]: { driver: "cursor" } },
+    });
+    const corrected = yield* file.save("corrected");
+    assert.isTrue(corrected.providerInstances[skipped]?.enabled);
+    assert.isUndefined(corrected.providerInstances[opencode]);
+    const { cursor } = { cursor: undefined, ...providers };
+    assert.deepEqual<unknown>(corrected.providerInstances[skipped]?.config, cursor);
+    assert.isUndefined((yield* file.read).providerSettingsWaiting);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("migrations of one setting wait for the entry they write", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* insertProviderUse("cursor", "cursor");
+    const cursor = { driver: "cursor", displayName: "Cursor" };
+    yield* file.write({
+      providers: {},
+      providerInstances: { cursor: { ...cursor, accentColor: 5 } },
+      idleCompaction: "of",
+      compactIdleThreads: "beforeCacheExpires",
+      favorites: "wrong",
+    });
+    const loaded = yield* file.save("changed");
+    assert.equal(loaded.idleCompaction, "off");
+    // Null would have a client copy its own favourites over the entry.
+    assert.deepEqual(loaded.favorites, []);
+
+    const saved = yield* file.read;
+    assert.equal(saved.compactIdleThreads, "beforeCacheExpires");
+    const { idleCompaction: _wrong, ...rest } = saved;
+    yield* file.write({ ...rest, providerInstances: { cursor } });
+    const corrected = yield* file.save("corrected");
+    assert.deepEqual<unknown>(corrected.providerInstances[ProviderInstanceId.make("cursor")], {
+      ...cursor,
+      displayName: "Grok Build",
+      enabled: true,
+    });
+    assert.equal(corrected.idleCompaction, "beforeCacheExpires");
+
+    yield* file.write({ compactIdleThreads: "of" });
+    assert.equal((yield* file.save("changed")).idleCompaction, "off");
+    yield* file.write({ ...(yield* file.read), compactIdleThreads: "beforeCacheExpires" });
+    assert.equal((yield* file.save("corrected")).idleCompaction, "beforeCacheExpires");
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect.each([
+  { label: "instance", invalid: { opencode: { driver: "opencode", accentColor: 5 } } },
+  { label: "map of instances", invalid: [{ driver: "opencode" }] },
+  { label: "instance with a padded key", invalid: { " opencode ": { driver: 5 } } },
+])("no project turns on an unreadable $label", ({ invalid }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const project = ProjectId.make("project");
+    const opencode = ProviderInstanceId.make("opencode");
+    const on = { providerInstances: { [opencode]: { enabled: true } } };
+    const assertOff = (settings: ServerSettings) => {
+      assert.isFalse(resolveProjectProviderInstanceEnabled(settings, project, opencode));
+      const running = deriveProviderInstanceConfigMap(settings)[opencode];
+      assert.isTrue(running === undefined || !resolveProviderInstanceEnabled(running));
+    };
+    yield* file.write({
+      providerInstances: invalid,
+      projectSettingsOverrides: { [project]: on },
+    });
+
+    const loaded = yield* file.service.getSettings;
+    assertOff(loaded);
+    const overrides = loaded.projectSettingsOverrides[project];
+    assertOff(
+      yield* file.service.updateSettings({
+        projectSettingsOverrides: { [project]: { ...overrides, branchNamePrefix: "edited" } },
+      }),
+    );
+    // The switch itself was not edited, so it works again once the instance is readable.
+    assert.deepEqual((yield* file.read).projectSettingsOverrides[project], {
+      ...on,
+      branchNamePrefix: "edited",
+    });
+    assertOff(yield* file.service.updateSettings({ projectSettingsOverrides: { [project]: on } }));
+    assertOff(yield* file.service.getSettings);
+
+    yield* file.write({
+      ...(yield* file.read),
+      providerInstances: { [opencode]: { driver: "opencode", enabled: false } },
+    });
+    const corrected = yield* file.save("corrected");
+    assert.isTrue(resolveProjectProviderInstanceEnabled(corrected, project, opencode));
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("a provider runs without its old settings only once they could be read", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const codex = ProviderInstanceId.make("codex");
+    const config = { homePath: "/work/codex" };
+    yield* file.write({ providerInstances: [1], providers: { codex: config } });
+    const loaded = yield* file.service.getSettings;
+    assert.isFalse(resolveProjectProviderInstanceEnabled(loaded, null, codex));
+    yield* file.write({
+      ...(yield* file.read),
+      providerInstances: { work: { driver: "codex" } },
+    });
+    const corrected = yield* file.save("corrected");
+    assert.deepEqual<unknown>(corrected.providerInstances[codex], { driver: "codex", config });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("every setting that is on by default reads as off when it is invalid", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const defaults = Object.entries(DEFAULT_SERVER_SETTINGS);
+    const onByDefault = defaults.flatMap(([key, value]) => (value === true ? [key] : []));
+    yield* file.write({
+      ...Object.fromEntries(onByDefault.map((key) => [key, "of"])),
+      agentFeedback: { mode: "of" },
+    });
+    const loaded = yield* file.service.getSettings;
+    assert.deepEqual(loaded.agentFeedback, { mode: "off" });
+    assert.deepEqual(
+      Object.entries(loaded).flatMap(([key, value]) =>
+        value === true && onByDefault.includes(key) ? [key] : [],
+      ),
+      // Which commit a new worktree starts from grants nothing.
+      ["newWorktreesStartFromOrigin"],
+    );
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect.each([
+  { setting: "backgroundActivity", invalid: { profile: "battery" }, strict: "battery-saver" },
+  { setting: "backgroundActivityProfile", invalid: "battery", strict: "battery-saver" },
+  { setting: "automaticGitFetchInterval", invalid: "off", strict: 0 },
+])("an invalid $setting is strict until it is corrected", ({ setting, invalid, strict }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const activity = (settings: ServerSettings) => {
+      const resolved = resolveServerBackgroundActivitySettings(settings);
+      return strict === 0
+        ? Duration.toMillis(resolved.automaticGitFetchInterval)
+        : resolved.profile;
+    };
+    yield* file.write({ [setting]: invalid });
+    assert.equal(activity(yield* file.service.getSettings), strict);
+    assert.equal(activity(yield* file.save("changed")), strict);
+    const { [setting]: kept, ...rest } = yield* file.read;
+    assert.deepEqual(kept, invalid);
+    yield* file.write(rest);
+    assert.equal(
+      activity(yield* file.save("corrected")),
+      activity(DEFAULT_SERVER_SETTINGS),
+      "nothing strict is left in the file",
+    );
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const codexInstance = ProviderInstanceId.make("codex");
+
+it.effect("a key with spaces around it is one entry with its trimmed form", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const bad = { driver: "codex", accentColor: 5 };
+    const wrong = { branchNamePrefix: 5, disabledSkills: { " skill ": "yes" } };
+    yield* file.write({
+      providerInstances: { " codex ": bad },
+      textGenerators: { " writer ": 5 },
+      projectAutoPullOverrides: { " old ": "no" },
+      projectSettingsOverrides: { " project ": wrong, " whole ": 5 },
+    });
+    assert.isFalse((yield* file.save("changed")).providerInstances[codexInstance]?.enabled);
+    const saved = yield* file.read;
+    assert.deepEqual(saved.providerInstances, { codex: bad });
+    assert.deepEqual(saved.textGenerators, { writer: 5 });
+    assert.deepEqual(saved.projectSettingsOverrides, {
+      project: { branchNamePrefix: 5, disabledSkills: { skill: "yes" } },
+      whole: 5,
+      old: { defaultAutoPull: "no" },
+    });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect.each([
+  { first: " codex ", second: "codex" },
+  { first: "codex", second: " codex " },
+])("two spellings of one key never replace each other, $first first", ({ first, second }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const entries: Readonly<Record<string, unknown>> = {
+      codex: { driver: "codex", displayName: "Valid" },
+      " codex ": { driver: "codex", accentColor: 5 },
+    };
+    yield* file.write({
+      providerInstances: { [first]: entries[first], [second]: entries[second] },
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, ['providerInstances." codex "']);
+    const loaded = yield* file.save("changed");
+    assert.equal(loaded.providerInstances[codexInstance]?.displayName, "Valid");
+    assert.deepEqual((yield* file.read).providerInstances, entries);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const projectScript = (id: string): ProjectScript => ({
+  id,
+  name: id,
+  command: "make",
+  icon: "build",
+  runOnWorktreeCreate: false,
+});
+
+it.effect.each<{
+  readonly label: string;
+  readonly file: unknown;
+  readonly name: string;
+  readonly mutation?: ProviderInstanceMutation;
+  readonly patch?: ServerSettingsPatch;
+}>([
+  {
+    label: "turning on a provider",
+    file: {
+      providerInstances: {
+        claude_bad: {
+          driver: "claudeAgent",
+          displayName: 7,
+          enabled: true,
+          config: { homePath: "/some/folder" },
+        },
+      },
+    },
+    name: "providerInstances.claude_bad",
+    mutation: {
+      operation: "upsert",
+      instanceId: ProviderInstanceId.make("claude_bad"),
+      instance: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+    },
+  },
+  {
+    label: "resetting a provider",
+    file: { providerInstances: { codex: { driver: "codex", accentColor: 5 } } },
+    name: "providerInstances.codex",
+    mutation: { operation: "remove", instanceId: ProviderInstanceId.make("codex") },
+  },
+  {
+    label: "turning on a provider that names its folder only",
+    file: { providerInstances: { codex: "/some/folder" } },
+    name: "providerInstances.codex",
+    mutation: {
+      operation: "upsert",
+      instanceId: ProviderInstanceId.make("codex"),
+      instance: { driver: ProviderDriverKind.make("codex"), enabled: true },
+    },
+  },
+  {
+    label: "adding a provider to a list of them",
+    file: { providerInstances: [{ driver: "codex", displayName: "Work" }] },
+    name: "providerInstances",
+    mutation: {
+      operation: "create",
+      instanceId: ProviderInstanceId.make("work"),
+      instance: { driver: ProviderDriverKind.make("codex") },
+    },
+  },
+  {
+    label: "removing the valid one of two spellings",
+    file: {
+      providerInstances: {
+        codex: { driver: "codex", displayName: "Valid" },
+        " codex ": { driver: "codex", displayName: "Other" },
+      },
+    },
+    name: 'providerInstances." codex "',
+    mutation: { operation: "remove", instanceId: ProviderInstanceId.make("codex") },
+  },
+  {
+    label: "adding an MCP server of the same name",
+    file: { mcpServers: { docs: { httpAddress: "https://example.com/mcp" } } },
+    name: "mcpServers.docs",
+    patch: {
+      mcpServers: {
+        docs: { enabled: true, transport: { type: "stdio", command: "docs", args: [], env: [] } },
+      },
+    },
+  },
+  {
+    label: "resetting a setting with parts",
+    file: { worktreeCleanup: { mode: "custom", rules: { unknown: 5 } } },
+    name: "worktreeCleanup",
+    patch: { worktreeCleanup: null },
+  },
+  ...["wrong", 7, true].flatMap((invalid) => [
+    {
+      label: `starring a model over ${invalid}`,
+      file: { favorites: invalid },
+      name: "favorites",
+      patch: { favorites: [{ provider: ProviderInstanceId.make("codex"), model: "sol" }] },
+    },
+    {
+      label: `clearing a clean-up that is ${invalid}`,
+      file: { worktreeCleanup: invalid },
+      name: "worktreeCleanup",
+      patch: { worktreeCleanup: null },
+    },
+    {
+      label: `resetting a provider that is ${invalid}`,
+      file: { providerInstances: { codex: invalid } },
+      name: "providerInstances.codex",
+      mutation: { operation: "remove" as const, instanceId: ProviderInstanceId.make("codex") },
+    },
+  ]),
+  {
+    label: "clearing a project with an invalid value of its own",
+    file: { projectSettingsOverrides: { project: { defaultAutoPull: "yes" } } },
+    name: "projectSettingsOverrides.project.defaultAutoPull",
+    patch: { projectSettingsOverrides: { [ProjectId.make("project")]: null } },
+  },
+  {
+    label: "clearing a project with an invalid switch",
+    file: {
+      projectSettingsOverrides: { project: { mcpServers: { docs: { enabled: "no" } } } },
+    },
+    name: "projectSettingsOverrides.project.mcpServers.docs",
+    patch: { projectSettingsOverrides: { [ProjectId.make("project")]: null } },
+  },
+  {
+    label: "clearing a project with an invalid list item",
+    file: {
+      projectSettingsOverrides: { project: { defaultProjectScripts: [{ command: "make" }] } },
+    },
+    name: "projectSettingsOverrides.project.defaultProjectScripts.0",
+    patch: { projectSettingsOverrides: { [ProjectId.make("project")]: null } },
+  },
+  {
+    label: "setting an override in a project that is a list",
+    file: { projectSettingsOverrides: { project: [{ defaultAutoPull: true }] } },
+    name: "projectSettingsOverrides.project",
+    patch: {
+      projectSettingsOverrides: { [ProjectId.make("project")]: { branchNamePrefix: "new" } },
+    },
+  },
+  {
+    label: "putting another driver where old provider settings wait",
+    file: { providerInstances: { codex: null }, providers: { codex: { homePath: "/old" } } },
+    name: "providerSettingsWaiting.codex",
+    mutation: {
+      operation: "upsert",
+      instanceId: ProviderInstanceId.make("codex"),
+      instance: { driver: ProviderDriverKind.make("claudeAgent"), config: {} },
+    },
+  },
+  ...[
+    { old: { shadowHomePath: "/personal" }, edit: { config: { homePath: "/work/codex" } } },
+    { old: { setupMode: "managed" }, edit: { config: { homePath: "/work/codex" } } },
+    {
+      old: { homePath: "/personal" },
+      edit: { environment: [{ name: "CODEX_HOME", value: "/work/codex", sensitive: false }] },
+    },
+  ].map(({ old, edit }) => ({
+    label: `choosing another account than the waiting ${Object.keys(old).join()} with ${Object.keys(edit).join()}`,
+    file: { providerInstances: { codex: null }, providers: { codex: old } },
+    name: "providerSettingsWaiting.codex",
+    mutation: {
+      operation: "upsert" as const,
+      instanceId: ProviderInstanceId.make("codex"),
+      instance: { driver: ProviderDriverKind.make("codex"), ...edit },
+    },
+  })),
+  {
+    label: "setting a source control host where its old settings wait",
+    file: {
+      sourceControlHosts: { github: null },
+      github: { enterpriseHosts: ["old.example.com"] },
+    },
+    name: "github",
+    patch: { sourceControlHosts: { github: { tokens: {} } } },
+  },
+  {
+    label: "adding scripts to a project whose old ones wait",
+    file: {
+      projectSettingsOverrides: { project: null },
+      projectScriptOverrides: { project: [projectScript("old")] },
+    },
+    name: "projectSettingsWaiting.project.defaultProjectScripts",
+    patch: {
+      projectSettingsOverrides: {
+        [ProjectId.make("project")]: { defaultProjectScripts: [projectScript("new")] },
+      },
+    },
+  },
+])("$label is refused while the entry is invalid", ({ file: invalid, name, mutation, patch }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write(invalid);
+    yield* file.save("kept");
+    const before = yield* file.text;
+
+    if (patch !== undefined) {
+      const checked = yield* Effect.flip(file.service.checkUpdate(patch));
+      assert.deepEqual(checked.invalidEntries, [name]);
+    }
+    const error = yield* Effect.flip(
+      mutation === undefined
+        ? file.service.updateSettings(patch ?? {})
+        : file.service.updateProviderInstance(mutation),
+    );
+
+    assert.deepEqual(error.invalidEntries, [name]);
+    assert.include(error.message, name);
+    assert.equal(yield* file.text, before);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+/** The kinds of value the settings file may hold for a setting. */
+type ValueKind = "list" | "map" | "record" | "single";
+const valueKinds = (ast: SchemaAST.AST): ReadonlyArray<ValueKind> =>
+  ast._tag === "Union"
+    ? ast.types.flatMap(valueKinds)
+    : ast._tag === "Suspend"
+      ? valueKinds(ast.thunk())
+      : ast._tag === "Arrays"
+        ? ["list"]
+        : ast._tag === "Objects"
+          ? [
+              ast.indexSignatures.length > 0 && ast.propertySignatures.length === 0
+                ? "map"
+                : "record",
+            ]
+          : ast._tag === "Null" || ast._tag === "Undefined"
+            ? []
+            : ["single"];
+
+/** Every setting, also as a project's override, but for the flags that the server writes itself. */
+const everySetting = (
+  [
+    [[], ServerSettings.fields],
+    [["projectSettingsOverrides", "project"], ProjectSettingsOverrides.fields],
+  ] as const
+).flatMap(([prefix, fields]) =>
+  Object.entries(fields)
+    .filter(([key]) => key !== "projectSettingsFolded" && key !== "providerDisplayNamesMigrated")
+    .map(([key, field]) => ({
+      path: [...prefix, key],
+      kinds: new Set(valueKinds(Schema.toEncoded(field).ast)),
+    })),
+);
+
+const isLostByEdit = (
+  path: ReadonlyArray<string>,
+  raw: unknown,
+  before: unknown,
+  after: unknown,
+) => {
+  const settings = (value: unknown) =>
+    path.reduceRight<unknown>((inner, part) => ({ [part]: inner }), value);
+  return entriesLostByEdit([{ path, raw }], settings(before), settings(after)).length > 0;
+};
+
+it("only a single value replaces an invalid single value, for every setting", () => {
+  const record = { new: "value" };
+  const examples = { list: [["new"]], map: [record], record: [record], single: ["new", 8, true] };
+  const seen = new Set<string>();
+  for (const { path, kinds } of everySetting) {
+    // The server adds to this list itself, and keeps what is invalid in it.
+    if (path[0] === "previousWorktreesDirectories") continue;
+    assert.isAbove(kinds.size, 0, entryName(path));
+    for (const raw of ["wrong", 7.5, true, false]) {
+      for (const kind of kinds) {
+        seen.add(kind);
+        for (const after of examples[kind]) {
+          const label = `${entryName(path)}: ${raw} to ${JSON.stringify(after)}`;
+          const isLost = (before: unknown, next: unknown) => isLostByEdit(path, raw, before, next);
+          assert.equal(isLost(undefined, after), kind !== "single" && raw !== after, label);
+          assert.isTrue(isLost(after, null), `${label} to null`);
+          assert.isTrue(isLost(after, undefined), `${label} to nothing`);
+        }
+      }
+      // Clearing a value that is shown is a choice. One that was not shown is only not given.
+      assert.isFalse(isLostByEdit(path, raw, "shown", ""), entryName(path));
+      assert.isTrue(isLostByEdit(path, raw, undefined, ""), entryName(path));
+    }
+  }
+  assert.sameMembers([...seen], ["list", "map", "record", "single"]);
+});
+
+it("an edit never replaces the parts of an invalid map member that no client was shown", () => {
+  const maps = everySetting.filter(({ kinds }) => kinds.has("map"));
+  assert.isAbove(maps.length, 1);
+  for (const { path } of maps) {
+    const member = [...path, "member"];
+    const name = entryName(member);
+    const isLost = (raw: unknown, before: unknown, after: unknown) =>
+      isLostByEdit(member, raw, before, after);
+    const raw = { on: "yes", key: "old", nested: { key: "old" } };
+    // As an added member arrives: with defaults for what was not given, or with values of its own.
+    for (const key of ["", "old", "new"]) {
+      const after = { on: true, key, nested: { key } };
+      assert.isTrue(isLost(raw, undefined, after), `${name} added with ${key}`);
+      // A member that reads as switched off is shown, but not what else it holds.
+      assert.equal(isLost(raw, { on: false }, after), key !== "old", `${name} turned on, ${key}`);
+    }
+    assert.isFalse(
+      isLost({ on: "yes", key: "old" }, { on: false }, { on: true, key: "new" }),
+      name,
+    );
+    assert.isFalse(isLost("wrong", undefined, "new"), name);
+    assert.isTrue(isLost("wrong", undefined, ""), name);
+    assert.isTrue(isLost("wrong", undefined, { on: true }), name);
+  }
+});
+
+const httpTransport = { type: "http", url: "https://example.com/mcp" };
+const savedVariable = { name: "Token", value: "", sensitive: true, valueRedacted: true };
+const usageSource = (managementKey: string) => ({
+  kind: "http" as const,
+  url: "https://usage.example.com",
+  managementKey,
+  enabled: true,
+});
+const simlockHost = { kind: "simlock" as const, id: "lab", label: "Lab" };
+const easHost = { kind: "eas" as const, id: "expo", label: "Expo" };
+
+it.effect.each<{
+  readonly label: string;
+  readonly file: unknown;
+  readonly name: string;
+  readonly secret?: string;
+  readonly patch: unknown;
+}>([
+  ...["", "new", SECRET_REDACTED].flatMap((key) => [
+    {
+      label: `a usage source added with the key "${key}"`,
+      file: { usageLimitSources: { hub: { ...usageSource(SECRET_REDACTED), enabled: "yes" } } },
+      name: "usageLimitSources.hub",
+      secret: `usage-limit-source-${encodeName("hub")}`,
+      patch: { usageLimitSources: { hub: usageSource(key) } },
+    },
+    {
+      label: `a text generator added with the key "${key}"`,
+      file: {
+        textGenerators: {
+          custom: {
+            kind: "openaiCompatible",
+            baseUrl: "localhost:1234/v1",
+            apiKey: SECRET_REDACTED,
+          },
+        },
+      },
+      name: "textGenerators.custom",
+      secret: `text-generator-${encodeName("custom")}-${encodeName("apiKey")}`,
+      patch: {
+        textGenerators: {
+          custom: { kind: "openaiCompatible", baseUrl: "http://localhost:1234/v1", apiKey: key },
+        },
+      },
+    },
+    {
+      label: `a Simlock host added with the token "${key}"`,
+      file: {
+        simlockDeviceHosts: [
+          { ...simlockHost, gatewayUrl: "lab.example.com", agentToken: SECRET_REDACTED },
+        ],
+      },
+      name: "simlockDeviceHosts.0",
+      secret: `simlock-device-host-${encodeName("lab")}-${encodeName("agentToken")}`,
+      patch: {
+        simlockDeviceHosts: [
+          { ...simlockHost, gatewayUrl: "https://lab.example.com", agentToken: key },
+        ],
+      },
+    },
+    {
+      label: `an Expo host added with the token "${key}"`,
+      file: { easDeviceHosts: [{ ...easHost, accessToken: SECRET_REDACTED, idleMinutes: 0 }] },
+      name: "easDeviceHosts.0",
+      secret: `device-host-${encodeName("expo")}-${encodeName("accessToken")}`,
+      patch: { easDeviceHosts: [{ ...easHost, accessToken: key }] },
+    },
+  ]),
+  {
+    label: "a usage source whose switch is only empty, added with a new key",
+    file: { usageLimitSources: { hub: { ...usageSource(SECRET_REDACTED), enabled: null } } },
+    name: "usageLimitSources.hub",
+    secret: `usage-limit-source-${encodeName("hub")}`,
+    patch: { usageLimitSources: { hub: usageSource("new") } },
+  },
+  {
+    label: "a usage source with its key in the file, sent back as saved",
+    file: { usageLimitSources: { hub: { ...usageSource("in the file"), enabled: null } } },
+    name: "usageLimitSources.hub",
+    patch: { usageLimitSources: { hub: usageSource(SECRET_REDACTED) } },
+  },
+  {
+    label: "an MCP server added with its own token",
+    file: {
+      mcpServers: {
+        docs: { enabled: "yes", transport: { ...httpTransport, headers: [savedVariable] } },
+      },
+    },
+    name: "mcpServers.docs",
+    patch: {
+      mcpServers: {
+        docs: { transport: { ...httpTransport, headers: [{ ...savedVariable, value: "new" }] } },
+      },
+    },
+  },
+  {
+    label: "a project's MCP server with an OAuth client secret",
+    file: {
+      projectSettingsOverrides: {
+        project: {
+          mcpServers: {
+            docs: {
+              enabled: "yes",
+              transport: {
+                ...httpTransport,
+                headers: [],
+                oauth: { clientId: "client", clientSecret: { value: "in the file" } },
+              },
+            },
+          },
+        },
+      },
+    },
+    name: "projectSettingsOverrides.project.mcpServers.docs",
+    patch: {
+      setProjectMcpServer: {
+        projectId: "project",
+        name: "docs",
+        server: {
+          transport: {
+            ...httpTransport,
+            oauth: { clientId: "client", clientSecret: { value: "" } },
+          },
+        },
+      },
+    },
+  },
+  {
+    label: "a provider with a password in its config",
+    file: {
+      providerInstances: {
+        opencode: {
+          driver: "opencode",
+          accentColor: 5,
+          config: { serverUrl: "https://example.com", serverPassword: "in the file" },
+        },
+      },
+    },
+    name: "providerInstances.opencode",
+    patch: {
+      providerInstances: {
+        opencode: {
+          driver: "opencode",
+          accentColor: "#112233",
+          config: { serverUrl: "https://example.com", serverPassword: "" },
+        },
+      },
+    },
+  },
+  {
+    label: "a secret provider added again",
+    file: {
+      secretProviders: { vault: { kind: "one_password", label: 5, config: { account: "a" } } },
+    },
+    name: "secretProviders.vault",
+    patch: {
+      secretProviders: {
+        vault: { kind: "one_password", label: "Vault", config: { account: "b" } },
+      },
+    },
+  },
+  {
+    label: "a source control host whose old tokens wait",
+    file: { sourceControlHosts: { github: null }, github: { tokens: { "github.com": "old" } } },
+    name: "github",
+    patch: { sourceControlHosts: { github: { tokens: { "github.com": "" } } } },
+  },
+])("$label loses nothing of the invalid entry", ({ file: invalid, name, secret, patch }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const stored = new TextEncoder().encode("stored");
+    if (secret !== undefined) yield* secrets.set(secret, stored);
+    yield* file.write(invalid);
+    yield* file.save("kept");
+    const before = yield* file.text;
+
+    const decoded = yield* decodeServerSettingsPatch(patch);
+    const error = yield* Effect.flip(file.service.updateSettings(decoded));
+
+    assert.deepEqual(error.invalidEntries, [name]);
+    assert.equal(yield* file.text, before);
+    if (secret !== undefined) assert.deepEqual(yield* secrets.get(secret), Option.some(stored));
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+const wrongSecrets = [123456, true, ["made-up"], { provider: 5, reference: "made-up" }];
+const secretSettings = [
+  ...[...PROVIDER_SECRET_SHAPES].flatMap(([driver, shapes]) =>
+    [...shapes].map(([field, shape]) => ({
+      name: `providerInstances.${driver}`,
+      field,
+      shape,
+      fileWith: (value: unknown) => ({
+        providerInstances: { [driver]: { driver, enabled: true, config: { [field]: value } } },
+      }),
+    })),
+  ),
+  ...[...SOURCE_CONTROL_SECRET_SHAPES].flatMap(([kind, shapes]) =>
+    [...shapes].map(([field, shape]) => ({
+      name: `sourceControlHosts.${kind}`,
+      field,
+      shape,
+      fileWith: (value: unknown) => ({ sourceControlHosts: { [kind]: { [field]: value } } }),
+    })),
+  ),
+];
+
+it("the schemas have secret fields of both shapes, for providers and for source control", () => {
+  assert.includeMembers(
+    secretSettings.map(({ name, field, shape }) => `${name}.${field}: ${shape}`),
+    [
+      "providerInstances.opencode.serverPassword: value",
+      "providerInstances.antigravity.apiKey: value",
+      "sourceControlHosts.github.tokens: record",
+    ],
+  );
+});
+
+it.effect.each(secretSettings)(
+  "a secret of a wrong type in $name, $field, is kept, named and shown to nobody",
+  ({ name, field, shape, fileWith }) =>
+    Effect.gen(function* () {
+      const file = yield* settingsFile;
+      const values: ReadonlyArray<unknown> =
+        shape === "value"
+          ? [...wrongSecrets, { "example.com": "made-up" }]
+          : [
+              ...wrongSecrets,
+              "made-up",
+              { "example.com": 123456 },
+              // One secret store entry would hold both.
+              { "Example.com": "made-up", "example.com": "made-up too" },
+            ];
+      const namesOf = (value: unknown) => {
+        if (name.startsWith("providerInstances")) return [name];
+        const hosts = Object.keys(Object(value)).filter((key) => /example.com$/i.test(key));
+        return shape === "record" && hosts.length > 0
+          ? hosts.map((host) => `${name}.${field}.${host}`)
+          : [`${name}.${field}`];
+      };
+      for (const value of values) {
+        const written = fileWith(value);
+        yield* file.write(written);
+        assert.sameMembers(yield* skippedSettingsEntries, namesOf(value));
+        const settings = yield* file.save(`changed ${JSON.stringify(value).length}`);
+        const [setting = "", id = ""] = name.split(".");
+        const saved = yield* file.read;
+        assert.deepEqual(saved[setting], Object.entries(written)[0]?.[1]);
+        assert.notInclude(JSON.stringify(settings), "made-up");
+        assert.notInclude(JSON.stringify(settings), "123456");
+        if (setting === "providerInstances") {
+          assert.isFalse(settings.providerInstances[ProviderInstanceId.make(id)]?.enabled);
+        }
+      }
+      // A valid secret is stored, and one that holds nothing makes nothing invalid.
+      for (const value of [shape === "value" ? "valid" : { "example.com": "valid" }, null, {}]) {
+        yield* file.write(fileWith(value));
+        yield* file.save("valid");
+        assert.deepEqual(yield* skippedSettingsEntries, []);
+      }
+    }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect.each([
+  { label: "the old block", block: "providers", instance: undefined },
+  { label: "the old block of a saved instance", block: "providers", instance: { enabled: true } },
+  { label: "settings that wait", block: "providerSettingsWaiting", instance: undefined },
+])("a provider secret of a wrong type in $label is kept until it is corrected", (row) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const opencode = ProviderInstanceId.make("opencode");
+    const config = { serverUrl: "https://example.com", serverPassword: 123456 };
+    yield* file.write({
+      [row.block]: { opencode: { enabled: true, ...config } },
+      ...(row.instance && {
+        providerInstances: { opencode: { driver: "opencode", ...row.instance } },
+      }),
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, [`${row.block}.opencode`]);
+    const loaded = yield* file.save("changed");
+    assert.isFalse(loaded.providerInstances[opencode]?.enabled);
+    const saved = yield* file.read;
+    assert.deepEqual(saved.providerInstances.opencode, {
+      driver: "opencode",
+      enabled: true,
+      config,
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, ["providerInstances.opencode"]);
+    // Even an empty one would run its migration, for every provider, once more.
+    assert.isUndefined(saved.providers);
+    const text = yield* file.text;
+    yield* file.service.updateSettings({}, () => false);
+    assert.equal(yield* file.text, text);
+
+    yield* file.write(JSON.parse(text.replace("123456", '"123456"')));
+    const corrected = yield* file.save("corrected");
+    assert.deepEqual<unknown>(corrected.providerInstances[opencode], {
+      driver: "opencode",
+      enabled: true,
+      config: { ...config, serverPassword: "123456" },
+    });
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect.each([
+  {
+    label: "a password that cannot be read",
+    old: { serverPassword: 123456, serverUrl: "https://old.example.com", binaryPath: "/old" },
+    waiting: { serverUrl: "https://example.com" },
+    merged: { serverUrl: "https://example.com", binaryPath: "/old" },
+  },
+  {
+    label: "a password",
+    old: { serverPassword: "old", serverUrl: "https://old.example.com" },
+    waiting: { serverUrl: "https://example.com" },
+    merged: { serverUrl: "https://example.com" },
+  },
+  {
+    label: "an address",
+    old: { serverUrl: "https://old.example.com" },
+    waiting: { serverPassword: "waiting" },
+    merged: { serverPassword: "waiting" },
+  },
+  {
+    label: "a password for the same address",
+    old: { serverPassword: "old", serverUrl: "https://example.com/" },
+    waiting: { serverUrl: "https://example.com" },
+    merged: { serverPassword: "old", serverUrl: "https://example.com" },
+  },
+])("an old block with $label sends no password to another address", ({ old, waiting, merged }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const opencode = ProviderInstanceId.make("opencode");
+    yield* file.write({
+      providers: { opencode: old },
+      providerSettingsWaiting: { opencode: waiting },
+    });
+    const loaded = yield* file.save("changed");
+    assert.deepEqual<unknown>(loaded.providerInstances[opencode]?.config, merged);
+
+    yield* file.write({
+      providers: { opencode: old },
+      providerSettingsWaiting: { opencode: waiting },
+      providerInstances: { opencode: { driver: "opencode", accentColor: 5 } },
+    });
+    yield* file.save("changed");
+    yield* file.write({
+      ...(yield* file.read),
+      providerInstances: { opencode: { driver: "opencode" } },
+    });
+    const corrected = yield* file.save("corrected");
+    assert.deepEqual<unknown>(corrected.providerInstances[opencode]?.config, merged);
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+const gitHubToken = (serverHost: string) =>
+  sourceControlHostSecretName({ kind: "github", field: "tokens", serverHost });
+
+it.effect.each([
+  { label: "source control host", block: "sourceControlHosts.github" },
+  { label: "old source control block", block: "github" },
+])("one unreadable token leaves the rest of the $label in use", ({ block }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const stored = new TextEncoder().encode("stored");
+    const isOld = block === "github";
+    const slot = isOld ? `github-token-${encodeName("stored.example.com")}` : "";
+    yield* secrets.set(isOld ? slot : gitHubToken("stored.example.com"), stored);
+    const hosts = {
+      "github.com": { enabled: false },
+      "ghe.example.com": {
+        account: "pinned",
+        owners: { acme: "work" },
+        repositories: { "acme/app": "bot" },
+      },
+    };
+    const github = {
+      hosts,
+      tokens: {
+        "ghe.example.com": 123456,
+        "null.example.com": null,
+        "other.example.com": "valid",
+        "stored.example.com": SECRET_REDACTED,
+      },
+      signIns: { "github.com": { provider: "vault", reference: "session" } },
+    };
+    yield* file.write(isOld ? { github } : { sourceControlHosts: { github } });
+    assert.sameMembers(yield* skippedSettingsEntries, [
+      `${block}.tokens.ghe.example.com`,
+      `${block}.signIns.github.com`,
+    ]);
+    const { settings } = GitHubDefinition;
+    const inUse = { "other.example.com": "valid", "stored.example.com": "stored" };
+    for (const read of [file.service.getSettings, file.save("changed")]) {
+      const used = readSourceControlHostSettings(settings, (yield* read).sourceControlHosts.github);
+      assert.isFalse(used.hosts["github.com"]?.enabled);
+      assert.deepEqual<unknown>(used.hosts["ghe.example.com"], {
+        enabled: true,
+        ...hosts["ghe.example.com"],
+      });
+      assert.deepEqual<unknown>(used.tokens, inUse);
+    }
+    const saved = yield* file.read;
+    assert.isUndefined(saved.github);
+    assert.equal(saved.sourceControlHosts.github.tokens["ghe.example.com"], 123456);
+    assert.deepEqual(saved.sourceControlHosts.github.signIns, github.signIns);
+    assert.deepEqual(yield* secrets.get(gitHubToken("stored.example.com")), Option.some(stored));
+
+    // Another field and a new token for that host can be saved from a client.
+    yield* file.service.updateSettings({
+      sourceControlHosts: { github: { hosts: { "github.com": { enabled: true } } } },
+    });
+    assert.equal((yield* file.read).sourceControlHosts.github.tokens["ghe.example.com"], 123456);
+    yield* file.service.updateSettings({
+      sourceControlHosts: { github: { tokens: { "ghe.example.com": "new" } } },
+    });
+    assert.deepEqual((yield* file.save("corrected")).sourceControlHosts.github?.tokens, {
+      ...inUse,
+      "ghe.example.com": "new",
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, [
+      "sourceControlHosts.github.signIns.github.com",
+    ]);
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("two spellings of a host are one if no token would be lost, and else both wait", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const stored = new TextEncoder().encode("stored");
+    const old = `github-token-${encodeName("github.com")}`;
+    const hosts = { "github.com": { enabled: false } };
+    const spelled = (first: unknown, second: unknown) => ({
+      hosts,
+      tokens: { "GitHub.com": first, "github.com": second },
+    });
+    for (const [first, second, token] of [
+      ["same", "same", "same"],
+      [SECRET_REDACTED, SECRET_REDACTED, "stored"],
+      ["only", "", "only"],
+      ["only", null, "only"],
+    ] as const) {
+      for (const isOld of [false, true]) {
+        yield* secrets.set(isOld ? old : gitHubToken("github.com"), stored);
+        const github = spelled(first, second);
+        yield* file.write(isOld ? { github } : { sourceControlHosts: { github } });
+        assert.deepEqual(yield* skippedSettingsEntries, []);
+        const { sourceControlHosts } = yield* file.save("changed");
+        assert.deepEqual<unknown>(sourceControlHosts.github, {
+          hosts,
+          tokens: { "github.com": token },
+        });
+      }
+    }
+    for (const isOld of [false, true]) {
+      yield* secrets.remove(gitHubToken("github.com"));
+      yield* secrets.set(isOld ? old : gitHubToken("github.com"), stored);
+      const github = spelled(SECRET_REDACTED, "other");
+      yield* file.write(isOld ? { github } : { sourceControlHosts: { github } });
+      const { sourceControlHosts } = yield* file.save("changed");
+      assert.deepEqual<unknown>(sourceControlHosts.github?.hosts, hosts);
+      assert.deepEqual((yield* file.read).sourceControlHosts.github, github);
+      assert.deepEqual(yield* secrets.get(gitHubToken("github.com")), Option.some(stored));
+      const names = ["GitHub.com", "github.com"].map(
+        (host) => `sourceControlHosts.github.tokens.${host}`,
+      );
+      assert.sameMembers(yield* skippedSettingsEntries, names);
+      // The new token would be one more of two that disagree.
+      const refused = yield* Effect.flip(
+        file.service.updateSettings({
+          sourceControlHosts: { github: { tokens: { "github.com": "new" } } },
+        }),
+      );
+      assert.deepEqual(refused.invalidEntries, ["sourceControlHosts.github.tokens.GitHub.com"]);
+    }
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("a number that JavaScript would round keeps its digits in the file", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const { settingsPath } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const long = "98765432109876543210";
+    const invalid = [
+      `"providerInstances": { "opencode": { "driver": "opencode", "config": { "serverPassword": ${long} } } }`,
+      `"sourceControlHosts": { "github": { "tokens": { "example.com": ${long} } } }`,
+      `"github": { "tokens": { "example.com": ${long} } }`,
+      `"bitbucket": { "apiToken": ${long} }`,
+      `"providers": { "opencode": { "serverPassword": ${long} } }`,
+      `"providerInstances": [1], "providers": { "opencode": { "serverPassword": ${long} } }`,
+      `"cloudSpeechCredentials": { "openai": ${long} }`,
+      `"agentFeedback": 1.50`,
+    ];
+    for (const entry of invalid) {
+      yield* fs.writeFileString(settingsPath, `{ ${entry} }`);
+      yield* file.save("changed");
+      const settings = yield* file.save("changed again");
+      const text = yield* file.text;
+      assert.include(text, entry.includes(long) ? `: ${long}` : ": 1.50", entry);
+      assert.notInclude(JSON.stringify(settings), long.slice(0, 15));
+      assert.isAbove((yield* skippedSettingsEntries).length, 0, entry);
+    }
+    // A valid number is a number, however it is written.
+    yield* fs.writeFileString(settingsPath, `{ "usageHistoryRetentionDays": 30.0 }`);
+    assert.equal((yield* file.save("valid")).usageHistoryRetentionDays, 30);
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect.each([
+  { label: "a provider", instances: { codex: { driver: "codex", accentColor: 5 } } },
+  { label: "the map of providers", instances: [1] },
+])("settings that wait for $label outlast an old block for it", ({ instances }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const waiting = { codex: { homePath: "/waiting" }, cursor: { binaryPath: "/waiting" } };
+    for (const providers of [
+      {},
+      { opencode: {} },
+      { codex: {} },
+      { codex: { homePath: "/old", binaryPath: "/old" }, cursor: { apiEndpoint: "/old" } },
+    ]) {
+      yield* file.write({
+        providers,
+        providerSettingsWaiting: waiting,
+        providerInstances: instances,
+      });
+      yield* file.save("changed");
+      yield* file.save("changed again");
+      const saved = yield* file.read;
+      assert.equal(saved.providerSettingsWaiting.codex.homePath, "/waiting");
+      const readable = Array.isArray(saved.providerInstances) ? {} : saved.providerInstances;
+      yield* file.write({
+        ...saved,
+        providerInstances: { ...readable, codex: { driver: "codex" } },
+      });
+      const corrected = yield* file.save("corrected");
+      // What waits was read first. The old block only adds what it lacks.
+      const { homePath: _old, ...added } = { homePath: "", ...providers.codex };
+      assert.deepEqual<unknown>(corrected.providerInstances[codexInstance]?.config, {
+        ...added,
+        ...waiting.codex,
+      });
+      assert.deepEqual<unknown>(
+        corrected.providerInstances[ProviderInstanceId.make("cursor")]?.config,
+        { ...providers.cursor, ...waiting.cursor },
+      );
+    }
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("a device host with another id is added beside an invalid one", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const invalid = { ...simlockHost, gatewayUrl: "lab.example.com" };
+    yield* file.write({ simlockDeviceHosts: [invalid] });
+    const patch = yield* decodeServerSettingsPatch({
+      simlockDeviceHosts: [{ ...simlockHost, id: "other", gatewayUrl: "https://lab.example.com" }],
+    });
+    yield* file.service.updateSettings(patch);
+    const { simlockDeviceHosts } = yield* file.read;
+    assert.deepEqual(simlockDeviceHosts[0], invalid);
+    assert.equal(simlockDeviceHosts[1].id, "other");
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect.each([
+  { invalid: "/older", list: ["/older", "/old"], skipped: [] },
+  { invalid: 7, list: [7, "/old"], skipped: ["previousWorktreesDirectories.0"] },
+  {
+    invalid: { folder: "/older" },
+    list: [{ folder: "/older" }, "/old"],
+    skipped: ["previousWorktreesDirectories.0"],
+  },
+  { invalid: null, list: ["/old"], skipped: [] },
+])("the worktrees folder can change while the list of earlier ones is $invalid", (row) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write({ worktreesDirectory: "/old", previousWorktreesDirectories: row.invalid });
+    const settings = yield* file.service.updateSettings({ worktreesDirectory: "/new" });
+    assert.equal(settings.worktreesDirectory, "/new");
+    assert.include(settings.previousWorktreesDirectories, "/old");
+    const saved = yield* file.save("changed").pipe(Effect.andThen(file.read));
+    assert.deepEqual(saved.previousWorktreesDirectories, row.list);
+    assert.deepEqual(yield* skippedSettingsEntries, row.skipped);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it("an entry's name shows what its keys hold that nobody can see", () => {
+  for (const [key, name] of [
+    ["docs", "docs"],
+    ["gpt-5.5", "gpt-5.5"],
+    ["caf\u00e9", "caf\u00e9"],
+    [" docs ", '" docs "'],
+    ["", '""'],
+    ["docs\n", '"docs\\n"'],
+    ["docs\u200b", '"docs\\u200b"'],
+    ["\ufeffdocs", '"\\ufeffdocs"'],
+    ["do\u00a0cs", '"do\\u00a0cs"'],
+    ["do\u00adcs", '"do\\u00adcs"'],
+    ["docs\u202e", '"docs\\u202e"'],
+    ["docs\u0007", '"docs\\u0007"'],
+    ["docs\u009b", '"docs\\u009b"'],
+    ["docs\u3164", '"docs\\u3164"'],
+    ["docs\u{e0001}", '"docs\\udb40\\udc01"'],
+  ] as const) {
+    assert.equal(entryName(["mcpServers", key]), `mcpServers.${name}`);
+  }
+  assert.equal(entryName(["deviceHosts", 0]), "deviceHosts.0");
+});
+
+it.effect("what an invalid project setting read as is not left behind once it is removed", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write({
+      projectSettingsOverrides: { whole: [1], setting: { defaultAutoPull: "yes" } },
+    });
+    yield* file.save("changed");
+    yield* file.save("changed again");
+    yield* file.write({
+      ...(yield* file.read),
+      projectSettingsOverrides: { whole: {}, setting: {} },
+    });
+    const { projectSettingsOverrides } = yield* file.save("corrected");
+    assert.deepEqual<unknown>(projectSettingsOverrides, { whole: {}, setting: {} });
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const addWorkProvider: ProviderInstanceMutation = {
+  operation: "create",
+  instanceId: ProviderInstanceId.make("work"),
+  instance: { driver: ProviderDriverKind.make("codex") },
+};
+const docsServer: McpServerConfig = {
+  enabled: true,
+  transport: { type: "stdio", command: "docs", args: [], env: [] },
+};
+const addDocsServer = { mcpServers: { [McpServerName.make("docs")]: docsServer } };
+
+it.effect.each<{
+  readonly invalid: Readonly<Record<string, unknown>>;
+  readonly edit: ProviderInstanceMutation | ServerSettingsPatch;
+}>([
+  { invalid: { providerInstances: null }, edit: addWorkProvider },
+  { invalid: { providerInstances: [] }, edit: addWorkProvider },
+  { invalid: { providerInstances: "" }, edit: addWorkProvider },
+  { invalid: { mcpServers: { docs: null } }, edit: addDocsServer },
+  { invalid: { mcpServers: { docs: {} } }, edit: addDocsServer },
+  { invalid: { mcpServers: { docs: { httpAddress: null, headers: [] } } }, edit: addDocsServer },
+  {
+    invalid: { projectSettingsOverrides: { project: { defaultProjectScripts: [null] } } },
+    edit: { projectSettingsOverrides: { [ProjectId.make("project")]: null } },
+  },
+])("an edit may replace an invalid entry that holds nothing, $invalid", ({ invalid, edit }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write(invalid);
+    assert.lengthOf(yield* skippedSettingsEntries, 1);
+    if ("operation" in edit) yield* file.service.updateProviderInstance(edit);
+    else yield* file.service.updateSettings(edit);
+    assert.deepEqual(yield* skippedSettingsEntries, []);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("old provider settings survive an edit over an empty list of instances", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const codex = ProviderInstanceId.make("codex");
+    const config = { homePath: "/some/folder" };
+    yield* file.write({ providerInstances: null, providers: { codex: config } });
+    yield* file.service.updateProviderInstance(addWorkProvider);
+    const { providerInstances } = yield* file.save("changed");
+    assert.property(providerInstances, "work");
+    assert.deepEqual<unknown>(providerInstances[codex]?.config, config);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+const upsertProvider = (id: string, instance: object): ProviderInstanceMutation => ({
+  operation: "upsert",
+  instanceId: ProviderInstanceId.make(id),
+  instance: { driver: ProviderDriverKind.make(id), ...instance },
+});
+
+it.effect.each([
+  { providerInstances: null },
+  { providerInstances: { codex: null } },
+  { providerInstances: { codex: {} } },
+  { providerInstances: { codex: { config: {} } } },
+  { providerInstances: { codex: { driver: "codex", accentColor: 5 } } },
+])("an edit with a config keeps the old settings that wait, $providerInstances", (invalid) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const old = { enabled: false, homePath: "/work/codex", setupMode: "managed" };
+    for (const [edit, enabled] of [
+      [{ enabled: true }, true],
+      // Left out of the edit, the old switch still counts.
+      [{}, false],
+    ] as const) {
+      yield* file.write({ ...invalid, providers: { codex: old } });
+      yield* file.service.updateProviderInstance(
+        upsertProvider("codex", {
+          ...edit,
+          accentColor: "#112233",
+          config: { setupMode: "existing" },
+        }),
+      );
+      const saved = yield* file.save("changed");
+      assert.deepEqual<unknown>(saved.providerInstances[codexInstance], {
+        driver: "codex",
+        enabled,
+        accentColor: "#112233",
+        config: { homePath: "/work/codex", setupMode: "existing" },
+      });
+      const text = yield* file.read;
+      assert.notProperty(text, "providers");
+      assert.notProperty(text, "providerSettingsWaiting");
+    }
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("an edit that sends back the switch of an invalid entry keeps the old one", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    for (const [invalid, enabled] of [
+      [null, true],
+      [{ driver: "codex", enabled: false, accentColor: 5 }, false],
+    ] as const) {
+      yield* file.write({
+        providerInstances: { codex: invalid },
+        providers: { codex: { enabled: true, homePath: "/work/codex" } },
+      });
+      const shown = (yield* file.save("changed")).providerInstances[codexInstance];
+      assert.equal(shown?.enabled, false);
+      const saved = yield* file.service.updateProviderInstance(
+        upsertProvider("codex", { ...shown, accentColor: "#112233" }),
+      );
+      assert.deepEqual<unknown>(saved.providerInstances[codexInstance], {
+        driver: "codex",
+        enabled,
+        accentColor: "#112233",
+        config: { homePath: "/work/codex" },
+      });
+    }
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+/** Config fields that decide neither the account nor the endpoint. A new field counts as one that does until it is listed. */
+const FIELDS_WITHOUT_ACCOUNT = new Set([
+  "enabled",
+  "binaryPath",
+  "customModels",
+  "autoCompactWindow",
+  "idleCompaction",
+]);
+
+it.each(BUILT_IN_DRIVERS.map((driver) => [driver.driverKind, driver] as const))(
+  "old %s settings never decide the account of an edit that chooses one",
+  (kind, { configSchema }) => {
+    const id = ProviderInstanceId.make(kind);
+    const { ast } = Schema.toEncoded(configSchema);
+    assert.isTrue(SchemaAST.isObjects(ast));
+    const fields = SchemaAST.isObjects(ast)
+      ? ast.propertySignatures.map(({ name }) => String(name))
+      : [];
+    const defaults = new Map(Object.entries(Schema.decodeSync(configSchema)({})));
+    const merge = (old: Readonly<Record<string, unknown>>, edit: object) =>
+      mergeWaitingProviderSettings(
+        [{ path: ["providers", kind], raw: old, target: ["providerInstances", kind] }],
+        {},
+        { [id]: { driver: kind, ...edit } },
+      );
+    const account = fields.filter((field) => !FIELDS_WITHOUT_ACCOUNT.has(field));
+    const waiting = Object.fromEntries(account.map((field) => [field, "waiting"]));
+    const environment = [{ name: "SOME_ACCOUNT", value: "chosen", sensitive: false }];
+
+    for (const chosen of account) {
+      const config = { [chosen]: "chosen" };
+      for (const field of account.filter((other) => other !== chosen)) {
+        const label = `${chosen} over a waiting ${field}`;
+        assert.deepEqual(
+          merge({ [field]: "waiting" }, { config }).lost,
+          [`providers.${kind}`],
+          label,
+        );
+        const unset = { [field]: defaults.get(field) ?? "existing" };
+        assert.deepEqual(merge(unset, { config }).lost, [], `${chosen} over a default ${field}`);
+      }
+      assert.deepEqual(merge({ [chosen]: "waiting" }, { config }), {
+        providerInstances: { [id]: { driver: kind, config } },
+        lost: [],
+      });
+      assert.deepEqual(merge({ [chosen]: "waiting" }, { environment }).lost, [`providers.${kind}`]);
+    }
+    for (const field of fields.filter((name) => FIELDS_WITHOUT_ACCOUNT.has(name))) {
+      const config = { [field]: "chosen" };
+      assert.deepEqual(merge({ ...waiting, binaryPath: "waiting" }, { config }), {
+        providerInstances: {
+          [id]: { driver: kind, config: { ...waiting, binaryPath: "waiting", ...config } },
+        },
+        lost: [],
+      });
+    }
+  },
+);
+
+it.effect("old settings that an invalid entry's own config outranks stay out of an edit", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const config = { homePath: "/new" };
+    yield* file.write({
+      providerInstances: { codex: { driver: "codex", accentColor: 5, config } },
+      providers: { codex: { binaryPath: "/old/codex" } },
+    });
+    const edit = (homePath: string) =>
+      file.service.updateProviderInstance(
+        upsertProvider("codex", { accentColor: "#112233", config: { homePath } }),
+      );
+    // No client was shown the config, so one of its own does not correct it.
+    const refused = yield* Effect.flip(edit("/newer"));
+    assert.deepEqual(refused.invalidEntries, ["providerInstances.codex"]);
+    const edited = yield* edit(config.homePath);
+    assert.deepEqual<unknown>(edited.providerInstances[codexInstance]?.config, config);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("an old password that waits is kept, but never for another address", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const store = yield* ServerSecretStore.ServerSecretStore;
+    const opencode = ProviderInstanceId.make("opencode");
+    const old = { serverUrl: "https://old.example.com", serverPassword: "saved" };
+    yield* file.write({ providerInstances: null, providers: { opencode: old } });
+    yield* file.service.getSettings;
+    const before = yield* file.text;
+    const refused = yield* Effect.flip(
+      file.service.updateProviderInstance(
+        upsertProvider("opencode", { config: { serverUrl: "https://new.example.com" } }),
+      ),
+    );
+    assert.deepEqual(refused.invalidEntries, ["providers.opencode"]);
+    assert.equal(yield* file.text, before);
+
+    for (const [local, edit] of [
+      [{ serverPassword: "saved" }, { serverUrl: "" }],
+      [{ serverUrl: "" }, { serverPassword: "new" }],
+    ] as const) {
+      yield* file.write({ providerInstances: null, providers: { opencode: local } });
+      const merged = yield* file.service.updateProviderInstance(
+        upsertProvider("opencode", { config: edit }),
+      );
+      assert.deepEqual<unknown>(merged.providerInstances[opencode]?.config, { ...local, ...edit });
+    }
+
+    yield* file.write({ providerInstances: null, providers: { opencode: old } });
+    const saved = yield* file.service.updateProviderInstance(
+      upsertProvider("opencode", { config: { binaryPath: "/bin/opencode" } }),
+    );
+    assert.deepEqual<unknown>(saved.providerInstances[opencode]?.config, {
+      ...old,
+      binaryPath: "/bin/opencode",
+    });
+    assert.notInclude(yield* file.text, "saved");
+    const name = `provider-config-${encodeName("opencode")}-${encodeName("opencode")}-${encodeName("serverPassword")}`;
+    assert.isTrue(Option.isSome(yield* store.get(name)));
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("a provider can be removed beside an empty entry with another spelling of its key", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write({
+      providerInstances: { codex: { driver: "codex", displayName: "Valid" }, " codex ": {} },
+    });
+    yield* file.service.updateProviderInstance({ operation: "remove", instanceId: codexInstance });
+    assert.notProperty(yield* file.read, "providerInstances");
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
+
+it.effect("an edit that leaves out nothing of an invalid entry corrects it", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const project = ProjectId.make("project");
+    yield* file.write({
+      agentFeedback: { mode: "of" },
+      defaultRuntimeMode: "approval",
+      automaticGitFetchInterval: "off",
+      projectSettingsOverrides: {
+        [project]: { mcpServers: { docs: { enabled: "no" } }, defaultAutoPull: "yes" },
+      },
+    });
+    yield* file.service.updateSettings({
+      agentFeedback: { mode: "auto" },
+      defaultRuntimeMode: "auto-accept-edits",
+      automaticGitFetchInterval: Duration.minutes(2),
+      projectSettingsOverrides: {
+        [project]: { mcpServers: { docs: { enabled: true } }, defaultAutoPull: true },
+      },
+    });
+    assert.deepEqual(yield* skippedSettingsEntries, []);
+    const saved = yield* file.read;
+    assert.equal(saved.defaultRuntimeMode, "auto-accept-edits");
+    assert.deepEqual(saved.projectSettingsOverrides, {
+      [project]: { mcpServers: { docs: { enabled: true } }, defaultAutoPull: true },
+    });
+  }).pipe(Effect.provide(layerSettingsFile)),
 );

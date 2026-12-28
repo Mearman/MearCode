@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { OpeningThread } from "@t3tools/client-runtime/state/opening-thread";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import type {
   EnvironmentThreadOutline,
@@ -139,6 +140,15 @@ export function useTimelineVisibleTurnItems(
     ref === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(ref),
+  );
+}
+
+const NO_OPENING_THREAD_ATOM = Atom.make<OpeningThread | null>(null);
+
+/** What the thread shows from its list row until its detail arrives; null once it has. */
+export function useOpeningThread(ref: ScopedThreadRef | null): OpeningThread | null {
+  return useAtomValue(
+    ref === null ? NO_OPENING_THREAD_ATOM : environmentThreadDetails.openingThreadAtom(ref),
   );
 }
 
