@@ -142,8 +142,7 @@ function conversationThread(
           (candidate.firstRunOrdinal ?? 0) >= (freshStart?.ordinal ?? 0) &&
           !isSideConversation(candidate),
       )
-      .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
-    active
+      .sort((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ?? active
   );
 }
 
@@ -171,7 +170,7 @@ function threadPosition(projection: QueueHoldProjection): QueuePosition {
         : instanceIds.filter((instanceId) => {
             const newest = sessions
               .filter(({ providerInstanceId }) => providerInstanceId === instanceId)
-              .toSorted(
+              .sort(
                 (left, right) =>
                   DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
               )[0];
