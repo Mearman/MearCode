@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2ProviderRetry,
+  type ProviderFailureKind,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -53,6 +54,17 @@ const REQUEST_TOO_LARGE_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)
 const REQUEST_TOO_LARGE_REASON = /\b(?:Request Entity|Payload|Content) Too Large\b/u;
 const REQUEST_TOO_LARGE_MESSAGE =
   "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.";
+
+// Codex's and Copilot's error kinds, OpenCode's error name and OpenAI's error code.
+const CONTEXT_TOO_LARGE_CODES: ReadonlySet<string> = new Set([
+  "contextWindowExceeded",
+  "context_limit",
+  "ContextOverflowError",
+  "context_length_exceeded",
+]);
+// Most agents pass on only the model API's sentence: Anthropic's, OpenAI's, Gemini's and Codex's.
+const CONTEXT_TOO_LARGE_MESSAGE =
+  /\bprompt is too long\b|\bmaximum context length\b|\bcontext_length_exceeded\b|\bexceeds? (?:(?:the|this|your) )?(?:model's )?context (?:window|limit|length)\b|\binput token count\b[^\n]{0,40}\bexceeds\b|\bout of room in the model's context window\b/iu;
 
 const PROVIDER_FAILURE_CATEGORIES: Partial<
   Record<string, { readonly summary: string; readonly guidance: string }>
@@ -379,6 +391,29 @@ function boundedText(value: string, maxLength: number): string {
 
 const decodeVerificationUrl = Schema.decodeUnknownOption(GoogleAccountVerificationUrl);
 
+const failsByContent = (failureClass: OrchestrationV2ProviderFailureClass) =>
+  failureClass === "provider_error" ||
+  failureClass === "validation_error" ||
+  failureClass === "unknown";
+
+/** A failure that ended a compaction, or that came because one had failed before it. */
+export const asCompactionFailure = (
+  failure: OrchestrationV2ProviderFailure,
+): OrchestrationV2ProviderFailure =>
+  failsByContent(failure.class)
+    ? { ...failure, kind: "compaction_failed" satisfies ProviderFailureKind }
+    : failure;
+
+function failureTitle(failure: OrchestrationV2ProviderFailure): string {
+  if (failure.class === "usage_limit") return "Usage limit reached";
+  if (failure.kind === ("context_too_large" satisfies ProviderFailureKind)) {
+    return "Context too large";
+  }
+  return failure.kind === ("compaction_failed" satisfies ProviderFailureKind)
+    ? "Context compaction failed"
+    : "Provider error";
+}
+
 export function makeProviderFailure(input: {
   readonly cause?: unknown;
   readonly message?: string | undefined;
@@ -386,6 +421,8 @@ export function makeProviderFailure(input: {
   readonly quotedFrom?: string | undefined;
   readonly code?: string | null | undefined;
   readonly class?: OrchestrationV2ProviderFailureClass;
+  /** For a provider that says so in its own way; its codes and usual sentences are recognised. */
+  readonly kind?: ProviderFailureKind | undefined;
   readonly retryable?: boolean | null;
   readonly resetAt?: string | null;
   readonly verificationUrl?: unknown;
@@ -406,9 +443,18 @@ export function makeProviderFailure(input: {
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));
+  const failureClass = input.class ?? "unknown";
+  const kind =
+    input.kind ??
+    (requestTooLarge ||
+    CONTEXT_TOO_LARGE_CODES.has(code ?? "") ||
+    CONTEXT_TOO_LARGE_MESSAGE.test(message)
+      ? "context_too_large"
+      : undefined);
 
   return {
-    class: input.class ?? "unknown",
+    class: failureClass,
+    ...(kind !== undefined && failsByContent(failureClass) ? { kind } : {}),
     message: message || DEFAULT_PROVIDER_FAILURE_MESSAGE,
     code,
     retryable: requestTooLarge ? false : (input.retryable ?? null),
@@ -452,7 +498,7 @@ export function makeProviderFailureTurnItem(input: {
     parentItemId: null,
     ordinal: input.itemOrdinal,
     status: "failed",
-    title: input.failure.class === "usage_limit" ? "Usage limit reached" : "Provider error",
+    title: failureTitle(input.failure),
     startedAt: input.retryStartedAt ?? input.occurredAt,
     completedAt: input.occurredAt,
     updatedAt: input.occurredAt,
@@ -493,7 +539,7 @@ export function makeProviderRetryTurnItem(input: {
   if (input.status === "completed") {
     title = "Provider recovered";
   } else if (input.status === "failed") {
-    title = input.failure.class === "usage_limit" ? "Usage limit reached" : "Provider error";
+    title = failureTitle(input.failure);
   } else if (input.status === "interrupted" || input.status === "cancelled") {
     title = "Provider retry stopped";
   }

@@ -13233,5 +13233,12 @@
   "0308bab3285da649": "Adiadas",
   "8e4718c779c60cce": "Concluídas",
   "092cb92302c2d8ee": ["Não foi possível carregar o horário de sincronização: ", ["cause"]],
-  "190699330e80b587": ["Não foi possível salvar o horário de sincronização: ", ["cause"]]
+  "190699330e80b587": ["Não foi possível salvar o horário de sincronização: ", ["cause"]],
+  "b866285175236a69": "Contexto grande demais",
+  "f542987c889853a5": "A conversa é grande demais para o modelo",
+  "33aa53d690e25a7c": "Compacte-a ou continue sem as mensagens anteriores. Enviar de novo falhará da mesma forma.",
+  "dacc66d5f22c69d9": "Não foi possível compactar a conversa",
+  "cb60075ded00ee7e": "Tente novamente ou continue sem as mensagens anteriores. Nada foi removido.",
+  "a68d5d74846411f7": "Compactar contexto",
+  "b04e043fafe2f780": "Nova sessão"
 }

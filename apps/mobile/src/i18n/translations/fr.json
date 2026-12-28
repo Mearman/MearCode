@@ -8438,5 +8438,12 @@
   "8e4718c779c60cce": "Clos",
   "a7f8bfc94f9b610f": "Affiche davantage de fils du groupe.",
   "6aa6f5c0366f2336": [["label"], ", tous les fils affichés"],
-  "33312173e5d08a50": [["label"], ", fils en cours affichés"]
+  "33312173e5d08a50": [["label"], ", fils en cours affichés"],
+  "b866285175236a69": "Contexte trop volumineux",
+  "f542987c889853a5": "La conversation est trop volumineuse pour le modèle",
+  "33aa53d690e25a7c": "Compactez-la ou continuez sans les messages précédents. Un nouvel envoi échouera de la même façon.",
+  "dacc66d5f22c69d9": "Impossible de compacter la conversation",
+  "cb60075ded00ee7e": "Réessayez ou continuez sans les messages précédents. Rien n’a été supprimé.",
+  "a68d5d74846411f7": "Compacter le contexte",
+  "b04e043fafe2f780": "Nouvelle session"
 }

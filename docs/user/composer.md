@@ -66,6 +66,14 @@ Nothing is stopped, retried or moved for you, because a long build is quiet too.
 
 Only the actions that can work are shown.
 
+## When a conversation gets too large
+
+A model can only take in so much of a conversation. If a turn fails because the thread is too large, or because compacting it failed, the notice above the composer says which and offers what can help:
+
+- **Compact context**: has the provider shorten the earlier messages. Shown if the provider can do this on request.
+- **Fresh session**: your next message starts without the earlier messages, which stay visible. This is the same as `/clear`.
+- **New thread**: starts another thread in the same project.
+
 ## Queue messages offline on mobile
 
 Mobile keeps local copies of draft attachments so you can preview them and queue messages offline. Uploads resume on reconnect, and drafts/queued messages survive app restarts and T3 Connect sign-out (restored when signing back into the same account).

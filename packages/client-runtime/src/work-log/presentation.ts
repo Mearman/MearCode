@@ -25,6 +25,7 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { viewedImageMarkdownSource } from "@t3tools/shared/markdownLinks";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { formatTokens } from "@t3tools/shared/usageFormat";
+import { providerFailureKind } from "../state/contextFailure.ts";
 import {
   classifyToolActivity,
   collectToolFilePaths,
@@ -108,12 +109,17 @@ export function providerErrorPresentation(
   resolve: M = mSource,
   locale?: string,
 ): { readonly label: string; readonly detail: string } {
+  const kind = providerFailureKind(item.failure);
   if (item.retry === undefined) {
     return {
       label:
         item.failure.class === "usage_limit"
           ? resolve(msg("Usage limit reached"))
-          : item.title?.trim() || resolve(msg("Provider error")),
+          : kind === "context_too_large"
+            ? resolve(msg("Context too large"))
+            : kind === "compaction_failed"
+              ? resolve(msg("Context compaction failed"))
+              : item.title?.trim() || resolve(msg("Provider error")),
       detail: item.failure.message,
     };
   }

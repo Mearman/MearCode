@@ -17,9 +17,11 @@ import {
   OrchestrationV2StoredEvent,
   OrchestrationV2ProviderTurn,
   type OrchestrationV2PlanArtifact,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
+  type ProviderFailureKind,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
@@ -46,7 +48,10 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { isLaunchNoticeItem } from "./NotificationMailbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failure";
+import {
+  asCompactionFailure,
+  makeProviderFailureTurnItem,
+} from "@t3tools/provider-core/server/failure";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { capToolItemForStorage } from "./toolItemStorage.ts";
@@ -357,6 +362,38 @@ export const layer: Layer.Layer<
         decodedEvents.add(event);
         return event;
       });
+
+    /**
+     * Names a failure that a failed compaction caused: the person's `/compact`, or the provider's own
+     * whose context then stayed too large. Adapters say how a turn failed and not what it was for.
+     */
+    const withFailedCompaction = Effect.fn("ProviderEventIngestor.withFailedCompaction")(function* (
+      threadId: ThreadId,
+      runId: RunId | undefined,
+      failure: OrchestrationV2ProviderFailure,
+    ) {
+      const named = asCompactionFailure(failure);
+      if (runId === undefined || named.kind === failure.kind) return failure;
+      const { messages, turnItems } = yield* projections.getThreadRecords(
+        threadId,
+        ["messages", "turnItems"],
+        {
+          messageRoles: ["user"],
+          messageRunIds: [runId],
+          turnItemRunId: runId,
+          turnItemTypes: ["compaction"],
+        },
+      );
+      const asked = messages.some(
+        (message) =>
+          message.attachments.length === 0 && /^\/compact(?:\s|$)/iu.test(message.text.trim()),
+      );
+      const last = turnItems.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      const namesIt =
+        failure.kind === ("context_too_large" satisfies ProviderFailureKind) ||
+        /\bcompact(?:ion|ing)?\b/iu.test(failure.message);
+      return asked || (last?.status === "failed" && namesIt) ? named : failure;
+    });
 
     const dismissNativeRequests = Effect.fn("ProviderEventIngestor.dismissNativeRequests")(
       function* (
@@ -955,10 +992,13 @@ export const layer: Layer.Layer<
               if (input.event.status !== "failed") {
                 return ended;
               }
+              const terminalFailure = input.event.failure;
               const occurredAt = yield* DateTime.now;
               const reported = (yield* agentScope.oomKilled(input.threadId))
-                ? { ...input.event.failure, message: "Killed: out of memory.", code: "oom_kill" }
-                : input.event.failure;
+                ? { ...terminalFailure, message: "Killed: out of memory.", code: "oom_kill" }
+                : yield* withFailedCompaction(input.threadId, input.runId, terminalFailure).pipe(
+                    Effect.orElseSucceed(() => terminalFailure),
+                  );
               // A proxied CLI can drop the reset time; the hub still knows when its pool refills.
               const endpoint =
                 reported.class === "usage_limit" && reported.resetAt == null

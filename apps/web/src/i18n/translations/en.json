@@ -12739,5 +12739,12 @@
   "ab9c53fd44bfd052": ["T3 Code sends no usage data unless a build is set up with its own collection endpoint. See the", " ", { "t": "a", "i": 1, "c": "telemetry notes" }, "."],
   "b8ef14733ff14bf7": "What T3 Code sends, if anything, and how to turn it on or off.",
   "0308bab3285da649": "Snoozed",
-  "8e4718c779c60cce": "Settled"
+  "8e4718c779c60cce": "Settled",
+  "b866285175236a69": "Context too large",
+  "f542987c889853a5": "The conversation is too large for the model",
+  "33aa53d690e25a7c": "Compact it, or go on without the earlier messages. Sending again fails the same way.",
+  "dacc66d5f22c69d9": "The conversation could not be compacted",
+  "cb60075ded00ee7e": "Try again, or go on without the earlier messages. Nothing was removed.",
+  "a68d5d74846411f7": "Compact context",
+  "b04e043fafe2f780": "Fresh session"
 }

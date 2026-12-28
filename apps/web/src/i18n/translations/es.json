@@ -13273,5 +13273,12 @@
   "0308bab3285da649": "Pospuestos",
   "8e4718c779c60cce": "Resueltos",
   "092cb92302c2d8ee": ["No se pudo cargar la hora de sincronización: ", ["cause"]],
-  "190699330e80b587": ["No se pudo guardar la hora de sincronización: ", ["cause"]]
+  "190699330e80b587": ["No se pudo guardar la hora de sincronización: ", ["cause"]],
+  "b866285175236a69": "Contexto demasiado grande",
+  "f542987c889853a5": "La conversación es demasiado grande para el modelo",
+  "33aa53d690e25a7c": "Compáctala o continúa sin los mensajes anteriores. Si la envías de nuevo, fallará igual.",
+  "dacc66d5f22c69d9": "No se pudo compactar la conversación",
+  "cb60075ded00ee7e": "Vuelve a intentarlo o continúa sin los mensajes anteriores. No se eliminó nada.",
+  "a68d5d74846411f7": "Compactar contexto",
+  "b04e043fafe2f780": "Sesión nueva"
 }

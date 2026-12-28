@@ -1322,9 +1322,21 @@ export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
   ),
 );
 
+/**
+ * Failures of the conversation itself, which going on as before would only repeat. A closed list
+ * here, an open string on the wire.
+ */
+export const PROVIDER_FAILURE_KINDS = ["context_too_large", "compaction_failed"] as const;
+export type ProviderFailureKind = (typeof PROVIDER_FAILURE_KINDS)[number];
+
 /** Producers must redact credentials from diagnostic text before construction. */
 export const OrchestrationV2ProviderFailure = Schema.Struct({
   class: OrchestrationV2ProviderFailureClass,
+  /**
+   * A `ProviderFailureKind`. It narrows `class`, whose list is closed: a client that meets a class
+   * it does not know cannot decode the failure.
+   */
+  kind: Schema.optional(Schema.String),
   message: OrchestrationV2ProviderFailureMessage,
   code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
   retryable: Schema.NullOr(Schema.Boolean),

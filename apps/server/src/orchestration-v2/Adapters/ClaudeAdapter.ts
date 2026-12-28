@@ -165,6 +165,7 @@ import {
   type OrchestrationV2WorkflowRunHandles,
   type OrchestrationV2TurnItem,
   type OrchestrationV2WebSearchResult,
+  type ProviderFailureKind,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -5854,6 +5855,14 @@ function terminalResultError(
   }
 }
 
+/** `blocking_limit` is also a usage limit, which `makeProviderFailure` never gives a kind. */
+const claudeFailureKind = (
+  reason: SDKResultMessage["terminal_reason"],
+): ProviderFailureKind | undefined =>
+  reason === "prompt_too_long" || reason === "blocking_limit" || reason === "rapid_refill_breaker"
+    ? "context_too_large"
+    : undefined;
+
 function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
@@ -6161,6 +6170,7 @@ function providerFailureFromResult(
       quotedFrom: text === structuredError ? undefined : claudeQuoteSource(text),
       code: message.subtype,
       class: failureClass,
+      kind: claudeFailureKind(message.terminal_reason),
     });
   }
   if (!message.is_error && structuredError === undefined) {
@@ -6197,6 +6207,7 @@ function providerFailureFromResult(
         ? (message.terminal_reason ?? "sdk_result_error")
         : `api_error_${apiErrorStatus}`,
     class: failureClass,
+    kind: claudeFailureKind(message.terminal_reason),
     retryable: !creditsRequired && (apiErrorStatus === 429 || apiErrorStatus === 529) ? true : null,
     resetAt: resetAt ?? null,
   });
