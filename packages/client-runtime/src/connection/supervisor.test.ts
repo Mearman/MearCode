@@ -202,3 +202,64 @@ it.effect(
       expect(attempts).toEqual([1, 2, 4, 4].map((patience) => ({ first, patience })));
     }),
 );
+
+it.effect("gives up on a stuck route by its own share of time once the others failed", () =>
+  Effect.gen(function* () {
+    const dialled = yield* Deferred.make<void>();
+    const route = (index: number) => {
+      const connectionId = `bearer:${index}`;
+      const target = new BearerConnectionTarget({ environmentId, label: "Host", connectionId });
+      const profile = new BearerConnectionProfile({
+        connectionId,
+        environmentId,
+        label: "Host",
+        httpBaseUrl: `http://192.168.${index}.10:3773/`,
+        wsBaseUrl: `ws://192.168.${index}.10:3773/`,
+      });
+      return { target, profile: Option.some(profile) };
+    };
+    const alternateRoutes = Array.from({ length: 11 }, (_, index) => route(index + 1));
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(
+        Connectivity.Connectivity,
+        Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+      ),
+      Layer.succeed(
+        ConnectionWakeups.ConnectionWakeups,
+        ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never }),
+      ),
+      Layer.succeed(
+        ConnectionDriver.ConnectionDriver,
+        ConnectionDriver.ConnectionDriver.of({
+          connect: Effect.fnUntraced(function* (_entry, _report, options) {
+            yield* Effect.sleep("5 seconds");
+            const error = new ConnectionTransientError({ reason: "network", detail: "refused" });
+            for (const { target } of alternateRoutes) {
+              yield* options!.onRouteFailure!({
+                routeId: connectionRouteId(target),
+                error,
+                answered: false,
+              });
+            }
+            yield* Deferred.succeed(dialled, undefined);
+            return yield* Effect.never;
+          }),
+          preflight: () => Effect.succeed("silent"),
+          checkHost: () => Effect.succeed("unchecked"),
+        }),
+      ),
+    );
+    const supervisor = yield* EnvironmentSupervisor.make(
+      { ...route(0), alternateRoutes, enabled: true },
+      { initiallyDesired: true },
+    ).pipe(Effect.provide(dependencies));
+    const phase = SubscriptionRef.get(supervisor.state).pipe(Effect.map((state) => state.phase));
+
+    yield* TestClock.adjust("5 seconds");
+    yield* Deferred.await(dialled);
+    yield* TestClock.adjust("14 seconds");
+    expect(yield* phase).toBe("connecting");
+    yield* TestClock.adjust("1 second");
+    expect(yield* phase).toBe("backoff");
+  }),
+);

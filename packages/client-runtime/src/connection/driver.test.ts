@@ -1,5 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -44,6 +45,8 @@ interface FakeRoute {
   readonly refusal?: ConnectionAttemptError;
   /** Has no address to check, so it is dialled unasked. */
   readonly ssh?: boolean;
+  /** Milliseconds during which its machine is still starting, and a proxy answers 502 for it. */
+  readonly startsAt?: number;
   /** Milliseconds that preparing its connection takes. */
   readonly preparesFor?: number;
   /** Another machine that answers at a saved address. */
@@ -81,7 +84,10 @@ const setup = Effect.fnUntraced(function* (fakes: ReadonlyArray<FakeRoute>) {
 
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
-      const { answersAfter, answersAs } = fakeFor(request.url);
+      const { answersAfter, answersAs, startsAt = 0 } = fakeFor(request.url);
+      if ((yield* Clock.currentTimeMillis) < startsAt) {
+        return HttpClientResponse.fromWeb(request, new Response("", { status: 502 }));
+      }
       if (answersAfter === undefined) return yield* Effect.never;
       yield* Effect.sleep(answersAfter);
       return HttpClientResponse.fromWeb(
@@ -206,7 +212,7 @@ describe("ConnectionDriver", () => {
     Effect.gen(function* () {
       const live = { host: "192.168.99.10", answersAfter: 9_000, readyAfter: 0 };
       const { attempt } = yield* setup([...silentHosts, live]);
-      expect(yield* attempt([6_000])).toMatchObject({ reason: "endpoint-unavailable" });
+      expect(yield* attempt([6_000])).toMatchObject({ reason: "timeout" });
       expect(yield* attempt([9_000, 100, 100], { patience: 2 })).toBe(live.host);
     }),
   );
@@ -302,6 +308,49 @@ describe("ConnectionDriver", () => {
     }),
   );
 
+  it.effect(
+    "lets a silent route end the attempt after a refusal while more patience is to come",
+    () =>
+      Effect.gen(function* () {
+        const refusal = new ConnectionBlockedError({
+          reason: "authentication",
+          detail: "refused",
+          hop: "server",
+        });
+        const { attempt } = yield* setup([
+          { host: "192.168.1.10", answersAfter: 0, refusal },
+          { host: "192.168.2.10" },
+        ]);
+        expect(yield* attempt([6_000], { morePatienceLeft: true })).toMatchObject({
+          reason: "timeout",
+        });
+      }),
+  );
+
+  it.effect("asks a route that failed again while another one is still silent", () =>
+    Effect.gen(function* () {
+      const starting = { host: "192.168.2.10", answersAfter: 0, startsAt: 6_000, readyAfter: 0 };
+      const { attempt } = yield* setup([{ host: "192.168.1.10" }, starting]);
+      expect(yield* attempt([2_500, 5_000, 100], { patience: 2 })).toBe(starting.host);
+    }),
+  );
+
+  it.effect("asks for approval every 4s beside a slow route", () =>
+    Effect.gen(function* () {
+      const refusal = new ConnectionTransientError({
+        reason: "approval-pending",
+        detail: "waiting",
+        hop: "server",
+        traceId: "trace-approval",
+      });
+      const waiting = { host: "192.168.1.10", answersAfter: 0, refusal };
+      const slow = { host: "192.168.2.10", answersAfter: 9_000, readyAfter: 0 };
+      const { attempt, dialled } = yield* setup([waiting, slow]);
+      expect(yield* attempt([4_000, 4_000, 1_000, 100], { patience: 2 })).toBe(slow.host);
+      expect(dialled).toEqual([waiting.host, waiting.host, waiting.host, slow.host]);
+    }),
+  );
+
   it.effect("waits for a slow route after a dial that nothing answered", () =>
     Effect.gen(function* () {
       const refusal = mapRemoteEnvironmentError(
@@ -357,7 +406,7 @@ describe("ConnectionDriver", () => {
         silentFirst ? [silent, refusing] : [refusing, silent],
       );
       expect(yield* attempt([6_000])).toBe(refusal);
-      expect(failures.get(silent.host)?.reason).toBe("endpoint-unavailable");
+      expect(failures.get(silent.host)?.reason).toBe("timeout");
     }),
   );
 });

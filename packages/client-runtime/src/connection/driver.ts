@@ -100,12 +100,19 @@ const ROUTE_CHECK_HEAD_START_MS = 500;
 // farther direct route has answered, a LAN still silent gets only this long,
 // even the one used last: a better-route check moves back to it if it answers.
 const NEARBY_ROUTE_GRACE_MS = 100;
+// A route that failed is asked again while another is still silent, since an attempt can last much
+// longer than a restart. The wait doubles each time, as every try can cost T3 Connect a request.
+const ASK_AGAIN_AFTER_MS = 2_500;
+/** Someone is approving this device on the host, so it asks at a steady pace and does not back off. */
+export const APPROVAL_PENDING_RETRY_DELAY_MS = 4_000;
 
 export interface ConnectionConnectOptions {
   /** Routes dialled only while no other route has answered. */
   readonly cooledDownRouteIds?: ReadonlySet<string>;
   /** Multiplies how long a silent machine and each request to it are waited for. */
   readonly patience?: number;
+  /** The next attempt waits longer, so a refusal does not end the retries while a route is silent. */
+  readonly morePatienceLeft?: boolean;
   /** Remembered route that keeps its own head start ahead of same-kind peers. */
   readonly prioritizedRouteId?: string;
   /** Dials this route alone; the others stay in the entry for a credential it borrows. */
@@ -158,7 +165,10 @@ interface Candidate {
   readonly cooledDown: boolean;
   state: RouteState;
   answered: boolean;
+  /** Its latest failure, kept while it is asked again. */
   failure?: { readonly error: ConnectionAttemptError; readonly duringCheck: boolean };
+  timesFailed: number;
+  askAgainAt?: number | undefined;
 }
 
 interface Dial {
@@ -211,6 +221,7 @@ function routeCandidates(
       // A lone route has nothing to be ranked against, and only an address can be checked.
       state: routes.length === 1 || routeHttpBaseUrl(route) === null ? "ready" : "checking",
       answered: false,
+      timesFailed: 0,
     });
   }
   return candidates;
@@ -222,15 +233,21 @@ const isNearby = ({ kind }: Candidate) => kind === "loopback" || kind === "lan";
 const isHostRefusal = (error: ConnectionAttemptError) =>
   error._tag === "ConnectionBlockedError" && error.hop !== "relay" && error.hop !== "tunnel";
 
+/** Nothing answered in time, which a busy machine cannot be told apart from. */
+export const isSilence = (error: ConnectionAttemptError) =>
+  error.reason === "timeout" || error.reason === "endpoint-unavailable";
+
 /** What an attempt with no connection ends in, whichever order the routes failed in. */
 function attemptFailure(
   entry: ConnectionCatalogEntry,
   candidates: ReadonlyArray<Candidate>,
+  morePatienceLeft: boolean,
 ): ConnectionAttemptError {
   const failures = candidates.flatMap(({ failure }) => (failure === undefined ? [] : [failure]));
   const isRetryable = (error: ConnectionAttemptError) => error._tag === "ConnectionTransientError";
   return (
     failures.find(({ error, duringCheck }) => isRetryable(error) && !duringCheck)?.error ??
+    (morePatienceLeft ? failures.find(({ error }) => isSilence(error))?.error : undefined) ??
     // A route that never answered cannot explain why a host that answered refused. Another machine
     // at a saved address says nothing about this one, which may still be reached.
     failures.find(({ error, duringCheck }) => isHostRefusal(error) && !duringCheck)?.error ??
@@ -305,10 +322,34 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
 
   const reportFailure = ({ routeId, answered }: Candidate, error: ConnectionAttemptError) =>
     options.onRouteFailure?.({ routeId, error, answered }) ?? Effect.void;
-  const fail = (candidate: Candidate, error: ConnectionAttemptError, duringCheck: boolean) => {
+  const fail = Effect.fnUntraced(function* (
+    candidate: Candidate,
+    error: ConnectionAttemptError,
+    duringCheck: boolean,
+  ) {
     candidate.state = "failed";
     candidate.failure = { error, duringCheck };
-    return reportFailure(candidate, error);
+    // Not after a timeout, which used up the attempt's patience, nor over SSH, which can ask for a
+    // password. A refusal stays one.
+    const mayChange =
+      error._tag === "ConnectionTransientError" &&
+      error.reason !== "timeout" &&
+      candidate.kind !== "ssh";
+    const wait =
+      error.reason === "approval-pending"
+        ? APPROVAL_PENDING_RETRY_DELAY_MS
+        : ASK_AGAIN_AFTER_MS * 2 ** candidate.timesFailed;
+    candidate.askAgainAt = mayChange ? (yield* elapsedMs) + wait : undefined;
+    candidate.timesFailed += 1;
+    yield* reportFailure(candidate, error);
+  });
+  const check = (candidate: Candidate) => {
+    candidate.state = "checking";
+    return readRoute(candidate.route).pipe(
+      Effect.exit,
+      Effect.flatMap((exit) => Queue.offer(events, { _tag: "Checked", candidate, exit })),
+      Effect.forkIn(workScope, { startImmediately: true }),
+    );
   };
 
   const dial = Effect.fnUntraced(function* (candidate: Candidate) {
@@ -376,12 +417,7 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
 
   const run = Effect.gen(function* () {
     for (const candidate of candidates) {
-      if (candidate.state !== "checking") continue;
-      yield* readRoute(candidate.route).pipe(
-        Effect.exit,
-        Effect.flatMap((exit) => Queue.offer(events, { _tag: "Checked", candidate, exit })),
-        Effect.forkIn(workScope, { startImmediately: true }),
-      );
+      if (candidate.state === "checking") yield* check(candidate);
     }
     while (true) {
       const now = yield* elapsedMs;
@@ -389,7 +425,18 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
       // for longer than that is most likely dead, and not waiting on a busy machine.
       if (!refused && now >= hostAnsweredAt + answerWindowMs) {
         for (const candidate of candidates) {
-          if (candidate.state === "checking") yield* fail(candidate, silentRouteError(entry), true);
+          if (candidate.state !== "checking" || candidate.failure !== undefined) continue;
+          yield* fail(candidate, silentRouteError(entry), true);
+          candidate.askAgainAt = undefined;
+        }
+      }
+      // A route asked again never holds the attempt open by itself, unless it is being dialled.
+      const isUndecided = candidates.some(({ failure }) => failure === undefined);
+      if (isUndecided) {
+        for (const candidate of candidates) {
+          if (candidate.state !== "failed" || (candidate.askAgainAt ?? Infinity) > now) continue;
+          if (routeHttpBaseUrl(candidate.route) === null) candidate.state = "ready";
+          else yield* check(candidate);
         }
       }
       while (dials.length === 0 || (dials.length < MAX_DIALS && now >= nextDialAt)) {
@@ -400,8 +447,11 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
         nextDialAt = now + ROUTE_CHECK_LIMIT_MS;
         yield* dial(next);
       }
-      if (candidates.every(({ state }) => state === "failed")) {
-        return yield* attemptFailure(entry, candidates);
+      if (
+        !isUndecided &&
+        candidates.every(({ state }) => state === "failed" || state === "checking")
+      ) {
+        return yield* attemptFailure(entry, candidates, options.morePatienceLeft === true);
       }
 
       const nextDeadline = Math.min(
@@ -411,6 +461,9 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
           nextDialAt,
           fartherAnsweredAt + NEARBY_ROUTE_GRACE_MS,
           hostAnsweredAt + answerWindowMs,
+          ...candidates.map(({ state, askAgainAt }) =>
+            isUndecided && state === "failed" ? (askAgainAt ?? Infinity) : Infinity,
+          ),
         ].filter((deadline) => deadline > now),
       );
       const taken = Queue.takeAll(events);
@@ -459,7 +512,7 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
       if (winner === undefined) continue;
       if (at >= ROUTE_CHECK_LIMIT_MS) {
         for (const candidate of candidates) {
-          if (candidate.state === "checking") {
+          if (candidate.state === "checking" && candidate.failure === undefined) {
             yield* reportFailure(candidate, silentRouteError(entry));
           }
         }
@@ -569,7 +622,8 @@ export const make = Effect.gen(function* () {
       ),
       Effect.mapError((error) =>
         error._tag === "RemoteEnvironmentAuthTimeoutError"
-          ? silentRouteError(entry)
+          ? // The reason for a wait that ran out: a retry follows soon if the device woke during it.
+            new ConnectionTransientError({ ...silentRouteError(entry), reason: "timeout" })
           : mapRemoteEnvironmentError(error, "direct"),
       ),
       Effect.tap((descriptor) =>

@@ -59,8 +59,6 @@ const RETRY_BASE_DELAY_MS = 1_000;
 const LEARNED_ROUTE_SAVE_RETRY_DELAY_MS = 1_000;
 const RETRY_MAX_DELAY_MS = 300_000;
 const SESSION_LOSS_RETRY_DELAY_MS = 250;
-// Someone is approving this device on the host; check back soon rather than climbing the ladder.
-const APPROVAL_PENDING_RETRY_DELAY_MS = 4_000;
 // A request lives 10 minutes; past that nobody is approving, so a forgotten device backs off.
 const APPROVAL_PENDING_FAST_RETRIES = 150;
 // A cold server with a large database can take longer than 15 seconds to
@@ -269,9 +267,6 @@ function backOffSilentRoute(previous: SilentRoute | undefined, now: bigint): Sil
 
 const MAX_PATIENCE = 4;
 const patienceAfter = (silentAttempts: number) => Math.min(MAX_PATIENCE, 2 ** silentAttempts);
-
-const isSilence = (error: ConnectionAttemptError) =>
-  error.reason === "timeout" || error.reason === "endpoint-unavailable";
 
 function annotateTarget(target: ConnectionTarget) {
   return Effect.annotateCurrentSpan({
@@ -986,10 +981,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
   // Attempts in a row in which a route stayed silent. A busy machine is only slow, so the next
   // attempt waits longer. A retry or a wake starts the backoff again but not this: it says nothing
-  // about how busy the machine is, and waiting longer delays no route that answers.
+  // about how busy the machine is. A longer attempt does not hold up a route that answers, and asks
+  // one that failed again.
   let silentAttempts = 0;
   // Failures of the attempt under way, which explain it if it fails.
   const attemptFailures = new Map<string, Pick<RouteFailure, "error" | "answered">>();
+  // Hears each route's first failure in the attempt under way.
+  const settledRoutes = yield* Queue.sliding<void>(1);
   const onRouteFailure: ConnectionDriver.RouteFailureListener = ({ routeId, error, answered }) =>
     recordRouteFailure(routeId, { error, answered });
 
@@ -1006,10 +1004,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       {
         ...plan.options,
         patience: patienceAfter(silentAttempts),
+        morePatienceLeft: patienceAfter(silentAttempts) < MAX_PATIENCE,
         onSynchronizing: Ref.update(synchronizedRoutes, (count) => count + 1),
         onRouteFailure: (failed) => {
+          const isFirst = !attemptFailures.has(failed.routeId);
           attemptFailures.set(failed.routeId, failed);
-          return onRouteFailure(failed);
+          return isFirst
+            ? onRouteFailure(failed).pipe(Effect.andThen(Queue.offer(settledRoutes, undefined)))
+            : onRouteFailure(failed);
         },
       },
     );
@@ -1700,12 +1702,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         })),
       ),
       // Each route adds its own setup time, and its own snapshot budget once it reaches
-      // synchronizing, so a route that fails late does not eat another route's time.
+      // synchronizing, so a route that fails late does not eat another route's time. A route that
+      // failed takes its share with it: after each failure, only the others' shares are left.
       Effect.gen(function* () {
-        const routes = connectionRoutes(yield* Ref.get(currentEntry));
-        const setup = Duration.toNanosUnsafe(
-          Duration.times(establishmentTimeout, routes.length * patienceAfter(silentAttempts)),
+        const attemptEntry = yield* Ref.get(currentEntry);
+        const routes = connectionRoutes(attemptEntry);
+        const usable = usableRoutes(attemptEntry).length;
+        const share = Duration.toNanosUnsafe(
+          Duration.times(establishmentTimeout, patienceAfter(silentAttempts)),
         );
+        let setup = share * BigInt(routes.length);
+        let settled = 0;
         // The desktop bounds SSH preparation, which may download a server
         // release, so for SSH-only entries the clock stops while preparing.
         const pausesWhilePreparing = routes.every((route) => connectionRouteKind(route) === "ssh");
@@ -1724,9 +1731,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
             return { _tag: "TimedOut" } as const satisfies EstablishmentEvent;
           }
           const resumedAt = yield* Clock.monotonicTimeNanos;
-          const sleep = Effect.sleep(Duration.nanos(remaining));
+          const sleep = Effect.raceFirst(
+            Effect.sleep(Duration.nanos(remaining)),
+            Queue.take(settledRoutes),
+          );
           yield* pausesWhilePreparing ? Effect.raceFirst(sleep, preparing(true)) : sleep;
           spent += (yield* Clock.monotonicTimeNanos) - resumedAt;
+          if (attemptFailures.size > settled) {
+            settled = attemptFailures.size;
+            const left = spent + share * BigInt(Math.max(1, usable - settled));
+            if (left < setup) setup = left;
+          }
         }
       }),
     ]);
@@ -2026,11 +2041,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       const error: ConnectionAttemptError = outcome.failure.error;
       if (!outcome.established) {
         // A route that stayed silent may be the slow one that works, also when the machine answered on
-        // another. Waiting for approval is asked for again at a steady pace instead.
+        // another.
         const endedInSilence =
-          error.reason !== "approval-pending" &&
-          (isSilence(error) ||
-            [...attemptFailures.values()].some((failed) => isSilence(failed.error)));
+          ConnectionDriver.isSilence(error) ||
+          [...attemptFailures.values()].some((failed) => ConnectionDriver.isSilence(failed.error));
         silentAttempts = endedInSilence ? silentAttempts + 1 : 0;
         latestFailure = error;
         explained = {
@@ -2082,12 +2096,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         error.httpStatus === undefined &&
         (error.reason === "network" || error.reason === "transport" || error.reason === "timeout");
       const delayMs = awaitingApproval
-        ? APPROVAL_PENDING_RETRY_DELAY_MS
+        ? ConnectionDriver.APPROVAL_PENDING_RETRY_DELAY_MS
         : firstLoss
           ? Math.round(SESSION_LOSS_RETRY_DELAY_MS * (0.5 + (yield* Random.next) / 2))
           : error.reason === "approval-pending"
             ? Math.max(
-                APPROVAL_PENDING_RETRY_DELAY_MS,
+                ConnectionDriver.APPROVAL_PENDING_RETRY_DELAY_MS,
                 retryDelayMs(backoffFailures - 1, yield* Random.next),
               )
             : retryDelayMs(retryAfterWake ? 0 : backoffFailures - 1, yield* Random.next);
