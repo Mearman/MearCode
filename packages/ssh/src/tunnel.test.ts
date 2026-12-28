@@ -24,6 +24,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Sink from "effect/Sink";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
@@ -391,7 +392,7 @@ describe("ssh tunnel scripts", () => {
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       const child = NodeChildProcess.spawn(
         process.execPath,
-        ["-", String(port), "3000", "500", "127.0.0.1", "300"],
+        ["-", String(port), "3000", "500", "127.0.0.1", "300", "0"],
         { stdio: ["pipe", "ignore", "ignore"] },
       );
       child.once("error", reject);
@@ -1075,6 +1076,15 @@ describe("ssh tunnel scripts", () => {
 // On Linux kill -0 accepts a thread ID and kill <tid> signals its whole process,
 // but ps lists only thread-group leaders. After a reboot the managed pid file can
 // name a thread or a whole process that is not our server.
+const killAfterTest = (pid: number) =>
+  Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }),
+  );
+
 describe.runIf(HostProcess.Platform.defaultValue() === "linux")("stale managed pid file", () => {
   const FAKE_SERVER = `const fs = require("node:fs");
 const http = require("node:http");
@@ -1142,7 +1152,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         return realSpawner.spawn(
           ChildProcess.make("setsid", ["-w", ...remoteArgs], {
             ...command.options,
-            env: { PATH: process.env.PATH ?? "", HOME: home },
+            env: { PATH: `${home}/bin:${process.env.PATH ?? ""}`, HOME: home },
             extendEnv: false,
           }),
         );
@@ -1212,15 +1222,6 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
     15_000,
   );
 
-  const killAfterTest = (pid: number) =>
-    Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {}
-      }),
-    );
-
   it.live(
     "a server that is slow over every answer is launched once and then reused",
     () =>
@@ -1243,6 +1244,49 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         assert.isTrue(yield* isRunning(pid));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     30_000,
+  );
+
+  it.live(
+    "disconnecting stops a launch that waits for its server, and that server",
+    () =>
+      Effect.gen(function* () {
+        const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
+          yield* prepare("an unrelated process");
+        yield* fs.writeFileString(`${home}/answer-delay-ms`, "600000");
+        const layer = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
+          Layer.succeed(HttpClient.HttpClient, testHttpClient),
+          Layer.succeed(NetService.NetService, testNetService),
+          SshAuth.SshPasswordPrompt.disabledLayer,
+          SshTunnel.SshEnvironmentManager.layer({
+            resolveCliRunner: Effect.succeed({ nodeScriptPath: fakeServer }),
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const manager = yield* SshTunnel.SshEnvironmentManager;
+          const connecting = yield* Effect.forkChild(
+            Effect.result(manager.ensureEnvironment(target)),
+          );
+          const pid = yield* fs.readFileString(`${stateDir}/pid`).pipe(
+            Effect.map(Number),
+            Effect.filterOrFail((value) => value > 0),
+            Effect.retry(Schedule.spaced("50 millis")),
+          );
+          yield* killAfterTest(pid);
+          yield* manager.disconnectEnvironment(target);
+          assert.isTrue(Result.isFailure(yield* Fiber.join(connecting)));
+          assert.isFalse(yield* isRunning(pid));
+          // The launch itself gives up the lock instead of starting another server.
+          yield* fs.exists(`${home}/.t3/ssh-launch/.launch.lock`).pipe(
+            Effect.filterOrFail((held) => !held),
+            Effect.retry(Schedule.spaced("50 millis")),
+          );
+          assert.isFalse(yield* fs.exists(`${stateDir}/pid`));
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    15_000,
   );
 
   it.live(
@@ -1277,10 +1321,18 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
     30_000,
   );
 
-  it.live("a reconnect keeps a server that a recorded host wrapper spawned", () =>
+  it.live.each([
+    { name: "a recorded host wrapper spawned", psWithoutPid: false },
+    { name: "a recorded host wrapper spawned, where ps has no -p", psWithoutPid: true },
+  ])("a reconnect keeps a server that $name", ({ psWithoutPid }) =>
     Effect.gen(function* () {
       const { fs, home, fakeServer, sshAsLocalShell, stateDir } =
         yield* prepare("an unrelated process");
+      if (psWithoutPid) {
+        yield* fs.makeDirectory(`${home}/bin`);
+        yield* fs.writeFileString(`${home}/bin/ps`, "#!/bin/sh\nexit 1\n");
+        yield* fs.chmod(`${home}/bin/ps`, 0o755);
+      }
       const wrapper = `${home}/wrapper.cjs`;
       yield* fs.writeFileString(
         wrapper,
@@ -1629,17 +1681,17 @@ const canBind = (port) =>
           }),
         ),
       );
-      const tryConnect = (archiveVersion: string) =>
+      const tryConnect = (archiveVersion: string, key = "test-state") =>
         Effect.gen(function* () {
           const launch = `${root}/launch-${archiveVersion}.sh`;
           yield* fs.writeFileString(launch, SshTunnel.buildRemoteLaunchScript({ archiveVersion }));
-          return yield* runScript(home, [launch, "test-state"]);
+          return yield* runScript(home, [launch, key]);
         });
-      const connect = (archiveVersion: string) =>
+      const connect = (archiveVersion: string, key = "test-state") =>
         Effect.gen(function* () {
-          const result = yield* tryConnect(archiveVersion);
+          const result = yield* tryConnect(archiveVersion, key);
           assert.equal(result.exitCode, 0, result.stderr);
-          const pid = yield* readManagedPid;
+          const pid = Number(yield* fs.readFileString(`${home}/.t3/ssh-launch/${key}/pid`));
           launchedPids.add(pid);
           return pid;
         });
@@ -1727,6 +1779,44 @@ const canBind = (port) =>
         const pid = yield* launch.readManagedPid;
         assert.isTrue(isAlive(pid));
         assert.include(result.stderr, `PID ${pid}`);
+        assert.equal(yield* launch.connect("0.1.6"), pid);
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live.each([
+      { name: "the same connection", key: "test-state" },
+      { name: "another connection to the host", key: "other-state" },
+    ])("replaces one that never answers when $name launches again", ({ key }) =>
+      Effect.gen(function* () {
+        const launch = yield* prepareLaunch(["0.1.6"]);
+        // The first launch gives it both waits, and the next one more.
+        yield* launch.missWaits(1, 3);
+        assert.equal((yield* launch.tryConnect("0.1.6")).exitCode, 1);
+        const hung = yield* launch.readManagedPid;
+        yield* killAfterTest(hung);
+        assert.isTrue(isAlive(hung));
+        // Its record is written only once it answers, which this one never does.
+        yield* launch.forgetRuntimeRecord;
+
+        const replacement = yield* launch.connect("0.1.6", key);
+        assert.notEqual(replacement, hung);
+        assert.isFalse(isAlive(hung));
+        assert.isTrue(isAlive(replacement));
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("keeps one that answered once, however long it is silent later", () =>
+      Effect.gen(function* () {
+        const launch = yield* prepareLaunch(["0.1.6"]);
+        const pid = yield* launch.connect("0.1.6");
+        yield* launch.forgetRuntimeRecord;
+        yield* launch.missWaits(1, 4);
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const result = yield* launch.tryConnect("0.1.6");
+          assert.equal(result.exitCode, 1);
+          assert.include(result.stderr, `PID ${pid}`);
+          assert.isTrue(isAlive(pid));
+        }
         assert.equal(yield* launch.connect("0.1.6"), pid);
       }).pipe(Effect.provide(NodeServices.layer)),
     );
@@ -1919,6 +2009,21 @@ describe("SSH launch during desktop update", () => {
     ];
   });
 
+  it.effect(
+    "names the process that holds the home without answering",
+    () =>
+      Effect.gen(function* () {
+        const result = runLauncher(yield* captureLauncher, {
+          serviceServing: true,
+          allowFailure: true,
+        });
+        assert.equal(result.status, 1);
+        assert.include(result.stderr, `(PID ${process.pid})`);
+      }),
+    // One fake second at a time for the whole owner wait.
+    20_000,
+  );
+
   it.effect.skipIf(noMachineId)(
     "names the other machine whose server holds a shared home instead of waiting",
     () =>
@@ -2049,7 +2154,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
         return realSpawner.spawn(
           ChildProcess.make(remote as string, remoteArgs, {
             ...command.options,
-            env: { PATH: process.env.PATH ?? "", HOME: home },
+            env: { PATH: `${home}/bin:${process.env.PATH ?? ""}`, HOME: home },
             extendEnv: false,
           }),
         );

@@ -64,76 +64,114 @@ const pickPort = Command.make("pick-port", {
   ),
 );
 
-export const probe = (port: number, probeTimeoutMs: number, host = "127.0.0.1") =>
-  new Promise<"ready" | "refused" | "timeout" | "not-ready">((resolve) => {
-    const request = NodeHttp.get(
-      { hostname: host, port, path: "/", timeout: probeTimeoutMs },
-      (response) => {
-        response.resume();
-        response.once("end", () => {
-          const status = response.statusCode ?? 0;
-          resolve(status >= 200 && status < 300 ? "ready" : "not-ready");
-        });
-        response.once("close", () => resolve("not-ready"));
-      },
-    );
-    request.once("timeout", () => {
-      request.destroy();
-      resolve("timeout");
+/** `pending` holds the request until it settles or its owner takes it out, which voids its answer. */
+export const probe = (port: number, host: string, pending = new Set<NodeHttp.ClientRequest>()) =>
+  new Promise<"ready" | "refused" | "not-ready">((resolve) => {
+    const request = NodeHttp.get({ hostname: host, port, path: "/", agent: false }, (response) => {
+      response.resume();
+      response.once("end", () => {
+        const status = response.statusCode ?? 0;
+        resolve(status >= 200 && status < 300 && pending.has(request) ? "ready" : "not-ready");
+      });
+      response.once("close", () => resolve("not-ready"));
     });
-    request.once("error", (error: NodeJS.ErrnoException) =>
+    pending.add(request);
+    request.once("close", () => pending.delete(request));
+    request.on("error", (error: NodeJS.ErrnoException) =>
       resolve(error.code === "ECONNREFUSED" ? "refused" : "not-ready"),
     );
   });
 
+// An exited server that nobody reaped still accepts signal 0.
+const serverExited = (pid: number) => {
+  if (pid === 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ESRCH";
+  }
+  try {
+    return /^State:.[ZX]/m.test(NodeFS.readFileSync(`/proc/${pid}/status`, "utf8"));
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Resolves to the exit code the launcher reads: 0 once the server answers, 2 once its port has
- * refused every connection for `refusedTimeoutMs`, and 1 when it did neither within `timeoutMs`.
- * Each probe that times out doubles the next one's limit. REMOTE_WAIT_READY_SCRIPT in
- * packages/ssh is the copy for hosts without the archive.
+ * refused every connection for `refusedTimeoutMs` or since process `pid` (0 for none) exited, and
+ * 1 when neither happened within `timeoutMs`. A probe that gets no answer stays open while others
+ * join it at doubling gaps. REMOTE_WAIT_READY_SCRIPT in packages/ssh is the copy for hosts without
+ * the archive.
  */
 const waitUntilReady = async (input: {
   readonly port: number;
   readonly timeoutMs: number;
-  readonly probeTimeoutMs: number;
+  readonly probeGapMs: number;
   readonly host: string;
   readonly refusedTimeoutMs: number;
+  readonly pid: number;
 }): Promise<0 | 1 | 2> => {
   const start = Date.now();
-  let limitMs = input.probeTimeoutMs;
+  const pending = new Set<NodeHttp.ClientRequest>();
+  const abandon = () => {
+    for (const request of [...pending]) {
+      pending.delete(request);
+      request.destroy();
+    }
+  };
+  let markAnswered: (result: "ready") => void = () => {};
+  const answered = new Promise<"ready">((resolve) => {
+    markAnswered = resolve;
+  });
+  let gapMs = input.probeGapMs;
   let refusedSince: number | undefined = start;
-  while (true) {
-    const leftMs = start + input.timeoutMs - Date.now();
-    const result = await probe(
-      input.port,
-      Math.min(limitMs, Math.max(leftMs, input.probeTimeoutMs)),
-      input.host,
-    );
-    if (result === "ready") return 0;
-    if (result === "timeout") limitMs *= 2;
-    const now = Date.now();
-    refusedSince = result === "refused" ? (refusedSince ?? now) : undefined;
-    if (refusedSince !== undefined && now - refusedSince >= input.refusedTimeoutMs) return 2;
-    if (now - start >= input.timeoutMs) return 1;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+  try {
+    while (true) {
+      const leftMs = Math.max(0, start + input.timeoutMs - Date.now());
+      const own = probe(input.port, input.host, pending);
+      void own.then((result) => {
+        if (result === "ready") markAnswered(result);
+      });
+      const result = await Promise.race([
+        own,
+        answered,
+        new Promise<"waiting">((resolve) =>
+          setTimeout(() => resolve("waiting"), Math.min(gapMs, leftMs)),
+        ),
+      ]);
+      if (result === "ready") return 0;
+      const now = Date.now();
+      if (result === "refused") {
+        // Nothing listens any more, so a late answer comes from a server that is closing.
+        abandon();
+        refusedSince ??= now;
+        if (now - refusedSince >= input.refusedTimeoutMs || serverExited(input.pid)) return 2;
+      } else {
+        refusedSince = undefined;
+      }
+      if (now - start >= input.timeoutMs) return 1;
+      if (result === "waiting") gapMs = Math.min(gapMs * 2, 8 * input.probeGapMs);
+      else await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  } finally {
+    abandon();
   }
 };
 
 const waitReady = Command.make("wait-ready", {
   port: Argument.Int("port"),
   timeoutMs: Argument.Int("timeout-ms"),
-  probeTimeoutMs: Argument.Int("probe-timeout-ms"),
+  probeGapMs: Argument.Int("probe-gap-ms"),
   host: Argument.Literals("host", ["127.0.0.1", "::1"]).pipe(Argument.withDefault("127.0.0.1")),
   refusedTimeoutMs: Argument.Int("refused-timeout-ms").pipe(Argument.optional),
+  pid: Argument.Int("pid").pipe(Argument.withDefault(0)),
 }).pipe(
-  Command.withHandler(({ port, timeoutMs, probeTimeoutMs, host, refusedTimeoutMs }) =>
+  Command.withHandler(({ refusedTimeoutMs, ...input }) =>
     Effect.promise(async () => {
       process.exitCode = await waitUntilReady({
-        port,
-        timeoutMs,
-        probeTimeoutMs,
-        host,
-        refusedTimeoutMs: Option.getOrElse(refusedTimeoutMs, () => timeoutMs),
+        ...input,
+        refusedTimeoutMs: Option.getOrElse(refusedTimeoutMs, () => input.timeoutMs),
       });
     }),
   ),

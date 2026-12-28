@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the probe under test speaks raw node:http, so the test serves a real truncated response.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeHttp from "node:http";
-import type * as NodeNet from "node:net";
+import * as NodeNet from "node:net";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -35,7 +36,7 @@ it("treats a response cut off mid-body as not ready", async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     const { port } = server.address() as NodeNet.AddressInfo;
-    assert.strictEqual(await probe(port, 500), "not-ready");
+    assert.strictEqual(await probe(port, "127.0.0.1"), "not-ready");
   } finally {
     server.close();
   }
@@ -67,7 +68,7 @@ it.live.each([
       }),
     );
     const { port } = server.address() as NodeNet.AddressInfo;
-    // The arguments the launch script passes. The listener outlasts both the first probe's limit
+    // The arguments the launch script passes. The listener outlasts both the first probe's gap
     // (100 ms) and the time allowed for refusals (150 ms).
     yield* Command.runWith(sshHelperCommand, { version: "0.0.0" })([
       "wait-ready",
@@ -76,7 +77,51 @@ it.live.each([
       "100",
       "127.0.0.1",
       "150",
+      "0",
     ]);
     assert.strictEqual(process.exitCode, scenario.exitCode);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const waitReady = (args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const previousExitCode = process.exitCode;
+    yield* Command.runWith(sshHelperCommand, { version: "0.0.0" })(["wait-ready", ...args]);
+    const exitCode = process.exitCode;
+    process.exitCode = previousExitCode;
+    return exitCode;
+  }).pipe(Effect.provide(NodeServices.layer));
+
+it.live("wait-ready accepts an answer that takes most of the whole wait", () =>
+  Effect.gen(function* () {
+    const server = NodeHttp.createServer((_request, response) => {
+      setTimeout(() => response.end("ok"), 1_200);
+    });
+    yield* Effect.promise(
+      () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+    );
+    yield* Effect.addFinalizer(() => Effect.sync(() => server.close()));
+    const { port } = server.address() as NodeNet.AddressInfo;
+    assert.strictEqual(
+      yield* waitReady([String(port), "2000", "100", "127.0.0.1", "2000", "0"]),
+      0,
+    );
+  }),
+);
+
+it.live("wait-ready ends as soon as the awaited server has exited", () =>
+  Effect.gen(function* () {
+    const exited = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]).pid;
+    const server = NodeNet.createServer();
+    yield* Effect.promise(
+      () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+    );
+    const { port } = server.address() as NodeNet.AddressInfo;
+    yield* Effect.promise(() => new Promise((resolve) => server.close(resolve)));
+    // Waiting out these limits would exceed the test's own.
+    assert.strictEqual(
+      yield* waitReady([String(port), "60000", "100", "127.0.0.1", "60000", String(exited)]),
+      2,
+    );
+  }),
 );

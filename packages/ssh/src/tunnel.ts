@@ -23,6 +23,7 @@ import { PRODUCT_IDENTITY } from "@t3tools/shared/productIdentity";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -71,9 +72,9 @@ const SSH_READY_TIMEOUT_MS = 60_000;
 const SSH_TUNNEL_READY_PROBE_TIMEOUT_MS = 30_000;
 // A forward in use that is slower than this is kept, not replaced, so it needs no longer check.
 const SSH_TUNNEL_REUSE_TIMEOUT_MS = 5_000;
-// The first probe's limit. It doubles after each probe that times out: a server that listens before
-// it can answer never answers its first request, and a slow one needs far longer than a second.
-const SSH_READY_PROBE_TIMEOUT_MS = 1_000;
+// How long the first probe is awaited before a second one joins it. The gaps double, up to eight times. A server that
+// listens before it can answer never answers its first request, and a slow one needs far longer.
+const SSH_READY_PROBE_GAP_MS = 1_000;
 const TUNNEL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const TUNNEL_STDERR_TAIL_CHARS = 16_384;
 const REMOTE_READY_TIMEOUT_MS = 60_000;
@@ -97,22 +98,18 @@ const REMOTE_PID_EXIT_WAIT_MS = 2_000;
 // The server answers HTTP before it writes server-runtime.json, which is how
 // a launch for another alias finds it.
 const REMOTE_RUNTIME_RECORD_WAIT_SECONDS = 10;
-// A wait can overrun its limit by one probe of the first length.
-const REMOTE_READY_WAIT_MS = REMOTE_READY_TIMEOUT_MS + SSH_READY_PROBE_TIMEOUT_MS;
-// The desktop update wait runs under the home lock. Its last poll and the
-// adoption after it can each wait for a server to answer, and the poll adds one sleep.
-const REMOTE_UPDATE_WAIT_MS = DESKTOP_UPDATE_IN_PROGRESS_TTL_MS + 2 * REMOTE_READY_WAIT_MS + 1_000;
-// A launch waits this long for a server that holds the home to answer; its
-// last poll can wait for one that has just started to listen.
-const REMOTE_OWNER_WAIT_MS = REMOTE_READY_TIMEOUT_MS + REMOTE_READY_WAIT_MS;
-// The most a launch does under the lock: wait for an adoptable server and a recorded one, the
-// update and owner waits, a new server with its grace, three server exits and the runtime record.
+// The desktop update wait and the owner wait poll once a second. Each poll after the first whole wait
+// for a server to adopt is brief.
+const REMOTE_POLL_MS = REMOTE_REFUSED_TIMEOUT_MS + 1_000;
+const REMOTE_UPDATE_WAIT_MS = DESKTOP_UPDATE_IN_PROGRESS_TTL_MS + 2 * REMOTE_POLL_MS;
+const REMOTE_OWNER_WAIT_MS = REMOTE_READY_TIMEOUT_MS + REMOTE_POLL_MS;
+// The most a launch does under the lock: one whole wait for a server to adopt, the starts of a
+// recorded server and a new one, the update and owner waits, server exits and the runtime record.
 const REMOTE_LAUNCH_WORK_MS =
-  3 * REMOTE_READY_WAIT_MS +
+  REMOTE_READY_TIMEOUT_MS +
+  2 * (REMOTE_READY_TIMEOUT_MS + REMOTE_START_GRACE_MS) +
   REMOTE_UPDATE_WAIT_MS +
   REMOTE_OWNER_WAIT_MS +
-  REMOTE_START_GRACE_MS +
-  SSH_READY_PROBE_TIMEOUT_MS +
   3 * REMOTE_PID_EXIT_WAIT_MS +
   REMOTE_RUNTIME_RECORD_WAIT_SECONDS * 1000;
 const REMOTE_LAUNCH_LOCK_WAIT_SECONDS = Math.ceil(REMOTE_LAUNCH_WORK_MS / 1000);
@@ -342,61 +339,78 @@ function answersOnLoopback(port) {
 })().catch(() => process.exit(1));
 `;
 
-const REMOTE_WAIT_READY_SCRIPT = `const http = require("node:http");
+const REMOTE_WAIT_READY_SCRIPT = `const fs = require("node:fs");
+const http = require("node:http");
 const port = Number.parseInt(process.argv[2] ?? "", 10);
 const timeoutMs = Number.parseInt(process.argv[3] ?? "", 10);
-const probeTimeoutMs = Number.parseInt(process.argv[4] ?? "", 10);
+const probeGapMs = Number.parseInt(process.argv[4] ?? "", 10);
 const host = process.argv[5] || "127.0.0.1";
 const refusedTimeoutMs = Number.parseInt(process.argv[6] ?? "", 10) || timeoutMs;
-if (!Number.isInteger(port) || !Number.isInteger(timeoutMs) || !Number.isInteger(probeTimeoutMs)) {
+const pid = Number.parseInt(process.argv[7] ?? "", 10) || 0;
+if (!Number.isInteger(port) || !Number.isInteger(timeoutMs) || !Number.isInteger(probeGapMs)) {
   process.exit(1);
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const sleep = (ms) => new Promise((resolve) => setTimeout(() => resolve("waiting"), ms));
 
-function probe(limitMs) {
+const pending = new Set();
+function probe() {
   return new Promise((resolve) => {
-    const request = http.get(
-      {
-        hostname: host,
-        port,
-        path: "/",
-        timeout: limitMs,
-      },
-      (response) => {
-        response.resume();
-        response.once("end", () => {
-          resolve(response.statusCode >= 200 && response.statusCode < 300 ? "ready" : "not-ready");
-        });
-        response.once("close", () => resolve("not-ready"));
-      },
-    );
-    request.once("timeout", () => {
-      request.destroy();
-      resolve("timeout");
+    const request = http.get({ hostname: host, port, path: "/", agent: false }, (response) => {
+      response.resume();
+      response.once("end", () => {
+        const ok = response.statusCode >= 200 && response.statusCode < 300;
+        if (ok && pending.has(request)) process.exit(0);
+        resolve("not-ready");
+      });
+      response.once("close", () => resolve("not-ready"));
     });
-    request.once("error", (error) => resolve(error?.code === "ECONNREFUSED" ? "refused" : "not-ready"));
+    pending.add(request);
+    request.once("close", () => pending.delete(request));
+    request.on("error", (error) => resolve(error?.code === "ECONNREFUSED" ? "refused" : "not-ready"));
   });
 }
 
+// An exited server that nobody reaped still accepts signal 0.
+function serverExited() {
+  if (pid === 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return error?.code === "ESRCH";
+  }
+  try {
+    return /^State:.[ZX]/m.test(fs.readFileSync("/proc/" + pid + "/status", "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 // Exits 0 once the server answers, 2 once its port has refused every connection for
-// refusedTimeoutMs, and 1 when it did neither in time. sshHelper.ts has the archive's copy.
+// refusedTimeoutMs or since process pid exited, and 1 when neither happened in time.
+// sshHelper.ts has the archive's copy.
 (async () => {
   const start = Date.now();
-  let limitMs = probeTimeoutMs;
+  let gapMs = probeGapMs;
   let refusedSince = start;
   while (true) {
-    const leftMs = start + timeoutMs - Date.now();
-    const result = await probe(Math.min(limitMs, Math.max(leftMs, probeTimeoutMs)));
-    if (result === "ready") process.exit(0);
-    if (result === "timeout") limitMs *= 2;
+    const leftMs = Math.max(0, start + timeoutMs - Date.now());
+    const result = await Promise.race([probe(), sleep(Math.min(gapMs, leftMs))]);
     const now = Date.now();
-    refusedSince = result === "refused" ? (refusedSince ?? now) : undefined;
-    if (refusedSince !== undefined && now - refusedSince >= refusedTimeoutMs) process.exit(2);
+    if (result === "refused") {
+      // Nothing listens any more, so a late answer comes from a server that is closing.
+      for (const request of [...pending]) {
+        pending.delete(request);
+        request.destroy();
+      }
+      refusedSince ??= now;
+      if (now - refusedSince >= refusedTimeoutMs || serverExited()) process.exit(2);
+    } else {
+      refusedSince = undefined;
+    }
     if (now - start >= timeoutMs) process.exit(1);
-    await sleep(100);
+    if (result === "waiting") gapMs = Math.min(gapMs * 2, 8 * probeGapMs);
+    else await sleep(100);
   }
 })().catch(() => process.exit(1));
 `;
@@ -840,12 +854,16 @@ mkdir -p "$STATE_DIR"
 chmod 700 "$STATE_DIR"
 cleanup_launch() {
   rm -f "$RUNNER_NEXT"
+  if [ "$(cat "$STATE_DIR/launching" 2>/dev/null || true)" = "$$" ]; then rm -f "$STATE_DIR/launching"; fi
   t3_release_lock "$LAUNCH_LOCK"
 }
 trap cleanup_launch EXIT
 # A dropped SSH session signals the launch (PIPE on its next write); exit so
 # the lock is released.
 trap 'exit 1' HUP INT PIPE TERM
+# A disconnect stops the launch recorded here, or it could start a server afterwards.
+# Without the record, on a full disk say, the launch still works.
+(printf '%s\\n' "$$" >"$STATE_DIR/launching") 2>/dev/null || true
 cat >"$RUNNER_NEXT" <<'SH'
 @@T3_RUNNER_SCRIPT@@
 SH
@@ -888,15 +906,15 @@ pick_port() {
 @@T3_PICK_PORT_SCRIPT@@
 NODE
 }
-# $1 is how long to wait, and $2 how long the port may refuse connections, by default as long.
-# Returns 0 once the server answers and 2 when nothing listens. After anything else a server
-# still listens and is only slow, so it is never stopped or replaced for that.
+# $1 is how long to wait, $2 how long the port may refuse connections (by default as long), and
+# $3 the server's PID, whose exit ends the wait. Returns 0 once the server answers and 2 when
+# nothing listens. After anything else a server still listens and may only be slow.
 wait_ready() {
   if [ "$T3_ARCHIVE_MODE" = "1" ]; then
-    "$RUNNER_FILE" __ssh-helper wait-ready "$REMOTE_PORT" "$1" "@@T3_READY_PROBE_TIMEOUT_MS@@" "$REMOTE_HOST" "\${2:-$1}"
+    "$RUNNER_FILE" __ssh-helper wait-ready "$REMOTE_PORT" "$1" "@@T3_READY_PROBE_GAP_MS@@" "$REMOTE_HOST" "\${2:-$1}" "\${3:-0}"
     return
   fi
-  node - "$REMOTE_PORT" "$1" "@@T3_READY_PROBE_TIMEOUT_MS@@" "$REMOTE_HOST" "\${2:-$1}" <<'NODE'
+  node - "$REMOTE_PORT" "$1" "@@T3_READY_PROBE_GAP_MS@@" "$REMOTE_HOST" "\${2:-$1}" "\${3:-0}" <<'NODE'
 @@T3_WAIT_READY_SCRIPT@@
 NODE
 }
@@ -909,25 +927,26 @@ wait_for_pid_exit() {
   done
 }
 # kill -0 also succeeds for a server that exited but was not reaped yet, so
-# a zombie does not count as running. Without ps to tell, trust kill -0.
+# a zombie does not count as running. BusyBox ps has no -p; without /proc either, trust kill -0.
 server_running() {
   [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
-  case "$(ps -o stat= -p "$1" 2>/dev/null || true)" in
+  case "$(ps -o stat= -p "$1" 2>/dev/null || sed -n 's/^State:[[:space:]]*\\([A-Za-z]\\).*/\\1/p' "/proc/$1/status" 2>/dev/null || true)" in
     *Z*) return 1 ;;
   esac
 }
-# Only a fresh launch owns this log. A migration can take minutes before HTTP starts.
+# SERVER_LOG is the log of the launch that started the server. A migration can take minutes before HTTP starts.
+SERVER_LOG="$LOG_FILE"
 server_migrating() {
   server_running "$REMOTE_PID" &&
-    grep -Fq -e ${shellSingleQuote(DATABASE_MIGRATIONS_STARTED_MESSAGE)} -e ${shellSingleQuote(DATABASE_MIGRATION_PROGRESS_MESSAGE)} "$LOG_FILE" &&
-    ! grep -Fq ${shellSingleQuote(DATABASE_MIGRATIONS_FINISHED_MESSAGE)} "$LOG_FILE"
+    grep -Fq -e ${shellSingleQuote(DATABASE_MIGRATIONS_STARTED_MESSAGE)} -e ${shellSingleQuote(DATABASE_MIGRATION_PROGRESS_MESSAGE)} "$SERVER_LOG" &&
+    ! grep -Fq ${shellSingleQuote(DATABASE_MIGRATIONS_FINISHED_MESSAGE)} "$SERVER_LOG"
 }
 wait_for_new_server() {
   NEW_STATUS=0
-  wait_ready "@@T3_READY_TIMEOUT_MS@@" || NEW_STATUS=$?
+  wait_ready "@@T3_READY_TIMEOUT_MS@@" "" "$REMOTE_PID" || NEW_STATUS=$?
   [ "$NEW_STATUS" -ne 0 ] || return 0
   { server_migrating || { [ "$NEW_STATUS" -ne 2 ] && server_running "$REMOTE_PID"; }; } &&
-    wait_ready "@@T3_START_GRACE_MS@@"
+    wait_ready "@@T3_START_GRACE_MS@@" "" "$REMOTE_PID"
 }
 # An older client replacing a same-or-newer server would run below the database's migrations.
 keeps_running_server() {
@@ -947,11 +966,84 @@ managed_server_stopping() {
   wait_ready "@@T3_READY_TIMEOUT_MS@@" "@@T3_REFUSED_TIMEOUT_MS@@" || READY_STATUS=$?
   [ "$READY_STATUS" -eq 2 ]
 }
+# DIR/starting names a server that has not answered yet, as "PID", and once a launch gave it its
+# whole time to start, as "PID timed-out". Such a server has done no work, so a later launch may
+# replace it. The host's desktop app reads the file too (DesktopHomeOwner.ts).
+unfinished_start() {
+  case "$(cat "$1/starting" 2>/dev/null || true)" in
+    "$REMOTE_PID" | "$REMOTE_PID timed-out") return 0 ;;
+  esac
+  return 1
+}
+start_timed_out() {
+  printf '%s timed-out\\n' "$REMOTE_PID" >"$1/starting"
+  printf 'Remote T3 server (PID %s) has not finished starting. It was left running. Retry the connection; if it still does not answer then, it is replaced.\\n' "$REMOTE_PID" >&2
+}
+still_migrating() {
+  printf 'The remote T3 server (PID %s) is still upgrading its database. It was left running. Retry the connection later.\\n' "$REMOTE_PID" >&2
+}
+# Waits for the managed server recorded in directory $1, which has published no runtime record.
+# Returns 0 once it answers and 1 once it is gone, so that another can start. Exits when the
+# server has to be left running.
+await_unpublished_server() {
+  if [ "$(cat "$1/starting" 2>/dev/null || true)" = "$REMOTE_PID timed-out" ]; then
+    wait_ready "@@T3_READY_TIMEOUT_MS@@" "" "$REMOTE_PID" && return 0
+  else
+    wait_for_new_server && return 0
+  fi
+  if managed_server_running "$REMOTE_PID"; then
+    if server_migrating; then
+      still_migrating
+      exit 1
+    fi
+    if ! unfinished_start "$1"; then
+      printf 'Remote T3 server (PID %s) is still running but did not become ready. Retry the connection; the server was left running.\\n' "$REMOTE_PID" >&2
+      exit 1
+    fi
+    if [ "$(cat "$1/starting")" = "$REMOTE_PID" ]; then
+      start_timed_out "$1"
+      exit 1
+    fi
+    kill "$REMOTE_PID" 2>/dev/null || true
+    wait_for_pid_exit "$REMOTE_PID"
+    if managed_server_running "$REMOTE_PID"; then
+      kill -9 "$REMOTE_PID" 2>/dev/null || true
+      wait_for_pid_exit "$REMOTE_PID"
+    fi
+    if managed_server_running "$REMOTE_PID"; then
+      printf 'The previous remote T3 server (PID %s) did not finish starting and cannot be stopped. Retry once it has exited.\\n' "$REMOTE_PID" >&2
+      exit 1
+    fi
+  fi
+  rm -f "$1/pid" "$1/port" "$1/managed" "$1/starting"
+  return 1
+}
+# The process holding one of the home's locks. SQLite does not say, but it is open there.
+owner_pid() {
+  for OWNER_LOCK in "$DEFAULT_SERVER_HOME/userdata/server-owner.sqlite" "$DEFAULT_SERVER_HOME/runtime/service-serving.lock"; do
+    [ -e "$OWNER_LOCK" ] || continue
+    if [ -d /proc/self/fd ]; then
+      for OWNER_FD in /proc/[0-9]*/fd/*; do
+        if [ "$OWNER_FD" -ef "$OWNER_LOCK" ]; then
+          OWNER_FD="\${OWNER_FD#/proc/}"
+          printf '%s' "\${OWNER_FD%%/*}"
+          return
+        fi
+      done
+    else
+      OWNER_FOUND="$(PATH="$PATH:/usr/sbin" lsof -t -- "$OWNER_LOCK" 2>/dev/null | head -n 1)"
+      if [ -n "$OWNER_FOUND" ]; then
+        printf '%s' "$OWNER_FOUND"
+        return
+      fi
+    fi
+  done
+}
 # A host wrapper can spawn the server instead of replacing itself.
 descends_from() {
   ANCESTOR_PID="$1"
   while [ -n "$ANCESTOR_PID" ] && [ "$ANCESTOR_PID" != "1" ] && [ "$ANCESTOR_PID" != "$2" ]; do
-    ANCESTOR_PID="$(ps -o ppid= -p "$ANCESTOR_PID" 2>/dev/null | tr -d '[:space:]')"
+    ANCESTOR_PID="$({ ps -o ppid= -p "$ANCESTOR_PID" 2>/dev/null || sed -n 's/^PPid://p' "/proc/$ANCESTOR_PID/status" 2>/dev/null; } | tr -d '[:space:]')"
   done
   [ "$ANCESTOR_PID" = "$2" ]
 }
@@ -1081,8 +1173,8 @@ REMOTE_PORT="$(cat "$PORT_FILE" 2>/dev/null || true)"
 REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
 # The loopback address the server listens on: 127.0.0.1, or ::1 for an adopted server.
 REMOTE_HOST="127.0.0.1"
-# The recorded server that already had one whole wait. The loops below poll it again, briefly.
-UNANSWERED_PID=""
+# A launch waits once in full for a server to adopt. The loops below then poll briefly.
+ADOPT_WAIT_MS="@@T3_READY_TIMEOUT_MS@@"
 adopt_default_server() {
 DEFAULT_RUNTIME_INFO="$(resolve_default_runtime_port 2>/dev/null || true)"
 DEFAULT_RUNTIME_PID=""
@@ -1119,8 +1211,6 @@ if [ -n "$DEFAULT_REMOTE_PORT" ] && [ "$REMOTE_MANAGED" = "managed" ] && [ "$DEF
   return 0
 elif [ -n "$DEFAULT_REMOTE_PORT" ]; then
   REMOTE_PORT="$DEFAULT_REMOTE_PORT"
-  ADOPT_WAIT_MS="@@T3_READY_TIMEOUT_MS@@"
-  if [ "$UNANSWERED_PID" = "$DEFAULT_RUNTIME_PID" ]; then ADOPT_WAIT_MS="@@T3_REFUSED_TIMEOUT_MS@@"; fi
   ADOPT_STATUS=0
   wait_ready "$ADOPT_WAIT_MS" "@@T3_REFUSED_TIMEOUT_MS@@" || ADOPT_STATUS=$?
   if [ "$ADOPT_STATUS" -eq 0 ]; then
@@ -1144,7 +1234,7 @@ elif [ -n "$DEFAULT_REMOTE_PORT" ]; then
     fi
     return 0
   else
-    if [ "$ADOPT_STATUS" -ne 2 ]; then UNANSWERED_PID="$DEFAULT_RUNTIME_PID"; fi
+    if [ "$ADOPT_STATUS" -ne 2 ]; then ADOPT_WAIT_MS="@@T3_REFUSED_TIMEOUT_MS@@"; fi
     REMOTE_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
     REMOTE_PORT="$(cat "$PORT_FILE" 2>/dev/null || true)"
     REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
@@ -1213,7 +1303,15 @@ elif [ -n "$REMOTE_PORT" ] && managed_server_running "$REMOTE_PID"; then
     REMOTE_PID=""
     REMOTE_PORT=""
     REMOTE_MANAGED=""
-  elif [ "\${READY_STATUS:-1}" -ne 0 ] && { [ -n "$READY_STATUS" ] || ! wait_ready "@@T3_READY_TIMEOUT_MS@@"; }; then
+  elif [ -z "$READY_STATUS" ]; then
+    if ! await_unpublished_server "$STATE_DIR"; then
+      REMOTE_PID=""
+      REMOTE_PORT=""
+      REMOTE_MANAGED=""
+    elif [ "$FOREIGN_LAUNCHER" -eq 1 ]; then
+      REMOTE_MANAGED="external"
+    fi
+  elif [ "$READY_STATUS" -ne 0 ]; then
     if managed_server_running "$REMOTE_PID"; then
       printf 'Remote T3 server (PID %s) is still running but did not become ready. Retry the connection; the server was left running.\\n' "$REMOTE_PID" >&2
       exit 1
@@ -1231,23 +1329,35 @@ else
 fi
 # The server may answer long before it publishes its runtime record, or never
 # publish one; another alias's launch record still names it. Only one server
-# owns the home, so the first live one decides.
+# owns the home, so the first one that answers decides. One that never finished
+# starting is waited for or replaced as this alias's own would be, or every alias
+# would add another.
 if [ -z "$REMOTE_PORT" ] && [ -z "$DEFAULT_RUNTIME_INFO" ]; then
   for SIBLING_DIR in "$DEFAULT_SERVER_HOME"/ssh-launch/*; do
     [ "$SIBLING_DIR" != "$STATE_DIR" ] && [ "$(cat "$SIBLING_DIR/managed" 2>/dev/null || true)" = "managed" ] || continue
-    managed_server_running "$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)" || continue
+    REMOTE_PID="$(cat "$SIBLING_DIR/pid" 2>/dev/null || true)"
+    managed_server_running "$REMOTE_PID" || continue
     REMOTE_PORT="$(cat "$SIBLING_DIR/port" 2>/dev/null || true)"
     REMOTE_HOST="127.0.0.1"
-    if [ -n "$REMOTE_PORT" ] && wait_ready "@@T3_READY_TIMEOUT_MS@@" "@@T3_REFUSED_TIMEOUT_MS@@"; then
+    [ -n "$REMOTE_PORT" ] || continue
+    SIBLING_STATUS=0
+    if unfinished_start "$SIBLING_DIR"; then
+      SERVER_LOG="$SIBLING_DIR/server.log"
+      await_unpublished_server "$SIBLING_DIR" || SIBLING_STATUS=$?
+      SERVER_LOG="$LOG_FILE"
+    else
+      wait_ready "@@T3_READY_TIMEOUT_MS@@" "@@T3_REFUSED_TIMEOUT_MS@@" || SIBLING_STATUS=$?
+    fi
+    if [ "$SIBLING_STATUS" -eq 0 ]; then
       REMOTE_MANAGED="external"
-      rm -f "$PID_FILE"
+      rm -f "$PID_FILE" "$SIBLING_DIR/starting"
       printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
       printf 'external\\n' >"$MANAGED_FILE"
-    else
-      REMOTE_PORT=""
+      break
     fi
-    break
+    REMOTE_PORT=""
   done
+  REMOTE_PID=""
 fi
 if [ -z "$REMOTE_PORT" ]; then
   # The sleep count bounds a host clock that stops advancing.
@@ -1291,7 +1401,8 @@ while [ -z "$REMOTE_PORT" ] && ! managed_server_running "$(cat "$PID_FILE" 2>/de
     exit 1
   fi
   if [ "$OWNER_WAITED" -ge @@T3_READY_TIMEOUT_SECONDS@@ ] || [ "$(date +%s)" -ge "$OWNER_DEADLINE" ]; then
-    printf 'A T3 server or boot service holds %s but did not become ready, so no second server was started. Retry once it has started.\\n' "$DEFAULT_SERVER_HOME" >&2
+    OWNER_PID="$(owner_pid)"
+    printf 'A T3 server or boot service%s holds %s but did not become ready, so no second server was started. Retry once it has started.\\n' "\${OWNER_PID:+ (PID $OWNER_PID)}" "$DEFAULT_SERVER_HOME" >&2
     exit 1
   fi
   sleep 1
@@ -1314,6 +1425,7 @@ if [ -z "$REMOTE_PORT" ]; then
   (umask 077 && : >"$LOG_FILE")
   nohup env T3CODE_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" 9>&- >>"$LOG_FILE" 2>&1 < /dev/null &
   REMOTE_PID="$!"
+  printf '%s\\n' "$REMOTE_PID" >"$STATE_DIR/starting"
   printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
   printf 'managed\\n' >"$MANAGED_FILE"
@@ -1325,13 +1437,13 @@ if [ -z "$REMOTE_PORT" ]; then
   fi
   if ! wait_for_new_server; then
     if server_migrating; then
-      printf 'The remote T3 server is still upgrading its database. It was left running. Retry the connection later.\\n' >&2
+      still_migrating
       exit 1
     fi
     printf 'Remote T3 server did not become ready on 127.0.0.1:%s.\\n' "$REMOTE_PORT" >&2
-    # A slow machine would never get past a restart, so only a server that exited is given up.
+    # A slow machine would never get past a restart, so the next launch waits for this server first.
     if server_running "$REMOTE_PID"; then
-      printf 'It is still starting (PID %s) and was left running. Retry the connection later.\\n' "$REMOTE_PID" >&2
+      start_timed_out "$STATE_DIR"
       tail -n 80 "$LOG_FILE" >&2 2>/dev/null || true
       exit 1
     fi
@@ -1340,7 +1452,7 @@ if [ -z "$REMOTE_PORT" ]; then
     else
       printf 'It wrote nothing to %s, so it exited before producing any output.\\n' "$LOG_FILE" >&2
     fi
-    rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE"
+    rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE" "$STATE_DIR/starting"
     exit 1
   fi
   # Keep the lock until another alias's launch can find this server, or it
@@ -1359,6 +1471,7 @@ if [ -z "$REMOTE_PORT" ]; then
     sleep 0.1
   done
 fi
+rm -f "$STATE_DIR/starting"
 REMOTE_HOST_FIELD=""
 if [ "$REMOTE_HOST" = "::1" ]; then
   REMOTE_HOST_FIELD='"remoteHost":"::1",'
@@ -1397,6 +1510,14 @@ fi
 REMOTE_MANAGED="$(cat "$MANAGED_FILE" 2>/dev/null || true)"
 REMOTE_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
 @@T3_MANAGED_SERVER_RUNNING_SCRIPT@@
+# The signal takes effect once the launch's current wait ends, which stopping its server does.
+LAUNCH_PID="$(cat "$STATE_DIR/launching" 2>/dev/null || true)"
+if pid_ours "$LAUNCH_PID"; then
+  LAUNCH_ARGS="$(ps -ww -o args= -p "$LAUNCH_PID" 2>/dev/null || tr '\\000' ' ' <"/proc/$LAUNCH_PID/cmdline" 2>/dev/null || true)"
+  case "$LAUNCH_ARGS " in
+    *" -s -- @@T3_STATE_KEY@@\${LAUNCHER_ID:+ $LAUNCHER_ID} "*) kill "$LAUNCH_PID" 2>/dev/null || true ;;
+  esac
+fi
 if [ "$REMOTE_MANAGED" != "external" ] && managed_server_running "$REMOTE_PID"; then
   kill "$REMOTE_PID" 2>/dev/null || true
   WAIT_COUNT=0
@@ -1405,12 +1526,21 @@ if [ "$REMOTE_MANAGED" != "external" ] && managed_server_running "$REMOTE_PID"; 
     WAIT_COUNT=$((WAIT_COUNT + 1))
     sleep 0.1
   done
+  # One that never finished starting has no work to lose.
+  case "$(cat "$STATE_DIR/starting" 2>/dev/null || true)" in
+    "$REMOTE_PID" | "$REMOTE_PID timed-out")
+      if managed_server_running "$REMOTE_PID"; then
+        kill -9 "$REMOTE_PID" 2>/dev/null || true
+        sleep 0.1
+      fi
+      ;;
+  esac
   if managed_server_running "$REMOTE_PID"; then
     printf 'Remote T3 server with PID %s did not stop within 2 seconds. Its ownership files were kept.\\n' "$REMOTE_PID" >&2
     exit 1
   fi
 fi
-rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE"
+rm -f "$PID_FILE" "$PORT_FILE" "$MANAGED_FILE" "$STATE_DIR/starting"
 printf '{"stopped":true}\\n'
 `;
 
@@ -1504,7 +1634,7 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
     T3_START_GRACE_MS: String(REMOTE_START_GRACE_MS),
     T3_READY_TIMEOUT_SECONDS: String(REMOTE_READY_TIMEOUT_MS / 1000),
     T3_REFUSED_TIMEOUT_MS: String(REMOTE_REFUSED_TIMEOUT_MS),
-    T3_READY_PROBE_TIMEOUT_MS: String(SSH_READY_PROBE_TIMEOUT_MS),
+    T3_READY_PROBE_GAP_MS: String(SSH_READY_PROBE_GAP_MS),
     T3_PID_EXIT_WAIT_TICKS: String(REMOTE_PID_EXIT_WAIT_MS / 100),
     T3_LAUNCH_LOCK_WAIT_SECONDS: String(REMOTE_LAUNCH_LOCK_WAIT_SECONDS),
     T3_RUNTIME_RECORD_WAIT_SECONDS: String(REMOTE_RUNTIME_RECORD_WAIT_SECONDS),
@@ -2131,6 +2261,25 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   const authSecrets = new Map<string, string>();
   const resolveLauncherId = options.resolveLauncherId ?? Effect.succeed(null);
 
+  // Connections in progress or queued, per target. A disconnect ends them instead of waiting.
+  const connecting = new Map<string, Set<Deferred.Deferred<never, SshLaunchError>>>();
+  const untilDisconnected = <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.gen(function* () {
+        const disconnected = yield* Deferred.make<never, SshLaunchError>();
+        const waiting = connecting.get(key) ?? new Set();
+        connecting.set(key, waiting.add(disconnected));
+        return disconnected;
+      }),
+      (disconnected) => Effect.raceFirst(effect, Deferred.await(disconnected)),
+      (disconnected) =>
+        Effect.sync(() => {
+          const waiting = connecting.get(key);
+          waiting?.delete(disconnected);
+          if (waiting?.size === 0) connecting.delete(key);
+        }),
+    );
+
   // Keep one lock per target so reconnect cannot reuse a server while stop is pending.
   const withTargetLock = Effect.fn("ssh/tunnel.withTargetLock")(function* <A, E, R>(
     key: string,
@@ -2580,7 +2729,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...sshRunnerLogFields(runner),
       key,
     });
-    return yield* withTargetLock(
+    const connect = withTargetLock(
       key,
       Effect.gen(function* () {
         const claim =
@@ -2637,6 +2786,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         };
       }),
     );
+    return yield* untilDisconnected(key, connect);
   });
 
   const disconnectEnvironment = Effect.fn("ssh/tunnel.disconnectEnvironment")(function* (
@@ -2650,6 +2800,15 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...(target.port !== null ? { port: target.port } : {}),
     };
     const key = targetConnectionKey(resolvedTarget);
+    for (const disconnected of connecting.get(key) ?? []) {
+      yield* Deferred.fail(
+        disconnected,
+        new SshLaunchError({
+          message: `Connecting to ${resolvedTarget.alias} stopped because it was disconnected.`,
+          stdout: "",
+        }),
+      );
+    }
     yield* withTargetLock(
       key,
       Effect.gen(function* () {
