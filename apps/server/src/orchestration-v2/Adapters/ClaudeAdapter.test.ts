@@ -5338,6 +5338,37 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(["the options of the next turn", "leaving plan mode"])(
+    "replaces a process that does not answer %s",
+    (unanswered) =>
+      Effect.gen(function* () {
+        const leavesPlan = unanswered === "leaving plan mode";
+        const effort = (value: string): ModelSelection => ({
+          instanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          model: "claude-opus-5-5",
+          options: [{ id: "effort", value }],
+        });
+        const h = yield* makeClaudeHarness({
+          modelSelection: effort("high"),
+          query: {
+            onApplyFlagSettings: () => Effect.never,
+            onSetPermissionMode: () => Effect.never,
+          },
+        });
+        yield* h.startTurn("One", { modelSelection: effort("high") });
+        if (leavesPlan) yield* h.claude.emitAndWait(F.status(null, { permissionMode: "plan" }));
+        yield* h.finishTurn();
+        const next = yield* h
+          .startTurn("Two", { modelSelection: effort(leavesPlan ? "high" : "low") })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("10 seconds");
+        yield* Fiber.join(next);
+        assert.equal(h.claude.processCount(), 2);
+        assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
+        assert.equal((yield* h.finishTurn()).status, "completed");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("restarts after a Claude Code binary update only when the model changes", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

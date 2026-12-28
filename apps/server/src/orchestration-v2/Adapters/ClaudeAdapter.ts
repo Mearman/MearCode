@@ -16706,23 +16706,30 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         const applySelectionLive = (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
-        ) => selectionApplyLock.withPermits(1)(applySelectionLiveUnlocked(live, selection));
+        ) =>
+          selectionApplyLock.withPermits(1)(
+            applySelectionLiveUnlocked(live, selection).pipe(
+              // Every turn start waits for the lock, so a process that stopped answering must not
+              // keep it. The cleared identity makes the next turn retry or replace the process.
+              Effect.timeoutOrElse({
+                duration: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
+                orElse: () =>
+                  Effect.fail(
+                    new ClaudeAgentSdkQueryRunnerError({
+                      method: "applySelection",
+                      cause: `Claude did not answer within ${CLAUDE_LIVE_SELECTION_TIMEOUT_MS} ms.`,
+                    }),
+                  ),
+              }),
+            ),
+          );
 
         // Runs while a wake may be in flight; a failed or unanswered apply must not cost it.
-        // The cleared identity makes the next turn retry.
         const applySelectionBeforeWake = (
           live: ClaudeLiveQueryContext,
           selection: CompiledClaudeModelSelection,
         ) =>
           applySelectionLive(live, selection).pipe(
-            Effect.timeoutOrElse({
-              duration: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
-              orElse: () =>
-                Effect.logWarning("orchestration-v2.claude-live-selection-timeout", {
-                  nativeThreadId: live.nativeThreadId,
-                  timeoutMs: CLAUDE_LIVE_SELECTION_TIMEOUT_MS,
-                }),
-            }),
             Effect.catch((cause) =>
               Effect.logWarning("orchestration-v2.claude-live-selection-failed", { cause }),
             ),
@@ -16913,7 +16920,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             existing.selection.queryIdentity !== compiledSelection.queryIdentity &&
             !existing.query.lostStdioRoute?.()
           ) {
-            // Claude Code refuses some switches, such as to a model the organization restricts.
+            // Claude Code refuses some switches, such as to a model the organization restricts, and
+            // a process that stopped answering takes none.
             // The replacement process starts on the pick, and Claude Code settles the model there.
             yield* applySelectionLive(existing, compiledSelection).pipe(
               Effect.catchTags({
@@ -16930,8 +16938,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ) {
             // A denied ExitPlanMode leaves Claude in plan mode. Restore only from plan:
             // Auto/default may reflect a policy restriction that forbids restoring bypass.
+            let answers = true;
             if (existing.permissionMode === "plan" && existing.openedPermissionMode !== "plan") {
-              existing.permissionMode = yield* existing.query
+              const restored = yield* existing.query
                 .setPermissionMode(existing.openedPermissionMode)
                 .pipe(
                   Effect.as(existing.openedPermissionMode),
@@ -16943,9 +16952,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                             .pipe(Effect.as("default" as const))
                         : Effect.fail(error),
                   }),
+                  Effect.timeoutOption(CLAUDE_LIVE_SELECTION_TIMEOUT_MS),
                 );
+              if (Option.isSome(restored)) existing.permissionMode = restored.value;
+              else answers = false;
             }
             if (
+              answers &&
               (yield* Ref.get(queryContext)) === existing &&
               !hasClaudeQueryEnded(existing) &&
               !existing.query.lostStdioRoute?.()
