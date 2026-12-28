@@ -650,6 +650,12 @@ export const derivedFromSkipped = (
 ];
 
 /**
+ * The earlier worktrees folders, which the server adds to when the folder changes. No client shows
+ * them, so an invalid value must not block that change. It is kept as the first item of the list.
+ */
+const SERVER_LIST = "previousWorktreesDirectories";
+
+/**
  * Puts skipped entries back into `written`, the settings about to be saved. An entry the user changed
  * in this save (`before` to `after`) keeps the new value, but list items always return beside it. A
  * waiting value returns unless the user removed the entry it is for.
@@ -691,6 +697,12 @@ export function restoreSkippedEntries(
           ? getPath(before, entry.target) === undefined ||
             getPath(after, entry.target) !== undefined
           : Equal.equals(getPath(before, path), getPath(after, path));
+      if (!keeps && path[0] === SERVER_LIST) {
+        const items = getPath(after, path);
+        return Array.isArray(items) && !holdsNothing(raw)
+          ? setPath(tree, path, [raw, ...items])
+          : tree;
+      }
       if (!keeps) return tree;
       return raw === undefined ? remove(tree, path) : setPath(tree, path, raw);
     }, withoutStandIns);
@@ -719,10 +731,10 @@ const isSingleValue = (value: unknown) =>
 
 /**
  * Whether the edit from `before` to `after` gives a value for all that `raw` holds. A client is not
- * told what a skipped entry holds, so an edit that says nothing about a part of it was made unaware
- * of that part. A list or record only adds to what the entry read as, and null or nothing clears it.
+ * told what a skipped entry holds, only what it reads as in `before`. So without `isShown` the edit
+ * cannot know of `raw`, and what it gives there is a default or belongs to another entry.
  */
-function isCorrection(raw: unknown, before: unknown, after: unknown): boolean {
+function isCorrection(raw: unknown, before: unknown, after: unknown, isShown = true): boolean {
   if (holdsNothing(raw) || Equal.equals(raw, after)) return true;
   if (isPlainRecord(raw)) {
     return (
@@ -731,12 +743,23 @@ function isCorrection(raw: unknown, before: unknown, after: unknown): boolean {
         ([key, value]) =>
           holdsNothing(value) ||
           (isIn(after, [key]) &&
-            isCorrection(value, getPath(before, [key]), getPath(after, [key]))),
+            isCorrection(
+              value,
+              getPath(before, [key]),
+              getPath(after, [key]),
+              isPlainRecord(before),
+            )),
       )
     );
   }
-  // A single value the edit did not change is only what the entry read as.
-  return isSingleValue(raw) && isSingleValue(after) && !Equal.equals(before, after);
+  // A list or record only adds to what the entry read as, and a value that is as before is that.
+  return (
+    isShown &&
+    isSingleValue(raw) &&
+    isSingleValue(after) &&
+    !Equal.equals(before, after) &&
+    (before !== undefined || !holdsNothing(after))
+  );
 }
 
 /**
@@ -847,6 +870,16 @@ export function mergeWaitingProviderSettings(
   return { providerInstances: Object.fromEntries(merged), lost };
 }
 
+/** Whether `items` has one with the id of `raw`. Two such items would share one stored secret. */
+const hasItemLike = (raw: unknown, items: unknown) => {
+  const id = getPath(raw, ["id"]);
+  return (
+    typeof id === "string" &&
+    Array.isArray(items) &&
+    items.some((item) => getPath(item, ["id"]) === id.trim())
+  );
+};
+
 /**
  * The names of the invalid and waiting entries that `restoreSkippedEntries` would not put back, or
  * whose migration would find its place taken, though the edit from `before` to `after`, both encoded
@@ -870,8 +903,14 @@ export const entriesLostByEdit = (
         if (isOtherSpelling || isWaitingProvider(entry)) return false;
         return !Equal.equals(was, is) && !isCorrection(raw, was, is);
       }
+      if (path[0] === SERVER_LIST) return false;
       if (isListItem(path)) {
-        return !holdsNothing(raw) && !Array.isArray(getPath(after, path.slice(0, -1)));
+        const list = path.slice(0, -1);
+        return (
+          !holdsNothing(raw) &&
+          (!Array.isArray(getPath(after, list)) ||
+            (hasItemLike(raw, getPath(after, list)) && !hasItemLike(raw, getPath(before, list))))
+        );
       }
       const [was, is] = [getPath(before, path), getPath(after, path)];
       return !Equal.equals(was, is) && !isCorrection(raw, was, is);

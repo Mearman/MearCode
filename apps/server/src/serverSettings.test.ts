@@ -3932,7 +3932,8 @@ it.effect.each<{
 );
 
 /** The kinds of value the settings file may hold for a setting. */
-const valueKinds = (ast: SchemaAST.AST): ReadonlyArray<"list" | "record" | "single"> =>
+type ValueKind = "list" | "map" | "record" | "single";
+const valueKinds = (ast: SchemaAST.AST): ReadonlyArray<ValueKind> =>
   ast._tag === "Union"
     ? ast.types.flatMap(valueKinds)
     : ast._tag === "Suspend"
@@ -3940,42 +3941,316 @@ const valueKinds = (ast: SchemaAST.AST): ReadonlyArray<"list" | "record" | "sing
       : ast._tag === "Arrays"
         ? ["list"]
         : ast._tag === "Objects"
-          ? ["record"]
+          ? [
+              ast.indexSignatures.length > 0 && ast.propertySignatures.length === 0
+                ? "map"
+                : "record",
+            ]
           : ast._tag === "Null" || ast._tag === "Undefined"
             ? []
             : ["single"];
 
-it("only a single value replaces an invalid single value, for every setting", () => {
-  const examples = { list: [["new"]], record: [{ new: "value" }], single: ["new", 8, true, false] };
-  const seen = new Set<string>();
-  for (const [prefix, fields] of [
+/** Every setting, also as a project's override, but for the flags that the server writes itself. */
+const everySetting = (
+  [
     [[], ServerSettings.fields],
     [["projectSettingsOverrides", "project"], ProjectSettingsOverrides.fields],
-  ] as const) {
-    for (const [key, field] of Object.entries(fields)) {
-      if (key === "projectSettingsFolded" || key === "providerDisplayNamesMigrated") continue;
-      const path = [...prefix, key];
-      const settings = (value: unknown) =>
-        path.reduceRight<unknown>((inner, part) => ({ [part]: inner }), value);
-      const kinds = new Set(valueKinds(Schema.toEncoded(field).ast));
-      assert.isAbove(kinds.size, 0, key);
-      const isLost = (raw: unknown, before: unknown, after: unknown) =>
-        entriesLostByEdit([{ path, raw }], settings(before), settings(after)).length > 0;
-      for (const raw of ["wrong", 7.5, true, false]) {
-        for (const kind of kinds) {
-          seen.add(kind);
-          for (const after of examples[kind]) {
-            const label = `${entryName(path)}: ${raw} to ${JSON.stringify(after)}`;
-            assert.equal(isLost(raw, undefined, after), kind !== "single" && raw !== after, label);
-            assert.isTrue(isLost(raw, after, null), `${label} to null`);
-            assert.isTrue(isLost(raw, after, undefined), `${label} to nothing`);
-          }
+  ] as const
+).flatMap(([prefix, fields]) =>
+  Object.entries(fields)
+    .filter(([key]) => key !== "projectSettingsFolded" && key !== "providerDisplayNamesMigrated")
+    .map(([key, field]) => ({
+      path: [...prefix, key],
+      kinds: new Set(valueKinds(Schema.toEncoded(field).ast)),
+    })),
+);
+
+const isLostByEdit = (
+  path: ReadonlyArray<string>,
+  raw: unknown,
+  before: unknown,
+  after: unknown,
+) => {
+  const settings = (value: unknown) =>
+    path.reduceRight<unknown>((inner, part) => ({ [part]: inner }), value);
+  return entriesLostByEdit([{ path, raw }], settings(before), settings(after)).length > 0;
+};
+
+it("only a single value replaces an invalid single value, for every setting", () => {
+  const record = { new: "value" };
+  const examples = { list: [["new"]], map: [record], record: [record], single: ["new", 8, true] };
+  const seen = new Set<string>();
+  for (const { path, kinds } of everySetting) {
+    // The server adds to this list itself, and keeps what is invalid in it.
+    if (path[0] === "previousWorktreesDirectories") continue;
+    assert.isAbove(kinds.size, 0, entryName(path));
+    for (const raw of ["wrong", 7.5, true, false]) {
+      for (const kind of kinds) {
+        seen.add(kind);
+        for (const after of examples[kind]) {
+          const label = `${entryName(path)}: ${raw} to ${JSON.stringify(after)}`;
+          const isLost = (before: unknown, next: unknown) => isLostByEdit(path, raw, before, next);
+          assert.equal(isLost(undefined, after), kind !== "single" && raw !== after, label);
+          assert.isTrue(isLost(after, null), `${label} to null`);
+          assert.isTrue(isLost(after, undefined), `${label} to nothing`);
         }
       }
+      // Clearing a value that is shown is a choice. One that was not shown is only not given.
+      assert.isFalse(isLostByEdit(path, raw, "shown", ""), entryName(path));
+      assert.isTrue(isLostByEdit(path, raw, undefined, ""), entryName(path));
     }
   }
-  assert.sameMembers([...seen], ["list", "record", "single"]);
+  assert.sameMembers([...seen], ["list", "map", "record", "single"]);
 });
+
+it("an edit never replaces the parts of an invalid map member that no client was shown", () => {
+  const maps = everySetting.filter(({ kinds }) => kinds.has("map"));
+  assert.isAbove(maps.length, 1);
+  for (const { path } of maps) {
+    const member = [...path, "member"];
+    const name = entryName(member);
+    const isLost = (raw: unknown, before: unknown, after: unknown) =>
+      isLostByEdit(member, raw, before, after);
+    const raw = { on: "yes", key: "old", nested: { key: "old" } };
+    // As an added member arrives: with defaults for what was not given, or with values of its own.
+    for (const key of ["", "old", "new"]) {
+      const after = { on: true, key, nested: { key } };
+      assert.isTrue(isLost(raw, undefined, after), `${name} added with ${key}`);
+      // A member that reads as switched off is shown, but not what else it holds.
+      assert.equal(isLost(raw, { on: false }, after), key !== "old", `${name} turned on, ${key}`);
+    }
+    assert.isFalse(
+      isLost({ on: "yes", key: "old" }, { on: false }, { on: true, key: "new" }),
+      name,
+    );
+    assert.isFalse(isLost("wrong", undefined, "new"), name);
+    assert.isTrue(isLost("wrong", undefined, ""), name);
+    assert.isTrue(isLost("wrong", undefined, { on: true }), name);
+  }
+});
+
+const httpTransport = { type: "http", url: "https://example.com/mcp" };
+const savedVariable = { name: "Token", value: "", sensitive: true, valueRedacted: true };
+const usageSource = (managementKey: string) => ({
+  kind: "http" as const,
+  url: "https://usage.example.com",
+  managementKey,
+  enabled: true,
+});
+const simlockHost = { kind: "simlock" as const, id: "lab", label: "Lab" };
+const easHost = { kind: "eas" as const, id: "expo", label: "Expo" };
+
+it.effect.each<{
+  readonly label: string;
+  readonly file: unknown;
+  readonly name: string;
+  readonly secret?: string;
+  readonly patch: unknown;
+}>([
+  ...["", "new", SECRET_REDACTED].flatMap((key) => [
+    {
+      label: `a usage source added with the key "${key}"`,
+      file: { usageLimitSources: { hub: { ...usageSource(SECRET_REDACTED), enabled: "yes" } } },
+      name: "usageLimitSources.hub",
+      secret: `usage-limit-source-${encodeName("hub")}`,
+      patch: { usageLimitSources: { hub: usageSource(key) } },
+    },
+    {
+      label: `a text generator added with the key "${key}"`,
+      file: {
+        textGenerators: {
+          custom: {
+            kind: "openaiCompatible",
+            baseUrl: "localhost:1234/v1",
+            apiKey: SECRET_REDACTED,
+          },
+        },
+      },
+      name: "textGenerators.custom",
+      secret: `text-generator-${encodeName("custom")}-${encodeName("apiKey")}`,
+      patch: {
+        textGenerators: {
+          custom: { kind: "openaiCompatible", baseUrl: "http://localhost:1234/v1", apiKey: key },
+        },
+      },
+    },
+    {
+      label: `a Simlock host added with the token "${key}"`,
+      file: {
+        simlockDeviceHosts: [
+          { ...simlockHost, gatewayUrl: "lab.example.com", agentToken: SECRET_REDACTED },
+        ],
+      },
+      name: "simlockDeviceHosts.0",
+      secret: `simlock-device-host-${encodeName("lab")}-${encodeName("agentToken")}`,
+      patch: {
+        simlockDeviceHosts: [
+          { ...simlockHost, gatewayUrl: "https://lab.example.com", agentToken: key },
+        ],
+      },
+    },
+    {
+      label: `an Expo host added with the token "${key}"`,
+      file: { easDeviceHosts: [{ ...easHost, accessToken: SECRET_REDACTED, idleMinutes: 0 }] },
+      name: "easDeviceHosts.0",
+      secret: `device-host-${encodeName("expo")}-${encodeName("accessToken")}`,
+      patch: { easDeviceHosts: [{ ...easHost, accessToken: key }] },
+    },
+  ]),
+  {
+    label: "a usage source whose switch is only empty, added with a new key",
+    file: { usageLimitSources: { hub: { ...usageSource(SECRET_REDACTED), enabled: null } } },
+    name: "usageLimitSources.hub",
+    secret: `usage-limit-source-${encodeName("hub")}`,
+    patch: { usageLimitSources: { hub: usageSource("new") } },
+  },
+  {
+    label: "a usage source with its key in the file, sent back as saved",
+    file: { usageLimitSources: { hub: { ...usageSource("in the file"), enabled: null } } },
+    name: "usageLimitSources.hub",
+    patch: { usageLimitSources: { hub: usageSource(SECRET_REDACTED) } },
+  },
+  {
+    label: "an MCP server added with its own token",
+    file: {
+      mcpServers: {
+        docs: { enabled: "yes", transport: { ...httpTransport, headers: [savedVariable] } },
+      },
+    },
+    name: "mcpServers.docs",
+    patch: {
+      mcpServers: {
+        docs: { transport: { ...httpTransport, headers: [{ ...savedVariable, value: "new" }] } },
+      },
+    },
+  },
+  {
+    label: "a project's MCP server with an OAuth client secret",
+    file: {
+      projectSettingsOverrides: {
+        project: {
+          mcpServers: {
+            docs: {
+              enabled: "yes",
+              transport: {
+                ...httpTransport,
+                headers: [],
+                oauth: { clientId: "client", clientSecret: { value: "in the file" } },
+              },
+            },
+          },
+        },
+      },
+    },
+    name: "projectSettingsOverrides.project.mcpServers.docs",
+    patch: {
+      setProjectMcpServer: {
+        projectId: "project",
+        name: "docs",
+        server: {
+          transport: {
+            ...httpTransport,
+            oauth: { clientId: "client", clientSecret: { value: "" } },
+          },
+        },
+      },
+    },
+  },
+  {
+    label: "a provider with a password in its config",
+    file: {
+      providerInstances: {
+        opencode: {
+          driver: "opencode",
+          accentColor: 5,
+          config: { serverUrl: "https://example.com", serverPassword: "in the file" },
+        },
+      },
+    },
+    name: "providerInstances.opencode",
+    patch: {
+      providerInstances: {
+        opencode: {
+          driver: "opencode",
+          accentColor: "#112233",
+          config: { serverUrl: "https://example.com", serverPassword: "" },
+        },
+      },
+    },
+  },
+  {
+    label: "a secret provider added again",
+    file: {
+      secretProviders: { vault: { kind: "one_password", label: 5, config: { account: "a" } } },
+    },
+    name: "secretProviders.vault",
+    patch: {
+      secretProviders: {
+        vault: { kind: "one_password", label: "Vault", config: { account: "b" } },
+      },
+    },
+  },
+  {
+    label: "a source control host whose old tokens wait",
+    file: { sourceControlHosts: { github: null }, github: { tokens: { "github.com": "old" } } },
+    name: "github",
+    patch: { sourceControlHosts: { github: { tokens: { "github.com": "" } } } },
+  },
+])("$label loses nothing of the invalid entry", ({ file: invalid, name, secret, patch }) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const stored = new TextEncoder().encode("stored");
+    if (secret !== undefined) yield* secrets.set(secret, stored);
+    yield* file.write(invalid);
+    yield* file.save("kept");
+    const before = yield* file.text;
+
+    const decoded = yield* decodeServerSettingsPatch(patch);
+    const error = yield* Effect.flip(file.service.updateSettings(decoded));
+
+    assert.deepEqual(error.invalidEntries, [name]);
+    assert.equal(yield* file.text, before);
+    if (secret !== undefined) assert.deepEqual(yield* secrets.get(secret), Option.some(stored));
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect("a device host with another id is added beside an invalid one", () =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    const invalid = { ...simlockHost, gatewayUrl: "lab.example.com" };
+    yield* file.write({ simlockDeviceHosts: [invalid] });
+    const patch = yield* decodeServerSettingsPatch({
+      simlockDeviceHosts: [{ ...simlockHost, id: "other", gatewayUrl: "https://lab.example.com" }],
+    });
+    yield* file.service.updateSettings(patch);
+    const { simlockDeviceHosts } = yield* file.read;
+    assert.deepEqual(simlockDeviceHosts[0], invalid);
+    assert.equal(simlockDeviceHosts[1].id, "other");
+  }).pipe(Effect.provide(layerSettingsFileWithSecrets)),
+);
+
+it.effect.each([
+  { invalid: "/older", list: ["/older", "/old"], skipped: [] },
+  { invalid: 7, list: [7, "/old"], skipped: ["previousWorktreesDirectories.0"] },
+  {
+    invalid: { folder: "/older" },
+    list: [{ folder: "/older" }, "/old"],
+    skipped: ["previousWorktreesDirectories.0"],
+  },
+  { invalid: null, list: ["/old"], skipped: [] },
+])("the worktrees folder can change while the list of earlier ones is $invalid", (row) =>
+  Effect.gen(function* () {
+    const file = yield* settingsFile;
+    yield* file.write({ worktreesDirectory: "/old", previousWorktreesDirectories: row.invalid });
+    const settings = yield* file.service.updateSettings({ worktreesDirectory: "/new" });
+    assert.equal(settings.worktreesDirectory, "/new");
+    assert.include(settings.previousWorktreesDirectories, "/old");
+    const saved = yield* file.save("changed").pipe(Effect.andThen(file.read));
+    assert.deepEqual(saved.previousWorktreesDirectories, row.list);
+    assert.deepEqual(yield* skippedSettingsEntries, row.skipped);
+  }).pipe(Effect.provide(layerSettingsFile)),
+);
 
 it("an entry's name shows what its keys hold that nobody can see", () => {
   for (const [key, name] of [
@@ -4202,12 +4477,15 @@ it.effect("old settings that an invalid entry's own config outranks stay out of 
       providerInstances: { codex: { driver: "codex", accentColor: 5, config } },
       providers: { codex: { binaryPath: "/old/codex" } },
     });
-    const edited = yield* file.service.updateProviderInstance(
-      upsertProvider("codex", { accentColor: "#112233", config: { homePath: "/newer" } }),
-    );
-    assert.deepEqual<unknown>(edited.providerInstances[codexInstance]?.config, {
-      homePath: "/newer",
-    });
+    const edit = (homePath: string) =>
+      file.service.updateProviderInstance(
+        upsertProvider("codex", { accentColor: "#112233", config: { homePath } }),
+      );
+    // No client was shown the config, so one of its own does not correct it.
+    const refused = yield* Effect.flip(edit("/newer"));
+    assert.deepEqual(refused.invalidEntries, ["providerInstances.codex"]);
+    const edited = yield* edit(config.homePath);
+    assert.deepEqual<unknown>(edited.providerInstances[codexInstance]?.config, config);
   }).pipe(Effect.provide(layerSettingsFile)),
 );
 

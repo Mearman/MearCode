@@ -1858,13 +1858,11 @@ const make = Effect.gen(function* () {
       vettedProviders.settings.providerInstances,
     );
     // After vetting, which can keep stored variables a policy hides from clients.
-    const persisted = yield* persistSettingsSecrets(
-      current,
-      withoutRemovedSecretProviderReferences(current, {
-        ...vettedProviders.settings,
-        providerInstances,
-      }),
-    );
+    const edited = withoutRemovedSecretProviderReferences(current, {
+      ...vettedProviders.settings,
+      providerInstances,
+    });
+    const persisted = yield* persistSettingsSecrets(current, edited);
     const next = yield* normalizeServerSettings(persisted.settings);
     const keep = (entries: ReadonlyArray<SkippedEntry | WaitingEntry>) =>
       projectsDeleted
@@ -1874,7 +1872,8 @@ const make = Effect.gen(function* () {
     if (guarded.length > 0) {
       const [before, after] = yield* Effect.all([
         encodeServerSettings(unedited),
-        encodeServerSettings(next),
+        // Not `next`: there a new secret reads the same as the one stored for the invalid entry.
+        encodeServerSettings(edited),
       ]).pipe(
         Effect.mapError(
           (cause) => new ServerSettingsError({ settingsPath, operation: "normalize", cause }),
