@@ -12,6 +12,7 @@ import {
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   OrchestratorMcpFailure,
+  OrchestratorMcpRowCursor,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadPullRequest,
   OrchestratorMcpThreadReadResult,
@@ -934,6 +935,11 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
     readonly runId: RunId;
     readonly json: boolean;
     readonly followWakes: boolean;
+    /** How the message was delivered, for the JSON result. */
+    readonly sent?: Pick<
+      OrchestratorMcpThreadSendResult,
+      "delivery" | "position" | "waitReason" | "holdCause" | "queuedBecause"
+    >;
   },
 ) {
   const outcome = yield* waitForRun(tools, input.threadId, input.runId, input.followWakes);
@@ -956,6 +962,7 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
       reply,
       error,
       ...(output === undefined ? {} : { output }),
+      ...(input.sent === undefined ? {} : { sent: input.sent }),
     });
   } else if (reply !== null) {
     yield* Console.log(reply);
@@ -1342,6 +1349,13 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   return requestId;
 });
 
+const SENT_LINES = {
+  queued: "Queued.",
+  started: "Sent.",
+  steered: "Steered into the running turn.",
+  restarted: "Restarted the turn with it.",
+} as const;
+
 const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
@@ -1352,12 +1366,18 @@ const threadSendCommand = Command.make("send", {
     ),
     Flag.withDefault(false),
   ),
+  mode: Flag.Literals("mode", ["queue", "auto", "steer", "restart"]).pipe(
+    Flag.withDescription(
+      "What a busy thread does with it. queue: wait for the whole turn to end. auto: join the running turn if it can, else queue and say why. steer: join the running turn. restart: interrupt the turn and restart with it. An idle thread starts a turn, except that restart needs a running one. With --fresh or --output-schema the message needs a turn of its own, so on a busy thread every mode queues it and restart interrupts nothing.",
+    ),
+    Flag.withDefault("queue" as const),
+  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. By default a busy thread gets it as a turn of its own once the whole running turn ends; --mode changes that. A thread waiting on a question gets it as the answer.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1391,27 +1411,247 @@ const threadSendCommand = Command.make("send", {
             {
               threadId,
               message,
-              mode: "queue",
+              mode: flags.mode,
               ...(flags.fresh ? { freshContext: true } : {}),
               ...output,
             },
             OrchestratorMcpThreadSendResult,
           );
+          if (flags.json && !flags.wait) return yield* printJson(sent);
+          if (!flags.wait) yield* Console.log(SENT_LINES[sent.delivery]);
+          // On stderr, so a script that reads the outcome or the reply still gets only that.
+          const details = [
+            ...(sent.position === undefined ? [] : [`position ${sent.position}`]),
+            ...(sent.waitReason === undefined ? [] : [`waiting: ${waitLabel(sent)}`]),
+            ...(sent.queuedBecause === undefined ? [] : [`not steered: ${sent.queuedBecause}`]),
+          ];
+          if (details.length > 0) yield* Console.error(details.join(", "));
           if (flags.wait) {
+            const { delivery, position, waitReason, holdCause, queuedBecause } = sent;
             return yield* finishRun(tools, {
               threadId,
               runId: sent.runId,
               json: flags.json,
               followWakes,
+              sent: { delivery, position, waitReason, holdCause, queuedBecause },
             });
           }
-          yield* flags.json
-            ? printJson(sent)
-            : Console.log(sent.delivery === "queued" ? "Queued." : "Sent.");
         }),
       );
     }).pipe(reportThreadErrors),
   ),
+);
+
+const waitLabel = (entry: {
+  readonly waitReason?: string | undefined;
+  readonly holdCause?: string | undefined;
+}) =>
+  entry.holdCause === undefined
+    ? (entry.waitReason ?? "queued")
+    : `${entry.waitReason} (${entry.holdCause})`;
+
+// Everything after `truncated` is optional: a server on an older release omits it.
+const QueuedMessage = Schema.Struct({
+  queuedRunId: RunId,
+  text: Schema.String,
+  truncated: Schema.Boolean,
+  position: Schema.optional(NonNegativeInt),
+  waitReason: Schema.optional(Schema.String),
+  holdCause: Schema.optional(Schema.String),
+  sender: Schema.optional(
+    Schema.StructWithRest(Schema.Struct({ kind: Schema.String }), [
+      Schema.Record(Schema.String, Schema.Json),
+    ]),
+  ),
+  queuedAt: Schema.optional(Schema.String),
+  noticesAhead: Schema.optional(Schema.Array(Schema.Json)),
+});
+const QueuedMessageRead = Schema.Struct({
+  ...QueuedMessage.fields,
+  moved: OrchestratorMcpThreadMoved,
+});
+const QueuedMessagePage = Schema.Struct({
+  moved: OrchestratorMcpThreadMoved,
+  // A list leaves a field out when it has its usual value.
+  items: Schema.Array(
+    QueuedMessage.mapFields(Struct.mapPick(["text", "truncated"], Schema.optional)),
+  ),
+  nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
+});
+const QueueChanged = Schema.Struct({ sequence: NonNegativeInt });
+const QueueSteered = Schema.Struct({ delivery: Schema.Literal("steered") });
+
+const queuedRunArgument = Argument.String("message").pipe(
+  Argument.withSchema(RunId),
+  Argument.withDescription("Queued message id, as `queue list` shows it."),
+);
+
+const queueListCommand = Command.make("list", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription(
+    "List a thread's queued messages in send order, with why each waits and who sent it.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.queue.list")(function* (tools) {
+          const queued: Array<(typeof QueuedMessagePage.Type)["items"][number]> = [];
+          let cursor: (typeof QueuedMessagePage.Type)["nextCursor"] = 0;
+          while (cursor !== null) {
+            const page: typeof QueuedMessagePage.Type = yield* tools.call(
+              "t3_queue",
+              { action: "list", threadId, limit: 100, ...(cursor === 0 ? {} : { cursor }) },
+              QueuedMessagePage,
+            );
+            if (cursor === 0 && page.moved !== undefined) yield* Console.error(page.moved.note);
+            queued.push(...page.items);
+            cursor = page.nextCursor;
+          }
+          if (flags.json) return yield* printJson(queued);
+          for (const [index, entry] of queued.entries()) {
+            const sender = entry.sender === undefined ? "" : `  ${entry.sender.kind}`;
+            yield* Console.log(
+              `${entry.position ?? index + 1}  ${entry.queuedRunId}  ${waitLabel(entry)}${sender}  ${titleFromMessage(entry.text ?? "")}`,
+            );
+          }
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
+const queueReadCommand = Command.make("read", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  message: queuedRunArgument,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Print one queued message, up to 16,000 characters."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.queue.read")(function* (tools) {
+          const entry = yield* tools.call(
+            "t3_queue",
+            { action: "read", threadId, queuedRunId: flags.message },
+            QueuedMessageRead,
+          );
+          if (entry.moved !== undefined) yield* Console.error(entry.moved.note);
+          yield* flags.json ? printJson(entry) : Console.log(entry.text);
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
+/** Runs one `t3_queue` write, which fails once the message has left the queue. */
+const changeQueue = Effect.fn("cli.thread.queue.change")(function* (
+  flags: {
+    readonly baseDir: Option.Option<string>;
+    readonly thread: string;
+    readonly message: RunId;
+    readonly json: boolean;
+  },
+  change: Readonly<Record<string, unknown>> & { readonly action: string },
+  done: string,
+  result: typeof QueueChanged | typeof QueueSteered = QueueChanged,
+) {
+  const threadId = yield* decodeThreadId(flags.thread);
+  yield* withThreadTools(
+    flags,
+    Effect.fn("cli.thread.queue.write")(function* (tools) {
+      yield* tools.call("t3_queue", { threadId, queuedRunId: flags.message, ...change }, result);
+      yield* flags.json
+        ? printJson({ threadId, queuedRunId: flags.message, ...change })
+        : Console.log(done);
+    }),
+  );
+});
+
+const queueChangeFlags = {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  message: queuedRunArgument,
+  json: jsonFlag,
+};
+
+const queueCancelCommand = Command.make("cancel", queueChangeFlags).pipe(
+  Command.withDescription("Remove a queued message before it is sent."),
+  Command.withHandler((flags) =>
+    changeQueue(flags, { action: "cancel" }, "Cancelled.").pipe(reportThreadErrors),
+  ),
+);
+
+const queueMoveCommand = Command.make("move", {
+  ...queueChangeFlags,
+  before: Flag.String("before").pipe(
+    Flag.withSchema(RunId),
+    Flag.withDescription("Send it before this queued message."),
+    Flag.optional,
+  ),
+  last: Flag.Boolean("last").pipe(
+    Flag.withDescription("Send it after every other queued message."),
+    Flag.withDefault(false),
+  ),
+}).pipe(
+  Command.withDescription("Change when a queued message is sent. Pass --before or --last."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      if (Option.isSome(flags.before) === flags.last) {
+        return yield* new ThreadUsageError({
+          detail: "Pass either --before <message> or --last.",
+        });
+      }
+      yield* changeQueue(
+        flags,
+        { action: "reorder", beforeRunId: Option.getOrNull(flags.before) },
+        "Moved.",
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
+const queueEditCommand = Command.make("edit", {
+  ...queueChangeFlags,
+  text: Argument.String("text").pipe(
+    Argument.withDescription("The new text, or - to read it from stdin."),
+  ),
+}).pipe(
+  Command.withDescription("Replace a queued message's text. Its attachments stay."),
+  Command.withHandler((flags) =>
+    readMessageArgument(flags.text).pipe(
+      Effect.flatMap((text) => changeQueue(flags, { action: "edit", text }, "Edited.")),
+      reportThreadErrors,
+    ),
+  ),
+);
+
+const queueSteerCommand = Command.make("steer", queueChangeFlags).pipe(
+  Command.withDescription("Send a queued message into the running turn now."),
+  Command.withHandler((flags) =>
+    changeQueue(flags, { action: "promote_to_steer" }, SENT_LINES.steered, QueueSteered).pipe(
+      reportThreadErrors,
+    ),
+  ),
+);
+
+const threadQueueCommand = Command.make("queue").pipe(
+  Command.withDescription("List and change the messages waiting in a thread's queue."),
+  Command.withSubcommands([
+    queueListCommand,
+    queueReadCommand,
+    queueEditCommand,
+    queueCancelCommand,
+    queueMoveCommand,
+    queueSteerCommand,
+  ]),
 );
 
 const threadShowCommand = Command.make("show", {
@@ -1589,6 +1829,7 @@ export const threadCommand = Command.make("thread").pipe(
     threadListCommand,
     threadStartCommand,
     threadSendCommand,
+    threadQueueCommand,
     threadShowCommand,
     threadConfigureCommand,
     makeSettlementCommand("settle"),

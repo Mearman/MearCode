@@ -1208,6 +1208,11 @@ export class ProviderAdapter extends Context.Service<
     readonly superseded?: Effect.Effect<void>;
     /** The running process loads helpers from the installation that an update replaces. */
     readonly requiresInstallationWhileRunning?: boolean;
+    /**
+     * True when a session never adds steering to what `getCapabilities` reports. Without it, a
+     * provider that reports none may still steer once its session opens.
+     */
+    readonly steeringNeverNegotiated?: boolean;
     /** Start importing code in the background without constructing a session or running the CLI. */
     readonly preload?: Effect.Effect<void>;
     /** Captured before opening each runtime. */

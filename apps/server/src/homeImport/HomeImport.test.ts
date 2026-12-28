@@ -552,7 +552,7 @@ const seedSource = Effect.fn("test.seedSource")(function* (home: string) {
     "issue-tracker-linear-token",
     "server-signing-key",
     "mcp-oauth-signing-key",
-    "cloud-link",
+    "cloud-link-ed25519-key-pair",
     "provider-auth-hash",
     "mcp-client-oauth-server",
     "peer-link-box",

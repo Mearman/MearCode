@@ -30,8 +30,17 @@ const FORK_ENV = {
   T3CODE_ANDROID_PACKAGE: "io.example.fork",
 };
 
+const CONNECT_ENV = {
+  EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_example",
+  EXPO_PUBLIC_CLERK_JWT_TEMPLATE: "relay",
+};
+
 it("names a fork build, gives it its own package and icons, and keeps it off upstream's channels", async () => {
-  const config = await loadConfig("production", { ...FORK_ENV, T3CODE_ANDROID_VERSION_CODE: "42" });
+  const config = await loadConfig("production", {
+    ...FORK_ENV,
+    ...CONNECT_ENV,
+    T3CODE_ANDROID_VERSION_CODE: "42",
+  });
   expect(config.name).toBe("MearCode");
   expect(config.android?.package).toBe("io.example.fork");
   expect(config.android?.versionCode).toBe(42);
@@ -44,11 +53,16 @@ it("names a fork build, gives it its own package and icons, and keeps it off ups
   expect(config.updates?.enabled).toBe(false);
   expect(config.extra?.productName).toBe("MearCode");
   expect(config.extra?.releaseRepository).toBe("example/fork");
+  expect(config.extra?.clerk).toEqual({ publishableKey: "pk_test_example", jwtTemplate: "relay" });
 });
 
 it("keeps T3 Code's name and update channel when no product name is set", async () => {
-  const config = await loadConfig("production", { GITHUB_REPOSITORY: "pingdotgg/t3code" });
+  const config = await loadConfig("production", {
+    ...CONNECT_ENV,
+    GITHUB_REPOSITORY: "pingdotgg/t3code",
+  });
   expect(config.name).toBe("T3 Code");
+  expect(config.extra?.clerk).toEqual({ publishableKey: "pk_test_example", jwtTemplate: "relay" });
   expect(config.extra?.productName).toBeNull();
   expect(config.android?.versionCode).toBeUndefined();
   expect(config.updates?.enabled).toBe(true);

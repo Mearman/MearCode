@@ -34,6 +34,7 @@ import {
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
+import { queuedSendDetails } from "../../threadQueue.ts";
 import type { McpAttachmentInput } from "./input.ts";
 import { AttachmentToolkit } from "./tools.ts";
 
@@ -259,6 +260,12 @@ export const layer = McpToolAccess.toLayer(
                 messageId,
                 runId: result.run.id,
                 status: result.run.status,
+                delivery: result.delivery,
+                ...(yield* queuedSendDetails(
+                  threads,
+                  { projectId: projection.thread.projectId, threadId: projection.thread.id },
+                  result,
+                )),
               };
             }),
         ),
