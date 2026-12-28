@@ -54,6 +54,7 @@ import {
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Run,
   type QueueHoldCause,
+  type QueuedSendReason,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ShellThreadStatus,
@@ -189,6 +190,7 @@ import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import { CUT_DURING_SETUP_SUFFIX, isCommandDecision, refusalReason } from "./CommandRefusal.ts";
 import {
   CanRememberProjectApproval,
+  canJoinRunningTurn,
   CommandPolicyV2,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
@@ -198,6 +200,7 @@ import {
   providerTurnCapabilities,
   resolveMessageDispatch,
   resolveMessageDispatchIntent,
+  type ResolvedDispatchMode,
   unattendedSteerAllowed,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
@@ -330,6 +333,7 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
+import { openRelayedQuestions } from "./relayedQuestions.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -6330,15 +6334,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     // Clients hide a closed question by themselves, so the list is only tidied as it is written.
-    // One on another environment has no record here and stays until removed or replaced.
-    const openRelayedQuestions =
+    const relayedQuestions =
       command.type === "thread.question-relay.set"
-        ? yield* Effect.filter(thread.relayedQuestions ?? [], ({ threadId, requestId }) =>
-            projectionStore.getRuntimeRequest(threadId, requestId).pipe(
-              Effect.map((request) => request === undefined || request.status === "pending"),
-              Effect.orElseSucceed(() => true),
-            ),
-          )
+        ? yield* openRelayedQuestions(projectionStore, thread.relayedQuestions ?? [])
         : [];
 
     const now = yield* DateTime.now;
@@ -6632,7 +6630,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
         case "thread.question-relay.set": {
-          const others = openRelayedQuestions.filter(
+          const others = relayedQuestions.filter(
             (relayed) => !sameRelayedQuestion(relayed, command.question),
           );
           return {
@@ -9570,7 +9568,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? null
         : parsedGoalCommand;
     // A goal command keeps the run it was sent at; the goal handling below queues it.
-    let dispatchMode =
+    let dispatchMode: ResolvedDispatchMode =
       goalCommand === null
         ? resolveMessageDispatch(projection, command)
         : resolveMessageDispatchIntent(projection, command.dispatchMode, command.deliveryIntent);
@@ -9581,7 +9579,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.runs.find((run) => run.id === targetRunId)?.providerThreadId !==
         askingProviderThreadId
       ) {
-        dispatchMode = { type: "queue_after_active" };
+        dispatchMode = { type: "queue_after_active", because: "other_session" };
       }
     }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
@@ -9626,7 +9624,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       if (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId)) {
-        dispatchMode = { type: "queue_after_active" };
+        dispatchMode = { type: "queue_after_active", because: "turn_stopping" };
       } else {
         runWithoutStop = dispatchMode.targetRunId;
       }
@@ -9652,7 +9650,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             now - DateTime.toEpochMillis(run.requestedAt) >= QUEUED_TURN_STEER_WINDOW_MS,
         )
       ) {
-        dispatchMode = { type: "queue_after_active" };
+        dispatchMode = { type: "queue_after_active", because: "queue_waited_long" };
       } else if (queuedRuns.length > 0) {
         const queuedMessages = yield* projectionStore
           .getMessagesById(
@@ -9682,7 +9680,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
           })
         ) {
-          dispatchMode = { type: "queue_after_active" };
+          dispatchMode = { type: "queue_after_active", because: "earlier_message_queued" };
         }
       }
     }
@@ -9707,7 +9705,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.attachments.length > 0,
       )
     ) {
-      dispatchMode = { type: "queue_after_active" };
+      dispatchMode = { type: "queue_after_active", because: "scheduled_send" };
     }
     const freshContext = command.freshContext === true;
     // A result is asked of one whole turn, so a send that declares one never joins a running turn.
@@ -9737,7 +9735,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (freshContext || command.outputSchema !== undefined) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
-      dispatchMode = { type: "queue_after_active" };
+      dispatchMode = { type: "queue_after_active", because: "needs_own_turn" };
     }
     let queuedRunStop:
       | { readonly runId: RunId; readonly reason: string; readonly skipsHeldQueue?: true }
@@ -9770,7 +9768,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) {
           queuedRunStop = { runId: target.id, reason: "Stopped to apply /goal" };
         }
-        dispatchMode = { type: "queue_after_active" };
+        dispatchMode = { type: "queue_after_active", because: "goal_command" };
       }
     }
     if (
@@ -9850,7 +9848,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             mapDispatchError(command),
           )).turns;
         if (providerSwitchWaitsForTurn(turns)) {
-          dispatchMode = { type: "queue_after_active" };
+          dispatchMode = { type: "queue_after_active", because: "provider_switch" };
         }
       }
     }
@@ -9882,7 +9880,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           reason: "Stopped to send a new message",
           skipsHeldQueue: true,
         };
-        dispatchMode = { type: "queue_after_active" };
+        dispatchMode = { type: "queue_after_active", because: null };
       }
     }
     // Deliver background results under the thread lock. Never interrupt or restart a turn for one.
@@ -10024,7 +10022,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         // Such a caller's message waits for its own turn instead.
         if (yield* limitForbidsParkedSteer) {
-          dispatchMode = { type: "queue_after_active" };
+          dispatchMode = { type: "queue_after_active", because: "turn_starting" };
         } else {
           const adapter = yield* providerAdapters
             .get(target.providerInstanceId)
@@ -10040,7 +10038,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             .pipe(mapDispatchError(command));
           yield* ensureSteeringMessage(command, command);
           steerWhenReadyRunId = target.id;
-          dispatchMode = { type: "queue_after_active" };
+          dispatchMode = { type: "queue_after_active", because: "turn_starting" };
         }
       }
     }
@@ -10129,6 +10127,65 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
     const shouldQueue = queueBehindRun !== undefined && startsOrQueuesRun;
+    // A start that finds the thread busy after all queues too, and records why.
+    const askedToJoinTurn =
+      command.deliveryIntent !== undefined ||
+      command.dispatchMode.type === "steer_active" ||
+      command.dispatchMode.type === "restart_active";
+    let queuedBecause: QueuedSendReason | null =
+      dispatchMode.type === "queue_after_active"
+        ? (dispatchMode.because ??
+          (command.steerFollowUpOfRunId === undefined ? null : "steer_unread"))
+        : !askedToJoinTurn
+          ? null
+          : activeRun !== undefined
+            ? "turn_ending"
+            : worktreeMissingRun !== undefined
+              ? "worktree_missing"
+              : deferredRun !== undefined
+                ? "rewinding"
+                : null;
+    // A reason that holds for the whole turn outranks what the turn was doing at the send.
+    if (queuedBecause !== null && activeRun !== undefined) {
+      if (freshContext || command.outputSchema !== undefined) {
+        queuedBecause = "needs_own_turn";
+      } else if (
+        queuedBecause === "turn_starting" ||
+        queuedBecause === "turn_ending" ||
+        queuedBecause === "provider_cannot_steer"
+      ) {
+        const intent =
+          command.steerRequested === true
+            ? "steer"
+            : (command.deliveryIntent ??
+              (command.dispatchMode.type === "steer_active" ? "steer" : undefined));
+        // Undefined when the provider may still gain steering as its session opens.
+        const turns =
+          providerTurnCapabilities(projection, activeRun) ??
+          (yield* providerAdapters.get(activeRun.providerInstanceId).pipe(
+            Effect.flatMap((adapter) =>
+              adapter.steeringNeverNegotiated === true
+                ? adapter.getCapabilities()
+                : Effect.undefined,
+            ),
+            Effect.map((capabilities) => capabilities?.turns),
+            // The message queues either way, so an unavailable provider must not refuse it.
+            Effect.orElseSucceed(() => undefined),
+          ));
+        if (
+          turns !== undefined &&
+          (intent === "auto" || intent === "steer") &&
+          !canJoinRunningTurn(turns, intent)
+        ) {
+          queuedBecause = "provider_cannot_steer";
+        } else if (yield* stopReachedRun(command, command.threadId, activeRun.id)) {
+          queuedBecause = "turn_stopping";
+        } else if (queuedBecause === "provider_cannot_steer") {
+          // A steer sent as `auto` because the turn had not started when its sender looked.
+          queuedBecause = "turn_starting";
+        }
+      }
+    }
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
@@ -10398,6 +10455,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeAttemptId: attemptId,
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
+        ...(queuedBecause === null ? {} : { queuedBecause }),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         queuePosition:
           queuedRunStop !== undefined

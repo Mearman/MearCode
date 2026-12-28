@@ -33,6 +33,12 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import {
+  describeThreadQueue,
+  QUEUE_RECORD_FILTER,
+  QUEUE_RECORDS,
+  queuePlace,
+} from "../../threadQueue.ts";
 import { readPendingRequests } from "../../../orchestration-v2/PendingRequestsRead.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -40,14 +46,8 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
-import { describeQueue, instanceDisabledForProject } from "@t3tools/shared/queueWait";
 import type { QueueEntry } from "@t3tools/shared/queueWait";
 import * as DateTime from "effect/DateTime";
-import {
-  threadPullRequestKeysEqual,
-  threadPullRequestsOf,
-} from "../../../sourceControl/threadPullRequests.ts";
-import * as ServerSettings from "../../../serverSettings.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -68,9 +68,7 @@ export function queueEntry(
 }
 function queueEntryDetails({ position, wait, sender, run, ahead }: QueueEntry) {
   return {
-    position,
-    waitReason: wait.reason,
-    ...(wait.reason === "held" && wait.cause !== null ? { holdCause: wait.cause } : {}),
+    ...queuePlace({ position, wait }),
     sender,
     queuedAt: DateTime.formatIso(run.requestedAt),
     ...(ahead.length === 0 ? {} : { noticesAhead: ahead }),
@@ -539,43 +537,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const { threads, projection: stored } = yield* readThread(
           input.threadId,
-          ["runs", "providerSessions", "turnItems"],
-          {
-            recentCommandRuns: { omitOlderCompletedRuns: true, keepRunIds: [] },
-            turnItemTypes: ["error"],
-          },
+          QUEUE_RECORDS,
+          QUEUE_RECORD_FILTER,
         );
-        const messages = yield* threads
-          .getMessagesById(
-            stored.thread.id,
-            stored.runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
-          )
-          .pipe(Effect.mapError(unavailable));
-        const queuedMessages = [...messages.values()];
-        // A pull request wake is judged against the notice that ended a watch, delivered earlier.
-        const judged = queuedMessages.some(
-          ({ notification }) =>
-            notification?.source.kind === "monitor" &&
-            notification.source.pullRequest !== undefined,
-        )
-          ? (yield* threads
-              .getProjectThreadRecords(
-                { projectId: stored.thread.projectId, threadId: stored.thread.id },
-                ["messages"],
-                { messageRoles: ["user"] },
-              )
-              .pipe(Effect.mapError(unavailable))).messages
-          : queuedMessages;
-        const projection = { ...stored, messages: judged };
-        const serverSettings = yield* ServerSettings.ServerSettingsService;
-        const settings = yield* serverSettings.getSettings.pipe(Effect.mapError(unavailable));
-        const entries = describeQueue(projection, {
-          now: yield* DateTime.now,
-          runtimeModeCeiling: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
-          isProviderDisabled: (instanceId) =>
-            instanceDisabledForProject(settings, projection.thread.projectId, instanceId),
-          pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
-        });
+        const { entries, messages } = yield* describeThreadQueue(threads, stored).pipe(
+          Effect.mapError(unavailable),
+        );
+        const projection = { ...stored, messages };
         const detailed = (entry: QueueEntry, limit: number) => {
           const base = queueEntry(projection, entry.run.id, limit);
           return base === undefined ? [] : [{ ...base, ...queueEntryDetails(entry) }];

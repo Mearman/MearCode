@@ -200,9 +200,9 @@ import {
 import {
   environmentThreadDetails,
   environmentThreadShells,
-  relayedQuestionsAtom,
   threadEnvironment,
 } from "../../state/threads";
+import { relayedQuestionsAtom } from "../../state/relayed-questions";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadStreamHaptics } from "./threadStreamHaptics";
 import { useAtomCommand } from "../../state/use-atom-command";

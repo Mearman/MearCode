@@ -18,7 +18,7 @@ Install the `mearcode` CLI first ([Command line](./install.md#command-line)), th
 | Remove service, launcher, and downloads | `mearcode uninstall` (keeps `~/.mearcode/userdata` and `service.env`) |
 
 - Pairing codes are never written to logs; run `mearcode pair` or `mearcode up` on the host to connect a device.
-- `mearcode update` asks before restarting (pass `--yes` in scripts). Pin a version with `mearcode update 0.0.42`, switch tracks with `--channel nightly`, or downgrade with `--allow-downgrade`.
+- `mearcode update` asks before restarting (pass `--yes` in scripts). Pin a version with `mearcode update <version>`, or downgrade with `--allow-downgrade`. For a Homebrew or Scoop install, use `brew upgrade` or `scoop update` instead.
 
 ## Use the desktop app on the same computer
 
