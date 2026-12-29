@@ -82,7 +82,16 @@ const waitFor = async (match: RegExp, ms = 60_000) => {
   for (;;) { const found = find(await nodes(), match); if (found) return found; if (Date.now() > end) throw new Error(`Nothing on screen matches ${match}`); await sleep(1500); }
 };
 const tapAt = async (x: number, y: number) => {
-  if (ios) run("axe", ["tap", "-x", String(Math.round(x)), "-y", String(Math.round(y)), "--udid", udid]);
+  if (ios) for (let attempt = 1; ; attempt++) {
+    try { run("axe", ["tap", "-x", String(Math.round(x)), "-y", String(Math.round(y)), "--udid", udid]); break; }
+    catch (error) {
+      const text = String((error as any).stderr ?? error); console.log(`TAP ${attempt} ${text.trim().slice(0, 160)}`);
+      // One that may have landed is not repeated here; whoever pressed looks at the screen again.
+      if (/may have been sent/.test(text)) break;
+      if (attempt === 6) throw error;
+      await sleep(3000);
+    }
+  }
   else adb("shell", "input", "tap", String(Math.round(x)), String(Math.round(y)));
   await sleep(2500);
 };
@@ -152,7 +161,7 @@ const seen = (match: RegExp, ms = 60_000) => until(async () => has(await nodes()
 const gone = (match: RegExp, ms = 40_000) => until(async () => !has(await nodes(), match), ms);
 const said = (list: Node[]) => ({ held: held(), says: list.filter((node) => /^Loading messages/.test(node.label)).map((node) => node.label) });
 const answered = (id: string) => async () => (await server.view(id)).runtimeRequests.every((entry: any) => entry.status !== "pending");
-const answer = async (id: string, option: RegExp) => { await tap(option); await press(SUBMIT, answered(id)); return server.outcome(id); };
+const answer = async (id: string, option: RegExp) => { await press(option, async () => (await nodes()).some((node) => SUBMIT.test(node.label) && !node.off)); await press(SUBMIT, answered(id)); return server.outcome(id); };
 
 await section("question", async () => {
   const id = await server.launch("Plain question", "question"); await show(id, "Plain question");
