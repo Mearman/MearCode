@@ -888,7 +888,12 @@ describe("Spec: Queue and Holds", () => {
               usageLimit: { resetAt: "2099-01-01T00:00:00.000Z" },
             }),
           ),
-          Story.runs(t1, ["completed", "failed", "queued"]),
+          // The provider's own end is the thread's latest error, so a person releases the message.
+          Story.runs(t1, ["completed", "failed", "queued:held"]),
+          Story.projection(t1, (p) => {
+            const error = p.turnItems.find((item) => item.type === "error");
+            assert.equal(error?.type === "error" ? error.failure.class : undefined, "usage_limit");
+          }),
         );
       });
 
@@ -1081,6 +1086,10 @@ describe("Spec: Queue and Holds", () => {
         providers: { claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true } },
       });
       const t1 = Thread.ref("compaction-refused-continuation");
+      const cutAgain = [
+        Story.advance("1 second"),
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+      ];
       return story(
         Story.runningTurn(t1, "work"),
         Story.emit(
@@ -1097,11 +1106,12 @@ describe("Spec: Queue and Holds", () => {
         Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
         Story.when(Thread.queue(t1, "report back", { createdBy: "agent", creationSource: "mcp" })),
 
-        // The second cuts that continuation before it starts, and the snooze refuses the next one.
-        Story.reconcile("startup", {
-          abortInFlightCalls: true,
-          beforeEffects: [Thread.snooze(t1, "2100-01-01T00:00:00.000Z")],
-        }),
+        // Each later one cuts the continuation before it starts, until too many were lost.
+        ...cutAgain,
+        Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
+        ...cutAgain,
+        Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
+        ...cutAgain,
         Story.turnStarts(t1, /report back/),
         Story.emit(Provider.turnCompleted(t1)),
       );
