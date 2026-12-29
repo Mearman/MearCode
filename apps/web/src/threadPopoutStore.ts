@@ -124,14 +124,23 @@ export function focusedClipboard(): Clipboard {
   return (focusedThreadPopout()?.window.navigator ?? navigator).clipboard;
 }
 
-/**
- * Raises the thread's window, and says whether it has one. A page cannot raise an Electron window
- * by itself.
- */
-export function revealThreadPopout(threadRef: ScopedThreadRef): boolean {
+/** Raises the thread's Electron window and reports whether it took focus. */
+export async function revealThreadPopout(threadRef: ScopedThreadRef): Promise<boolean> {
   const popout = findThreadPopout(threadRef);
-  if (popout) void window.desktopBridge?.revealThreadPopout(popout.name);
-  return popout !== undefined;
+  if (!popout) return false;
+  if (popout.window.closed) {
+    closeThreadPopout(threadRef);
+    return false;
+  }
+  const bridge = window.desktopBridge;
+  if (!bridge) return false;
+  const focused = await bridge.revealThreadPopout(popout.name).catch(() => false);
+  if (findThreadPopout(threadRef) !== popout) return false;
+  if (popout.window.closed) {
+    closeThreadPopout(threadRef);
+    return false;
+  }
+  return focused;
 }
 
 interface WindowControlsOverlay extends EventTarget {
@@ -274,7 +283,7 @@ export async function openThreadPopout(
   loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
   linked?: LinkedThreadTarget,
 ): Promise<boolean> {
-  if (revealThreadPopout(threadRef)) return true;
+  if (isThreadPoppedOut(threadRef)) return revealThreadPopout(threadRef);
   const key = scopedThreadKey(threadRef);
   // A second request for the same thread can arrive while the first one waits.
   if (opening.has(key)) return true;

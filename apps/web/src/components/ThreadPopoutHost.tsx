@@ -58,17 +58,14 @@ provideThreadPopoutChat(() => import("./threadPopoutChat"));
  * comes to the front.
  */
 function createPopoutRouter(router: AppRouter): AppRouter {
-  const navigate = (options: NavigateOptions) => {
+  const navigate = async (options: NavigateOptions) => {
     const location = router.buildLocation(options);
     const target = useThreadPopoutStore
       .getState()
       .popouts.find((popout) => isThreadRoutePathname(location.pathname, popout.threadRef));
-    if (target === undefined) {
-      void window.desktopBridge?.revealWindow();
-      return router.navigate(options);
-    }
-    revealThreadPopout(target.threadRef);
-    return Promise.resolve();
+    if (target !== undefined && (await revealThreadPopout(target.threadRef))) return;
+    void window.desktopBridge?.revealWindow();
+    return router.navigate(options);
   };
   return Object.create(router, { navigate: { value: navigate } });
 }
@@ -230,7 +227,7 @@ export function PoppedOutThreadState({ threadRef }: { readonly threadRef: Scoped
         <Button size="sm" onClick={() => closeThreadPopout(threadRef)}>
           <T>Bring back here</T>
         </Button>
-        <Button size="sm" variant="outline" onClick={() => revealThreadPopout(threadRef)}>
+        <Button size="sm" variant="outline" onClick={() => void revealThreadPopout(threadRef)}>
           <T>Show window</T>
         </Button>
       </EmptyContent>

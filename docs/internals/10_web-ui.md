@@ -99,8 +99,7 @@ opens the conversation's own page instead, or the click shows nothing.
 
 A link to a side chat that has its own window depends on where the click was, so
 `resolveThreadOpenRoute` takes that origin and never guesses it from focus. From a pop-out the
-side chat is the destination, and the pop-out's router raises its window. From the main window the
-link still opens the parent with the side chat's tab. A clicked quote is not a route question:
+side chat is the destination, and the pop-out's router raises its window. The main window also routes directly to the popped-out side chat when **Focus popped-out threads** is enabled. With the setting off, the link opens the parent with the side chat's tab. A clicked quote is not a route question:
 only the thread's own window can show it, so `openAssistantCitation` gives the quote to that
 window from either origin and leaves the clicking window where it is.
 

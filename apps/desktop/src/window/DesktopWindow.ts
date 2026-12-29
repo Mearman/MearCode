@@ -166,7 +166,7 @@ export class DesktopWindow extends Context.Service<
     readonly zoomMain: (direction: MainWindowZoomDirection) => Effect.Effect<void>;
     /** Lets the app's next `window.open("about:blank", name)` become a thread pop-out window. */
     readonly allowThreadPopout: (name: string) => Effect.Effect<void>;
-    readonly revealThreadPopout: (name: string) => Effect.Effect<void>;
+    readonly revealThreadPopout: (name: string) => Effect.Effect<boolean>;
     /** The open thread pop-out window that was admitted under `name`. */
     readonly threadPopout: (name: string) => Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
@@ -1646,7 +1646,28 @@ export const make = Effect.gen(function* () {
     }),
     revealThreadPopout: Effect.fn("desktop.window.revealThreadPopout")(function* (name) {
       const popout = threadPopouts.get(name);
-      if (popout && !popout.isDestroyed()) yield* electronWindow.reveal(popout);
+      if (!popout || popout.isDestroyed()) return false;
+      yield* electronWindow.reveal(popout);
+      // Some window managers acknowledge focus later, or deny it altogether.
+      return yield* Effect.callback<boolean>((resume) => {
+        if (popout.isDestroyed()) return resume(Effect.succeed(false));
+        if (popout.isFocused()) return resume(Effect.succeed(true));
+        const cleanup = () => {
+          popout.removeListener("focus", onFocus);
+          popout.removeListener("closed", onClosed);
+        };
+        const finish = (focused: boolean) => {
+          cleanup();
+          resume(Effect.succeed(focused));
+        };
+        const onFocus = () => finish(true);
+        const onClosed = () => finish(false);
+        popout.once("focus", onFocus);
+        popout.once("closed", onClosed);
+        return Effect.sync(cleanup);
+      }).pipe(
+        Effect.timeoutOrElse({ duration: "250 millis", orElse: () => Effect.succeed(false) }),
+      );
     }),
     threadPopout: Effect.fn("desktop.window.threadPopout")(function* (name) {
       const popout = yield* Effect.sync(() => threadPopouts.get(name));

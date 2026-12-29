@@ -1197,7 +1197,7 @@ export interface DesktopBridge {
    * `window.open`, so this lets the next `window.open("about:blank", name)` through.
    */
   allowThreadPopout: (name: string) => Promise<void>;
-  revealThreadPopout: (name: string) => Promise<void>;
+  revealThreadPopout: (name: string) => Promise<boolean>;
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:
    * the packaged app ships only the `en-US` Chromium locale pak, so

@@ -1,15 +1,19 @@
 import { createRouter, RouterHistory } from "@tanstack/react-router";
 
+import { isElectron } from "./env";
+import { installThreadPopoutNavigation } from "./threadPopoutNavigation";
 import { observeNavigationBlockers } from "./lib/navigationBlockers";
 import { routeTree } from "./routeTree.gen";
 
 export function getRouter(history: RouterHistory) {
-  return createRouter({
+  const router = createRouter({
     routeTree,
     history: observeNavigationBlockers(history),
     context: {},
     defaultPreload: "intent",
   });
+  if (isElectron) installThreadPopoutNavigation(router);
+  return router;
 }
 
 export type AppRouter = ReturnType<typeof getRouter>;

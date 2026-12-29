@@ -603,6 +603,13 @@ const SETTINGS_SEARCH_ITEMS = [
   },
 
   {
+    id: "focus-popped-out-threads",
+    title: msg("Focus popped-out threads"),
+    to: "/settings/chat",
+    desktopOnly: true,
+    searchTerms: [msg("Opening threads"), msg("pop out window restore minimise focus")],
+  },
+  {
     id: "open-threads-at-last-user-message",
     title: msg("Open threads at your last message"),
     to: "/settings/chat",

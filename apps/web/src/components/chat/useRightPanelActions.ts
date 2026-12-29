@@ -5,6 +5,8 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { getClientSettings } from "../../hooks/useSettings";
+import { isThreadPoppedOut, revealThreadPopout } from "../../threadPopoutStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import type { DeviceServiceState } from "@t3tools/contracts/device";
@@ -241,8 +243,22 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     }
   };
   const togglePreviewPanelStable = useStableCallback(togglePreviewPanel);
-  const activateRightPanelSurface = (surface: RightPanelSurface) => {
+  const activateRightPanelSurface = async (surface: RightPanelSurface) => {
     if (!activeThreadRef) return;
+    const target =
+      surface.kind === "thread"
+        ? scopeThreadRef(activeThreadRef.environmentId, surface.threadId)
+        : surface.kind === "linked-thread"
+          ? surface
+          : null;
+    if (
+      target !== null &&
+      getClientSettings().focusPoppedOutThreads &&
+      isThreadPoppedOut(target) &&
+      (await revealThreadPopout(target))
+    ) {
+      return;
+    }
     useRightPanelStore.getState().activateSurface(activeThreadRef, surface.id);
     dockFloatingPreviewInPanel(activeThreadRef);
     if (surface.kind === "preview" && surface.resourceId) {

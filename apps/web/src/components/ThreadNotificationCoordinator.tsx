@@ -332,9 +332,9 @@ export function startThreadNotifications(
         },
         actionProps: {
           children: m(msg("Open thread")),
-          onClick: () => {
+          onClick: async () => {
             toastManager.close(toastId);
-            if (revealThreadPopout(threadRef)) return;
+            if (await revealThreadPopout(threadRef)) return;
             openThread();
           },
         },
@@ -361,10 +361,10 @@ export function startThreadNotifications(
         requireInteraction: kind === "completion" && windows,
       });
       trackNotification(environmentId, thread, notification);
-      notification.addEventListener("click", () => {
+      notification.addEventListener("click", async () => {
         notification.close();
         forgetNotification(tag, notification);
-        if (revealThreadPopout(threadRef)) return;
+        if (await revealThreadPopout(threadRef)) return;
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
         openThread();

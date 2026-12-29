@@ -52,7 +52,7 @@ function useCitationSourceLinkProps(citation: AssistantCitation) {
         return;
       }
       event.preventDefault();
-      openAssistantCitation(navigate, citation, parentThreadId);
+      void openAssistantCitation(navigate, citation, parentThreadId);
     },
   };
 }

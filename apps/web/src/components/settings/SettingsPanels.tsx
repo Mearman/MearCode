@@ -613,6 +613,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.toolCallVisibility !== DEFAULT_UNIFIED_SETTINGS.toolCallVisibility
       ? [gt`Tool calls in chat`]
       : []),
+    ...(isElectron &&
+    settings.focusPoppedOutThreads !== DEFAULT_UNIFIED_SETTINGS.focusPoppedOutThreads
+      ? [gt`Focus popped-out threads`]
+      : []),
     ...(settings.openThreadsAtLastUserMessage !==
     DEFAULT_UNIFIED_SETTINGS.openThreadsAtLastUserMessage
       ? [gt`Open threads at your last message`]
@@ -754,6 +758,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
       sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
+      focusPoppedOutThreads: DEFAULT_UNIFIED_SETTINGS.focusPoppedOutThreads,
       fileLinkOpenTarget: DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget,
       toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
       openThreadsAtLastUserMessage: DEFAULT_UNIFIED_SETTINGS.openThreadsAtLastUserMessage,
@@ -1628,6 +1633,31 @@ export function ChatSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="opening-threads" title={gt`Opening threads`}>
+        {isElectron ? (
+          <SettingsRow
+            {...setting("focus-popped-out-threads")}
+            description={gt`Bring the thread’s own window forward and keep the main window where it is.`}
+            resetAction={
+              settings.focusPoppedOutThreads !== DEFAULT_UNIFIED_SETTINGS.focusPoppedOutThreads ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset focus popped-out threads to default`}
+                  onClick={() =>
+                    updateSettings({
+                      focusPoppedOutThreads: DEFAULT_UNIFIED_SETTINGS.focusPoppedOutThreads,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.focusPoppedOutThreads}
+                onCheckedChange={(checked) => updateSettings({ focusPoppedOutThreads: checked })}
+                aria-label={gt`Focus popped-out threads`}
+              />
+            }
+          />
+        ) : null}
         <SettingsRow
           {...setting("open-threads-at-last-user-message")}
           description={gt`Show your last message at the top with the reply below it, instead of jumping to the end.`}
