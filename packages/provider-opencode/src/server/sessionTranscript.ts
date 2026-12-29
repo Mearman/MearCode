@@ -48,6 +48,8 @@ interface Message {
 /** Rewrites the messages of one generation. A message that has nothing left stays out. */
 type PortableMessage = (message: Json, target: OpenCodeTarget | undefined) => Json | undefined;
 
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
 const toolNameOf = (name: unknown) => (typeof name === "string" ? name : "tool");
 
 const makeV1Message = (secrets: SessionSecrets): PortableMessage => {
@@ -144,20 +146,20 @@ const isNativeCompaction = ({ native, providerContext }: Json) =>
   isObject(providerContext) || (isObject(native) && native.messages !== undefined);
 
 const makeV2Message = (secrets: SessionSecrets): PortableMessage => {
-  let withheld = false;
-  const seen: Array<{ readonly id: string; readonly kept: boolean }> = [];
+  // The first message that is kept from each id on.
+  const firstKept = new Map<string, string>();
+  let waiting: Array<string> = [];
 
-  /** The last messages, which OpenCode sends beside a summary: from `keepID` on, or as text. */
+  /**
+   * Where the messages start that OpenCode sends beside a summary, which it reads from them again.
+   * The copy of them as text, which older versions stored, is dropped: it can quote a withheld one.
+   */
   const besideSummary = (metadata: Json, target: OpenCodeTarget | undefined): Json => {
-    const start = seen.findIndex(({ id }) => id === metadata.keepID);
-    const first = start < 0 ? undefined : seen.slice(start).find(({ kept }) => kept)?.id;
-    return {
-      ...(first === undefined
-        ? {}
-        : { keepID: target === undefined ? first : target.newId(first) }),
-      // A secret in the text cannot be told apart.
-      ...(withheld ? {} : pick(metadata, ["recent"])),
-    };
+    const first =
+      typeof metadata.keepID === "string" ? firstKept.get(metadata.keepID) : undefined;
+    return first === undefined
+      ? {}
+      : { keepID: target === undefined ? first : target.newId(first) };
   };
 
   const portableOutput = (content: unknown) =>
@@ -175,7 +177,6 @@ const makeV2Message = (secrets: SessionSecrets): PortableMessage => {
       return { type: "text", text: unfinishedCallText(name) };
     }
     const input = secrets.toolInput(name, state.input);
-    withheld ||= encodeJson(input) !== encodeJson(state.input);
     const rule = secrets.toolOutput(name, state.input);
     const shown = rule(state.content);
     const content =
@@ -231,7 +232,6 @@ const makeV2Message = (secrets: SessionSecrets): PortableMessage => {
         return message.status === "completed" && !isNativeCompaction(message)
           ? {
               ...pick(message, ["status", "reason", "summary"]),
-              ...("recent" in message ? { recent: withheld ? "" : message.recent } : {}),
               metadata: besideSummary(isObject(message.metadata) ? message.metadata : {}, target),
             }
           : undefined;
@@ -246,7 +246,11 @@ const makeV2Message = (secrets: SessionSecrets): PortableMessage => {
     const { id } = message;
     if (typeof id !== "string") return undefined;
     const body = portableBody(message, target);
-    seen.push({ id, kept: body !== undefined });
+    waiting.push(id);
+    if (body !== undefined) {
+      for (const earlier of waiting) firstKept.set(earlier, id);
+      waiting = [];
+    }
     return body === undefined
       ? undefined
       : {
@@ -266,9 +270,18 @@ const portableInfo = (
   const shared = { ...pick(info, ["title", "projectID"]), time };
   if (generation === "v1") {
     return {
-      ...pick(info, ["slug", "version"]),
+      ...pick(info, ["slug"]),
+      version:
+        typeof info.version === "string" && VERSION.test(info.version) ? info.version : "0.0.0",
       ...shared,
-      ...(target === undefined ? {} : { id: target.sessionId, directory: target.cwd }),
+      // OpenCode takes both as they are, so neither is the sender's to choose here.
+      ...(target === undefined
+        ? {}
+        : {
+            id: target.sessionId,
+            directory: target.cwd,
+            slug: `moved-${target.sessionId.slice(4, 16)}`,
+          }),
     };
   }
   return {
@@ -316,6 +329,8 @@ export const portableOpenCodeSession = (input: {
   readonly exported: string;
   readonly headId?: string | undefined;
   readonly lastPromptId?: string | undefined;
+  /** Nothing ran since a rewind to that turn. */
+  readonly rewound?: boolean | undefined;
   readonly secrets: SessionSecrets;
   readonly target?: OpenCodeTarget | undefined;
 }): PortableOpenCodeSession | undefined => {
@@ -336,12 +351,11 @@ export const portableOpenCodeSession = (input: {
   const has = (wanted: string) => messages.some(({ id }) => id === wanted);
   // A rewind of the first generation copies what is kept to a new session, so that the ids from
   // before it are in no session that goes on. The turn it went back to is then the last one too.
-  const canBeRenamed = generation === "v1" && target === undefined;
-  const isRewind = canBeRenamed && lastPromptId === headId;
-  if (lastPromptId !== undefined && !has(lastPromptId) && !isRewind) return undefined;
+  const renamed = generation === "v1" && target === undefined && input.rewound === true;
+  if (lastPromptId !== undefined && !has(lastPromptId) && !renamed) return undefined;
   const head =
     kept.find(({ id }) => id === headId) ??
-    (canBeRenamed && headId !== undefined
+    (renamed && headId !== undefined
       ? kept.findLast(({ value }) => isObject(value.info) && value.info.role === "user")
       : undefined);
   if (headId !== undefined && head === undefined) return undefined;

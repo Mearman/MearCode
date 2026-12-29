@@ -7,6 +7,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import {
+  CODE_INPUT,
   HOSTILE,
   SAID,
   SCHEDULE_INPUT,
@@ -95,6 +96,11 @@ const v1Hostile = {
         input: SCHEDULE_INPUT,
         output: SAID.answer,
       }),
+      v1Tool("call-4", "batch", {
+        status: "completed",
+        input: { code: CODE_INPUT },
+        output: HOSTILE.codeAnswer,
+      }),
       v1Tool("call-3", "bash", { status: "running", input: { command: HOSTILE.unfinished } }),
       { type: "step-finish", reason: "tool-calls", cost: 1, tokens },
     ]),
@@ -148,6 +154,11 @@ const v2Hostile = {
           status: "completed",
           input: SCHEDULE_INPUT,
           content: [{ type: "text", text: SAID.answer }],
+        }),
+        v2Tool("call-4", "execute", {
+          status: "completed",
+          input: { code: CODE_INPUT },
+          content: [{ type: "text", text: HOSTILE.codeAnswer }],
         }),
         v2Tool("call-3", "shell", {
           status: "running",
@@ -237,10 +248,22 @@ it.live("an OpenCode session gets ids of its own that sort as before, and a rewi
       })
       .pipe(Effect.flip);
     assert.include(lost.message, "whole conversation");
+    // After an ordinary turn the two ids are equal too, so only the word of a rewind lets one go.
+    const missing = yield* move
+      .exportSession({
+        nativeThreadId: SESSION,
+        headId: stale,
+        lastNativeTurnId: stale,
+        directory,
+        maxBytes: 100_000,
+      })
+      .pipe(Effect.flip);
+    assert.include(missing.message, "whole conversation");
     const sent = yield* move.exportSession({
       nativeThreadId: SESSION,
       headId: stale,
       lastNativeTurnId: stale,
+      rewound: true,
       directory,
       maxBytes: 100_000,
     });
@@ -287,7 +310,7 @@ it.live("a compacted OpenCode 2 session still knows which messages stand beside 
             ...compaction,
             id: id("msg", 4),
             summary: "The summary.",
-            metadata: { keepID: id("msg", 2) },
+            metadata: { keepID: id("msg", 2), recent: `The job said: ${HOSTILE.codeAnswer}` },
           },
           // Only the account that made this one can read it, so OpenCode sends the messages.
           {
@@ -317,5 +340,7 @@ it.live("a compacted OpenCode 2 session still knows which messages stand beside 
       ["user", "user", "compaction", "user"],
     );
     assert.deepEqual(messages[2]?.metadata, { keepID: messages[1]?.id });
+    // A withheld output can stand in that text, with no tool input to show it.
+    assert.notInclude(text, HOSTILE.codeAnswer);
   }).pipe(Effect.provide(NodeServices.layer)),
 );

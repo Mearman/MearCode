@@ -389,12 +389,13 @@ export const OpenCodeDriver: ProviderDriver<
             Effect.map(({ generation }) =>
               makeOpenCodeSessionMove({
                 generation,
-                run: (args, cwd) =>
+                run: (args, cwd, maxStdoutBytes) =>
                   openCodeRuntime.runOpenCodeCommand({
                     binaryPath: effectiveConfig.binaryPath,
                     args,
                     cwd,
                     environment: processEnv,
+                    ...(maxStdoutBytes === undefined ? {} : { maxStdoutBytes }),
                   }),
                 secrets: host.sessionSecrets,
                 fileSystem,

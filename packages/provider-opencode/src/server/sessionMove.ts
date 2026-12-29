@@ -23,6 +23,9 @@ import {
 } from "./sessionTranscript.ts";
 
 const SESSION_ID = /^ses_[0-9A-Za-z]+$/;
+const COMMAND_TIMEOUT = "2 minutes";
+/** An export holds what stays behind too, so it may be this many times what a move carries. */
+const EXPORT_BYTES_PER_MOVED_BYTE = 4;
 
 /** `--standalone` keeps the second generation from starting a server that stays. */
 const COMMANDS = {
@@ -41,7 +44,7 @@ const COMMANDS = {
  */
 export const makeOpenCodeSessionMove = ({
   generation,
-  run,
+  run: runCommand,
   secrets,
   fileSystem,
   path,
@@ -51,6 +54,7 @@ export const makeOpenCodeSessionMove = ({
   readonly run: (
     args: ReadonlyArray<string>,
     cwd: string,
+    maxStdoutBytes?: number,
   ) => Effect.Effect<OpenCodeCommandResult, OpenCodeRuntimeError>;
   readonly secrets: SessionSecrets;
   readonly fileSystem: FileSystem.FileSystem;
@@ -58,19 +62,40 @@ export const makeOpenCodeSessionMove = ({
 }): ProviderAdapterSessionMove => {
   const files = makeSessionFiles({ fileSystem, path });
   const commands = COMMANDS[generation];
+  const run = (args: ReadonlyArray<string>, cwd: string, maxStdoutBytes?: number) =>
+    runCommand(args, cwd, maxStdoutBytes).pipe(
+      Effect.timeoutOrElse({
+        duration: COMMAND_TIMEOUT,
+        orElse: () =>
+          Effect.fail(new ProviderSessionMoveError({ reason: "OpenCode did not answer." })),
+      }),
+    );
+  const tooLarge = (maxBytes: number) =>
+    new ProviderSessionMoveError({
+      reason: `Its session is over the ${Math.floor(maxBytes / 1024 / 1024)} MB a move carries.`,
+    });
 
   /** Writes the portable session as one line. */
   const rewrite = Effect.fn("OpenCodeSessionMove.rewrite")(function* (input: {
     readonly exported: string;
     readonly headId?: string | undefined;
     readonly lastPromptId?: string | undefined;
+    readonly rewound?: boolean | undefined;
     readonly target: string;
     readonly as?: OpenCodeTarget;
     readonly maxBytes: number;
   }) {
-    const { exported, headId, lastPromptId, as } = input;
+    const { exported, headId, lastPromptId, rewound, as } = input;
     const portable = (target?: OpenCodeTarget) =>
-      portableOpenCodeSession({ generation, exported, headId, lastPromptId, secrets, target });
+      portableOpenCodeSession({
+        generation,
+        exported,
+        headId,
+        lastPromptId,
+        rewound,
+        secrets,
+        target,
+      });
     const session = portable(as);
     if (session === undefined) return yield* incompleteSession();
     const { line } = session;
@@ -88,16 +113,27 @@ export const makeOpenCodeSessionMove = ({
   const exportSession: ProviderAdapterSessionMove["exportSession"] = Effect.fn(
     "OpenCodeSessionMove.exportSession",
   )(
-    function* ({ nativeThreadId, lastNativeTurnId, headId, directory, maxBytes }) {
+    function* ({ nativeThreadId, lastNativeTurnId, headId, rewound, directory, maxBytes }) {
       if (!SESSION_ID.test(nativeThreadId)) return yield* missingSession();
-      const { stdout, code } = yield* run([...commands.export, nativeThreadId], directory);
-      if (code !== 0) return yield* missingSession();
+      const exportLimit = maxBytes * EXPORT_BYTES_PER_MOVED_BYTE;
+      const { stdout, code } = yield* run(
+        [...commands.export, nativeThreadId],
+        directory,
+        exportLimit + 1,
+      );
+      if (code !== 0) {
+        return yield* new ProviderSessionMoveError({
+          reason: "OpenCode could not export its session.",
+        });
+      }
+      if (Buffer.byteLength(stdout) > exportLimit) return yield* tooLarge(maxBytes);
       const target = path.join(directory, "session.jsonl");
       const written = yield* rewrite({
         exported: stdout.slice(stdout.indexOf("{")),
         headId,
         // A turn without a prompt of its own is recorded under an id that OpenCode does not know.
         lastPromptId: lastNativeTurnId?.startsWith("msg_") ? lastNativeTurnId : undefined,
+        rewound,
         target,
         maxBytes,
       });
@@ -113,7 +149,7 @@ export const makeOpenCodeSessionMove = ({
     "OpenCodeSessionMove.importSession",
   )(
     function* ({ threadId, path: source, sha256, headId, cwd, maxBytes }) {
-      yield* files.verify(source, sha256);
+      if ((yield* files.verify(source, sha256)) > maxBytes) return yield* tooLarge(maxBytes);
       const folder = yield* fileSystem.realPath(cwd);
       const as = makeOpenCodeTarget(threadId, folder);
       const remove = run([...commands.remove, as.sessionId], folder).pipe(Effect.ignore);
