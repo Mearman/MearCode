@@ -95,6 +95,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
   const [connectionExpanded, setConnectionExpanded] = useState(false);
   const [fingerprintCopied, setFingerprintCopied] = useState(false);
+  const fingerprintCopiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
   const [updatingProviders, setUpdatingProviders] = useState<
@@ -333,7 +334,13 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   <SettingsSection title={messages(MACHINE_FINGERPRINT_TITLE)}>
                     <View className="gap-1 p-4">
                       {fingerprint.kind === "known" ? (
-                        <View accessible accessibilityLabel={fingerprint.fingerprint}>
+                        <View
+                          accessible
+                          accessibilityLabel={fingerprint.fingerprint}
+                          className="self-start"
+                          // A right-to-left layout would show the groups in reverse.
+                          style={{ direction: "ltr" }}
+                        >
                           {machineFingerprintLines(fingerprint.fingerprint).map((groups) => (
                             <View key={groups.join("")} className="flex-row flex-wrap">
                               {groups.map((group) => (
@@ -364,8 +371,12 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                             target: "machine fingerprint",
                           }).then((done) => {
                             if (!done) return;
+                            clearTimeout(fingerprintCopiedTimer.current);
                             setFingerprintCopied(true);
-                            setTimeout(() => setFingerprintCopied(false), COPY_FEEDBACK_MS);
+                            fingerprintCopiedTimer.current = setTimeout(
+                              () => setFingerprintCopied(false),
+                              COPY_FEEDBACK_MS,
+                            );
                           });
                         }}
                       />

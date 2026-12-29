@@ -23,8 +23,7 @@ export function machineFingerprint(
 
 /**
  * The fingerprint's groups in two lines, for a screen too narrow for one. Each group keeps the
- * hyphen after it. Draw each as a text of its own, so that a line never ends inside one, and copy
- * the fingerprint itself.
+ * hyphen after it. Keep a line from ending inside a group, and copy the fingerprint itself.
  */
 export function machineFingerprintLines(fingerprint: string): ReadonlyArray<ReadonlyArray<string>> {
   const groups = fingerprint.split(/(?<=-)/);
