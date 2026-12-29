@@ -47,9 +47,10 @@ export function claudeScopedWindowId(displayName: string): string {
 
 /** A model-scoped weekly allowance blocks only its own model; an unknown model is not blocked. */
 export function windowLimitsModel(
-  window: Pick<ServerProviderUsageWindow, "id">,
+  window: Pick<ServerProviderUsageWindow, "id" | "scope">,
   model: string | null,
 ): boolean {
+  if (window.scope) return model !== null && scopeToken(model).includes(scopeToken(window.scope));
   if (!window.id.startsWith(SCOPED_WINDOW_PREFIX)) return true;
   return model !== null && scopeToken(model).includes(window.id.slice(SCOPED_WINDOW_PREFIX.length));
 }
@@ -69,6 +70,7 @@ export function exhaustedUsageWindow(
       !(hasClaudePlanWindows && window.id === "monthly_spend") &&
       window.overageAllowed !== true &&
       (window.usedPercent ?? 0) >= 100 &&
+      (model === undefined || !window.scope || windowLimitsModel(window, model)) &&
       (model == null || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model == null ||
         window.providerIds === undefined ||
@@ -183,13 +185,12 @@ function forecastScore(
     if (window.kind !== "session" && window.kind !== "weekly") continue;
     if (window.modelIds && !window.modelIds.includes(model)) continue;
     if (!windowLimitsModel(window, model)) continue;
-    if (window.scope && !scopeToken(model).includes(scopeToken(window.scope))) continue;
     const age = now - Date.parse(window.observedAt ?? limits.checkedAt);
     if (!(age >= 0 && age <= MAX_READING_AGE) || !window.resetsAt) return undefined;
     const hours = (Date.parse(window.resetsAt) - now) / HOUR_MS;
     if (!(hours > 0)) return undefined;
     const remaining = 100 - window.usedPercent;
-    const demand = (window.burnPerHour ?? 0) * hours;
+    const demand = Math.max((window.burnPerHour ?? 0) * hours, window.forecastDemand ?? 0);
     if (borrowing && policy) {
       if (window.reserveOwner === "proxy") return undefined;
       if (window.kind === "session" && window.usedPercent >= policy.ceiling_5h_percent)
