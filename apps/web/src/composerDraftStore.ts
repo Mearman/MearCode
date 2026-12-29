@@ -5085,6 +5085,17 @@ export function clearBackgroundDraftSubmissionByRef(threadRef: ScopedThreadRef):
   });
 }
 
+/** The drafts written for the environment, with the names of what they mention. */
+export function unsentComposerTexts(environmentId: EnvironmentId): ReadonlyArray<string> {
+  const { draftsByThreadKey, draftThreadsByThreadKey } = useComposerDraftStore.getState();
+  return Object.entries(draftsByThreadKey).flatMap(([key, { prompt }]) =>
+    draftKeyBelongsToEnvironment(key, environmentId) ||
+    draftThreadsByThreadKey[key]?.environmentId === environmentId
+      ? replaceComposerContextReferences(prompt, (reference) => reference.label)
+      : [],
+  );
+}
+
 export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): void {
   const removedThreadKeys = new Set<string>();
   useComposerDraftStore.setState((state) => {

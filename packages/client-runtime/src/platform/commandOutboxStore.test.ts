@@ -205,6 +205,22 @@ it.effect("keeps a message when its machine leaves, and gives it back only to it
   }),
 );
 
+it.effect("keeps a draft of a removed machine to be shown, and never sends it", () =>
+  Effect.gen(function* () {
+    const { start } = device();
+    const store = start();
+    yield* store.keepTexts(ENVIRONMENT, ["  "], { machine: "Laptop" });
+    yield* store.keepTexts(ENVIRONMENT, ["a draft"], { machine: "Laptop", account: "a" });
+    const shown = Effect.suspend(() => read(start())).pipe(
+      Effect.map((contents) => outboxNotices(contents).map(({ description }) => description)),
+    );
+    expect(yield* shown).toEqual([]);
+    yield* start().restoreAccount("a");
+    expect(yield* shown).toEqual(["a draft"]);
+    expect((yield* read(start())).entries).toMatchObject([{ state: "failed" }]);
+  }),
+);
+
 it.effect("imports an entry once, also when one import has it twice", () =>
   Effect.gen(function* () {
     const store = device().start();

@@ -23,7 +23,10 @@ import {
 import { bootstrapRemoteBearerSession } from "@t3tools/client-runtime/authorization";
 import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
-import { clearIssueCommentDraftsEnvironment } from "@t3tools/client-runtime/state/issues";
+import {
+  clearIssueCommentDraftsEnvironment,
+  unsentIssueComments,
+} from "@t3tools/client-runtime/state/issues";
 import { RequestBlockProbe } from "@t3tools/client-runtime/rpc";
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -57,7 +60,7 @@ import {
   readPrimaryEnvironmentTarget,
   type PrimaryEnvironmentTarget,
 } from "../environments/primary/target";
-import { clearComposerDraftsEnvironment } from "../composerDraftStore";
+import { clearComposerDraftsEnvironment, unsentComposerTexts } from "../composerDraftStore";
 import { isHostedStaticApp } from "../hostedPairing";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { randomUUID } from "../lib/utils";
@@ -930,6 +933,11 @@ const layerPlatformConnectionSource = Layer.effect(
 const layerEnvironmentOwnedDataCleanup = Layer.succeed(
   Persistence.EnvironmentOwnedDataCleanup,
   Persistence.EnvironmentOwnedDataCleanup.of({
+    unsent: (environmentId) =>
+      Effect.sync(() => [
+        ...unsentComposerTexts(environmentId),
+        ...unsentIssueComments(appAtomRegistry, environmentId),
+      ]),
     clear: Effect.fn("Persistence.EnvironmentOwnedDataCleanup.clear")(function (environmentId) {
       return Effect.sync(() => {
         clearComposerDraftsEnvironment(environmentId);

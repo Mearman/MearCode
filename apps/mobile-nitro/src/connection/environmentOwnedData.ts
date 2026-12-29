@@ -20,9 +20,23 @@ export function clearWhenEnvironmentRemoved(clear: Clear): void {
   clears.push(clear);
 }
 
+type Read = (environmentId: EnvironmentId) => Promise<ReadonlyArray<string>>;
+const reads: Read[] = [];
+
+/** Says what a person wrote for an environment and did not send, before it is cleared. */
+export function keepWhenEnvironmentRemoved(read: Read): void {
+  reads.push(read);
+}
+
 export const layer = Layer.succeed(
   Persistence.EnvironmentOwnedDataCleanup,
   Persistence.EnvironmentOwnedDataCleanup.of({
+    unsent: Effect.fn("Persistence.EnvironmentOwnedDataCleanup.unsent")(function* (environmentId) {
+      const texts = yield* Effect.forEach(reads, (read) =>
+        Effect.promise(() => read(environmentId)),
+      );
+      return texts.flat();
+    }),
     clear: Effect.fn("Persistence.EnvironmentOwnedDataCleanup.clear")((environmentId) =>
       // Each clear settles on its own, so one failure does not stop the others.
       Effect.forEach(

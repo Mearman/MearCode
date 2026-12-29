@@ -1,6 +1,13 @@
-import { CommandId, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -81,7 +88,13 @@ export interface CommandOutboxStoreShape {
     environmentId: EnvironmentId,
     left: { readonly machine: string; readonly account?: string | undefined },
   ) => Effect.Effect<void, CommandOutboxStorageError>;
-  /** Puts back what waited when the account signed out. */
+  /** Keeps text that was written for a machine that leaves the list and never sent. */
+  readonly keepTexts: (
+    environmentId: EnvironmentId,
+    texts: ReadonlyArray<string>,
+    left: { readonly machine: string; readonly account?: string | undefined },
+  ) => Effect.Effect<void, CommandOutboxStorageError>;
+  /** Puts back what waited when the account signed out, and tells it of the text kept for it. */
   readonly restoreAccount: (account: string) => Effect.Effect<void, CommandOutboxStorageError>;
   /** Emits when another writer, such as another tab, changed what is stored. */
   readonly changes: Stream.Stream<void>;
@@ -490,13 +503,48 @@ export function makeCommandOutboxStore(
           return [{ ...entry, state: "failed", setAside }];
         });
       }).pipe(Effect.andThen(announceRewrite)),
+    keepTexts: Effect.fnUntraced(function* (environmentId, texts, { machine, account }) {
+      const written = texts.filter((text) => text.trim() !== "");
+      if (written.length === 0) return;
+      const queuedAt = yield* DateTime.now;
+      const kept = written.map((text, index): CommandOutboxEntry => {
+        const id = `kept:${environmentId}:${DateTime.toEpochMillis(queuedAt)}:${index}`;
+        return {
+          commandId: CommandId.make(id),
+          environmentId,
+          threadId: ThreadId.make(id),
+          action: {
+            type: "message",
+            messageId: MessageId.make(id),
+            text,
+            attachments: [],
+            creationSource: "web",
+          },
+          queuedAt,
+          shown: { thread: null, latestRunId: null },
+          state: "failed",
+          cursors: [],
+          setAside: {
+            machine,
+            state: "failed",
+            draft: true,
+            ...(account === undefined ? {} : { account }),
+          },
+        };
+      });
+      yield* update((entries) => [...entries, ...kept]);
+      yield* announceRewrite;
+    }),
     restoreAccount: (account) =>
       update((entries) =>
         entries.some((entry) => entry.setAside?.account === account)
           ? entries.map((entry) => {
               if (entry.setAside?.account !== account) return entry;
               const { setAside, ...rest } = entry;
-              return { ...rest, state: setAside.state };
+              const { account: _account, ...kept } = setAside;
+              return setAside.draft === true
+                ? { ...rest, setAside: kept }
+                : { ...rest, state: setAside.state };
             })
           : entries,
       ).pipe(Effect.andThen(announceRewrite)),

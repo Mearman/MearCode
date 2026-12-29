@@ -1102,6 +1102,7 @@
   "9ac2f9a486251112": "Un hilo no se pospuso",
   "d6a1aa0fc131f430": ["«", ["thread"], "» no se pospuso"],
   "e5b2930581e7109b": "No se envió una acción guardada",
+  "612524c4829af47f": ["Texto sin enviar para ", ["machine"], ", que se quitó"],
   "f13196520f079036": ["No se envió un mensaje para «", ["thread"], "» porque se quitó ", ["machine"]],
   "45a7caa9e7f712d9": "No se pueden leer algunos cambios guardados",
   "dd3ef166dae18478": [

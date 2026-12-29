@@ -103,6 +103,17 @@ export function issueCommentDraftAtom(environmentId: EnvironmentId, issueUrl: st
   return commentDraftFamily(commentDraftEnvironmentPrefix(environmentId) + issueUrl);
 }
 
+/** The comments that were written for issues of the environment and not posted. */
+export const unsentIssueComments = (
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+): ReadonlyArray<string> => {
+  const prefix = commentDraftEnvironmentPrefix(environmentId);
+  return [...registry.get(commentDrafts)].flatMap(([key, { body }]) =>
+    key.startsWith(prefix) ? body : [],
+  );
+};
+
 export function clearIssueCommentDraftsEnvironment(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,

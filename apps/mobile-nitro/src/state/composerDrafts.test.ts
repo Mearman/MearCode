@@ -22,6 +22,7 @@ const { writeCacheFile, removeCacheFiles, environmentClears, unreadableDraft } =
 }));
 
 vi.mock("../connection/environmentOwnedData.ts", () => ({
+  keepWhenEnvironmentRemoved: () => {},
   clearWhenEnvironmentRemoved: (clear: (environmentId: string) => Promise<void> | void) =>
     environmentClears.push(clear),
 }));

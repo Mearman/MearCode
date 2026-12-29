@@ -173,6 +173,8 @@ export const CommandOutboxEntry = Schema.Struct({
       /** Signed out of. The message waits for this account, and nobody else is told of it. */
       account: Schema.optionalKey(Schema.String),
       state: Schema.Literals(["waiting", "attempted", "failed"]),
+      /** Text that was never sent, such as a draft. It is only ever shown. */
+      draft: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
   /** Took the place of an attempted entry of the same kind, which may have reached the server. */

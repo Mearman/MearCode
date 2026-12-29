@@ -40,7 +40,10 @@ import {
   undeliveredThreadKeysAtom,
 } from "./threads.ts";
 import { gitEnvironment } from "./vcs.ts";
-import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
+import {
+  clearWhenEnvironmentRemoved,
+  keepWhenEnvironmentRemoved,
+} from "../connection/environmentOwnedData.ts";
 
 /**
  * apps/mobile's thread outbox, for new threads only: a new thread is saved here first and sent
@@ -585,6 +588,12 @@ export async function removeQueuedChat(messageId: MessageId): Promise<boolean> {
   discardAttachmentFiles(removed.attachments);
   return true;
 }
+
+keepWhenEnvironmentRemoved(async (environmentId) =>
+  (await startThreadOutbox())
+    ? readOutbox().flatMap((chat) => (chat.environmentId === environmentId ? chat.text : []))
+    : [],
+);
 
 // A removed environment's chats are never sent, even if that machine is paired again.
 clearWhenEnvironmentRemoved(async (environmentId) => {

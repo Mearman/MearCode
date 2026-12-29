@@ -122,7 +122,9 @@ export const outboxNotices = ({
         : [
             {
               id: commandId,
-              title: msg`A message for “${{ thread: shown.title ?? setAside.machine }}” was not sent, because ${{ machine: setAside.machine }} was removed`,
+              title: setAside.draft
+                ? msg`Unsent text for ${{ machine: setAside.machine }}, which was removed`
+                : msg`A message for “${{ thread: shown.title ?? setAside.machine }}” was not sent, because ${{ machine: setAside.machine }} was removed`,
               description: action.text,
               about: { type: "set-aside" as const, commandId },
             },

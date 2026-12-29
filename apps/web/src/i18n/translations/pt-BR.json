@@ -1116,6 +1116,7 @@
   "9ac2f9a486251112": "Uma thread não foi adiada",
   "d6a1aa0fc131f430": ["“", ["thread"], "” não foi adiada"],
   "e5b2930581e7109b": "Uma ação salva não foi enviada",
+  "612524c4829af47f": ["Texto não enviado para ", ["machine"], ", que foi removido"],
   "f13196520f079036": ["Uma mensagem para “", ["thread"], "” não foi enviada porque ", ["machine"], " foi removido"],
   "45a7caa9e7f712d9": "Não é possível ler algumas alterações salvas",
   "dd3ef166dae18478": [

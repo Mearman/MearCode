@@ -206,9 +206,18 @@ export class EnvironmentCacheStore extends Context.Service<
 >()("@t3tools/client-runtime/platform/persistence/EnvironmentCacheStore") {}
 
 export class EnvironmentOwnedDataCleanup extends Context.Reference<{
+  /**
+   * The text that a person wrote for the environment and did not send, read before `clear` drops it.
+   * What the app itself keeps for the account of a sign-out is left out.
+   */
+  readonly unsent: (
+    environmentId: EnvironmentId,
+    options: { readonly signedOut: boolean },
+  ) => Effect.Effect<ReadonlyArray<string>>;
   readonly clear: (environmentId: EnvironmentId) => Effect.Effect<void>;
 }>("@t3tools/client-runtime/platform/persistence/EnvironmentOwnedDataCleanup", {
   defaultValue: () => ({
+    unsent: () => Effect.succeed([]),
     clear: () => Effect.void,
   }),
 }) {}

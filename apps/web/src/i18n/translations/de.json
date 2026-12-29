@@ -1121,6 +1121,7 @@
   "9ac2f9a486251112": "Ein Thread wurde nicht zurückgestellt",
   "d6a1aa0fc131f430": ["„", ["thread"], "“ wurde nicht zurückgestellt"],
   "e5b2930581e7109b": "Eine gespeicherte Aktion wurde nicht gesendet",
+  "612524c4829af47f": ["Nicht gesendeter Text für ", ["machine"], ", das entfernt wurde"],
   "f13196520f079036": ["Eine Nachricht für „", ["thread"], "“ wurde nicht gesendet, weil ", ["machine"], " entfernt wurde"],
   "45a7caa9e7f712d9": "Einige gespeicherte Änderungen können nicht gelesen werden",
   "dd3ef166dae18478": [

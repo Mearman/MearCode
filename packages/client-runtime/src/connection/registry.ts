@@ -1069,7 +1069,22 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
-        ownedDataCleanup.clear(environmentId),
+        // Nothing is dropped that could not be kept.
+        ownedDataCleanup.unsent(environmentId, { signedOut: signedOutAccount !== undefined }).pipe(
+          Effect.flatMap((texts) =>
+            outbox.keepTexts(environmentId, texts, {
+              machine: entry.target.label,
+              account: signedOutAccount,
+            }),
+          ),
+          Effect.andThen(ownedDataCleanup.clear(environmentId)),
+          Effect.catchCause((error) =>
+            Effect.logWarning("Could not keep the unsent text of a removed environment.", {
+              environmentId,
+              error,
+            }),
+          ),
+        ),
         outbox
           .clearEnvironment(environmentId, {
             machine: entry.target.label,
