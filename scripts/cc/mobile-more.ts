@@ -174,6 +174,17 @@ await section("400 cut turns", async () => {
   check(`400 ${APPNAME}: after Stop ends a pending retry nothing advises retrying`, (await notices(retry)).some((line: string) => /it was stopped/.test(line)) && !list.some((node) => /retry the turn|try again|send .*again/i.test(node.label)), { notices: await notices(retry), shown: say(list, /retry|again|stopped/i) });
 });
 
+await section("402 folded", async () => {
+  const id = await A.launch("Cut then stopped", "Take the steps. [[chk:long-steps]]", { wait: false }); await A.running(id); await sleep(3000); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Cut then stopped"); await sleep(3000);
+  const kinds = async () => (await A.view(id)).turnItems.filter((item: any) => /system_notice|interrupt/.test(item.type)).map((item: any) => `${item.type}: ${(item.message ?? item.text ?? "").slice(0, 100)}`);
+  A.put("fail-load"); const all = A.settings.providerInstances; await A.rpc("server.updateSettings", { patch: { providerInstances: { ...all, evalbot: { ...all.evalbot, environment: [...all.evalbot.environment, { name: "CHECK_EXTRA", value: "1", sensitive: false }] } } } }); await sleep(12_000);
+  await tap(/^Stop( agent)?$/); await sleep(1500); for (let n = 0; n < 4; n++) { const list = await nodes(); if (!has(list, /^Stop agent\?$/)) break; const b = list.findLast((node) => /^(Stop|Stop agent)$/.test(node.label)); if (b) await D.tapAt(b.x + b.w / 2, b.y + b.h / 2); await sleep(1000); }
+  const stopped = await until(async () => (await kinds()).some((line: string) => /it was stopped/.test(line)), 40_000); A.take("fail-load"); await sleep(3000); const latest = await cap("402-latest"); await sleep(3000);
+  await A.turn(id, "Something else. [[eval:reply]]"); await sleep(4000); const folded = await cap("402-folded");
+  check(`402 ${APPNAME}: a cut turn that was stopped says so while it is the latest`, stopped && has(latest, /it was stopped/), { stopped, kinds: await kinds(), shown: say(latest, /stopped|interrupted/i) });
+  check(`402 ${APPNAME}: and reads "You stopped" once a newer turn has folded it`, has(folded, /You stopped/), { runs: await A.runs(id), shown: say(folded, /stopped|interrupted|Worked/i) });
+});
+
 await section("401 stop dialog", async () => {
   const id = await A.launch("Stopped once", "Take the steps. [[chk:long-steps]]", { wait: false }); await A.running(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Stopped once"); await sleep(3000);
   const counts: number[] = [];

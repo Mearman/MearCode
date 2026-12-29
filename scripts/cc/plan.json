@@ -1,1 +1,19 @@
-{"android":[],"web":[{"name":"desktop5","dist":"","only":"^(339 desktop|339 waiting|300)","desktop":true}],"dist":[],"ios":[]}
+{
+  "android": [
+    {
+      "app": "nitro",
+      "name": "402",
+      "only": "^402",
+      "build": "52411677740"
+    },
+    {
+      "app": "expo",
+      "name": "402",
+      "only": "^402",
+      "build": "52411677740"
+    }
+  ],
+  "web": [],
+  "dist": [],
+  "ios": []
+}
