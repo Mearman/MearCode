@@ -148,28 +148,37 @@ export async function setSettleWhenFinished(
   return false;
 }
 
-/** Says why a settle failed and, for a thread at work, offers to wait for it or stop it. */
-async function offerSettleBusy(
-  thread: Thread,
+interface RefusedSettle {
+  readonly thread: Thread;
+  readonly cause: Cause.Cause<unknown>;
+}
+
+/** Says why settles failed and offers to wait for, or stop, every thread that is at work. */
+async function showSettleFailure(
   title: string,
   message: string,
-  cause: Cause.Cause<unknown>,
+  refused: ReadonlyArray<RefusedSettle>,
 ) {
-  const offer = settleBusyOffer(
-    Cause.squash(cause),
-    appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)?.environment
-      .capabilities,
-    m,
-  );
-  if (offer === null) return alert(title, message);
+  const configs = appAtomRegistry.get(environmentServerConfigsAtom);
+  const busy = refused.flatMap(({ thread, cause }) => {
+    const offer = settleBusyOffer(
+      Cause.squash(cause),
+      configs.get(thread.environmentId)?.environment.capabilities,
+      m,
+    );
+    return offer === null ? [] : [{ thread, offer }];
+  });
+  const offer = busy[0]?.offer;
+  if (offer === undefined) return alert(title, message);
   const choice = await showAlert(title, `${message} ${offer.note}`, [
     { title: offer.labels.finish },
     { title: offer.labels.stop, style: "destructive" },
     { title: m(msg("Cancel")), style: "cancel" },
   ]);
-  if (choice === 0 || choice === 1) {
-    await setSettleWhenFinished(thread, { enabled: true, stop: choice === 1 });
-  }
+  if (choice !== 0 && choice !== 1) return;
+  await Promise.all(
+    busy.map(({ thread }) => setSettleWhenFinished(thread, { enabled: true, stop: choice === 1 })),
+  );
 }
 
 const pendingActions = new Map<string, ListAction>();
@@ -234,7 +243,8 @@ async function executeAction(
           );
     if (result._tag === "Failure") {
       const message = failureText(result.cause, m(ACTION_FAILURES[action]));
-      if (action === "settle") void offerSettleBusy(thread, title, message, result.cause);
+      if (action === "settle")
+        void showSettleFailure(title, message, [{ thread, cause: result.cause }]);
       else alert(title, message);
       return false;
     }
@@ -985,6 +995,7 @@ export async function settleThreads(inputThreads: ReadonlyArray<Thread>): Promis
   const threads = deduplicateLiveThreads(inputThreads);
   if (threads.length === 0) return 0;
   const failures: string[] = [];
+  const refused: RefusedSettle[] = [];
   const eligible: Thread[] = [];
   for (const thread of threads) {
     if (thread.settledOverride === "settled") continue;
@@ -1028,6 +1039,7 @@ export async function settleThreads(inputThreads: ReadonlyArray<Thread>): Promis
       if (result._tag === "Failure") {
         claim.finish();
         failures.push(failureText(result.cause, m(ACTION_FAILURES.settle)));
+        refused.push({ thread, cause: result.cause });
         return;
       }
       succeeded.push({ thread, claim, plan });
@@ -1036,7 +1048,7 @@ export async function settleThreads(inputThreads: ReadonlyArray<Thread>): Promis
   if (succeeded.length > 0) offerBulkUndo(succeeded, "Settled", sequence);
   if (failures.length > 0) {
     const count = failures.length;
-    alert(
+    void showSettleFailure(
       count === 1
         ? m(ACTION_FAILURE_TITLES.settle)
         : m(
@@ -1049,6 +1061,7 @@ export async function settleThreads(inputThreads: ReadonlyArray<Thread>): Promis
             )}`,
           ),
       failures[0]!,
+      refused,
     );
   }
   return succeeded.length;
