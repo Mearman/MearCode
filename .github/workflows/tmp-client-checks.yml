@@ -10,7 +10,6 @@ env:
   T3CODE_TELEMETRY_ENABLED: "false"
   CHECK_ROOT: /tmp/check
   T3_CHECK_CONTROL: /tmp/check/control
-  GH_TOKEN: ${{ github.token }}
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -31,6 +30,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.android != '[]'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
     timeout-minutes: 100
     strategy:
       fail-fast: false
@@ -51,6 +53,8 @@ jobs:
           install-args: --filter=@t3tools/scripts... --filter=t3...
           save-pnpm-store: false
       - name: Fetch what is needed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$CHECK_ROOT" /tmp/now /tmp/before
           gh run download ${{ matrix.build }} -R "$GITHUB_REPOSITORY" -n "apk-$CHECK_APP-v0.31.0" -D /tmp/now
@@ -74,7 +78,7 @@ jobs:
           timeout 180 "$ANDROID_HOME/platform-tools/adb" wait-for-device || { cat emulator.log; exit 1; }
           timeout 400 bash -c 'until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -40 emulator.log; exit 1; }
       - name: Check
-        run: timeout -k 10 4500 node scripts/cc/mobile.ts || { tail -30 "$CHECK_ROOT"/server-*.log; exit 1; }
+        run: mkdir -p "$CHECK_ROOT/out"; set -o pipefail; timeout -k 10 4500 node scripts/cc/mobile.ts 2>&1 | tee "$CHECK_ROOT/out/log.txt" || { tail -30 "$CHECK_ROOT"/server-*.log; exit 1; }
       - name: Gather
         if: always()
         run: mkdir -p "$CHECK_ROOT/out" && cp "$CHECK_ROOT"/server-*.log "$CHECK_ROOT"/link-*.jsonl "$CHECK_ROOT/out/" 2>/dev/null || true
@@ -84,6 +88,15 @@ jobs:
           name: android-${{ matrix.app }}-${{ matrix.name }}
           path: /tmp/check/out
           retention-days: 3
+      - name: Publish the results
+        if: always()
+        env:
+          PUSH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$CHECK_ROOT/out" && rm -rf .git && git init -q -b out && git add -A
+          git -c user.name=check -c user.email=check@example.com commit -qm "results of $GITHUB_RUN_ID"
+          git push -qf "https://x-access-token:$PUSH_TOKEN@github.com/$GITHUB_REPOSITORY" "HEAD:refs/heads/tmp/client-checks-out/android-${{ matrix.app }}-${{ matrix.name }}"
+
   dist:
     name: Web client ${{ matrix.ref }}
     needs: plan
@@ -114,6 +127,9 @@ jobs:
     needs: [plan, dist]
     if: ${{ !cancelled() && needs.plan.outputs.web != '[]' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -156,7 +172,7 @@ jobs:
         run: |
           run=(timeout -k 10 2400 node scripts/cc/web.ts)
           if [ -n "${DESKTOP:-}" ]; then run=(xvfb-run -a -s "-screen 0 1440x960x24" "${run[@]}"); fi
-          "${run[@]}" || { tail -30 "$CHECK_ROOT"/server-*.log; exit 1; }
+          set -o pipefail; "${run[@]}" 2>&1 | tee "$CHECK_ROOT/out/log.txt" || { tail -30 "$CHECK_ROOT"/server-*.log; exit 1; }
       - name: Gather
         if: always()
         run: cp "$CHECK_ROOT"/server-*.log "$CHECK_ROOT"/link-*.jsonl "$CHECK_ROOT/out/" 2>/dev/null || true
@@ -166,11 +182,23 @@ jobs:
           name: web-${{ matrix.name }}
           path: /tmp/check/out
           retention-days: 3
+      - name: Publish the results
+        if: always()
+        env:
+          PUSH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$CHECK_ROOT/out" && rm -rf .git && git init -q -b out && git add -A
+          git -c user.name=check -c user.email=check@example.com commit -qm "results of $GITHUB_RUN_ID"
+          git push -qf "https://x-access-token:$PUSH_TOKEN@github.com/$GITHUB_REPOSITORY" "HEAD:refs/heads/tmp/client-checks-out/web-${{ matrix.name }}"
+
   ios:
     name: iOS ${{ matrix.app }} ${{ matrix.name }}
     needs: plan
     if: needs.plan.outputs.ios != '[]'
     runs-on: macos-26
+    permissions:
+      contents: write
+      actions: read
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -191,6 +219,8 @@ jobs:
           install-args: --filter=@t3tools/scripts... --filter=t3...
           save-pnpm-store: false
       - name: Prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$CHECK_ROOT/out" "$RUNNER_TEMP/products"
           gh run download ${{ matrix.build }} -R "$GITHUB_REPOSITORY" -n "ios-app-$CHECK_APP" -D "$RUNNER_TEMP/app"
@@ -201,7 +231,7 @@ jobs:
           brew install cameroncooke/axe/axe
           node scripts/cc/patch.ts
       - name: Check
-        run: node scripts/cc/mobile.ts
+        run: set -o pipefail; node scripts/cc/mobile.ts 2>&1 | tee "$CHECK_ROOT/out/log.txt"
         timeout-minutes: 100
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -209,3 +239,12 @@ jobs:
           name: ios-${{ matrix.app }}-${{ matrix.name }}
           path: /tmp/check/out
           retention-days: 3
+      - name: Publish the results
+        if: always()
+        env:
+          PUSH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$CHECK_ROOT/out" && rm -rf .git && git init -q -b out && git add -A
+          git -c user.name=check -c user.email=check@example.com commit -qm "results of $GITHUB_RUN_ID"
+          git push -qf "https://x-access-token:$PUSH_TOKEN@github.com/$GITHUB_REPOSITORY" "HEAD:refs/heads/tmp/client-checks-out/ios-${{ matrix.app }}-${{ matrix.name }}"
+
