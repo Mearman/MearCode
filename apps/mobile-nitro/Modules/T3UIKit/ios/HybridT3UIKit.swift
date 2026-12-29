@@ -43,7 +43,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
   }
 
   func dismissSheet() throws {
-    DispatchQueue.main.async { MainActor.assumeIsolated { Self.sheets.last?.dismiss() } }
+    DispatchQueue.main.async { MainActor.assumeIsolated { Self.sheets.last?.dismissUnlessClosing() } }
   }
 
   /// The option lists, date pickers and asking alerts that are up; UIKit keeps them alive.
@@ -68,6 +68,8 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
       }
     } }
   }
+
+  func closeMenus() throws {}
 
   func installComposeTab(
     title: String, systemImage: String, selectedSystemImages: [String],

@@ -155,6 +155,8 @@ function topOf(stack: NavState): NavRoute | undefined {
 function closeSheetsOfLeftTab(tab: keyof TabRoutes): void {
   const left = activeTabEntry();
   if (left === undefined || left.name === tab) return;
+  const split = getTabSplitController(left.name);
+  if (split?.isInspectorSheetOpen()) split.hideInspector();
   const { routes, key } = left.stack;
   const presented = routes.findIndex((route) => isPresentedRoute(route.name));
   if (presented < 0) return;

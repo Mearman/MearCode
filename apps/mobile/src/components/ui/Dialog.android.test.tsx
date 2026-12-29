@@ -38,6 +38,8 @@ vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () =
 vi.mock("../../features/settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({}),
 }));
+const navigation = vi.hoisted(() => ({ thread: null as string | null }));
+vi.mock("../../lib/rootNavigation", () => ({ shownThreadKey: () => navigation.thread }));
 vi.mock("../../lib/mobileTheme", () => ({ themeColorWithContrast: () => "#ffffff" }));
 
 import type { OutboxNotice } from "@t3tools/client-runtime/state/outbox-notices";
@@ -79,6 +81,28 @@ it("keeps presenting dialogs after an older root's Host unmounts", () => {
   act(() => Dialog.alert("Saved", undefined, [{ text: "OK" }]));
 
   expect(current.container.textContent).toContain("Saved");
+});
+
+it("closes a question unanswered once another thread is on screen", () => {
+  const { container } = mountHost();
+  const answers: string[] = [];
+  navigation.thread = "environment:a";
+  act(() =>
+    Dialog.confirm({
+      title: "Stop agent?",
+      confirmText: "Stop",
+      onConfirm: () => answers.push("stop"),
+      onCancel: () => answers.push("cancel"),
+    }),
+  );
+  act(() => Dialog.closeQuestionOfLeftThread());
+  expect(container.textContent).toContain("Stop agent?");
+
+  navigation.thread = "environment:b";
+  act(() => Dialog.closeQuestionOfLeftThread());
+  expect(container.textContent).not.toContain("Stop agent?");
+  expect(answers).toEqual(["cancel"]);
+  navigation.thread = null;
 });
 
 // regression: one replaced dialog kept every later notice off the screen until the next start

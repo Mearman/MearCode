@@ -126,6 +126,8 @@ export declare class T3UIKit extends HybridObject {
    * that only informs stays, unless it is over a sheet that closes.
    */
   closePresented(): void;
+  /** Closes the open popup menu on Android. UIKit closes one itself once its view is off screen. */
+  closeMenus(): void;
 
   /**
    * Replaces the app's UITabBar with apps/mobile's phone tab bar: a glass capsule of icon tabs

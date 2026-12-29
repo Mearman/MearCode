@@ -433,6 +433,10 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     }
   }
 
+  override fun closeMenus() {
+    mainHandler.post { T3Menu.dismissOpen() }
+  }
+
   /** Notes a dialog that asks something, so [closePresented] can close it. */
   private fun AlertDialog.asQuestion(): AlertDialog = also { questions.add(it) }
 

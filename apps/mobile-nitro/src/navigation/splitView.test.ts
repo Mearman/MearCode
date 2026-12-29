@@ -254,6 +254,7 @@ describe("tab split controller registry", () => {
       hideSidebar: vi.fn(),
       hasInspector: () => true,
       isInspectorVisible: () => false,
+      isInspectorSheetOpen: () => false,
       showInspector: vi.fn(),
       hideInspector: vi.fn(),
       toggleInspector: vi.fn(),

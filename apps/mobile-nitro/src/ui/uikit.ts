@@ -14,9 +14,9 @@ let native: T3UIKit | undefined;
  * What T3UIKit presents sits over the whole app, outside navigation, so it does not leave with the
  * thread it was opened over. rootNavigation reports the thread on screen here.
  */
-export const presentedOverThread = createPresentedOverThread(() => {
-  native ??= new T3UIKit();
-  native.closePresented();
+export const presentedOverThread = createPresentedOverThread({
+  close: () => (native ??= new T3UIKit()).closePresented(),
+  closeMenus: () => (native ??= new T3UIKit()).closeMenus(),
 });
 
 /** See T3UIKit.presentSheet. The sheet closes when another thread, or none, comes on screen. */
