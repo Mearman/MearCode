@@ -123,6 +123,14 @@ await section("405 while the thread runs", async () => {
   const card = await thread("Card below", "CARD", 4); await A.send(card, "MARK-CARD which one [[chk:question]]"); await until(async () => (await A.view(card)).runtimeRequests.some((r: any) => r.status === "pending"));
   await provisional("card", card, "Card below", /MARK-CARD/, px);
 });
+await section("404 a reply being written, again and again", async () => {
+  const px = ios ? 2 : 8; const moves: Array<number | null> = [];
+  for (let round = 0; round < 8; round++) {
+    const title = `Written ${round}`; const id = await thread(title, `AGAIN${round}`, 4); await A.send(id, `MARK-ROUND${round} explain it all [[eval:stream:4000:120]]`); await A.running(id); await sleep(6000);
+    const { one, two } = await provisional(`streaming-${round}`, id, title, new RegExp(`MARK-ROUND${round}`), px); moves.push(one && two ? Math.round(two.y + two.h - one.y - one.h) : null); await A.interrupt(id).catch(() => {});
+  }
+  check(`404 ${APPNAME}: the message keeps its place while the reply is written, eight times`, moves.every((moved) => moved !== null && Math.abs(moved) <= px), { moves });
+});
 await section("405 at the last user message", async () => {
   const id = await thread("Opens at my message", "MINE", 4, "stream:300:0"); await A.holdThread(id);
   await fresh([A.pairingUrl]);
