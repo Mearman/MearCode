@@ -1,19 +1,25 @@
 {
   "android": [
     {
-      "app": "expo",
-      "name": "400d",
-      "only": "^400",
-      "build": "52411677740"
-    },
-    {
       "app": "nitro",
-      "name": "400d",
-      "only": "^400",
+      "name": "300s",
+      "only": "^300 stock",
       "build": "52411677740"
     }
   ],
-  "web": [],
+  "web": [
+    {
+      "name": "339c",
+      "dist": "now",
+      "only": "^339 model"
+    },
+    {
+      "name": "desktop2",
+      "dist": "",
+      "only": "^339",
+      "desktop": true
+    }
+  ],
   "dist": [],
   "ios": []
 }
