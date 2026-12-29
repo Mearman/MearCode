@@ -524,6 +524,15 @@ export const OrchestrationV2ProviderCapabilities = Schema.Struct({
 });
 export type OrchestrationV2ProviderCapabilities = typeof OrchestrationV2ProviderCapabilities.Type;
 
+export const OrchestrationV2SettleWhenFinished = Schema.Struct({
+  requestedAt: IsoDateTime,
+  /** The latest run when it was asked for. */
+  runId: RunId,
+  /** The work was stopped, so any ending of the run settles the thread. */
+  stop: Schema.optional(Schema.Literal(true)),
+});
+export type OrchestrationV2SettleWhenFinished = typeof OrchestrationV2SettleWhenFinished.Type;
+
 export const OrchestrationV2LimitRecovery = Schema.Struct({
   requestId: Schema.optional(CommandId),
   runId: RunId,
@@ -694,6 +703,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  /** A settle that waits for the thread's work to end. Null once it settled or was dropped. */
+  settleWhenFinished: Schema.optional(Schema.NullOr(OrchestrationV2SettleWhenFinished)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -802,6 +813,15 @@ export function isCompactionCommandMessage(message: CompactionMessageFields): bo
     message.role === "user" &&
     message.text.trim().toLowerCase() === IDLE_COMPACTION_TEXT &&
     (message.attachments?.length ?? 0) === 0
+  );
+}
+
+/** As `isCompactionCommandMessage`, also with what to keep: `/compact keep the tests`. */
+export function asksToCompact(
+  message: Pick<CompactionMessageFields, "text" | "attachments">,
+): boolean {
+  return (
+    /^\/compact(?:\s|$)/iu.test(message.text.trim()) && (message.attachments?.length ?? 0) === 0
   );
 }
 
@@ -1332,9 +1352,27 @@ export const GoogleAccountVerificationUrl = TrimmedNonEmptyString.check(
   ),
 );
 
+/**
+ * What a failure has to do with the conversation's size. A closed list here, an open string on the
+ * wire. `request_too_large` is a refusal of the request's bytes, which compacting would send again,
+ * and `nothing_to_compact` leaves the thread as it was.
+ */
+export const PROVIDER_FAILURE_KINDS = [
+  "context_too_large",
+  "request_too_large",
+  "compaction_failed",
+  "nothing_to_compact",
+] as const;
+export type ProviderFailureKind = (typeof PROVIDER_FAILURE_KINDS)[number];
+
 /** Producers must redact credentials from diagnostic text before construction. */
 export const OrchestrationV2ProviderFailure = Schema.Struct({
   class: OrchestrationV2ProviderFailureClass,
+  /**
+   * A `ProviderFailureKind`. It narrows `class`, whose list is closed: a client that meets a class
+   * it does not know cannot decode the failure.
+   */
+  kind: Schema.optional(Schema.String),
   message: OrchestrationV2ProviderFailureMessage,
   code: Schema.NullOr(OrchestrationV2ProviderFailureCode),
   retryable: Schema.NullOr(Schema.Boolean),
@@ -3073,6 +3111,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  /** Absent from servers without `threadSettleWhenFinished`. */
+  settleWhenFinished: Schema.optional(Schema.NullOr(OrchestrationV2SettleWhenFinished)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -3182,6 +3222,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   snoozedUntil: OrchestrationV2ThreadShell.fields.snoozedUntil,
   snoozedAt: OrchestrationV2ThreadShell.fields.snoozedAt,
   limitRecovery: OrchestrationV2ThreadShell.fields.limitRecovery,
+  settleWhenFinished: OrchestrationV2ThreadShell.fields.settleWhenFinished,
   pinnedAt: OrchestrationV2ThreadShell.fields.pinnedAt,
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
@@ -4005,6 +4046,17 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     enabled: Schema.Boolean,
+  }),
+  /**
+   * Settles the thread once its work ends, at once when nothing holds it. `stop` ends that work
+   * first, as Stop does. An unsuccessful turn or a new message drops the request.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.settle-when-finished.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    enabled: Schema.Boolean,
+    stop: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin"),

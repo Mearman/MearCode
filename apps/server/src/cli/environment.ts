@@ -6,6 +6,7 @@ import {
   peerLinkFailureKind,
   type PeerLinkSummary,
 } from "@t3tools/contracts/peerLink";
+import { meshIdentityFingerprint } from "@t3tools/shared/mesh/fingerprint";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -24,6 +25,7 @@ import * as GlobalFlag from "effect/cli/GlobalFlag";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as MachineIdentity from "../environment/MachineIdentity.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { resolveServerEnvironmentLabel } from "../environment/ServerEnvironmentLabel.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -60,7 +62,12 @@ const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A,
     Effect.provide(
       PeerLinks.layer.pipe(
         Layer.provide(Layer.mergeAll(ServerSecretStore.layer, SqlitePersistence.layerCliConfig)),
-        Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+        Layer.provide(
+          ServerEnvironment.layer.pipe(
+            Layer.provide(MachineIdentity.layerAbsent),
+            Layer.provide(ServerSecretStore.layer),
+          ),
+        ),
         Layer.provide(
           ServerSettings.layer.pipe(
             Layer.provide(
@@ -386,12 +393,60 @@ const environmentNameCommand = Command.make("name", {
   ),
 );
 
+const encodeFingerprint = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Struct({ fingerprint: Schema.String, identityKey: Schema.String })),
+);
+
+/** Reads the key and never creates one, so naming the wrong data folder makes no identity there. */
+const environmentFingerprintCommand = Command.make("fingerprint", {
+  ...authLocationFlags,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription(
+    "Show the fingerprint of this environment's identity key, to compare with the one a device shows.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const config = yield* resolveCliAuthConfig(flags, yield* GlobalFlag.LogLevel, {
+        quietLogs: flags.json,
+      });
+      const identityKey = yield* ServerSecretStore.ServerSecretStore.pipe(
+        Effect.flatMap(MachineIdentity.read),
+        Effect.provide(ServerSecretStore.layer.pipe(Layer.provide(ServerConfig.layer(config)))),
+        Effect.catchIf(ServerSecretStore.isSecretStoreError, (cause) =>
+          Effect.fail(
+            new CliError.UserError({
+              cause,
+              userMessage: `This environment's identity key cannot be read. ${cause.message}`,
+            }),
+          ),
+        ),
+      );
+      const fingerprint = Option.flatMap(identityKey, (key) =>
+        Option.fromNullishOr(meshIdentityFingerprint(key)),
+      );
+      if (Option.isNone(identityKey) || Option.isNone(fingerprint)) {
+        return yield* new CliError.UserError({
+          cause:
+            "This environment has no identity key. Its server creates one when it starts. If it is running, its log says why there is none.",
+        });
+      }
+      yield* Console.log(
+        flags.json
+          ? `${yield* encodeFingerprint({ fingerprint: fingerprint.value, identityKey: identityKey.value })}\n`
+          : `${fingerprint.value}\n`,
+      );
+    }),
+  ),
+);
+
 export const environmentCommand = Command.make("environment").pipe(
   Command.withDescription(
-    "Name this environment, or link other T3 Code environments so agents here can work there.",
+    "Name or identify this environment, or link other T3 Code environments so agents here can work there.",
   ),
   Command.withSubcommands([
     environmentNameCommand,
+    environmentFingerprintCommand,
     environmentLinkCommand,
     environmentListCommand,
     environmentUnlinkCommand,

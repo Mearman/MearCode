@@ -83,6 +83,7 @@ import {
   type ComponentProps,
 } from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
+import { COPY_FEEDBACK_MS, useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
@@ -332,8 +333,6 @@ function summarySymbol(kind: ToolGroupSummaryKind): string {
   }
 }
 
-const COPY_FEEDBACK_MS = 1200;
-
 const COPY_LAYOUT_28 = {
   width: 28,
   height: 28,
@@ -504,7 +503,7 @@ export const CopyButton = memo(function CopyButton(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const [copiedText, showCopied] = useCopyFeedback();
   const copied = copiedText === props.text && props.text.length > 0;
   const size = props.size ?? 28;
   const layout =
@@ -524,11 +523,7 @@ export const CopyButton = memo(function CopyButton(props: {
         const text = props.text;
         if (text.length === 0) return;
         copyText(text);
-        setCopiedText(text);
-        setTimeout(
-          () => setCopiedText((current) => (current === text ? null : current)),
-          COPY_FEEDBACK_MS,
-        );
+        showCopied(text);
       }}
       accessibilityTitle={copied ? m(msg("Copied")) : (props.title ?? m(msg("Copy message")))}
       layout={layout}
@@ -1602,18 +1597,17 @@ function WorkRowDetail(props: {
 
 function CommandOutputNotice({ path }: { path: string | null }) {
   const m = useMessages();
-  const [copied, setCopied] = useState(false);
+  const [copiedPath, showCopied] = useCopyFeedback();
   return (
     <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center" }}>
       <DetailText text={m(msg("Output truncated"))} />
       {path ? (
         <Button
           tone="text"
-          label={copied ? m(msg("Copied")) : m(msg("Copy log path"))}
+          label={copiedPath === path ? m(msg("Copied")) : m(msg("Copy log path"))}
           onPress={() => {
             copyText(path);
-            setCopied(true);
-            setTimeout(() => setCopied(false), COPY_FEEDBACK_MS);
+            showCopied(path);
           }}
         />
       ) : null}

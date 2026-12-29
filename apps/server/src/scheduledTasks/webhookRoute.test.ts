@@ -27,6 +27,7 @@ import {
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { CLOUD_MINT_PUBLIC_KEY, RELAY_ISSUER_SECRET, RELAY_URL_SECRET } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
+import * as MachineIdentity from "../environment/MachineIdentity.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -104,6 +105,7 @@ const makeWebhookRouteHarness = (
       Layer.provide(layerNode),
     );
     const layerEnvironment = ServerEnvironment.layer.pipe(
+      Layer.provide(MachineIdentity.layerAbsent),
       Layer.provide(
         Layer.mergeAll(layerConfig, layerSecretStore, ServerSettings.layerTest(), layerNode),
       ),

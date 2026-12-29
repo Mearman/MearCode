@@ -43,6 +43,8 @@ export interface StoryProviderConfig {
   readonly prefersMessageReferences?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly rollbackKeepsBackgroundWork?: true;
+  /** The provider refused each compaction before the story answers, as while Codex reads a reset. */
+  readonly refusesCompactionEarly?: true;
   /** Gets the session it is asked for, so that one session can be busy beside an idle one. */
   readonly hasPendingBackgroundWork?: (session: ProviderSessionId) => Effect.Effect<boolean>;
   /** As Claude and Codex answer for one thread. A settle leaves the thread's task list while true. */
@@ -301,7 +303,9 @@ export const make = (input: {
           rememberTurn(turn, startedAt);
         }),
         compactThread: Effect.fn("Story.StubAdapter.compactThread")(function* (turn) {
-          const startedAt = yield* DateTime.now;
+          // Remembered before the answer: a provider can report the turn and then refuse the request.
+          rememberTurn(turn, yield* DateTime.now);
+          if (input.config.refusesCompactionEarly) yield* turn.onStartRefused ?? Effect.void;
           yield* calls.suspend("compactThread", {
             ...base,
             threadId: turn.threadId,
@@ -309,7 +313,6 @@ export const make = (input: {
             text: turn.message.text,
             providerThreadId: turn.providerThread.id,
           });
-          rememberTurn(turn, startedAt);
         }),
         steerTurn: (steer) =>
           calls

@@ -53,7 +53,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useUiStateStore } from "../../uiStateStore";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
-import { AlarmClockIcon } from "lucide-react";
+import { AlarmClockIcon, CheckCircle2Icon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { titleRegenerationToast } from "../threadTitleRegenerationToast";
 import { newMessageId } from "~/lib/utils";
@@ -217,7 +217,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const navigate = useNavigate();
   const view = useOwnerWindow();
   const router = useRouter();
-  const { settleThread, pinThread, confirmAndUnpinThread, markThreadUnread } = useThreadActions();
+  const {
+    settleThread,
+    setSettleWhenFinished,
+    showSettleFailure,
+    pinThread,
+    confirmAndUnpinThread,
+    markThreadUnread,
+  } = useThreadActions();
   const returnToMainWindow = useReturnToMainWindow();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
@@ -300,6 +307,9 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     setUnsettlingThreadKey((current) => (current === threadKey ? null : current));
   };
   const handleUnsettleActiveThreadStable = useStableCallback(handleUnsettleActiveThread);
+  const cancelSettleWhenFinishedStable = useStableCallback(() => {
+    if (activeThreadRef) void setSettleWhenFinished(activeThreadRef, { enabled: false });
+  });
   const unsnoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsnooze,
     { reportFailure: false },
@@ -745,6 +755,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       actionDisabled={!canTriageThread || isUnsettling}
       onAction={() => void handleUnsettleActiveThreadStable()}
     />
+  ) : activeThreadShell?.settleWhenFinished ? (
+    <ThreadStatusLine
+      icon={<CheckCircle2Icon />}
+      label={gt`Settles when finished`}
+      actionLabel={gt({ context: "verb, button" })`Cancel`}
+      actionDisabled={!canOperateThread}
+      onAction={cancelSettleWhenFinishedStable}
+    />
   ) : activeThreadWokeVisible ? (
     <ThreadStatusLine
       icon={<AlarmClockIcon />}
@@ -809,8 +827,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         return;
       }
       if (settleAndAdvance(activeThreadRef)) return;
-      void settleThread(activeThreadRef).then(
-        toastThreadActionFailure(messages(msg("Failed to settle thread"))),
+      void settleThread(activeThreadRef).then((result) =>
+        showSettleFailure(activeThreadRef, result),
       );
     },
     "thread.pin": ({ event }) => {

@@ -15,6 +15,13 @@ import {
   signsInThroughConnect,
 } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  MACHINE_FINGERPRINT_HELP,
+  MACHINE_FINGERPRINT_TITLE,
+  machineFingerprint,
+  machineFingerprintLines,
+  machineFingerprintText,
+} from "@t3tools/client-runtime/machine-fingerprint";
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   runAtomCommand,
@@ -33,6 +40,7 @@ import {
   AuthProvidersManageScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { serverArchivePlatformKey } from "@t3tools/shared/cliRelease";
 import * as Option from "effect/Option";
@@ -41,6 +49,7 @@ import { useRef, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { openUrl } from "../../platform/native.ts";
 import {
   environmentCatalog,
@@ -59,6 +68,7 @@ import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { copyText } from "../../ui/uikit.ts";
 import { ActionRow, ConfirmRow, Note, TextBlock } from "./controls.tsx";
 import { checkEnvironmentUpdate } from "./environmentUpdate.ts";
 import { useNowMinuteMs } from "../usage/UsageLimits.tsx";
@@ -215,6 +225,46 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
           />
         );
       })}
+    </GroupedSection>
+  );
+}
+
+/** The fingerprint a person compares with the one the machine itself shows. */
+export function FingerprintSection(props: {
+  readonly environment: ExecutionEnvironmentDescriptor;
+}) {
+  const m = useMessages();
+  const [copiedText, showCopied] = useCopyFeedback();
+  const fingerprint = machineFingerprint(props.environment);
+  if (fingerprint === null) return null;
+  const text = machineFingerprintText(fingerprint, m);
+  const copied = copiedText === text;
+  return (
+    <GroupedSection
+      title={m(MACHINE_FINGERPRINT_TITLE)}
+      {...(fingerprint.kind === "known" ? { footer: m(MACHINE_FINGERPRINT_HELP) } : {})}
+    >
+      {fingerprint.kind === "known" ? (
+        <>
+          {/* One text, so that a screen reader has one stop. It may also wrap after any group. */}
+          <TextBlock
+            title={machineFingerprintLines(text)
+              .map((groups) => groups.join("\u200B"))
+              .join("\n")}
+            lines={[]}
+          />
+          <ActionRow
+            icon={copied ? "checkmark" : "doc.on.doc"}
+            title={copied ? m(msg("Copied")) : m(msg("Copy"))}
+            onPress={() => {
+              copyText(text);
+              showCopied(text);
+            }}
+          />
+        </>
+      ) : (
+        <TextBlock lines={[text]} />
+      )}
     </GroupedSection>
   );
 }

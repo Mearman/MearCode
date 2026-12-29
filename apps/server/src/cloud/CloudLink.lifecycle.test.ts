@@ -244,7 +244,8 @@ describe("releaseManagedTunnelOnShutdown", () => {
               label: "Test environment",
               platform: { os: "linux", arch: "x64" },
               serverVersion: "0.0.0-test",
-              capabilities: { repositoryIdentity: true },
+              identityKey: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+              capabilities: { repositoryIdentity: true, machineIdentity: true },
             }),
           }),
         ),
@@ -332,6 +333,8 @@ describe("releaseManagedTunnelOnShutdown", () => {
             scopes: ["agent_activity_notifications"],
             mintKeyAlgorithms: ["EdDSA", "ML-DSA-65"],
           });
+          expect(verified.descriptor).not.toHaveProperty("identityKey");
+          expect(verified.descriptor.capabilities).toEqual({ repositoryIdentity: true });
         }).pipe(run);
       });
     },

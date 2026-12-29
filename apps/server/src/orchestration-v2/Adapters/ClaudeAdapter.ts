@@ -165,6 +165,7 @@ import {
   type OrchestrationV2WorkflowRunHandles,
   type OrchestrationV2TurnItem,
   type OrchestrationV2WebSearchResult,
+  type ProviderFailureKind,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -296,6 +297,7 @@ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
+  isNothingToCompactMessage,
   makeProviderFailure,
   makeProviderRetryTurnItem,
   PROVIDER_RETRY_BUDGET_MS,
@@ -5854,6 +5856,14 @@ function terminalResultError(
   }
 }
 
+/** `blocking_limit` is also a usage limit, which `makeProviderFailure` never gives a kind. */
+const claudeFailureKind = (
+  reason: SDKResultMessage["terminal_reason"],
+): ProviderFailureKind | undefined =>
+  reason === "prompt_too_long" || reason === "blocking_limit" || reason === "rapid_refill_breaker"
+    ? "context_too_large"
+    : undefined;
+
 function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
@@ -6161,6 +6171,7 @@ function providerFailureFromResult(
       quotedFrom: text === structuredError ? undefined : claudeQuoteSource(text),
       code: message.subtype,
       class: failureClass,
+      kind: claudeFailureKind(message.terminal_reason),
     });
   }
   if (!message.is_error && structuredError === undefined) {
@@ -6197,6 +6208,7 @@ function providerFailureFromResult(
         ? (message.terminal_reason ?? "sdk_result_error")
         : `api_error_${apiErrorStatus}`,
     class: failureClass,
+    kind: claudeFailureKind(message.terminal_reason),
     retryable: !creditsRequired && (apiErrorStatus === 429 || apiErrorStatus === 529) ? true : null,
     resetAt: resetAt ?? null,
   });
@@ -15517,17 +15529,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 (usageLimited
                   ? "Claude usage limit reached. Send the message again once the limit resets."
                   : rewrittenVersionError));
-            // Usage-limited /compact reports success; fail it so queued messages wait for the limit to clear.
-            const limitedCompaction =
-              usageLimited && message.subtype === "success" && message.local_command === "compact"
+            // A failed /compact reports success. Fail it, so that queued messages wait and nobody takes
+            // the thread for compacted, unless there was only nothing to compact.
+            const failedCompaction =
+              message.subtype === "success" &&
+              message.local_command === "compact" &&
+              (usageLimited || !isNothingToCompactMessage(context.compactionFailure?.message ?? ""))
                 ? context.compactionFailure
                 : null;
             const resultFailure = interrupted
               ? null
-              : limitedCompaction !== null
+              : failedCompaction !== null
                 ? makeProviderFailure({
-                    class: "usage_limit",
-                    message: limitedCompaction.message ?? failureHint,
+                    class: usageLimited ? "usage_limit" : "provider_error",
+                    message:
+                      failedCompaction.message ??
+                      failureHint ??
+                      "Claude could not compact the conversation.",
                     code: "compaction_failed",
                   })
                 : providerFailureFromResult(
@@ -15582,7 +15600,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : resultFailure;
             const status = interrupted
               ? "interrupted"
-              : limitedCompaction !== null
+              : failedCompaction !== null
                 ? "failed"
                 : terminalStatusFromResult(message, failureHint);
             // Claude answers a steer it has not read yet as the next native turn, which echoes

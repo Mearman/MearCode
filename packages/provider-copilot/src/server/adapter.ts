@@ -420,6 +420,7 @@ function turnFailure(
   return makeProviderFailure({
     message: withGuidance(data),
     code: data.errorCode ?? data.errorType,
+    kind: data.errorType === "context_limit" ? "context_too_large" : undefined,
     class:
       // Copilot names the allowance that ran out; a bare rate limit is a busy moment that passes.
       data.errorType === "rate_limit" && data.errorCode?.startsWith("user_") === true
@@ -1471,6 +1472,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           turn.failure = makeProviderFailure({
             class: "provider_error",
             code: event.data.warningType,
+            kind: "compaction_failed",
             message: withGuidance(event.data),
           });
           return;

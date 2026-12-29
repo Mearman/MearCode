@@ -160,9 +160,14 @@ export function AddEnvironmentDialog({
   const hasSshHostSuggestionContent =
     desktopBridge !== undefined &&
     (isLoadingDiscoveredSshHosts || unsavedDiscoveredSshHosts.length > 0);
+  // An attempt that outlives the dialog it began in must not touch the next one.
+  const finishAdding = (session: number) => {
+    if (session === savedBackendSessionRef.current) setIsAddingSavedBackend(false);
+  };
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       savedBackendSessionRef.current += 1;
+      setIsAddingSavedBackend(false);
       setSavedBackendMode("remote");
       setSavedBackendHost(prefill?.host ?? "");
       setSavedBackendPairingCode("");
@@ -184,18 +189,25 @@ export function AddEnvironmentDialog({
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
     if (result._tag === "Failure") {
-      if (session === savedBackendSessionRef.current && !isAtomCommandInterrupted(result)) {
-        onErrorChange(formatDesktopSshConnectionError(squashAtomCommandFailure(result), m));
+      if (!isAtomCommandInterrupted(result)) {
+        const message = formatDesktopSshConnectionError(squashAtomCommandFailure(result), m);
+        if (session === savedBackendSessionRef.current) {
+          onErrorChange(message);
+        } else {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Could not add backend`,
+              description: message,
+            }),
+          );
+        }
       }
-      setIsAddingSavedBackend(false);
+      finishAdding(session);
       return;
     }
 
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
-    handleOpenChange(false);
+    if (session === savedBackendSessionRef.current) handleOpenChange(false);
     toastManager.add({
       type: "success",
       title: routeTarget ? gt`Route added` : gt`Environment connected`,
@@ -203,7 +215,6 @@ export function AddEnvironmentDialog({
         ? gt`${{ environment: routeTarget.label }} can now be reached over SSH ${{ host: target.alias }}.`
         : gt`${{ host: target.alias }} is ready over an SSH-managed tunnel.`,
     });
-    setIsAddingSavedBackend(false);
   };
 
   const handleAddSavedBackend = async () => {
@@ -252,7 +263,7 @@ export function AddEnvironmentDialog({
           description: message,
         }),
       );
-      setIsAddingSavedBackend(false);
+      finishAdding(session);
       return;
     }
 
@@ -269,7 +280,7 @@ export function AddEnvironmentDialog({
           error instanceof Error
             ? (thrownErrorMessage(error, m) ?? error.message)
             : gt`Failed to add backend.`;
-        onErrorChange(message);
+        if (session === savedBackendSessionRef.current) onErrorChange(message);
         toastManager.add(
           stackedThreadToast({
             type: "error",
@@ -278,14 +289,11 @@ export function AddEnvironmentDialog({
           }),
         );
       }
-      setIsAddingSavedBackend(false);
+      finishAdding(session);
       return;
     }
 
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
+    if (session !== savedBackendSessionRef.current) return;
     handleOpenChange(false);
     toastManager.add(
       routeTarget
@@ -300,7 +308,7 @@ export function AddEnvironmentDialog({
             description: gt`The environment is saved and will reconnect on app startup.`,
           },
     );
-    setIsAddingSavedBackend(false);
+    finishAdding(session);
   };
 
   const handleSavedBackendSshFieldKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -325,13 +333,10 @@ export function AddEnvironmentDialog({
       if (session === savedBackendSessionRef.current) {
         onErrorChange(formatDesktopSshConnectionError(error, m));
       }
-      setIsAddingSavedBackend(false);
+      finishAdding(session);
       return;
     }
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
+    if (session !== savedBackendSessionRef.current) return;
     if (target.port !== null) resolved = { ...resolved, port: target.port };
     setSavedBackendSshUsername(resolved.username ?? "");
     setSavedBackendSshPort(resolved.port === null ? "" : String(resolved.port));
@@ -478,6 +483,7 @@ export function AddEnvironmentDialog({
       : null;
   const addRelayRoute = async () => {
     if (relayRouteOffer === null || routeTarget === null) return;
+    const session = savedBackendSessionRef.current;
     setIsAddingSavedBackend(true);
     const result = await registerEnvironment(
       new RelayConnectionRegistration({
@@ -487,7 +493,7 @@ export function AddEnvironmentDialog({
         }),
       }),
     );
-    setIsAddingSavedBackend(false);
+    finishAdding(session);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
@@ -665,6 +671,14 @@ export function AddEnvironmentDialog({
           <PlusIcon className="size-3.5" />
           {isAddingSavedBackend ? gt`Adding…` : routeTarget ? gt`Add route` : gt`Add environment`}
         </Button>
+        {isAddingSavedBackend ? (
+          <p className="text-xs text-muted-foreground" role="status">
+            <T>
+              A slow machine can take several minutes. You can close this window: the attempt goes
+              on, and you are told how it ends.
+            </T>
+          </p>
+        ) : null}
       </div>
     </div>
   );
