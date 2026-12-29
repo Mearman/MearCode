@@ -56,6 +56,7 @@ export function threadQueueHoldCard<E>(input: {
             id: thread.id,
             runtimeMode: thread.runtimeMode,
             interactionMode: thread.interactionMode,
+            unreadableFields: thread.unreadableFields,
           },
           resumableRunId: runId,
           queueHeld: runs.some((run) => run.status === "queued" && run.queueHeld === true),

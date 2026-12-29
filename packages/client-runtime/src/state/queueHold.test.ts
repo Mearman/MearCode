@@ -192,6 +192,20 @@ describe("the hold of a thread with nothing running", () => {
     expect(shownCard(queued, null).card?.button?.label).toBe("Resume queue");
   });
 
+  it("offers nothing that the server refuses while a setting cannot be read", () => {
+    const refused = { hint: "Some settings of this thread cannot be read", button: null };
+    const unreadable = (input: OrchestrationV2ThreadProjection, ...unreadableFields: string[]) =>
+      notice({ ...input, thread: { ...input.thread, unreadableFields } });
+    const stopped = projection([ended("interrupted"), held(2, "stopped")]);
+    const limited = projection([ended("failed"), held(2)], { turnItems: [limitFailure] });
+    expect(unreadable(stopped, "runtimeMode")).toMatchObject(refused);
+    expect(unreadable(limited, "worktreePath")).toMatchObject(refused);
+    // Continue saves the modes first.
+    expect(unreadable(limited, "runtimeMode", "interactionMode")).toEqual(notice(limited));
+    expect(notice(limited)?.button).toBe("Continue thread");
+    expect(unreadable(stopped, "title")).toEqual(notice(stopped));
+  });
+
   it("shows nothing while a run is active or nothing waits for a person", () => {
     const active = run(1, { status: "running", startedAt: now });
     expect(notice(projection([active, held(2, "stopped")]))).toBeNull();
