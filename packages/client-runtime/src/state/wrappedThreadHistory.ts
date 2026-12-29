@@ -206,7 +206,8 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
     const driver = driverOf(projection.thread.providerInstanceId);
     for (const message of projection.messages) {
       const at = DateTime.toEpochMillis(message.createdAt);
-      if (message.role !== "user" || message.createdBy !== "user" || message.runId !== null) continue;
+      if (message.role !== "user" || message.createdBy !== "user" || message.runId !== null)
+        continue;
       if (message.scheduledTaskId !== undefined || !within(at, FROM)) continue;
       const untyped =
         message.text.trimStart().startsWith("/") || message.id.startsWith("async-answer:");
@@ -225,7 +226,9 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
   // Messages carry their whole text, so read them only where they can hold a prompt no run does:
   // threads without runs, and threads made before the machine stored its first run.
   const runsFrom = [...firstRunAt.values()].reduce((a, b) => Math.min(a, b), Infinity);
-  const older = own.filter((id) => firstRunAt.has(id) && millis(shells.get(id)!.createdAt)! < runsFrom);
+  const older = own.filter(
+    (id) => firstRunAt.has(id) && millis(shells.get(id)!.createdAt)! < runsFrom,
+  );
   yield* Effect.forEach([...runless, ...older], readRunlessPrompts, {
     concurrency: THREADS_AT_ONCE,
     discard: true,
