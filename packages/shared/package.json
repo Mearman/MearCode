@@ -27,6 +27,7 @@
     "./rtf": "./src/rtf.ts",
     "./rtfFormField": "./src/rtfFormField.ts",
     "./socketFrameParts": "./src/socketFrameParts.ts",
+    "./socketRoute": "./src/socketRoute.ts",
     "./composerPullRequestMatches": "./src/composerPullRequestMatches.ts",
     "./themePalettes": "./src/themePalettes.ts",
     "./themeColors": "./src/themeColors.ts",

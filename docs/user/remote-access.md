@@ -57,6 +57,12 @@ A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connec
 
 Routes MearCode finds for a machine you added through T3 Connect still sign in through T3 Connect, so they stop working within an hour if T3 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through T3 Connect. The button appears only when the machine runs a MearCode version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of T3 Connect, or switching accounts, removes these routes from the device.
 
+### What agents know about your device
+
+Each message tells the agent whether you sent it from the machine the agent runs on. If you are on another device, the agent also gets its kind, its system and, on your own network or Tailscale, its name, so that it does not open a browser or a permission prompt where you are not. Over T3 Connect there is no name.
+
+Only the agent gets this. It is not part of the thread, so other people who can read the thread do not see it. While a thread has a [guest link](./guest-links.md), or a client is paired that may read threads but not see **Sharing & access**, the agent learns only whether you are at its machine. When it cannot tell, for example over T3 Connect from a computer with the same system or from an older desktop app, the agent is told that the device may not be its machine.
+
 ### Slow connections
 
 If replies from a machine keep taking a second or more, its row in **Settings → Environments** and its open threads say **Slow connection**. If you opened the app from that machine's own address, it has no row in the list. Its threads still say it, and so do its details on the map on wide screens. You stay connected and can keep working. Short stalls, unsteady Wi-Fi and moderate packet loss do not show it.

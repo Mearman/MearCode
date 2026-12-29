@@ -251,6 +251,7 @@ import {
   isUnreadSteer,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
+import { asyncAnswerMessageId } from "./MessageDevices.ts";
 import { staleSeenReason } from "./ThreadChanges.ts";
 import {
   EventSinkV2,
@@ -14823,7 +14824,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               replies.length > 0 &&
               command.createdBy !== undefined
             ? {
-                messageId: MessageId.make(`async-answer:${command.requestId}`),
+                messageId: asyncAnswerMessageId(command.requestId),
                 text: replies.join("\n\n"),
                 createdBy: command.createdBy,
                 creationSource: command.creationSource ?? "server",
@@ -15008,7 +15009,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           type: "message.dispatch" as const,
           commandId: command.commandId,
           threadId: command.threadId,
-          messageId: MessageId.make(`async-answer:${command.requestId}`),
+          messageId: asyncAnswerMessageId(command.requestId),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
           createdBy: "user" as const,

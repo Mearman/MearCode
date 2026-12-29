@@ -50,6 +50,13 @@ model.
   Stored grants are never expanded when scopes split. Auth responses preserve legacy `scopes`
   alongside exact `permissions` so older clients and servers stay compatible.
 
+- **A sender's device never joins the thread.** A thread's messages, events and snapshots reach every
+  session that may read it, linked environments and exports included, so the device a message came
+  from stays in a table of its own and is added only to the prompt
+  ([`MessageDevices.ts`](../../apps/server/src/orchestration-v2/MessageDevices.ts)). The server
+  derives it from the connection. The one thing it takes the client's word for is the route,
+  because an SSH tunnel ends on loopback like a client on the server's own machine.
+
 ## Non-standard principals
 
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)

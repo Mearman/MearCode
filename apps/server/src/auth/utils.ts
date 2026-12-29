@@ -177,7 +177,9 @@ const isLoopbackIpAddress = (address: string): boolean =>
   (NodeNet.isIPv4(address) && address.startsWith("127.")) || address === "::1";
 
 // A loopback peer is a local reverse proxy (Tailscale Serve); trust only the entry it appended.
-function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): string | undefined {
+export function resolveClientIpAddress(
+  request: HttpServerRequest.HttpServerRequest,
+): string | undefined {
   const peer = readRemoteAddressFromSource(request.source);
   if (!peer || !isLoopbackIpAddress(peer)) {
     return peer;
@@ -186,7 +188,7 @@ function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): s
   return forwarded && NodeNet.isIP(forwarded) !== 0 ? forwarded : peer;
 }
 
-function isForwarded(request: HttpServerRequest.HttpServerRequest): boolean {
+export function isForwarded(request: HttpServerRequest.HttpServerRequest): boolean {
   return (
     request.headers["x-forwarded-for"] !== undefined || request.headers["forwarded"] !== undefined
   );

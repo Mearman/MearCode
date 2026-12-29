@@ -33,6 +33,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import type { MessageDevice } from "../../src/orchestration-v2/MessageDevices.ts";
 import { clip } from "./Match.ts";
 import { StepFailed } from "./Report.ts";
 
@@ -42,6 +43,11 @@ export interface CommandContext {
   readonly defaultProjectId: ProjectId;
   readonly nextCommandId: (prefix: string) => CommandId;
   readonly nextMessageId: (prefix: string) => MessageId;
+  /** Stores a sender's device as a client's connection does. */
+  readonly storeDevice: (
+    message: { readonly id: MessageId; readonly threadId: ThreadId },
+    device: MessageDevice,
+  ) => Effect.Effect<void>;
 }
 
 type Built = Effect.Effect<OrchestrationV2ServerCommand, StepFailed>;
@@ -144,6 +150,7 @@ interface SendOptions {
   readonly explicitQueue?: true;
   readonly outputSchema?: OrchestrationV2Run["outputSchema"];
   readonly idleCompaction?: OrchestrationV2IdleCompaction;
+  readonly sentFrom?: MessageDevice;
 }
 
 const dispatchMessage = (
@@ -176,6 +183,17 @@ const dispatchMessage = (
   dispatchMode,
   createdBy: options.createdBy ?? "user",
   creationSource: options.creationSource ?? "web",
+});
+
+const sendFromDevice = Effect.fn("Story.sendFromDevice")(function* (
+  ctx: CommandContext,
+  command: ReturnType<typeof dispatchMessage>,
+  device: MessageDevice | undefined,
+) {
+  if (device !== undefined) {
+    yield* ctx.storeDevice({ id: command.messageId, threadId: command.threadId }, device);
+  }
+  return command;
 });
 
 const quote = (text: string) => JSON.stringify(clip(text, 28));
@@ -239,8 +257,10 @@ export const Thread = {
     label: `send ${quote(text)}`,
     threadId,
     build: (ctx, tid) =>
-      Effect.succeed(
+      sendFromDevice(
+        ctx,
         dispatchMessage(ctx, tid, "send", text, { type: "start_immediately" }, options),
+        options.sentFrom,
       ),
   }),
 
@@ -317,13 +337,17 @@ export const Thread = {
         activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
         `Thread.steer: ${tid} has no run to steer`,
       );
-      return dispatchMessage(
+      return yield* sendFromDevice(
         ctx,
-        tid,
-        "steer",
-        text,
-        { type: "steer_active", targetRunId: runId },
-        options,
+        dispatchMessage(
+          ctx,
+          tid,
+          "steer",
+          text,
+          { type: "steer_active", targetRunId: runId },
+          options,
+        ),
+        options.sentFrom,
       );
     }),
   }),
