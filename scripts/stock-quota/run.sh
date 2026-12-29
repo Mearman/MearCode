@@ -4,7 +4,7 @@ set -euo pipefail
 app=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "${tmp:?}"' EXIT
-proxy_pin=94ac159b35f8a78d9cdfc08618814f7f75a20b2f
+proxy_pin=b2c84ac570716fd961a3c34e26c476109dd709cc
 stock_tag=d7cf8b619c3f817540e4b9ec5761bf1eec1cf7b2 # v8.1.40
 stock_head=464117343be915d95f9b3bdceb1242b075e45333
 
