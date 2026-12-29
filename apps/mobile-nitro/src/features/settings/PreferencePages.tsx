@@ -1,4 +1,4 @@
-import { lowDataAnywhereAtom, syncNow } from "@t3tools/client-runtime/state/low-data";
+import { lowDataAnywhereAtom, type Metered, syncNow } from "@t3tools/client-runtime/state/low-data";
 import {
   automaticLowDataNote,
   LOW_DATA_DESCRIPTION,
@@ -212,14 +212,14 @@ const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   },
 ];
 
-const NOT_ASKED_ATOM = Atom.make<boolean | null>(null);
+const NOT_ASKED_ATOM = Atom.make<Metered>("asking");
 
 export function ChatScreen() {
   const m = useMessages();
   const preferences = useAtomValue(preferencesAtom);
   const lowDataWaits = useAtomValue(lowDataAnywhereAtom);
-  const metered = useAtomValue(
-    preferences.lowDataMode === "automatic" ? meteredAtom : NOT_ASKED_ATOM,
+  const automaticNote = automaticLowDataNote(
+    useAtomValue(preferences.lowDataMode === "automatic" ? meteredAtom : NOT_ASKED_ATOM),
   );
   const preferencesLoaded = useAtomValue(preferencesLoadedAtom);
   return (
@@ -282,10 +282,9 @@ export function ChatScreen() {
         ) : null}
       </GroupedSection>
       <Note>
-        {[
-          m(LOW_DATA_DESCRIPTION),
-          ...(preferences.lowDataMode === "automatic" ? [m(automaticLowDataNote(metered))] : []),
-        ].join(" ")}
+        {[LOW_DATA_DESCRIPTION, ...(automaticNote === null ? [] : [automaticNote])]
+          .map((text) => m(text))
+          .join(" ")}
       </Note>
       <GroupedSection title={m(msg("Attachments"))}>
         <ToggleRow

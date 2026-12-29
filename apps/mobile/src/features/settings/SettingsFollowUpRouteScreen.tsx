@@ -1,7 +1,7 @@
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAtomValue } from "@effect/atom-react";
-import { lowDataAnywhereAtom, syncNow } from "@t3tools/client-runtime/state/low-data";
+import { lowDataAnywhereAtom, type Metered, syncNow } from "@t3tools/client-runtime/state/low-data";
 import {
   automaticLowDataNote,
   LOW_DATA_DESCRIPTION,
@@ -29,7 +29,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 
-const NOT_ASKED_ATOM = Atom.make<boolean | null>(null);
+const NOT_ASKED_ATOM = Atom.make<Metered>("asking");
 
 const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   readonly behavior: FollowUpBehavior;
@@ -71,7 +71,9 @@ export function SettingsFollowUpRouteScreen() {
     ? (preferencesResult.value.lowDataMode ?? "off")
     : null;
   const lowDataWaits = useAtomValue(lowDataAnywhereAtom);
-  const metered = useAtomValue(lowDataMode === "automatic" ? meteredAtom : NOT_ASKED_ATOM);
+  const automaticNote = automaticLowDataNote(
+    useAtomValue(lowDataMode === "automatic" ? meteredAtom : NOT_ASKED_ATOM),
+  );
   const resizeImageAttachments = AsyncResult.isSuccess(preferencesResult)
     ? resizeImageAttachmentsFromPreferences(preferencesResult.value)
     : true;
@@ -152,7 +154,7 @@ export function SettingsFollowUpRouteScreen() {
         </SettingsSection>
         <Text className="px-2 text-sm text-foreground-muted">
           {m(LOW_DATA_DESCRIPTION)}
-          {lowDataMode === "automatic" ? ` ${m(automaticLowDataNote(metered))}` : null}
+          {automaticNote === null ? null : ` ${m(automaticNote)}`}
         </Text>
       </View>
       <SettingsSection title={gt`Attachments`}>

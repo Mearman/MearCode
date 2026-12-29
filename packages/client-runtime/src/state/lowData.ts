@@ -56,12 +56,17 @@ export const syncRequestsAtom = Atom.make(0).pipe(
 export const syncNow = (registry: AtomRegistry.AtomRegistry): void =>
   registry.update(syncRequestsAtom, (count) => count + 1);
 
+/**
+ * Whether the device's connection is metered: null where the system does not say, `asking` until
+ * its first answer. Whoever provides it must let `asking` end, since background work waits for it.
+ */
+export type Metered = boolean | null | "asking";
+
 /** What the mode goes by, read together. */
 export interface LowDataView {
   /** Null until the setting was read. Background work waits for that too. */
   readonly mode: LowDataMode | null;
-  /** Null where the system does not say. */
-  readonly metered: boolean | null;
+  readonly metered: Metered;
   /** Each saved machine's link. One that is down says nothing of how fast it is. */
   readonly links: ReadonlyMap<EnvironmentId, "slow" | "steady" | "down">;
 }
@@ -87,6 +92,11 @@ export const runLowDataMode = Effect.fn("LowDataMode.run")(function* <E, R>(
     if (view.mode !== "automatic") {
       holds.clear();
       publish(view.mode === "off" ? NOTHING_WAITS : EVERYTHING_WAITS);
+      return undefined;
+    }
+    // Work let through before the answer would have started on what may be a metered connection.
+    if (view.metered === "asking") {
+      publish(EVERYTHING_WAITS);
       return undefined;
     }
     const signals = new Map<string, "slow" | "steady" | "down">([
@@ -145,7 +155,7 @@ const sameLinks = (left: LowDataView["links"], right: LowDataView["links"]) =>
 export function createLowDataModeAtom<R, E>(input: {
   readonly runtime: Atom.AtomRuntime<R, E>;
   readonly modeAtom: Atom.Atom<LowDataMode | null>;
-  readonly meteredAtom: Atom.Atom<boolean | null>;
+  readonly meteredAtom: Atom.Atom<Metered>;
   readonly presentationsAtom: Atom.Atom<
     ReadonlyMap<
       EnvironmentId,
@@ -222,6 +232,10 @@ const backgroundAtoms = new WeakMap<object, Atom.Atom<unknown>>();
 export function inBackground<A, E>(
   environmentId: EnvironmentId,
   source: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+  options: {
+    /** For a stream that says nothing until something happens: a sync would hold it open. */
+    readonly skipsSync?: boolean;
+  } = {},
 ): Atom.Atom<AsyncResult.AsyncResult<A, E>> {
   type Result = AsyncResult.AsyncResult<A, E>;
   // The map is keyed by the source, which fixes the type of what was made from it.
@@ -246,7 +260,7 @@ export function inBackground<A, E>(
         syncs,
         loading: undefined,
       };
-      const isAsked = state.syncs !== syncs;
+      const isAsked = state.syncs !== syncs && options.skipsSync !== true;
       if (!isAsked) {
         if (state.loading === undefined) {
           waits.set(registry, state);

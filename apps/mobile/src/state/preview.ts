@@ -77,7 +77,9 @@ const makeThreadPreviewTabs = (unasked: boolean) => (threadKey: string) => {
   const liveListAtom = previewEnvironment.list({ environmentId, input: { threadId } });
   const liveEventsAtom = previewEnvironment.events({ environmentId, input: {} });
   const listAtom = unasked ? inBackground(environmentId, liveListAtom) : liveListAtom;
-  const eventsAtom = unasked ? inBackground(environmentId, liveEventsAtom) : liveEventsAtom;
+  const eventsAtom = unasked
+    ? inBackground(environmentId, liveEventsAtom, { skipsSync: true })
+    : liveEventsAtom;
   return Atom.make((get) => {
     let disposed = false;
     let sawLiveList = false;

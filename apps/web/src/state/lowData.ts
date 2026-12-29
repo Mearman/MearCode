@@ -1,5 +1,9 @@
 // oxlint-disable effecttsgo/global-timers -- The network is asked about from an atom, outside an Effect runtime.
-import { createLowDataModeAtom, startLowDataMode } from "@t3tools/client-runtime/state/low-data";
+import {
+  createLowDataModeAtom,
+  type Metered,
+  startLowDataMode,
+} from "@t3tools/client-runtime/state/low-data";
 import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -24,8 +28,7 @@ function browserMetered(
   return connection?.type === undefined || connection.type === "unknown" ? null : false;
 }
 
-/** Whether the connection is metered, or null where the system does not say. */
-export const meteredAtom = Atom.make((get): boolean | null => {
+export const meteredAtom = Atom.make((get): Metered => {
   const { connection } = navigator as Navigator & { readonly connection?: NetworkInformationLike };
   const ask = window.desktopBridge?.getNetworkMetered;
   if (ask === undefined) {
@@ -41,7 +44,9 @@ export const meteredAtom = Atom.make((get): boolean | null => {
       (metered) => {
         if (asked === latest) get.setSelf(metered);
       },
-      () => undefined,
+      () => {
+        if (asked === latest) get.setSelf(null);
+      },
     );
   };
   update();
@@ -52,7 +57,7 @@ export const meteredAtom = Atom.make((get): boolean | null => {
     clearInterval(timer);
     window.removeEventListener("online", update);
   });
-  return null;
+  return "asking";
 }).pipe(Atom.withLabel("web-network-metered"));
 
 /** Call before anything mounts what waits in low-data mode. */

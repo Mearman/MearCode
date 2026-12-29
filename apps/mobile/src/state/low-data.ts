@@ -1,4 +1,8 @@
-import { createLowDataModeAtom, startLowDataMode } from "@t3tools/client-runtime/state/low-data";
+import {
+  createLowDataModeAtom,
+  type Metered,
+  startLowDataMode,
+} from "@t3tools/client-runtime/state/low-data";
 import type { NetworkState } from "expo-network";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -25,16 +29,15 @@ function networkMetered(state: Pick<NetworkState, "type">): boolean | null {
   }
 }
 
-/** Whether the connection is metered, or null where the system does not say. */
-export const meteredAtom = Atom.make((get): boolean | null => {
+export const meteredAtom = Atom.make((get): Metered => {
   const update = (state: NetworkState) => get.setSelf(networkMetered(state));
   const read = () => {
-    mobileNetworkState.readNetworkState().then(update, () => undefined);
+    mobileNetworkState.readNetworkState().then(update, () => get.setSelf(null));
   };
   get.addFinalizer(mobileNetworkState.subscribeState(update));
   get.addFinalizer(subscribeAppActive(read));
   read();
-  return null;
+  return "asking";
 }).pipe(Atom.withLabel("mobile-network-metered"));
 
 /** Call before anything mounts what waits in low-data mode. */

@@ -1,4 +1,8 @@
-import { createLowDataModeAtom, startLowDataMode } from "@t3tools/client-runtime/state/low-data";
+import {
+  createLowDataModeAtom,
+  type Metered,
+  startLowDataMode,
+} from "@t3tools/client-runtime/state/low-data";
 import type { NetworkPath } from "app-t3platform";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -19,12 +23,18 @@ import { appAtomRegistry } from "./registry.ts";
 const networkMetered = ({ status, kind }: NetworkPath): boolean | null =>
   status === "unknown" ? null : kind === "cellular";
 
-/** Whether the connection is metered, or null where the system does not say. */
-export const meteredAtom = Atom.make((get): boolean | null => {
+// The system names the network right after launch. One that never does must not hold work back.
+const FIRST_PATH_LIMIT_MS = 2_000;
+
+export const meteredAtom = Atom.make((get): Metered => {
   const update = () => get.setSelf(networkMetered(currentNetworkPath()));
   get.addFinalizer(onNetworkPathChange(update));
   get.addFinalizer(onAppStateChange(update));
-  return networkMetered(currentNetworkPath());
+  const metered = networkMetered(currentNetworkPath());
+  if (metered !== null) return metered;
+  const timer = setTimeout(update, FIRST_PATH_LIMIT_MS);
+  get.addFinalizer(() => clearTimeout(timer));
+  return "asking";
 }).pipe(Atom.withLabel("nitro:network-metered"));
 
 const lowDataModeAtom = Atom.make((get) =>

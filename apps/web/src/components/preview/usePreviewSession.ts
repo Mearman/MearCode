@@ -111,7 +111,8 @@ export function createPreviewSessionSyncAtom<EList = unknown, EEvents = unknown>
 const previewSessionSyncAtom = createPreviewSessionSyncAtom(previewEnvironment);
 const waitingPreviewSessionSyncAtom = createPreviewSessionSyncAtom({
   list: (target) => inBackground(target.environmentId, previewEnvironment.list(target)),
-  events: (target) => inBackground(target.environmentId, previewEnvironment.events(target)),
+  events: (target) =>
+    inBackground(target.environmentId, previewEnvironment.events(target), { skipsSync: true }),
 });
 
 /** `unasked` is for a thread whose previews nobody opened. */

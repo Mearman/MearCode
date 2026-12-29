@@ -1,4 +1,4 @@
-import { lowDataAnywhereAtom, syncNow } from "@t3tools/client-runtime/state/low-data";
+import { lowDataAnywhereAtom, type Metered, syncNow } from "@t3tools/client-runtime/state/low-data";
 import {
   automaticLowDataNote,
   LOW_DATA_DESCRIPTION,
@@ -1707,7 +1707,7 @@ export function ChatSettingsPanel() {
   );
 }
 
-const NOT_ASKED_ATOM = Atom.make<boolean | null>(null);
+const NOT_ASKED_ATOM = Atom.make<Metered>("asking");
 
 const TOOL_CALL_VISIBILITY_LABELS: Record<ToolCallVisibility, string | Msg> = {
   showAll: msg("Show all"),
@@ -1728,12 +1728,12 @@ function LowDataModeRow() {
   const updateSettings = useUpdateScopedSettings();
   const waits = useAtomValue(lowDataAnywhereAtom);
   const isAutomatic = settings.lowDataMode === "automatic";
-  const metered = useAtomValue(isAutomatic ? meteredAtom : NOT_ASKED_ATOM);
+  const note = automaticLowDataNote(useAtomValue(isAutomatic ? meteredAtom : NOT_ASKED_ATOM));
   return (
     <SettingsRow
       {...setting("low-data-mode")}
       description={messages(LOW_DATA_DESCRIPTION)}
-      status={isAutomatic ? messages(automaticLowDataNote(metered)) : undefined}
+      status={note === null ? undefined : messages(note)}
       resetAction={
         settings.lowDataMode !== DEFAULT_UNIFIED_SETTINGS.lowDataMode ? (
           <SettingResetButton

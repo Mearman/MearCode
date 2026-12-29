@@ -27,8 +27,10 @@ const machineB = EnvironmentId.make("machine-b");
 const makeMode = Effect.fn("makeMode")(function* () {
   const views = yield* Queue.unbounded<LowDataView>();
   let state: LowDataState | undefined;
+  let releases = 0;
   yield* runLowDataMode(Stream.fromQueue(views), (next) => {
     state = next;
+    if (!next.everywhere) releases += 1;
   }).pipe(Effect.forkScoped({ startImmediately: true }));
   let view: LowDataView = {
     mode: "automatic",
@@ -49,6 +51,8 @@ const makeMode = Effect.fn("makeMode")(function* () {
       yield* TestClock.adjust(1);
       return waiting();
     }),
+    /** How often some machine was let through. */
+    releases: () => releases,
     after: (ms: number) => Effect.map(TestClock.adjust(ms), waiting),
   };
 });
@@ -81,6 +85,22 @@ describe("runLowDataMode", () => {
       expect(yield* link("steady")).toEqual([machineA]);
       expect(yield* mode.after(LOW_DATA_RECOVERY_MS - 2)).toEqual([machineA]);
       expect(yield* mode.after(2)).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("automatic lets nothing through until the system has said whether it is metered", () =>
+    Effect.gen(function* () {
+      const all = [machineA, machineB];
+      const metered = yield* makeMode();
+      expect(yield* metered.show({ mode: null })).toEqual(all);
+      expect(yield* metered.show({ mode: "automatic", metered: "asking" })).toEqual(all);
+      expect(yield* metered.show({ metered: true })).toEqual(all);
+      expect(metered.releases()).toBe(0);
+
+      // A device that turns out not to be metered does not wait for the link to recover.
+      const silent = yield* makeMode();
+      expect(yield* silent.show({ mode: "automatic", metered: "asking" })).toEqual(all);
+      expect(yield* silent.show({ metered: null })).toEqual([]);
     }).pipe(Effect.scoped),
   );
 
@@ -209,6 +229,11 @@ describe("inBackground", () => {
       expect(open).toBe(0);
       yield* sync;
       expect(AsyncResult.getOrElse(registry.get(reader), () => null)).toBe(10);
+      expect(open).toBe(0);
+
+      const silent = Atom.make(Stream.callback<number>(() => Effect.sync(() => void (open += 1))));
+      registry.mount(inBackground(machineA, silent, { skipsSync: true }));
+      yield* sync;
       expect(open).toBe(0);
     }).pipe(Effect.scoped),
   );
