@@ -1,14 +1,12 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useGT } from "gt-react-native";
-import { memo, useState, type ComponentProps } from "react";
+import { memo, type ComponentProps } from "react";
 import { Pressable, type ColorValue } from "react-native";
 
-import { useDeadlinePassed } from "../../lib/clock";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { isHeldPress } from "../../lib/heldPress";
-
-const COPY_FEEDBACK_DURATION_MS = 1200;
+import { useCopyFeedback } from "../../lib/useCopyFeedback";
 
 export const CopyTextButton = memo(function CopyTextButton(props: {
   readonly accessibilityLabel: string;
@@ -27,11 +25,8 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
   readonly icon?: ComponentProps<typeof SymbolView>["name"];
 }) {
   const gt = useGT();
-  const [copiedAtMs, setCopiedAtMs] = useState<number | null>(null);
-  const feedbackEnded = useDeadlinePassed(
-    copiedAtMs === null ? null : copiedAtMs + COPY_FEEDBACK_DURATION_MS,
-  );
-  const copied = copiedAtMs !== null && !feedbackEnded;
+  const [copiedText, showCopied] = useCopyFeedback();
+  const copied = copiedText !== null;
 
   return (
     <Pressable
@@ -56,7 +51,7 @@ export const CopyTextButton = memo(function CopyTextButton(props: {
           Dialog.alert(gt`Could not copy`, gt`Try again.`);
           return;
         }
-        setCopiedAtMs(Date.now());
+        showCopied(props.text);
       }}
       style={({ pressed }) => ({
         width: props.buttonSize ?? 30,

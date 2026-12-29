@@ -19,9 +19,9 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { RefreshControl } from "../../components/ui/RefreshControl";
-import { useDeadlinePassed } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { useCopyFeedback } from "../../lib/useCopyFeedback";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { PullRequestSearchSheet } from "../pull-requests/PullRequestSearchSheet";
 import { MatrixListRow } from "./components/EnvironmentMatrix";
@@ -146,14 +146,11 @@ function ModelRow({ model }: { readonly model: TextGeneratorModelRow }) {
   const m = useMessages();
   const { id, name, where } = model;
   // By ID, since the list reuses a row for another model.
-  const [copied, setCopied] = useState<{ readonly id: string; readonly untilMs: number } | null>(
-    null,
-  );
-  const copiedEnded = useDeadlinePassed(copied?.untilMs ?? null);
-  const showsCopied = copied?.id === id && !copiedEnded;
+  const [copiedId, showCopied] = useCopyFeedback();
+  const showsCopied = copiedId === id;
   const copy = async () => {
     if (await tryCopyTextWithHaptic(id, { target: "model-id" })) {
-      setCopied({ id, untilMs: Date.now() + 1_200 });
+      showCopied(id);
     } else {
       Dialog.alert(gt`Could not copy`, gt`Try again.`);
     }

@@ -22,6 +22,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useDeadlinePassed } from "../../lib/clock";
+import { useCopyFeedback } from "../../lib/useCopyFeedback";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { serverEnvironment } from "../../state/server";
@@ -30,7 +31,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadGuestShare } from "./ThreadGuestShareBar";
 
 const TITLE = msg("Share with guest");
-const COPY_FEEDBACK_DURATION_MS = 1200;
 const PENDING_MESSAGES_NOTICE = msg(
   "Send or dismiss pending guest messages in the thread before creating a new link.",
 );
@@ -74,11 +74,8 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
     reportFailure: false,
   });
   const [state, setState] = useState<CreateState>({ status: "idle" });
-  const [copiedAtMs, setCopiedAtMs] = useState<number | null>(null);
-  const copyFeedbackEnded = useDeadlinePassed(
-    copiedAtMs === null ? null : copiedAtMs + COPY_FEEDBACK_DURATION_MS,
-  );
-  const copied = copiedAtMs !== null && !copyFeedbackEnded;
+  const [copiedUrl, showCopied] = useCopyFeedback();
+  const copied = copiedUrl !== null;
   const creating = state.status === "creating";
   const close = () => navigation.goBack();
   // The link is shown only once, so any dismiss mid-request (swipe, header, Android back) would lose it.
@@ -111,7 +108,7 @@ export function ThreadGuestShareSheet({ route }: StaticScreenProps<GuestShareTar
       Dialog.alert(gt`Could not copy`, gt`Try again.`);
       return;
     }
-    setCopiedAtMs(Date.now());
+    showCopied(url);
   };
 
   const share = (url: string) => {
