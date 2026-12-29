@@ -67,7 +67,7 @@ import {
   readVoiceRecording,
   saveVoiceRecording,
 } from "~/lib/voiceRecordingStore";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 import {
   addPreparingComposerImages,
   removePreparingComposerImages,
@@ -1349,7 +1349,7 @@ it("/fork from the command menu leaves a draft with an image alone, as sending /
   await expect.element(page.getByRole("img", { name: "shot.png" })).toBeVisible();
 });
 
-it("/side in a thread pop-out starts nothing and keeps the draft", async () => {
+it("/side in a thread pop-out opens its side chat in that window", async () => {
   const thread = threadWithHistory("side-popout", 1);
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   using _environment = installFakeEnvironment([thread], { acceptCommands: true });
@@ -1367,14 +1367,72 @@ it("/side in a thread pop-out starts nothing and keeps the draft", async () => {
   });
   send.click();
 
-  // The text once went to the thread as an ordinary message.
-  await vi.waitFor(() =>
-    expect(`${document.body.textContent}${popout.body.textContent}`).toContain(
-      "Side chat not started",
-    ),
+  await vi.waitFor(() => expect(popout.querySelector("[data-side-chat-pane]")).not.toBeNull());
+  expect(document.querySelector("[data-side-chat-pane]")).toBeNull();
+  expect(dispatchedCommands()).toContainEqual(
+    expect.objectContaining({
+      type: "message.dispatch",
+      threadId: selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        threadRef,
+      ).activeSurfaceId?.slice("thread:".length),
+      text: "what is this?",
+    }),
   );
-  expect(dispatchedCommands().map((sent) => sent.type)).not.toContain("message.dispatch");
-  expect(readComposerDraftPrompt(threadRef)).toBe(prompt);
+  expect(readComposerDraftPrompt(threadRef)).toBe("");
+});
+
+it("keeps existing side chat tabs with their own pop-out through close, reopen and return", async () => {
+  const parent = threadWithHistory("popout-parent", 1);
+  const sideChat = { ...threadWithHistory("popout-side", 1), sideChatOf: parent.id };
+  const other = threadWithHistory("popout-other", 1);
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+  const otherRef = scopeThreadRef(ENVIRONMENT_ID, other.id);
+  const sideAnswer = `Answer 0 for ${sideChat.id}.`;
+  using _environment = installFakeEnvironment([parent, sideChat, other], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${parent.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${parent.id}.`)).toBeVisible();
+  act(() => useRightPanelStore.getState().openThread(parentRef, sideChat.id));
+  await expect.element(page.getByText(sideAnswer)).toBeVisible();
+
+  const load = () => import("./threadPopoutChat");
+  expect(await openThreadPopout(parentRef, load)).toBe(true);
+  expect(await openThreadPopout(otherRef, load)).toBe(true);
+  const parentWindow = threadPopoutWindow(parentRef)!;
+  const otherWindow = threadPopoutWindow(otherRef)!;
+  const pane = () => parentWindow.document.querySelector("[data-side-chat-pane]");
+  await vi.waitFor(() => expect(pane()?.textContent).toContain(sideAnswer));
+  expect(otherWindow.document.querySelector("[data-side-chat-pane]")).toBeNull();
+  expect(document.querySelector("[data-side-chat-pane]")).toBeNull();
+
+  const mac = /Mac/.test(navigator.platform);
+  const press = (view: Window, key: string, shiftKey = false) => {
+    const KeyEvent = (view as typeof window).KeyboardEvent;
+    return act(() => {
+      view.document.dispatchEvent(
+        new KeyEvent("keydown", {
+          key,
+          shiftKey,
+          bubbles: true,
+          cancelable: true,
+          metaKey: mac,
+          ctrlKey: !mac,
+        }),
+      );
+    });
+  };
+  await press(parentWindow, "w");
+  await vi.waitFor(() => expect(pane()).toBeNull());
+  await press(otherWindow, "t", true);
+  expect(otherWindow.document.querySelector("[data-side-chat-pane]")).toBeNull();
+  await press(parentWindow, "t", true);
+  await vi.waitFor(() => expect(pane()?.textContent).toContain(sideAnswer));
+  await page.getByRole("button", { name: "Bring back here" }).click();
+  await expect.element(page.getByText(sideAnswer)).toBeVisible();
+  expect(
+    selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, parentRef).surfaces,
+  ).toEqual([expect.objectContaining({ kind: "thread", threadId: sideChat.id })]);
+  expect(threadPopoutWindow(otherRef)).toBe(otherWindow);
 });
 
 it("returns focus to the pop-out composer when one of its menus closes", async () => {

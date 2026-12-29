@@ -1,10 +1,11 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadRightPanelState } from "../rightPanelStore";
-import { openSideThread, resolveThreadOpenRoute } from "./sideChatPane";
+import * as threadPopouts from "../threadPopoutStore";
+import { openSideChatInPopout, openSideThread, resolveThreadOpenRoute } from "./sideChatPane";
 
 const environmentId = EnvironmentId.make("environment:test");
 const mainRef = scopeThreadRef(environmentId, ThreadId.make("main"));
@@ -54,4 +55,26 @@ it("opens a side thread beside the thread the click was in, or in its place", ()
   expect(open({ threadRef: sideChatRef, panelRef: null, intent: "panel" })).toBe("main");
   expect(navigated).toEqual([sideChatRef, mainRef, elsewhere, sideChatRef]);
   expect(surfaces()).toHaveLength(1);
+});
+
+it("reuses the parent's side chat tab when following a link into a pop-out", () => {
+  useRightPanelStore.setState(useRightPanelStore.getInitialState());
+  using _poppedOut = vi
+    .spyOn(threadPopouts, "isThreadPoppedOut")
+    .mockImplementation((ref) => ref.threadId === mainRef.threadId);
+  const navigate = vi.fn();
+
+  expect(
+    openSideThread({
+      threadRef: sideChatRef,
+      panelRef: mainRef,
+      intent: "panel",
+      navigate,
+    }),
+  ).toBe("panel");
+  expect(openSideChatInPopout(sideChatRef, mainRef.threadId, navigate)).toBe(true);
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(mainRef);
+  const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, mainRef);
+  expect(panel.activeSurfaceId).toBe("thread:side-chat");
+  expect(panel.surfaces).toHaveLength(1);
 });

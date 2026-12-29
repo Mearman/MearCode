@@ -4,18 +4,19 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT, useMessages } from "gt-react";
 
 import { useClientSettings } from "~/hooks/useSettings";
 import { useProjectIconFallbacks } from "~/state/projects";
+import { openSideChatInPopout } from "~/lib/sideChatPane";
 import { isMacPlatform } from "~/lib/utils";
 import { isThreadWindowModifier } from "~/threadClick";
 import { popOutThread } from "~/threadPopoutActions";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
 import { textDirection } from "~/textDirection";
-import { useProject } from "~/state/entities";
+import { readThreadShell, useProject } from "~/state/entities";
 import { orchestrationEnvironment } from "~/state/orchestration";
 import { useEnvironmentQuery } from "~/state/query";
 import { environmentThreadShells } from "~/state/threads";
@@ -37,6 +38,7 @@ export function ThreadContextChip(props: {
   unreadable?: boolean;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const { environmentId, threadId } = props.record;
   const threadRef = { environmentId, threadId };
   const shellAtom = environmentThreadShells.quietThreadShellAtom(threadRef);
@@ -80,6 +82,26 @@ export function ThreadContextChip(props: {
                     event.preventDefault();
                     popOutThread(threadRef, messages);
                     return;
+                  }
+                  if (
+                    event.defaultPrevented ||
+                    event.shiftKey ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.altKey
+                  )
+                    return;
+                  const lineage = readThreadShell(threadRef)?.lineage;
+                  if (
+                    lineage?.sideChat &&
+                    lineage.parentThreadId !== null &&
+                    openSideChatInPopout(
+                      threadRef,
+                      lineage.parentThreadId,
+                      (ref) => void navigate({ to: "/$environmentId/$threadId", params: ref }),
+                    )
+                  ) {
+                    event.preventDefault();
                   }
                 }}
                 onAuxClick={(event) => {

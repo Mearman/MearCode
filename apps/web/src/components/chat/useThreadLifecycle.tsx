@@ -98,7 +98,11 @@ import { relayedQuestionsAtom } from "../../state/relayedQuestions";
 import { environmentThreadDetails } from "../../state/threads";
 import { childrenNotRelayed } from "@t3tools/client-runtime/state/relayed-questions";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
-import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
+import {
+  openSideChatInPopout,
+  openSideThread,
+  resolveThreadOpenRoute,
+} from "../../lib/sideChatPane";
 import { threadAncestors } from "../../lib/threadAncestors";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
 const RELATED_THREAD_SHELL_WAIT_MS = 1_000;
@@ -529,7 +533,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     const superseded = () =>
       generation !== openRelatedThreadGenerationRef.current ||
       currentRouteThreadKeyRef.current !== routeThreadKey ||
-      router.latestLocation !== location;
+      (view === window && router.latestLocation !== location);
     if (intent === undefined) {
       const open = await readLinkedThreadOpen(environmentId, threadEnvironmentId);
       if (superseded()) return;
@@ -592,13 +596,22 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         threadAncestors(activeThreadRef, readThreadShell).some(
           (ancestor) => ancestor.ref.threadId === threadId,
         ));
+    const navigateToThread = (ref: ScopedThreadRef) =>
+      void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
+    if (
+      !above &&
+      (intent === undefined || intent === "primary") &&
+      shell?.lineage.sideChat &&
+      shell.lineage.parentThreadId !== null &&
+      openSideChatInPopout(threadRef, shell.lineage.parentThreadId, navigateToThread)
+    )
+      return;
     if ((intent !== undefined || sideThreadKindOf(shell) !== null) && !above) {
       openSideThread({
         threadRef,
         panelRef: activeThreadRef,
         intent: intent ?? "primary",
-        navigate: (ref) =>
-          void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) }),
+        navigate: navigateToThread,
       });
       return;
     }

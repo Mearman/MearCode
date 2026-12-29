@@ -27,6 +27,7 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import { readLocalApi } from "../../localApi";
 import {
@@ -153,6 +154,7 @@ export default function SideThreadPane(props: {
 }) {
   const { parentRef, surface } = props;
   const { threadId } = surface;
+  const view = useOwnerWindow();
   const gt = useGT();
   const m = useMessages();
   const threadRef = scopeThreadRef(parentRef.environmentId, threadId);
@@ -167,10 +169,10 @@ export default function SideThreadPane(props: {
       unhost();
       // Crossing the sheet breakpoint remounts the pane in the same commit, which re-hosts it.
       queueMicrotask(() => {
-        if (rightPanelHostRef(ref) === ref) closeThreadFindIn(scopedThreadKey(ref));
+        if (rightPanelHostRef(ref) === ref) closeThreadFindIn(scopedThreadKey(ref), view);
       });
     };
-  }, [parentRef, poppedOut, threadId]);
+  }, [parentRef, poppedOut, threadId, view]);
   const shell = useQuietThreadShell(threadRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
     useEnvironmentShellStatus(parentRef.environmentId),
