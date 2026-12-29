@@ -382,6 +382,12 @@ export function SavedBackendListRow({
               onToggle={() => setDiagnosisOpen((open) => !open)}
             />
           ) : null}
+          {/* A refusal without a diagnosis still says why, which the status does not. */}
+          {unsupported && !diagnosis && environment.connection.error !== null ? (
+            <p className="text-xs text-destructive">
+              {connectionErrorText(environment.connection, messages)}
+            </p>
+          ) : null}
           {serverUpdateState.status !== "idle" ? (
             <div className="mt-1 max-w-md">
               <ServerUpdateProgress state={serverUpdateState} />
@@ -401,7 +407,13 @@ export function SavedBackendListRow({
             <ConnectionDiagnosisPanel
               hostLabel={environment.label}
               diagnosis={diagnosis}
-              onRetry={() => void retryNow(environmentId)}
+              onRetry={
+                blocked
+                  ? null
+                  : unsupported
+                    ? () => onSetEnabled(environmentId, true)
+                    : () => void retryNow(environmentId)
+              }
               reloadsToRetry={environment.connection.signInMissing === true}
               onAddRoute={relayOnly ? () => onAddRoute(environment) : null}
             />

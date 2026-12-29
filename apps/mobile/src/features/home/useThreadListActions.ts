@@ -5,6 +5,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
+import { settleBusyOffer, settleQuestion } from "@t3tools/client-runtime/state/thread-settle";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import * as Cause from "effect/Cause";
@@ -146,6 +147,69 @@ function liveThread(thread: EnvironmentThreadShell): EnvironmentThreadShell {
   );
 }
 
+/** Asks before a settle ends running work. */
+async function confirmSettle(threads: ReadonlyArray<EnvironmentThreadShell>, m: M) {
+  const question = settleQuestion(threads, m);
+  if (question === null) return true;
+  return new Promise<boolean>((resolve) => {
+    void Dialog.confirm({
+      ...question,
+      confirmText: m(msg({ context: "verb, confirms settling a thread" })`Settle`),
+      destructive: true,
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false),
+    });
+  });
+}
+
+interface RefusedSettle {
+  readonly thread: EnvironmentThreadShell;
+  readonly cause: Cause.Cause<unknown>;
+}
+
+/** Says why settles failed and offers to wait for, or stop, every thread that is at work. */
+function useSettleFailure() {
+  const m = useMessages();
+  const setSettleWhenFinished = useAtomCommand(threadEnvironment.setSettleWhenFinished, {
+    reportFailure: false,
+  });
+  return (title: string, message: string, refused: ReadonlyArray<RefusedSettle>) => {
+    const configs = appAtomRegistry.get(environmentServerConfigsAtom);
+    const busy = refused.flatMap(({ thread, cause }) => {
+      const offer = settleBusyOffer(
+        Cause.squash(cause),
+        configs.get(thread.environmentId)?.environment.capabilities,
+        m,
+      );
+      return offer === null ? [] : [{ thread, offer }];
+    });
+    const offer = busy[0]?.offer;
+    if (offer === undefined) {
+      Dialog.alert(title, message);
+      return;
+    }
+    const choose = async (stop: boolean) => {
+      const results = await Promise.all(
+        busy.map(({ thread }) =>
+          setSettleWhenFinished({
+            environmentId: thread.environmentId,
+            input: { threadId: thread.id, enabled: true, stop },
+          }),
+        ),
+      );
+      const failed = results.find((result) => result._tag === "Failure");
+      if (failed?._tag === "Failure") {
+        Dialog.alert(title, actionFailureMessage("settle", failed.cause, m));
+      }
+    };
+    Dialog.alert(title, `${message} ${offer.note}`, [
+      { text: offer.labels.finish, onPress: () => void choose(false) },
+      { text: offer.labels.stop, style: "destructive", onPress: () => void choose(true) },
+      { text: m(msg("Cancel")), style: "cancel" },
+    ]);
+  };
+}
+
 function useThreadActionExecutor(
   onCompleted?: (action: ThreadListAction, thread: EnvironmentThreadShell) => void,
 ) {
@@ -155,6 +219,7 @@ function useThreadActionExecutor(
   const deleteMutation = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const settleMutation = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
   const unsettleMutation = useAtomCommand(threadEnvironment.unsettle, { reportFailure: false });
+  const showSettleFailure = useSettleFailure();
   const latestPendingActions = useRef(new Map<string, { readonly action: ThreadListAction }>());
 
   const executeAction = async (
@@ -229,7 +294,11 @@ function useThreadActionExecutor(
         (result) => result._tag === "Success",
       );
       if (result._tag === "Failure") {
-        Dialog.alert(actionFailureTitle(m, action), actionFailureMessage(action, result.cause, m));
+        const title = actionFailureTitle(m, action);
+        const message = actionFailureMessage(action, result.cause, m);
+        if (action === "settle")
+          showSettleFailure(title, message, [{ thread, cause: result.cause }]);
+        else Dialog.alert(title, message);
         return false;
       }
       onSucceeded?.(result.value);
@@ -314,6 +383,7 @@ export function useThreadListActions(): {
 } {
   const m = useMessages();
   const executeAction = useThreadActionExecutor();
+  const showSettleFailure = useSettleFailure();
   const archiveMutation = useAtomCommand(threadEnvironment.archive, { reportFailure: false });
   const deleteMutation = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const settleMutation = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
@@ -479,6 +549,7 @@ export function useThreadListActions(): {
     });
   };
   const settleThread = async (thread: EnvironmentThreadShell) => {
+    if (!(await confirmSettle([thread], m))) return false;
     const key = scopedThreadKey(thread.environmentId, thread.id);
     const plan = ThreadUndo.planThreadUndo("settle", thread);
     const sequence = ThreadUndo.nextSequence();
@@ -991,6 +1062,7 @@ export function useThreadListActions(): {
     const threads = deduplicateLiveThreads(inputThreads);
     if (threads.length === 0) return 0;
     const failures: string[] = [];
+    const refused: RefusedSettle[] = [];
     const eligible: EnvironmentThreadShell[] = [];
     for (const thread of threads) {
       if (thread.settledOverride === "settled") continue;
@@ -1010,6 +1082,7 @@ export function useThreadListActions(): {
       }
       eligible.push(thread);
     }
+    if (!(await confirmSettle(eligible, m))) return 0;
     if (eligible.length > 0) selectionHaptic();
     const sequence = ThreadUndo.nextSequence();
     const succeeded: {
@@ -1031,6 +1104,7 @@ export function useThreadListActions(): {
         if (result._tag === "Failure") {
           claim.finish();
           failures.push(causeErrorText(result.cause, m(ACTION_FAILURES.settle), m));
+          refused.push({ thread, cause: result.cause });
           return;
         }
         succeeded.push({ thread, claim, plan });
@@ -1039,7 +1113,7 @@ export function useThreadListActions(): {
     if (succeeded.length > 0) offerBulkUndo(succeeded, "Settled", sequence);
     if (failures.length > 0) {
       const count = failures.length;
-      Dialog.alert(
+      showSettleFailure(
         count === 1
           ? actionFailureTitle(m, "settle")
           : m(
@@ -1052,6 +1126,7 @@ export function useThreadListActions(): {
               )}`,
             ),
         failures[0]!,
+        refused,
       );
     }
     return succeeded.length;

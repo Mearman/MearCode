@@ -2,6 +2,7 @@ import { fileCommandOutboxStorage, makeCommandOutboxStore } from "@t3tools/clien
 
 import { t3Platform } from "../platform/native.ts";
 import { cacheOutboxFiles } from "./commandOutboxFiles.ts";
+import { canReadNewChat } from "./newChatStorage.ts";
 
 /**
  * Its own file, so clearing an environment's cache keeps what was not sent. Read at once in a cold
@@ -10,4 +11,5 @@ import { cacheOutboxFiles } from "./commandOutboxFiles.ts";
 export const nitroCommandOutboxStore = makeCommandOutboxStore(
   // The system may clear the app's cache directory when it runs out of space.
   fileCommandOutboxStorage(cacheOutboxFiles(t3Platform), "may-be-removed"),
+  canReadNewChat,
 );

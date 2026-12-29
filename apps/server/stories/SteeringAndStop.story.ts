@@ -960,6 +960,22 @@ describe("Regressions: Steering & Stop Safety", () => {
     },
   );
 
+  // What the mobile apps send for a message that their earlier versions stored, whatever its mode.
+  it.effect("a message that waited on a device waits behind a run started elsewhere", () => {
+    const t = Thread.ref("waited-on-device");
+    return story(
+      Story.runningTurn(t, "started elsewhere"),
+      Story.when(Thread.send(t, "stored as auto")),
+      Story.when(Thread.queue(t, "stored as steer")),
+      Story.runs(t, ["running", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /stored as auto$/),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /stored as steer$/),
+      Story.runs(t, ["completed", "completed", "running"]),
+    );
+  });
+
   it.effect("requeues an unread steer when the replacement drops its prompt", () => {
     const t = Thread.ref("dropped-restart");
     return story(

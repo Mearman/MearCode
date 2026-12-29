@@ -524,6 +524,15 @@ export const OrchestrationV2ProviderCapabilities = Schema.Struct({
 });
 export type OrchestrationV2ProviderCapabilities = typeof OrchestrationV2ProviderCapabilities.Type;
 
+export const OrchestrationV2SettleWhenFinished = Schema.Struct({
+  requestedAt: IsoDateTime,
+  /** The latest run when it was asked for. */
+  runId: RunId,
+  /** The work was stopped, so any ending of the run settles the thread. */
+  stop: Schema.optional(Schema.Literal(true)),
+});
+export type OrchestrationV2SettleWhenFinished = typeof OrchestrationV2SettleWhenFinished.Type;
+
 export const OrchestrationV2LimitRecovery = Schema.Struct({
   requestId: Schema.optional(CommandId),
   runId: RunId,
@@ -694,6 +703,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  /** A settle that waits for the thread's work to end. Null once it settled or was dropped. */
+  settleWhenFinished: Schema.optional(Schema.NullOr(OrchestrationV2SettleWhenFinished)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3071,6 +3082,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
+  /** Absent from servers without `threadSettleWhenFinished`. */
+  settleWhenFinished: Schema.optional(Schema.NullOr(OrchestrationV2SettleWhenFinished)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
@@ -3180,6 +3193,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   snoozedUntil: OrchestrationV2ThreadShell.fields.snoozedUntil,
   snoozedAt: OrchestrationV2ThreadShell.fields.snoozedAt,
   limitRecovery: OrchestrationV2ThreadShell.fields.limitRecovery,
+  settleWhenFinished: OrchestrationV2ThreadShell.fields.settleWhenFinished,
   pinnedAt: OrchestrationV2ThreadShell.fields.pinnedAt,
   autoSettleDisabledAt: OrchestrationV2ThreadShell.fields.autoSettleDisabledAt,
   pinOrderKey: OrchestrationV2ThreadShell.fields.pinOrderKey,
@@ -4003,6 +4017,17 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     enabled: Schema.Boolean,
+  }),
+  /**
+   * Settles the thread once its work ends, at once when nothing holds it. `stop` ends that work
+   * first, as Stop does. An unsuccessful turn or a new message drops the request.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.settle-when-finished.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    enabled: Schema.Boolean,
+    stop: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pin"),

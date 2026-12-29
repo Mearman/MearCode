@@ -24,6 +24,7 @@ import {
   NodeId,
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
 import {
   isIntermediateCheckpointBaseline,
@@ -1005,7 +1006,7 @@ export interface ProjectionStoreV2Shape {
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
-  /** The app-owned child threads that Stop can skip: no work of their own and no subagents. */
+  /** The app-owned child threads whose records leave Stop nothing to do: no work of their own and no subagents. */
   readonly listIdleAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
@@ -1151,6 +1152,10 @@ export interface ProjectionStoreV2Shape {
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
+  readonly getThreadsToSettleWhenFinished: Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionStoreV2Error
+  >;
   readonly getLimitRecoveryCandidates: (options: {
     readonly threadId?: ThreadId;
     readonly includePendingResumes?: boolean;
@@ -1943,6 +1948,17 @@ type ThreadPayloadRow = PayloadRow & {
   readonly updated_at: string;
 };
 
+type ShellProviderSession = Pick<
+  OrchestrationV2ThreadProjection["providerSessions"][number],
+  "id" | "status"
+>;
+
+type ShellProviderThreadRow = PayloadRow & {
+  readonly thread_id: string;
+  /** Null when no session of this thread runs the provider thread. */
+  readonly session_status: ShellProviderSession["status"] | null;
+};
+
 type ShellPendingTurnItemRow = PayloadRow & {
   readonly thread_id: string;
   readonly owning_provider_instance_id: string | null;
@@ -2339,11 +2355,11 @@ function messageIdForTurnItem(item: OrchestrationV2TurnItem): string | null {
   }
 }
 
-function sortMessagesByTurnItemOrder(
-  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+/** Gives each message the ordinal of the first of `turnItems` that names it, unless it has a lower one. */
+function addTurnItemOrdinals(
+  messageOrdinals: Map<string, number>,
   turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-  messageOrdinals = new Map<string, number>(),
-): Array<OrchestrationV2ConversationMessage> {
+) {
   for (const turnItem of turnItems) {
     const messageId = messageIdForTurnItem(turnItem);
     if (messageId === null) {
@@ -2354,6 +2370,55 @@ function sortMessagesByTurnItemOrder(
       messageOrdinals.set(messageId, turnItem.ordinal);
     }
   }
+}
+
+/** The user messages without an ordinal, and those sent in the same millisecond as one of them. */
+function promptsToPlace(
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  messageOrdinals: ReadonlyMap<string, number>,
+) {
+  const prompts = messages.filter((message) => message.role === "user");
+  const sentAt = new Set(
+    prompts
+      .filter(({ id }) => !messageOrdinals.has(id))
+      .map(({ createdAt }) => DateTime.toEpochMillis(createdAt)),
+  );
+  return prompts.filter(({ createdAt }) => sentAt.has(DateTime.toEpochMillis(createdAt)));
+}
+
+/** Sorts by `messageOrdinals`, then by when the message was sent. `runOrdinals` numbers the messages sent in the same millisecond. */
+function sortMessagesByTurnItemOrder(
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  messageOrdinals: Map<string, number>,
+  runOrdinals: ReadonlyMap<string, number>,
+): Array<OrchestrationV2ConversationMessage> {
+  const compareSent = (
+    left: OrchestrationV2ConversationMessage,
+    right: OrchestrationV2ConversationMessage,
+  ) => {
+    const run = ({ runId }: OrchestrationV2ConversationMessage) =>
+      (runId === null ? undefined : runOrdinals.get(runId)) ?? 0;
+    return (
+      DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
+      run(left) - run(right)
+    );
+  };
+
+  // A prompt that never ran has no item, such as a cancelled notice. It shares the ordinal of the first user message that was sent after it, and `compareSent` then puts it before that one, so that the last one sent is the latest.
+  const prompts = messages.filter((message) => message.role === "user");
+  const ran = prompts.flatMap((message) => {
+    const ordinal = messageOrdinals.get(message.id);
+    return ordinal === undefined ? [] : [{ message, ordinal }];
+  });
+  for (const message of prompts) {
+    if (messageOrdinals.has(message.id)) continue;
+    const next = ran.reduce(
+      (first, later) =>
+        compareSent(later.message, message) > 0 ? Math.min(first, later.ordinal) : first,
+      Infinity,
+    );
+    if (next !== Infinity) messageOrdinals.set(message.id, next);
+  }
 
   return messages.toSorted((left, right) => {
     const leftOrdinal = messageOrdinals.get(left.id) ?? Number.MAX_SAFE_INTEGER;
@@ -2362,13 +2427,7 @@ function sortMessagesByTurnItemOrder(
       return leftOrdinal - rightOrdinal;
     }
 
-    const leftCreatedAt = DateTime.toEpochMillis(left.createdAt);
-    const rightCreatedAt = DateTime.toEpochMillis(right.createdAt);
-    if (leftCreatedAt !== rightCreatedAt) {
-      return leftCreatedAt - rightCreatedAt;
-    }
-
-    return left.id.localeCompare(right.id);
+    return compareSent(left, right) || left.id.localeCompare(right.id);
   });
 }
 
@@ -2921,6 +2980,7 @@ export function threadShellFromProjection(
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
     providerThreads: projection.providerThreads,
+    bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
     turnItems: projection.turnItems,
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
@@ -3065,6 +3125,7 @@ export function threadShellFromProjection(
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
+    settleWhenFinished: projection.thread.settleWhenFinished ?? null,
     deletedAt: projection.thread.deletedAt,
   };
 }
@@ -3344,6 +3405,7 @@ function shellFromState(input: {
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
+    settleWhenFinished: input.state.thread.settleWhenFinished ?? null,
     deletedAt: input.state.thread.deletedAt,
   };
 }
@@ -7931,6 +7993,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? storedTurnItems
             : yield* commandTurnItems(threadId, runs, promptRuns);
         const messageOrdinals = new Map<string, number>();
+        const readMessageOrdinals = Effect.fnUntraced(function* (
+          messageIds: ReadonlyArray<string> | undefined,
+        ) {
+          // Migration 94 indexes exactly this expression, type list and json_valid term: changing
+          // any, even the IN order, silently drops the index. ProjectionStore.test.ts asserts the plan.
+          const rows = yield* sql<{ message_id: string; ordinal: number }>`
+            SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
+              AND json_valid(payload_json)
+              ${messageIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') IN (SELECT value FROM json_each(${encodeIdList(messageIds)}))`}
+            GROUP BY json_extract(payload_json, '$.messageId')
+          `;
+          for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
+        });
         // Only user items can name a user message, so a user-only read needs no assistant items.
         const userOnly = messages.every((message) => message.role === "user");
         // The loaded items already order the messages when they hold every item the lookup reads.
@@ -7960,19 +8037,60 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               (filter.messageRoles.includes("user") && filter.messageRoles.includes("assistant")))
               ? undefined
               : messages.map((message) => message.id);
-          // Migration 94 indexes exactly this expression, type list and json_valid term: changing
-          // any, even the IN order, silently drops the index. ProjectionStore.test.ts asserts the plan.
-          const rows = yield* sql<{ message_id: string; ordinal: number }>`
-            SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
-            FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
-              AND json_valid(payload_json)
-              ${loadedMessageIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') IN (SELECT value FROM json_each(${encodeIdList(loadedMessageIds)}))`}
-            GROUP BY json_extract(payload_json, '$.messageId')
-          `;
-          for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
+          yield* readMessageOrdinals(loadedMessageIds);
         }
-        const orderedMessages = sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
+        addTurnItemOrdinals(messageOrdinals, turnItems);
+        const unplaced =
+          messages.length > 1
+            ? messages.filter(({ id, role }) => role === "user" && !messageOrdinals.has(id))
+            : [];
+        const isNotice = (message: OrchestrationV2ConversationMessage) =>
+          message.notification !== undefined || message.delegatedCompletion !== undefined;
+        const ordinary = unplaced.filter((message) => !isNotice(message));
+        // A window can leave the item of a user message out.
+        if (window !== undefined && ordinary.length > 0)
+          yield* readMessageOrdinals(ordinary.map(({ id }) => id));
+        // The item of a notification does not name its message, but the item's id follows from the message's.
+        const notices = unplaced.filter(isNotice);
+        if (notices.length > 0) {
+          const messageByItem = new Map(
+            notices.map(({ id }) => [IdAllocator.derive.userTurnItem({ messageId: id }), id]),
+          );
+          const absent = new Set(messageByItem.keys());
+          for (const item of turnItems) {
+            const messageId = messageByItem.get(item.id);
+            if (messageId === undefined) continue;
+            messageOrdinals.set(messageId, item.ordinal);
+            absent.delete(item.id);
+          }
+          if (absent.size > 0) {
+            const rows = yield* sql<{ turn_item_id: string; ordinal: number }>`
+              SELECT item.turn_item_id, item.ordinal
+              FROM json_each(${encodeIdList([...absent])}) AS wanted
+              CROSS JOIN orchestration_v2_projection_turn_items AS item
+                ON item.turn_item_id = wanted.value
+            `;
+            for (const row of rows) {
+              const messageId = messageByItem.get(TurnItemId.make(row.turn_item_id));
+              if (messageId !== undefined) messageOrdinals.set(messageId, row.ordinal);
+            }
+          }
+        }
+        const runOrdinals = new Map<string, number>(runs.map(({ id, ordinal }) => [id, ordinal]));
+        const toPlace = messages.length > 1 ? promptsToPlace(messages, messageOrdinals) : [];
+        const absentRuns = toPlace.flatMap(({ runId }) =>
+          runId === null || runOrdinals.has(runId) ? [] : [runId],
+        );
+        if (toPlace.length > 1 && absentRuns.length > 0) {
+          const rows = yield* sql<{ run_id: string; ordinal: number }>`
+            SELECT run.run_id, run.ordinal
+            FROM json_each(${encodeIdList(absentRuns)}) AS wanted
+            CROSS JOIN orchestration_v2_projection_runs AS run
+              ON run.run_id = wanted.value
+          `;
+          for (const row of rows) runOrdinals.set(row.run_id, row.ordinal);
+        }
+        const orderedMessages = sortMessagesByTurnItemOrder(messages, messageOrdinals, runOrdinals);
         const projection = {
           thread,
           runs,
@@ -8252,6 +8370,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           LIMIT 1
         ), 0)`;
     };
+
+    const getThreadsToSettleWhenFinished = sql<{ readonly thread_id: string }>`
+      SELECT thread_id FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL AND archived_at IS NULL
+        AND json_extract(payload_json, '$.settleWhenFinished.requestedAt') IS NOT NULL
+    `.pipe(
+      Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
+      Effect.mapError(
+        (cause) => new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause }),
+      ),
+      Effect.withSpan("ProjectionStore.getThreadsToSettleWhenFinished"),
+    );
 
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
@@ -11058,7 +11188,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
-    // Stricter than Stop's own check, which still decides for every child this leaves out. A child
+    // Stricter than what Stop's own check reads from the records, which still decides for every child
+    // this leaves out. Stop asks the live sessions of the children listed here itself. A child
     // with a missing or unreadable thread row is left out too.
     const listIdleAppOwnedChildThreadIds: ProjectionStoreV2Shape["listIdleAppOwnedChildThreadIds"] =
       (threadId) =>
@@ -15021,17 +15152,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `;
 
     const selectShellProviderThreadRows = (threadIds?: ReadonlyArray<ThreadId>) =>
-      threadIds === undefined
-        ? sql<PayloadRow & { readonly thread_id: string }>`
-            SELECT thread_id, payload_json
-            FROM orchestration_v2_projection_provider_threads
-            WHERE thread_id IS NOT NULL
-          `
-        : sql<PayloadRow & { readonly thread_id: string }>`
-            SELECT thread_id, payload_json
-            FROM orchestration_v2_projection_provider_threads
-            WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-          `;
+      sql<ShellProviderThreadRow>`
+        SELECT p.thread_id, p.payload_json, s.status AS session_status
+        FROM orchestration_v2_projection_provider_threads p
+        LEFT JOIN orchestration_v2_projection_provider_session_bindings b
+          ON b.provider_session_id = p.provider_session_id AND b.thread_id = p.thread_id
+        LEFT JOIN orchestration_v2_projection_provider_sessions s
+          ON s.provider_session_id = b.provider_session_id
+        WHERE ${threadIds === undefined ? sql`p.thread_id IS NOT NULL` : sql`p.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
+      `;
 
     const selectShellPendingTurnItemRows = (
       threadIds?: ReadonlyArray<ThreadId>,
@@ -15097,13 +15226,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const pendingBackgroundDataByThreadId = Effect.fn(
       "ProjectionStore.pendingBackgroundDataByThreadId",
     )(function* (input: {
-      readonly providerThreadRows: ReadonlyArray<PayloadRow & { readonly thread_id: string }>;
+      readonly providerThreadRows: ReadonlyArray<ShellProviderThreadRow>;
       readonly pendingTurnItemRows: ReadonlyArray<ShellPendingTurnItemRow>;
     }) {
       const providerThreadsByThreadId = new Map<
         ThreadId,
         Array<OrchestrationV2ThreadProjection["providerThreads"][number]>
       >();
+      const providerSessionsByThreadId = new Map<ThreadId, Array<ShellProviderSession>>();
       for (const row of input.providerThreadRows) {
         const providerThread = yield* decodeProviderThreadPayload(row.payload_json);
         const threadId =
@@ -15114,6 +15244,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const existing = providerThreadsByThreadId.get(threadId) ?? [];
         existing.push(providerThread);
         providerThreadsByThreadId.set(threadId, existing);
+        if (row.session_status !== null && providerThread.providerSessionId !== null) {
+          const sessions = providerSessionsByThreadId.get(threadId) ?? [];
+          sessions.push({ id: providerThread.providerSessionId, status: row.session_status });
+          providerSessionsByThreadId.set(threadId, sessions);
+        }
       }
 
       const pendingTurnItemsByThreadId = new Map<ThreadId, Array<ShellPendingTurnItem>>();
@@ -15133,7 +15268,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         pendingTurnItemsByThreadId.set(threadId, existing);
       }
 
-      return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
+      return { providerThreadsByThreadId, providerSessionsByThreadId, pendingTurnItemsByThreadId };
     });
 
     // Settlement and PR sweeps hold all matching rows. Drop unused fields before the
@@ -15272,11 +15407,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
             if (rows.length === 0) return [];
             const threadIds = rows.map((row) => ThreadId.make(row.thread_id));
-            const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
-              yield* pendingBackgroundDataByThreadId({
-                providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
-                pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds),
-              });
+            const {
+              providerThreadsByThreadId,
+              providerSessionsByThreadId,
+              pendingTurnItemsByThreadId,
+            } = yield* pendingBackgroundDataByThreadId({
+              providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
+              pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds),
+            });
             return yield* Effect.forEach(rows, (row) =>
               Effect.gen(function* () {
                 const thread = overlayThreadUpdatedAt(
@@ -15326,6 +15464,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         ? null
                         : { id: latestRunId, ordinal: 0, status },
                     providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
+                    bound: {
+                      threadId: thread.id,
+                      providerSessions: providerSessionsByThreadId.get(thread.id) ?? [],
+                    },
                     turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
                     activeProviderThreadId: thread.activeProviderThreadId,
                     hasActiveRun: false,
@@ -15470,12 +15612,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ThreadId,
           ReadonlyArray<OrchestrationV2ThreadProjection["providerThreads"][number]>
         >;
+        readonly providerSessionsByThreadId: ReadonlyMap<
+          ThreadId,
+          ReadonlyArray<ShellProviderSession>
+        >;
         readonly pendingTurnItemsByThreadId: ReadonlyMap<
           ThreadId,
           ReadonlyArray<ShellPendingTurnItem>
         >;
       }) {
-        const { row, itemCount, providerThreadsByThreadId, pendingTurnItemsByThreadId } = input;
+        const {
+          row,
+          itemCount,
+          providerThreadsByThreadId,
+          providerSessionsByThreadId,
+          pendingTurnItemsByThreadId,
+        } = input;
         const thread = yield* decodeThreadRow(row);
         const latestUserAuthoredMessageAt =
           row.latest_user_authored_message_at === null
@@ -15609,6 +15761,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ...derivePendingBackgroundWork({
             latestRun: latestRunForBackground,
             providerThreads,
+            bound: {
+              threadId: thread.id,
+              providerSessions: providerSessionsByThreadId.get(thread.id) ?? [],
+            },
             turnItems: pendingTurnItems,
             activeProviderThreadId: thread.activeProviderThreadId,
             hasActiveRun: row.active_run_id !== null,
@@ -16065,14 +16221,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             return { threadRows, providerThreadRows, pendingTurnItemRows };
           }),
         );
-        const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
-          yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
+        const {
+          providerThreadsByThreadId,
+          providerSessionsByThreadId,
+          pendingTurnItemsByThreadId,
+        } = yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
         const threads = yield* Effect.forEach(threadRows, (row) =>
           shellThreadStateFromRow({
             row,
             // Awareness never consumes timeline counts or inherited fork history.
             itemCount: 0,
             providerThreadsByThreadId,
+            providerSessionsByThreadId,
             pendingTurnItemsByThreadId,
           }).pipe(
             Effect.map((state): AgentAwarenessThread => ({
@@ -16736,6 +16896,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
+      getThreadsToSettleWhenFinished: getThreadsToSettleWhenFinished.pipe(
+        NodeSqliteClient.readOnly,
+      ),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       endDeletedThreadProviderWork,

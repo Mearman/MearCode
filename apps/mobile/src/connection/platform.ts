@@ -5,6 +5,7 @@ import {
   Wakeups,
 } from "@t3tools/client-runtime/connection";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { nativeRequestBlock, RequestBlockProbe } from "@t3tools/client-runtime/rpc";
 import * as Clock from "effect/Clock";
 import { translatableDetail } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react-native";
@@ -20,6 +21,7 @@ import { AppState } from "react-native";
 
 import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
+import { readNativeRequestBlock } from "../native/requestBlock";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { appAtomRegistry } from "../state/atom-registry";
 import { mobileApplicationActiveWakeup } from "./app-state-wakeups";
@@ -112,6 +114,12 @@ const layerCapabilities = Layer.effectContext(
           bearerToken: Effect.succeedNone,
         }),
       ),
+      Context.add(RequestBlockProbe, {
+        read: ({ address, localNetwork }) =>
+          Effect.promise(() => readNativeRequestBlock(address, localNetwork)).pipe(
+            Effect.map(nativeRequestBlock),
+          ),
+      }),
       Context.add(ClientCapabilities.AnalyticsDevice, {
         id: storage.loadOrCreateAnalyticsDeviceId.pipe(Effect.option),
       }),

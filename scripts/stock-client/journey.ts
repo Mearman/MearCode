@@ -24,6 +24,8 @@ export interface Journey {
   readonly letAgentGoOn: () => Promise<void>;
   /** Settles once the agent has been told to stop. */
   readonly agentStopped: () => Promise<void>;
+  /** Whether the client says that an idle thread's queue is held, which stock clients do not. */
+  readonly showsHolds: boolean;
   readonly step: (name: string) => void;
 }
 
@@ -95,9 +97,24 @@ export async function drive(journey: Journey): Promise<void> {
   step("stop");
   await send("check:hold");
   await said("holding");
+  if (journey.showsHolds) {
+    // With the modifier: the message queues, where the default is to steer.
+    await composer.fill("check:say released");
+    await composer.press("ControlOrMeta+Enter");
+    await page.locator('[data-thread-queue="true"]').getByText("check:say released").waitFor();
+  }
   await page.getByRole("button", { name: "Stop generation", exact: true }).click();
   await journey.agentStopped();
   await page.getByRole("button", { name: /^Stop(ping| generation)$/ }).waitFor({ state: "hidden" });
+
+  if (journey.showsHolds) {
+    step("release the held queue");
+    // The other machine records no cause, so the client claims none.
+    await page.getByText("Queue paused · 1 message waiting", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Resume queue", exact: true }).click();
+    await said("said released");
+    await page.getByText("Queue paused", { exact: false }).waitFor({ state: "hidden" });
+  }
 
   step("recover from a dropped connection");
   // With the key: after a clicked Stop, both clients ignore clicks on Send for a moment.

@@ -572,10 +572,10 @@ const preflightRoute = (
   check: Effect.Effect<RouteCheck>,
   prepare: Effect.Effect<unknown, ConnectionAttemptError>,
   report: (error: ConnectionAttemptError, answered: boolean) => Effect.Effect<void>,
-  silent: ConnectionAttemptError,
+  silence: () => ConnectionAttemptError,
 ): Effect.Effect<RoutePreflight> =>
   check.pipe(
-    Effect.tap((check) => (check === "silent" ? report(silent, false) : Effect.void)),
+    Effect.tap((check) => (check === "silent" ? report(silence(), false) : Effect.void)),
     Effect.filterOrElse(
       (check): check is Exclude<RouteCheck, "answered"> => check !== "answered",
       () =>
@@ -600,13 +600,26 @@ export const make = Effect.gen(function* () {
 
   // The descriptor is public, so this sends no credential to whatever
   // answers at a saved LAN address on a different network.
-  const checkDescriptor = (httpBaseUrl: string, environmentId: string, keepsItsHost: boolean) =>
+  const checkDescriptor = (
+    httpBaseUrl: string,
+    environmentId: string,
+    keepsItsHost: boolean,
+    /** Hears what on this device stopped the check, which its silence alone does not say. */
+    onBlocked?: (error: ConnectionAttemptError) => void,
+  ) =>
     fetchRemoteEnvironmentDescriptor({
       httpBaseUrl,
       timeoutMs: ROUTE_CHECK_LIMIT_MS,
       // Probe timeout is 2.5s while hedging waits 2s; a second request would only run for 500ms.
       hedge: false,
     }).pipe(
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          if (error._tag === "RemoteEnvironmentAuthFetchError" && error.block !== undefined) {
+            onBlocked?.(mapRemoteEnvironmentError(error));
+          }
+        }),
+      ),
       Effect.option,
       // The connect this check leads to skips its own read. Every answer, even a
       // failure, replaces what an older check remembered.
@@ -669,10 +682,19 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const checkRoute = (entry: ConnectionCatalogEntry, route: ConnectionRoute) => {
+  const checkRoute = (
+    entry: ConnectionCatalogEntry,
+    route: ConnectionRoute,
+    onBlocked: (error: ConnectionAttemptError) => void,
+  ) => {
     const httpBaseUrl = routeHttpBaseUrl(route);
     if (httpBaseUrl === null) return Effect.succeed<RouteCheck>("unchecked");
-    return checkDescriptor(httpBaseUrl, entry.target.environmentId, routeKeepsItsHost(route)).pipe(
+    return checkDescriptor(
+      httpBaseUrl,
+      entry.target.environmentId,
+      routeKeepsItsHost(route),
+      onBlocked,
+    ).pipe(
       Effect.withSpan("ConnectionDriver.checkRoute", {
         attributes: { "connection.target.kind": route.target._tag },
       }),
@@ -795,8 +817,13 @@ export const make = Effect.gen(function* () {
     onFailure?: RouteFailureListener,
   ) => {
     const unusable = isUnusableRoute(connectionRoutes(entry), route);
+    let silence: ConnectionAttemptError = silentRouteError(entry);
     return preflightRoute(
-      unusable ? Effect.succeed("silent" as const) : checkRoute(entry, route),
+      unusable
+        ? Effect.succeed("silent" as const)
+        : checkRoute(entry, route, (error) => {
+            silence = error;
+          }),
       resolver.prepare(routeEntry(entry, route)).pipe(
         Effect.flatMap((prepared) => {
           const token = unaskedBearerToken(prepared);
@@ -809,7 +836,7 @@ export const make = Effect.gen(function* () {
           ? Effect.void
           : (onFailure?.({ routeId: connectionRouteId(route.target), error, answered }) ??
             Effect.void),
-      silentRouteError(entry),
+      () => silence,
     ).pipe(Effect.withSpan("ConnectionDriver.preflight"));
   };
 

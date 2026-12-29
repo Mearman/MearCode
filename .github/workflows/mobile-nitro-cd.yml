@@ -24,6 +24,7 @@ on:
       - apps/mobile/modules/t3-highlights/**
       - apps/mobile/modules/t3-terminal/**
       - apps/mobile/modules/t3-preview-tunnel/ios/T3SocksListener.swift
+      - apps/mobile/modules/t3-native-controls/ios/T3RequestBlock.swift
       - native/libghostty-vt/**
       - .github/workflows/mobile-nitro-cd.yml
       - .github/actions/build-nitro-android/**

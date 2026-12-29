@@ -74,11 +74,17 @@ const isSshConnectionProfile = Schema.is(SshConnectionProfile);
 
 function unsupportedState(
   entry: ConnectionCatalogEntry,
-): Pick<ConnectionCatalogEntry, "unsupportedReason" | "serverUpdateRequired"> {
+): Pick<
+  ConnectionCatalogEntry,
+  "unsupportedReason" | "unsupportedFailure" | "serverUpdateRequired"
+> {
   return {
     ...(entry.unsupportedReason === undefined
       ? {}
       : { unsupportedReason: entry.unsupportedReason }),
+    ...(entry.unsupportedFailure === undefined
+      ? {}
+      : { unsupportedFailure: entry.unsupportedFailure }),
     ...(entry.serverUpdateRequired === true ? { serverUpdateRequired: true } : {}),
   };
 }
@@ -673,7 +679,12 @@ export const make = Effect.gen(function* () {
     if (pullRequestRoutingConnectionKey(previous) === pullRequestRoutingConnectionKey(next)) {
       return { entry: next, addressesChanged: false };
     }
-    const { unsupportedReason: _reason, serverUpdateRequired: _update, ...rest } = next;
+    const {
+      unsupportedReason: _reason,
+      unsupportedFailure: _failure,
+      serverUpdateRequired: _update,
+      ...rest
+    } = next;
     return { entry: rest, addressesChanged: true };
   };
 
@@ -1406,6 +1417,9 @@ export const make = Effect.gen(function* () {
           return yield* new ConnectionBlockedError({
             reason: "unsupported",
             detail: entry.unsupportedReason,
+            ...(entry.unsupportedFailure?.i18nMessage === undefined
+              ? {}
+              : { i18nMessage: entry.unsupportedFailure.i18nMessage }),
           });
         }
         if (entry.enabled === enabled && !retryUnsupported) {
@@ -1415,7 +1429,12 @@ export const make = Effect.gen(function* () {
           yield* registrations.setEnabled(environmentId, enabled);
         }
         // A cached rejection can outlive a server update.
-        const { unsupportedReason: _reason, serverUpdateRequired: _update, ...rest } = entry;
+        const {
+          unsupportedReason: _reason,
+          unsupportedFailure: _failure,
+          serverUpdateRequired: _update,
+          ...rest
+        } = entry;
         const next: ConnectionCatalogEntry = { ...(retryUnsupported ? rest : entry), enabled };
         // Update the lease in place so the supervisor keeps its generation and
         // durable streams; `installEntryLocked` would tear it down instead.
@@ -1538,6 +1557,7 @@ export const make = Effect.gen(function* () {
           return;
         const {
           unsupportedReason: _previousReason,
+          unsupportedFailure: _previousFailure,
           serverUpdateRequired: _previousUpdateRequired,
           ...rest
         } = entry;
@@ -1548,6 +1568,7 @@ export const make = Effect.gen(function* () {
             : {
                 ...rest,
                 unsupportedReason: error.message,
+                unsupportedFailure: error,
                 ...(error.serverUpdateRequired === true ? { serverUpdateRequired: true } : {}),
               };
         const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);

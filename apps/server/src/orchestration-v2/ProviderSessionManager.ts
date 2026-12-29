@@ -324,6 +324,8 @@ export interface ProviderSessionManagerV2Shape {
     ProviderSessionManagerV2Error
   >;
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
+  /** The threads that a live session serves. */
+  readonly attachedThreadIds: Effect.Effect<ReadonlySet<ThreadId>>;
   /**
    * Waits for the releases of this session that are under way. A session stops being live before
    * its process has ended.
@@ -4542,6 +4544,12 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
+        attachedThreadIds: Ref.get(sessions).pipe(
+          Effect.map(
+            (current) =>
+              new Set([...current.values()].flatMap((entry) => [...entry.attachedThreadIds])),
+          ),
+        ),
         awaitReleases: (providerSessionId) =>
           releasesUnderWay.awaitReleased(sessionKey(providerSessionId)),
         get: Effect.fn("ProviderSessionManager.get")(

@@ -15,13 +15,62 @@ import type {
 } from "./model.ts";
 import { isLearned } from "./routes.ts";
 
-/** How far an attempt got before it failed; a higher rank explains more. */
+/** How much a failure says about why the machine is out of reach; a higher rank explains more. */
 function failureRank(error: ConnectionAttemptError, answered: boolean): number {
   if (error._tag === "ConnectionBlockedError") {
     // A T3 Connect or tunnel refusal cannot explain why a direct route failed.
-    return error.hop === "relay" || error.hop === "tunnel" ? 0 : 3;
+    return error.hop === "relay" || error.hop === "tunnel" ? 0 : 8;
   }
-  return answered || error.httpStatus !== undefined || error.hop === "server" ? 2 : 1;
+  // This device cannot use T3 Connect until it reloads, whatever the address answered before.
+  if (error.failureCause === "sign_in_missing") return 4;
+  // This device did not get past T3 Connect, or its sign-in is still loading. Neither says anything
+  // about the machine, whatever T3 Connect or the address answered.
+  if (error.hop === "relay" || error.reason === "session-pending") return 1;
+  // The machine or its proxy answered, even if the answer could not be read.
+  if (
+    answered ||
+    error.httpStatus !== undefined ||
+    (error.hop === "server" && error.reason === "remote-unavailable")
+  ) {
+    return 7;
+  }
+  if (error.failureCause === undefined) return error.hop === "server" ? 3 : 1;
+  switch (error.failureCause) {
+    case "relay_error":
+    case "not_linked":
+    case "tunnel_not_enabled":
+      return 1;
+    case "certificate_possible":
+    case "local_network_macos":
+    case "local_network_browser":
+      return 2;
+    // Read from the system. It explains one route, and not that the machine itself is off.
+    case "certificate_untrusted":
+    case "local_network_ios":
+      return 5;
+    // T3 Connect reported it about the machine or its tunnel.
+    case "tunnel_down":
+    case "tunnel_pending":
+    case "origin_unreachable":
+    case "invalid_response":
+    case "dns":
+    case "tls":
+    case "refused":
+    case "timeout":
+    case "unknown":
+      return 6;
+    // Only the machine itself says these.
+    case "approval_pending":
+    case "server_error":
+    case "clock_skew":
+    case "session_expired":
+    case "session_revoked":
+    case "missing_credential":
+    case "dpop_proof_rejected":
+    case "app_outdated":
+    case "host_outdated":
+      return 7;
+  }
 }
 
 /**

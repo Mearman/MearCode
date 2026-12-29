@@ -2,8 +2,10 @@ import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import { describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
+import { RequestBlockProbe, type RequestBlockTarget } from "../src/rpc/requestBlock.ts";
 import * as Story from "../testkit/story/Story.ts";
 
 const { Auth, Connection } = Story;
@@ -1153,6 +1155,79 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.Client.awaitPhase(box, "available"),
       Connection.expectRouteHealth(box, {
         failures: { "bearer:lan": "transport", "bearer:tailnet": "authentication" },
+        lastRouteId: "bearer:tunnel",
+      }),
+    );
+  });
+
+  it.effect("keeps what this device blocked on one route while another connects", () => {
+    const lan = "http://192.168.1.76:3773";
+    const tunnel = "https://beside-a-blocked-lan.example.test";
+    const box = Story.Host.define("env-blocked-lan", {
+      label: "Blocked LAN Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tunnel],
+    });
+
+    return Story.make({
+      name: "a-blocked-lan-beside-a-connection",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+      extraLayer: Layer.succeed(RequestBlockProbe, {
+        read: Effect.fn("RequestBlockProbe.read")(({ address }: RequestBlockTarget) =>
+          Effect.succeed(address === lan ? ("local_network_ios" as const) : null),
+        ),
+      }),
+    })(
+      Connection.setEndpoint(box, { origin: lan, httpNetworkError: true }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tunnel, connectionId: "bearer:tunnel" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      // Any request that fails says "network", so only the cause shows that it was kept.
+      Connection.expectRouteHealth(box, {
+        failures: { "bearer:lan": "network" },
+        causes: { "bearer:lan": "local_network_ios" },
+        lastRouteId: "bearer:tunnel",
+      }),
+    );
+  });
+
+  it.effect("says what this device blocked when a check beside a connection finds it", () => {
+    const lan = "http://192.168.1.77:3773";
+    const tunnel = "https://beside-a-checked-lan.example.test";
+    const box = Story.Host.define("env-checked-lan", {
+      label: "Checked LAN Box",
+      httpBaseUrl: lan,
+      aliasOrigins: [tunnel],
+    });
+
+    return Story.make({
+      name: "a-blocked-lan-found-by-a-check",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+      extraLayer: Layer.succeed(RequestBlockProbe, {
+        read: Effect.fn("RequestBlockProbe.read")(() =>
+          Effect.succeed("local_network_ios" as const),
+        ),
+      }),
+    })(
+      Connection.setEndpoint(box, { origin: lan, httpSilent: true }),
+      Story.Client.registerBearer(box, { httpBaseUrl: lan, connectionId: "bearer:lan" }),
+      Story.Client.registerBearer(box, { httpBaseUrl: tunnel, connectionId: "bearer:tunnel" }),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.settle(),
+      Story.advance("1 second"),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      // The connect saw only silence there, so the cause can come from nothing but the check.
+      Connection.setEndpoint(box, { origin: lan, httpSilent: false, httpNetworkError: true }),
+      Story.advance("61 seconds"),
+      Story.settle(),
+      Connection.expectRouteHealth(box, {
+        failures: { "bearer:lan": "network" },
+        causes: { "bearer:lan": "local_network_ios" },
         lastRouteId: "bearer:tunnel",
       }),
     );

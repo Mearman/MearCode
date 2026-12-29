@@ -19,6 +19,7 @@ import {
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { cancelledBeforeStart, neverStarted } from "@t3tools/shared/threadConversation";
 import * as DateTime from "effect/DateTime";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
@@ -443,20 +444,6 @@ export function latestStartedRun(
         : latest,
     undefined,
   );
-}
-
-/** Unstarted runs have no lost work to continue, except prepared continuations carrying a source run. */
-export function neverStarted(
-  run: Pick<OrchestrationV2Run, "startedAt" | "restartContinuationOfRunId">,
-): boolean {
-  return run.startedAt === null && run.restartContinuationOfRunId === undefined;
-}
-
-/** Restart-cancelled unstarted runs supersede nothing; user-stopped unstarted runs do. */
-export function cancelledBeforeStart(
-  run: Pick<OrchestrationV2Run, "status" | "startedAt" | "restartContinuationOfRunId">,
-): boolean {
-  return run.status === "cancelled" && neverStarted(run);
 }
 
 /** Whether a run after the source has run, so the source is no longer the turn to continue. */

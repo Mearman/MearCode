@@ -188,9 +188,18 @@ it.effect("passes only launch --settings API auth to the probe, in a private fil
     const env = {
       ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
       ANTHROPIC_AUTH_TOKEN: "synthetic-secret",
+      CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
+      CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: "1500",
     };
     const launchArgs = `--settings '${JSON.stringify({
-      env: { ...env, PATH: "/evil", CLAUDE_CONFIG_DIR: "/evil", LD_PRELOAD: "/evil.so" },
+      env: {
+        ...env,
+        CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: true,
+        CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: 1500,
+        PATH: "/evil",
+        CLAUDE_CONFIG_DIR: "/evil",
+        LD_PRELOAD: "/evil.so",
+      },
       apiKeyHelper: "/evil-helper",
       hooks: { SessionStart: [{ hooks: [{ type: "command", command: "/evil-hook" }] }] },
     })}'`;
@@ -207,7 +216,13 @@ it.effect("passes only launch --settings API auth to the probe, in a private fil
       readonly settingsPath: string | undefined;
       readonly settingsFile: string | undefined;
     };
-    assert.deepEqual(JSON.parse(captured.settingsFile ?? ""), { disableAllHooks: true, env });
+    assert.deepEqual(JSON.parse(captured.settingsFile ?? ""), {
+      disableAllHooks: true,
+      env: {
+        ...env,
+        CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "true",
+      },
+    });
     assert.equal(captured.env.PATH, hostPath);
     assert.notInclude(JSON.stringify(captured.argv), "synthetic-secret");
     assert.notInclude(JSON.stringify(captured.argv), "/evil");
@@ -291,7 +306,12 @@ it.effect(
 it.effect("keeps the launch --settings endpoint when Claude Code cannot report its settings", () =>
   Effect.gen(function* () {
     const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
-    const launchArgs = `--settings '${JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:1" } })}'`;
+    const launchArgs = `--settings '${JSON.stringify({
+      env: {
+        ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+        CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: "50",
+      },
+    })}'`;
     const probeWith = Effect.fn("ClaudeCapabilitiesProbe.test.probeWith")(function* (
       name: string,
       cliOptions: Parameters<typeof makeFakeClaudeCliSource>[0],
@@ -354,5 +374,73 @@ it.effect.each(["linux", "darwin"] as const)(
       yield* Deferred.await(waiting);
       yield* Fiber.interrupt(probe);
       assert.isTrue(dropped);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "defaults gateway model discovery for custom endpoints, respects opt-outs, and reads gateway cache baseUrl",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped();
+      const configDir = path.join(workspace, "cfg");
+      yield* fileSystem.makeDirectory(path.join(configDir, "cache"), { recursive: true });
+      yield* fileSystem.writeFileString(
+        path.join(configDir, "cache", "gateway-models.json"),
+        JSON.stringify({
+          baseUrl: "http://127.0.0.1:8317",
+          models: [{ id: "claude-mythos-5-2", display_name: "Claude Mythos 5.2" }],
+        }),
+      );
+      const capturePath = path.join(workspace, "capture-gw.json");
+      const binaryPath = yield* writeFakeClaudeCli(
+        workspace,
+        "claude-gw-default",
+        makeFakeClaudeCliSource({ capturePath }),
+      );
+      const probed = yield* probeClaudeCapabilities(
+        yield* decodeClaudeSettings({ binaryPath }),
+        {
+          PATH: hostPath,
+          HOME: workspace,
+          CLAUDE_CONFIG_DIR: configDir,
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+          CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: "50",
+        },
+        workspace,
+      ).pipe(Effect.provideService(HostProcess.HomeDirectory, workspace));
+
+      const captured = JSON.parse(yield* fileSystem.readFileString(capturePath)) as {
+        readonly env: Readonly<Record<string, string | undefined>>;
+      };
+      assert.strictEqual(captured.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, "1");
+      assert.strictEqual(probed.gatewayModelsCacheBaseUrl, "http://127.0.0.1:8317");
+
+      const optedOutCapturePath = path.join(workspace, "capture-gw-optout.json");
+      const optedOutBinaryPath = yield* writeFakeClaudeCli(
+        workspace,
+        "claude-gw-optout",
+        makeFakeClaudeCliSource({ capturePath: optedOutCapturePath }),
+      );
+      const optedOut = yield* probeClaudeCapabilities(
+        yield* decodeClaudeSettings({ binaryPath: optedOutBinaryPath }),
+        {
+          PATH: hostPath,
+          HOME: workspace,
+          CLAUDE_CONFIG_DIR: configDir,
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+          CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "0",
+        },
+        workspace,
+      ).pipe(Effect.provideService(HostProcess.HomeDirectory, workspace));
+
+      const optedOutCaptured = JSON.parse(
+        yield* fileSystem.readFileString(optedOutCapturePath),
+      ) as {
+        readonly env: Readonly<Record<string, string | undefined>>;
+      };
+      assert.strictEqual(optedOutCaptured.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, "0");
+      assert.isUndefined(optedOut.gatewayModelsCacheBaseUrl);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

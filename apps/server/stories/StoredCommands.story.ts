@@ -765,7 +765,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
           codex: {
             ...codex,
             backgroundTasksEndWithProcess: true,
-            hasPendingBackgroundWorkForThread: Effect.succeed(true),
+            hasPendingBackgroundWorkForThread: () => Effect.succeed(true),
           },
         },
       })(
@@ -979,7 +979,7 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     const story = Story.make({
       name: "stored-force-stop-two-agents",
       providers: {
-        codex: { ...codex, hasPendingBackgroundWorkForThread: Effect.succeed(true) },
+        codex: { ...codex, hasPendingBackgroundWorkForThread: () => Effect.succeed(true) },
         claude: {
           driver: "claudeAgent",
           capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
