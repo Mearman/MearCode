@@ -6522,9 +6522,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ),
         );
 
-        const refusedStartLimit = Effect.fnUntraced(function* (cause: unknown) {
+        const refusedStartLimit = Effect.fnUntraced(function* (
+          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+          cause: unknown,
+        ) {
           const limit = codexRefusalLimit(cause);
           if (limit === undefined) return undefined;
+          yield* turnInput.onStartRefused ?? Effect.void;
           // The account only knows the ordinary allowance, never a sharing cap's reset.
           if (limit.sharing !== undefined)
             return { resetAt: null, code: limit.sharing.code, message: limit.sharing.message };
@@ -6534,13 +6538,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           );
           const resetAt = (yield* known) ?? codexMessageResetAt(limit.text, now, codexZone);
           if (resetAt !== null) return { resetAt };
-          yield* readUsageLimitReset;
+          // An app-server that dies meanwhile can interrupt the read; the refusal still stands.
+          yield* Effect.exit(readUsageLimitReset);
           return { resetAt: yield* known };
         });
 
         const refuseTurnStart = (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
           Effect.fnUntraced(function* (cause: unknown) {
-            const usageLimit = yield* refusedStartLimit(cause);
+            const usageLimit = yield* refusedStartLimit(turnInput, cause);
             return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
               driver: CODEX_PROVIDER,
               threadId: turnInput.threadId,

@@ -1630,6 +1630,7 @@ export const layer: Layer.Layer<
         const childSnapshotPendingWork = new Set<ProviderThreadId>();
         let rootTurnOwnershipChecked = false;
         const promptAccepted = yield* Deferred.make<boolean>();
+        const startRefused = yield* Ref.make(false);
         const usage = makeTurnUsageCheckpoints();
         // The turn and threshold whose background compaction trigger was last stored at once.
         let compactionTrigger: string | undefined;
@@ -2805,6 +2806,9 @@ export const layer: Layer.Layer<
                     if (runtimeLost) yield* endWorkLostAfterRootRun(completedAt);
                     return;
                   }
+                  // The refusal says why the run failed, and its error settles the run.
+                  if ((yield* Ref.get(startRefused)) && !(yield* Deferred.await(promptAccepted)))
+                    return;
                   const providerThread = yield* Ref.get(latestProviderThread);
                   const terminal = yield* Ref.get(terminalEvent);
                   const pendingTurn = flushingUsage ?? usage.finish()?.providerTurn;
@@ -3026,6 +3030,7 @@ export const layer: Layer.Layer<
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
+          onStartRefused: Ref.set(startRefused, true),
           ...(appContext.length === 0 ? {} : { appContext }),
           ...(input.readLatestProviderTurnOrdinal === undefined
             ? {}
