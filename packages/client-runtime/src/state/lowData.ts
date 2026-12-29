@@ -162,11 +162,15 @@ export function createLowDataModeAtom<R, E>(input: {
         ]),
       ),
   ).pipe(Atom.withEquality<LowDataView["links"]>(sameLinks));
-  const viewAtom = Atom.make((get): LowDataView => ({
-    mode: get(input.modeAtom),
-    metered: get(input.meteredAtom),
-    links: get(linksAtom),
-  }));
+  const viewAtom = Atom.make((get): LowDataView => {
+    const mode = get(input.modeAtom);
+    return {
+      mode,
+      // Asking the system can start a process, so only the mode that needs the answer does.
+      metered: mode === "automatic" ? get(input.meteredAtom) : null,
+      links: get(linksAtom),
+    };
+  });
   return input.runtime
     .atom((get) => {
       const { registry } = get;

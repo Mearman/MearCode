@@ -11,7 +11,8 @@ import type { SavedThreadCopy } from "../platform/savedThreadCopy.ts";
 import { THREAD_CACHE_MAX_JSON_LENGTH } from "../platform/threadCacheEncoding.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
-import { threadsThatWentIdle, type SeenThread } from "./idleThreadPages.ts";
+import { MAX_IDLE_PAGES, threadsThatWentIdle, type SeenThread } from "./idleThreadPages.ts";
+import { lowDataAtom, syncRequestsAtom } from "./lowData.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { EnvironmentShellStatus } from "./shell.ts";
 import { threadHasUnseenCompletion } from "./threadListLayout.ts";
@@ -66,6 +67,10 @@ export interface ThreadPageView {
   readonly reading: ReadonlySet<EnvironmentId>;
   /** Keys of the threads whose copies stay, whatever they are worth. */
   readonly kept: ReadonlySet<string>;
+  /** Machines that are asked for nothing now. What there is to save waits. */
+  readonly paused: ReadonlySet<EnvironmentId>;
+  /** How often a person asked to sync, which lets a paused machine finish what waits. */
+  readonly syncs: number;
 }
 
 /** Lower tiers go first, and within one the newest. */
@@ -174,6 +179,8 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
   const failures = new Map<string, number>();
   const pending = new Set<EnvironmentId>();
   const working = new Set<EnvironmentId>();
+  /** Paused machines that finish what waits, since a person asked to sync. */
+  const synced = new Set<EnvironmentId>();
 
   const listCopies = Effect.fn("ThreadPageSaver.listCopies")(function* (
     environmentId: EnvironmentId,
@@ -301,16 +308,20 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
       : window.from + limits.linkWindowMs - nowMs;
   };
 
+  const isPaused = (environmentId: EnvironmentId) =>
+    view?.paused.has(environmentId) === true && !synced.has(environmentId);
+
+  const hasWork = (environmentId: EnvironmentId) =>
+    view?.ahead === true ? pending.has(environmentId) : (idle.get(environmentId)?.length ?? 0) > 0;
+
   const mayStart = (environmentId: EnvironmentId) =>
-    view?.ahead !== true
-      ? (idle.get(environmentId)?.length ?? 0) > 0
-      : view.live.has(environmentId) &&
-        !view.reading.has(environmentId) &&
-        pending.has(environmentId);
+    hasWork(environmentId) &&
+    !isPaused(environmentId) &&
+    (view?.ahead !== true || (view.live.has(environmentId) && !view.reading.has(environmentId)));
 
   /** With `ahead` off: the pages of threads seen to stop working, and nothing else. */
   const saveIdle = Effect.fn("ThreadPageSaver.saveIdle")(function* (environmentId: EnvironmentId) {
-    while (view?.ahead !== true) {
+    while (view?.ahead !== true && !isPaused(environmentId)) {
       const ref = idle.get(environmentId)?.shift();
       if (ref === undefined) return;
       stopped.delete(threadKey(ref));
@@ -434,7 +445,12 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         ),
         Effect.ensuring(Effect.sync(() => working.delete(environmentId))),
         // What changed as it ended found it still working.
-        Effect.andThen(Effect.suspend(() => start(environmentId))),
+        Effect.andThen(
+          Effect.suspend(() => {
+            if (!hasWork(environmentId)) synced.delete(environmentId);
+            return start(environmentId);
+          }),
+        ),
         Effect.forkIn(scope),
         Effect.asVoid,
       );
@@ -456,7 +472,10 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         for (const thread of changed) {
           if (versions.get(keyOf(thread)) !== versionOf(thread)) justFinished.delete(keyOf(thread));
         }
-        for (const ref of next.ahead ? went.idle : []) justFinished.add(threadKey(ref));
+        // Those that finish while their machine is paused add up, so they keep to the budget.
+        for (const ref of next.ahead ? went.idle : []) {
+          if (!next.paused.has(ref.environmentId)) justFinished.add(threadKey(ref));
+        }
         for (const ref of went.stopped) {
           stopped.set(threadKey(ref), nowMs);
           pending.add(ref.environmentId);
@@ -465,7 +484,14 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         if (!next.ahead) {
           for (const ref of went.idle) {
             const queued = idle.get(ref.environmentId) ?? [];
-            idle.set(ref.environmentId, [...queued, ref]);
+            idle.set(
+              ref.environmentId,
+              next.paused.has(ref.environmentId)
+                ? [...queued.filter(({ threadId }) => threadId !== ref.threadId), ref].slice(
+                    -MAX_IDLE_PAGES,
+                  )
+                : [...queued, ref],
+            );
           }
         }
         for (const thread of changed) {
@@ -485,6 +511,9 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         switched = Deferred.makeUnsafe<void>();
         yield* Deferred.succeed(waits, undefined);
       }
+      if (previous !== undefined && next.syncs !== previous.syncs) {
+        for (const environmentId of next.paused) synced.add(environmentId);
+      }
       for (const environmentId of new Set(next.threads.map((thread) => thread.environmentId))) {
         const joined = next.live.has(environmentId) && previous?.live.has(environmentId) !== true;
         if (joined) {
@@ -501,6 +530,9 @@ export const runThreadPageSaver = Effect.fn("ThreadPageSaver.run")(function* <E,
         if (nudge !== undefined && (joined || changedMachines.has(environmentId))) {
           nudges.delete(environmentId);
           yield* Deferred.succeed(nudge, undefined);
+        }
+        if (!next.paused.has(environmentId) || !hasWork(environmentId)) {
+          synced.delete(environmentId);
         }
         yield* start(environmentId);
       }
@@ -559,12 +591,20 @@ export function createThreadPageSaverAtom<R, E>(input: {
         ...get(input.allThreadsAtom).filter(waitsForPerson).map(keyOf),
       ]),
   ).pipe(Atom.withEquality<ReadonlySet<string>>(sameSet));
+  const pausedAtom = Atom.make(
+    (get): ReadonlySet<EnvironmentId> =>
+      new Set(
+        [...get(environmentIdsAtom)].filter((environmentId) => get(lowDataAtom(environmentId))),
+      ),
+  ).pipe(Atom.withEquality<ReadonlySet<EnvironmentId>>(sameSet));
   const viewAtom = Atom.make((get): ThreadPageView => ({
     threads: get(input.threadsAtom),
     ahead: get(input.aheadAtom),
     live: get(liveAtom),
     reading: get(readingAtom),
     kept: get(keptAtom),
+    paused: get(pausedAtom),
+    syncs: get(syncRequestsAtom),
   }));
   return input.runtime
     .atom((get) =>

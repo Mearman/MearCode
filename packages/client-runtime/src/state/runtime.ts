@@ -11,6 +11,7 @@ import {
   nextSessionGeneration,
   type SessionGeneration,
 } from "./environmentSessions.ts";
+import { lowDataAtom, syncRequestsAtom } from "./lowData.ts";
 import { reuseUnchanged } from "./serverConfigProjection.ts";
 export { runStreamInEnvironment, followStreamInEnvironment } from "./environmentStreams.ts";
 import {
@@ -115,6 +116,8 @@ interface EnvironmentQueryAtomOptions<Input, A, E, R> extends Omit<
   readonly staleTimeMs?: number;
   readonly idleTtlMs?: number;
   readonly refreshIntervalMs?: number;
+  /** Keeps `refreshIntervalMs` in low-data mode, for a reader that a person opened to watch. */
+  readonly refreshesInLowData?: boolean;
   /** Each change of the returned signal refreshes the query; `query` is the data it refreshes. */
   readonly refreshTrigger?: (
     target: {
@@ -635,12 +638,23 @@ const refreshOnSignalWhileRead =
   };
 
 const refreshEveryUntilFinal =
-  <V>(intervalMs: number, isFinal: (value: V) => boolean) =>
-  <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> =>
-    Atom.transform(
+  <V>(intervalMs: number, isFinal: (value: V) => boolean, pausedAtom: Atom.Atom<boolean> | null) =>
+  <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> => {
+    const syncsSeen = new WeakMap<AtomRegistry.AtomRegistry, number>();
+    return Atom.transform(
       self,
       (get) => {
         const value = get(self);
+        if (pausedAtom !== null) {
+          const syncs = get(syncRequestsAtom);
+          const isAsked =
+            Option.isSome(get.self()) && syncsSeen.get(get.registry) !== syncs && !isFinal(value);
+          syncsSeen.set(get.registry, syncs);
+          if (get(pausedAtom)) {
+            if (isAsked) get.refresh(self);
+            return value;
+          }
+        }
         if (!isFinal(value)) {
           // oxlint-disable-next-line effecttsgo/global-timers -- Mirrors `Atom.withRefresh`, outside an Effect runtime.
           const handle = setTimeout(() => get.refresh(self), intervalMs);
@@ -650,6 +664,7 @@ const refreshEveryUntilFinal =
       },
       { initialValueTarget: self },
     );
+  };
 
 const isStale = (result: AsyncResult.AsyncResult<unknown, unknown>, staleTimeMs: number) => {
   if (result.waiting) return false;
@@ -967,7 +982,13 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
       const intervalQuery =
         options.refreshIntervalMs === undefined
           ? cache
-          : cache.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, isFinal));
+          : cache.pipe(
+              refreshEveryUntilFinal(
+                options.refreshIntervalMs,
+                isFinal,
+                options.refreshesInLowData === true ? null : lowDataAtom(target.environmentId),
+              ),
+            );
       const refreshTrigger = options.refreshTrigger?.(target, cache);
       const active =
         refreshTrigger === undefined
@@ -1111,6 +1132,7 @@ export function createEnvironmentRpcQueryAtomFamily<
     readonly staleTimeMs?: number;
     readonly idleTtlMs?: number;
     readonly refreshIntervalMs?: number;
+    readonly refreshesInLowData?: boolean;
     readonly refreshTrigger?: (target: {
       readonly environmentId: EnvironmentIdType;
       readonly input: EnvironmentRpcInput<TTag>;
@@ -1127,6 +1149,9 @@ export function createEnvironmentRpcQueryAtomFamily<
     ...(options.refreshIntervalMs === undefined
       ? {}
       : { refreshIntervalMs: options.refreshIntervalMs }),
+    ...(options.refreshesInLowData === undefined
+      ? {}
+      : { refreshesInLowData: options.refreshesInLowData }),
     ...(options.refreshTrigger === undefined ? {} : { refreshTrigger: options.refreshTrigger }),
     ...(options.isFinal === undefined ? {} : { isFinal: options.isFinal }),
     ...(options.onAnswer === undefined ? {} : { onAnswer: options.onAnswer }),

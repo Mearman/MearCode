@@ -7,7 +7,7 @@ import { isThreadRunWorking } from "./threadInbox.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 
 // A reconnect after a long absence can report many finished threads at once.
-const MAX_IDLE_PAGES_PER_UPDATE = 8;
+export const MAX_IDLE_PAGES = 8;
 
 type ListedThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "settledOverride"> &
   Parameters<typeof isThreadRunWorking>[0] &
@@ -68,7 +68,7 @@ export function threadsThatWentIdle(
         (thread) => thread.settledOverride !== "settled" && !effectiveSnoozed(thread, { now }),
       )
       .sort((left, right) => finishedAt(right).localeCompare(finishedAt(left)))
-      .slice(0, MAX_IDLE_PAGES_PER_UPDATE)
+      .slice(0, MAX_IDLE_PAGES)
       .map(refOf),
   };
 }

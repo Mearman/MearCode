@@ -1749,6 +1749,7 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetProcessResourceHistory,
       staleTimeMs: 5_000,
       refreshIntervalMs: 5_000,
+      refreshesInLowData: true,
       idleTtlMs: 0,
       execute: (input, _emit, previous) => {
         const sinceTimestamp = diagnosticsHistorySinceTimestamp(previous, input);
@@ -1929,6 +1930,7 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetResourceTelemetryHistory,
       staleTimeMs: 5_000,
       refreshIntervalMs: 5_000,
+      refreshesInLowData: true,
       idleTtlMs: 0,
       execute: (input, _emit, previous) => {
         const sinceTimestamp = diagnosticsHistorySinceTimestamp(previous, input);
