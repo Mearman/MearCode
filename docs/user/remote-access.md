@@ -36,6 +36,8 @@ Environments use their machine's name. To rename one on every device, choose **R
 
 Every machine also has a fingerprint that stays the same when it is renamed, updated or moved to another address. **Settings → Sharing & access** shows it for the selected machine, on mobile the machine's page in Settings does, and `mearcode environment fingerprint` prints it on the machine itself (add `--base-dir` if its server uses another data folder). If the two differ, this device is connected to another machine. A match does not prove that nobody is in between, because anyone who can reach a machine can copy its fingerprint. A copy of a machine's database without its `userdata/secrets` folder is a new machine with its own fingerprint.
 
+If a machine says that it has no identity key to show, its server log says why. First check that the user who runs the server can read `userdata/secrets/machine-identity-ed25519-private-key.bin` in its data folder. If the file is damaged, restore it from a backup. Either way the fingerprint comes back within a minute. If there is no backup, delete the file and restart the server. The machine then has a new fingerprint and counts as a new machine, so compare it again on your devices.
+
 ### Approve new devices
 
 By default, any device signed into your T3 Connect account can connect. Turn on **Require approval for new devices** in **Settings → Sharing & access** on the host so new devices must present a short code (valid 10 minutes) that you approve from an existing device or via `mearcode auth connect-device approve <code>`. Revoke devices anytime in **Settings → Sharing & access** or `mearcode auth connect-device revoke <code>`.
