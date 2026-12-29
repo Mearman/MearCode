@@ -95,8 +95,8 @@ export const axe = async (...args: string[]) => {
     catch (error) {
       const text = String((error as { stderr?: string }).stderr ?? error); console.log(`AXE ${args[0]} ${attempt} ${text.trim().slice(0, 160)}`);
       if (/may have been sent/.test(text)) return;
-      if (!/No input was sent/.test(text) || attempt === 8) throw error;
-      await sleep(3000);
+      if (!/No input was sent/.test(text) || attempt === 30) throw error;
+      await sleep(8000);
     }
   }
 };

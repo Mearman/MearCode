@@ -5,14 +5,14 @@
   "ios": [
     {
       "app": "nitro",
-      "name": "405b",
-      "only": "^(405|404|401 stop)",
+      "name": "405c",
+      "only": "^405 offline",
       "build": "52395628798",
       "device": "iPhone 17 Pro"
     },
     {
       "app": "expo",
-      "name": "405b",
+      "name": "405c",
       "only": "^405 (at the|offline)",
       "build": "52395628798",
       "device": "iPhone 17 Pro"

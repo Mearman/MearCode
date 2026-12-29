@@ -144,16 +144,17 @@ await section("405 offline, links and quoting", async () => {
   await fresh([A.pairingUrl]); await sleep(8000); D.home(); await sleep(4000); D.stop();
   await A.link("cut"); await D.launch(); await openThread(A.environmentId, id, "Off the network"); await sleep(5000); const list = await cap("405-offline");
   check(`405 ${APPNAME}: with the machine offline, a thread that was never opened shows its title and newest message`, has(list, text), say(list, /copy|offline|connect|loading/i));
-  await A.link("join"); await A.holdThread(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Off the network"); await sleep(4000);
+  await A.link("join"); await sleep(2000);
+  await A.holdThread(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Off the network", message.id); await sleep(3500); await cap("405-link-held"); await A.release(id); await gone(LOADING); await sleep(5000);
+  const linked = await cap("405-link-loaded"); const node = find(linked, text); const { height } = await D.size();
+  check(`405 ${APPNAME}: a message link to the newest reply lands on it`, onScreen(node, height), node && [node.y, node.h, height]);
+  await A.holdThread(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Off the network"); await sleep(4000);
   const hold = async (name: string) => { const node = find(await nodes(), text)!; const x = Math.round(node.x + Math.min(node.w / 2, 300)), y = Math.round(node.y + node.h - Math.min(30, node.h / 2)); if (ios) await D.axe("touch", "-x", String(x), "-y", String(y), "--down", "--up", "--delay", "1.2"); else D.adb("shell", "input", "swipe", String(x), String(y), String(x), String(y), "1200"); await sleep(2500); return cap(name); };
   const menu = await hold("405-select-held"); if (!ios) D.back(); await sleep(1500);
   await A.release(id); D.stop(); await D.launch(); await openThread(A.environmentId, id, "Off the network"); await gone(LOADING); await sleep(3000);
   const loaded = await hold("405-select-loaded"); if (!ios) D.back();
   const QUOTE = /quote/i;
   check(`405 ${APPNAME}: selected text in the provisional row offers no quoting`, !menu.some((node) => QUOTE.test(node.label)), { held: say(menu, /quote|copy|select|share/i), loaded: say(loaded, /quote|copy|select|share/i) });
-  await A.holdThread(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Off the network", message.id); await sleep(3500); await cap("405-link-held"); await A.release(id); await gone(LOADING); await sleep(5000);
-  const linked = await cap("405-link-loaded"); const node = find(linked, text); const { height } = await D.size();
-  check(`405 ${APPNAME}: a message link to the newest reply lands on it`, onScreen(node, height), node && [node.y, node.h, height]);
 });
 await section("405 large screen", async () => {
   if (ios) return;
