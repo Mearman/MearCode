@@ -1,0 +1,53 @@
+{
+  "android": [],
+  "ios": [],
+  "dist": [
+    {
+      "name": "now",
+      "ref": "v0.31.0"
+    },
+    {
+      "name": "before-333",
+      "ref": "v0.19.0"
+    },
+    {
+      "name": "before-443",
+      "ref": "d91b193f241ca7865122f293313f5423536dbc1c"
+    }
+  ],
+  "web": [
+    {
+      "name": "339",
+      "dist": "now",
+      "only": "^339"
+    },
+    {
+      "name": "405-419",
+      "dist": "now",
+      "only": "^(405|419)"
+    },
+    {
+      "name": "446",
+      "dist": "now",
+      "only": "^446"
+    },
+    {
+      "name": "before-339",
+      "dist": "before-333",
+      "only": "^339 waiting",
+      "shots": "1"
+    },
+    {
+      "name": "before-405-446",
+      "dist": "before-443",
+      "only": "^(405|446)",
+      "shots": "1"
+    },
+    {
+      "name": "desktop",
+      "dist": "",
+      "only": "^339",
+      "desktop": true
+    }
+  ]
+}

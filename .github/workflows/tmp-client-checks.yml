@@ -1,0 +1,168 @@
+name: Temporary client checks
+on:
+  push:
+    branches: [tmp/client-checks]
+    paths: [.github/workflows/tmp-client-checks.yml, "scripts/cc/*.ts", scripts/cc/plan.json]
+permissions:
+  contents: read
+  actions: read
+env:
+  T3CODE_TELEMETRY_ENABLED: "false"
+  CHECK_ROOT: /tmp/check
+  T3_CHECK_CONTROL: /tmp/check/control
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      android: ${{ steps.plan.outputs.android }}
+      web: ${{ steps.plan.outputs.web }}
+      ios: ${{ steps.plan.outputs.ios }}
+      dist: ${{ steps.plan.outputs.dist }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: plan
+        run: for k in android web ios dist; do echo "$k=$(jq -c ".$k" scripts/cc/plan.json)" >> "$GITHUB_OUTPUT"; done
+  android:
+    name: Android ${{ matrix.app }} ${{ matrix.only }}
+    needs: plan
+    if: needs.plan.outputs.android != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.android) }}
+    env:
+      CHECK_APP: ${{ matrix.app }}
+      CHECK_PLATFORM: android
+      CHECK_BINARY: /tmp/now/app.apk
+      CHECK_BINARY_BEFORE: /tmp/before/app.apk
+      ONLY: ${{ matrix.only }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts... --filter=t3...
+          save-pnpm-store: false
+      - name: Fetch what is needed
+        run: |
+          mkdir -p "$CHECK_ROOT" /tmp/now /tmp/before
+          gh run download ${{ matrix.build }} -R "$GITHUB_REPOSITORY" -n "apk-$CHECK_APP-v0.31.0" -D /tmp/now
+          gh run download ${{ matrix.build }} -R "$GITHUB_REPOSITORY" -n "apk-$CHECK_APP-v0.30.0" -D /tmp/before || echo "no older build"
+          read -r tag sum repo < <(jq -r '[.tag, .archives["linux-x64"], .repository] | join(" ")' scripts/stock-decode/pin.json)
+          mkdir -p /tmp/stock && curl -fsSL "${repo%.git}/releases/download/$tag/t3-${tag#v}-linux-x64.tar.gz" -o /tmp/stock.tgz
+          echo "$sum  /tmp/stock.tgz" | sha256sum -c - && tar -xzf /tmp/stock.tgz -C /tmp/stock
+          echo "STOCK=$(find /tmp/stock -type f -name t3 -perm -u+x | head -1)" >> "$GITHUB_ENV"
+          curl -fsSL https://get.maestro.mobile.dev | bash > /dev/null; echo "MAESTRO=$HOME/.maestro/bin/maestro" >> "$GITHUB_ENV"
+          node scripts/cc/patch.ts
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          s="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$s/sdkmanager" --install "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" > /dev/null
+          echo no | "$s/avdmanager" create avd -n check -k "system-images;android-35;google_apis;x86_64" -d pixel_7
+          nohup "$ANDROID_HOME/emulator/emulator" -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 180 "$ANDROID_HOME/platform-tools/adb" wait-for-device || { cat emulator.log; exit 1; }
+          timeout 400 bash -c 'until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -40 emulator.log; exit 1; }
+      - name: Check
+        run: timeout -k 10 4500 node scripts/cc/mobile.ts || { tail -30 "$CHECK_ROOT"/server-*.log; exit 1; }
+      - name: Gather
+        if: always()
+        run: mkdir -p "$CHECK_ROOT/out" && cp "$CHECK_ROOT"/server-*.log "$CHECK_ROOT"/link-*.jsonl "$CHECK_ROOT/out/" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-${{ matrix.app }}-${{ matrix.name }}
+          path: /tmp/check/out
+          retention-days: 3
+  dist:
+    name: Web client ${{ matrix.ref }}
+    needs: plan
+    if: needs.plan.outputs.web != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.dist) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/web... --filter=@t3tools/monorepo
+          save-pnpm-store: false
+      - run: cd apps/web && vp run build > /tmp/build.log 2>&1 || { tail -40 /tmp/build.log; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.name }}
+          path: apps/web/dist
+          retention-days: 3
+  web:
+    name: Web ${{ matrix.name }}
+    needs: [plan, dist]
+    if: ${{ !cancelled() && needs.plan.outputs.web != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.web) }}
+    env:
+      ONLY: ${{ matrix.only }}
+      SHOTS_ONLY: ${{ matrix.shots }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts... --filter=t3... ${{ matrix.desktop && '--filter=@t3tools/desktop... --filter=@t3tools/web... --filter=@t3tools/monorepo' || '' }}
+          save-pnpm-store: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !matrix.desktop }}
+        with:
+          name: dist-${{ matrix.dist }}
+          path: apps/web/dist
+      - name: Prepare
+        run: |
+          mkdir -p "$CHECK_ROOT/out" /tmp/stock
+          read -r tag sum repo < <(jq -r '[.tag, .archives["linux-x64"], .repository] | join(" ")' scripts/stock-decode/pin.json)
+          curl -fsSL "${repo%.git}/releases/download/$tag/t3-${tag#v}-linux-x64.tar.gz" -o /tmp/stock.tgz
+          echo "$sum  /tmp/stock.tgz" | sha256sum -c - && tar -xzf /tmp/stock.tgz -C /tmp/stock
+          echo "STOCK=$(find /tmp/stock -type f -name t3 -perm -u+x | head -1)" >> "$GITHUB_ENV"
+          node scripts/cc/patch.ts
+          if [ "${{ matrix.desktop }}" = true ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq libsecret-1-dev pkg-config xvfb > /dev/null
+            vp run --filter @t3tools/desktop ensure:electron
+            vp run build:desktop > "$CHECK_ROOT/build.log" 2>&1 || { tail -40 "$CHECK_ROOT/build.log"; exit 1; }
+            echo "DESKTOP=$(node -p "require('./apps/desktop/node_modules/electron')")" >> "$GITHUB_ENV"
+          else
+            node scripts/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium > /dev/null
+            echo "CHROME=$(find ~/.cache/ms-playwright -name 'chrome-headless-shell' -type f | head -1)" >> "$GITHUB_ENV"
+          fi
+      - name: Check
+        run: |
+          run=(timeout -k 10 2400 node scripts/cc/web.ts)
+          if [ -n "${DESKTOP:-}" ]; then run=(xvfb-run -a -s "-screen 0 1440x960x24" "${run[@]}"); fi
+          "${run[@]}" || { tail -30 "$CHECK_ROOT"/server-*.log; exit 1; }
+      - name: Gather
+        if: always()
+        run: cp "$CHECK_ROOT"/server-*.log "$CHECK_ROOT"/link-*.jsonl "$CHECK_ROOT/out/" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: web-${{ matrix.name }}
+          path: /tmp/check/out
+          retention-days: 3
