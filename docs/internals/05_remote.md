@@ -91,7 +91,9 @@ A launch gives its server an ID, `serve --launch-id`, and records it. The record
 process with that ID in its arguments. A host wrapper can spawn the server instead of replacing
 itself, and either can outlive the other, so the recorded PID and its children are not enough. Home
 and port are not enough either: after a server is gone, another connection's server can get the same
-ones. A server launched by a release without the ID is the recorded process and those below it.
+ones. A server launched by a release without the ID is the recorded process, and for the two scripts also
+those below it; the desktop app takes only the recorded one. A PID can be reused, so a recorded
+process is not the server if its ID is in the managed record of another connection.
 
 The server's runtime record is what says that it has answered: it is written after the first answer
 and removed on a clean exit.

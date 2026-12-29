@@ -151,12 +151,19 @@ const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* ()
     if ((yield* read(path.join(key, "managed"))) !== "managed") continue;
     const pid = yield* read(path.join(key, "pid"));
     const [startPid, version, , state] = (yield* read(path.join(key, "starting"))).split(" ");
+    const [idPid, id] = (yield* read(path.join(key, "server-id"))).split(" ");
+    const recorded = processes.find((process) => process.pid === Number(pid));
+    // An ID counts only with the PID it was written for, and not if a released app has launched its
+    // server with that PID since: that one has none.
+    const launchId =
+      idPid === pid && id && recorded?.command.includes(" --launch-id ") !== false
+        ? ` --launch-id ${id} `
+        : undefined;
     const timedOut =
+      launchId !== undefined &&
       startPid === pid &&
       state === "timed-out" &&
       !isRunningDatabaseMigrations(yield* read(path.join(key, "server.log")));
-    const [idPid, id] = (yield* read(path.join(key, "server-id"))).split(" ");
-    const launchId = idPid === pid && id ? ` --launch-id ${id} ` : undefined;
     servers.push({
       pid: Number(pid),
       processes: processes.flatMap((process) =>
