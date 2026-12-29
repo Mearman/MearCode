@@ -65,10 +65,13 @@ const readShells = Effect.fnUntraced(function* () {
 });
 
 /** Null for a thread the server cannot load, such as one deleted since it was listed. */
-const readThread = (threadId: OrchestrationV2ThreadShell["id"]) =>
+const readThread = (
+  threadId: OrchestrationV2ThreadShell["id"],
+  fields: ReadonlyArray<"runs" | "subagents" | "messages">,
+) =>
   request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, {
     threadId,
-    fields: ["runs", "subagents"],
+    fields,
   }).pipe(
     Effect.retry({ times: 1 }),
     Effect.catchTags({ OrchestrationV2GetThreadProjectionError: () => Effect.succeed(null) }),
@@ -148,9 +151,12 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
     else addTurn(shell.id, shell.latestRunStartedAt, shell.latestRunCompletedAt);
   }
 
+  // Prompts older than a machine's stored runs exist only as messages with no run.
+  const runless: Array<OrchestrationV2ThreadShell["id"]> = [];
+  const firstRunAt = new Map<string, number>();
   let isComplete = true;
   const read = Effect.fnUntraced(function* (id: OrchestrationV2ThreadShell["id"]) {
-    const projection = yield* readThread(id);
+    const projection = yield* readThread(id, ["runs", "subagents"]);
     if (projection === null) {
       isComplete = false;
       return true;
@@ -161,6 +167,7 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
     for (const run of projection.runs) {
       addTurn(id, run.startedAt, run.completedAt);
       const at = DateTime.toEpochMillis(run.requestedAt);
+      firstRunAt.set(id, Math.min(at, firstRunAt.get(id) ?? at));
       if (!CLIENT_MESSAGE_ID.test(run.userMessageId) || !within(at, FROM)) continue;
       const driver = driverOf(run.providerInstanceId);
       const m = indexOf(driver, run.modelSelection.model);
@@ -184,11 +191,45 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
         ...(to === undefined ? {} : { to }),
       });
     }
+    if (projection.runs.length === 0) runless.push(id);
     return true;
+  });
+  /** The prompts of a thread that no run stands for, counted as the server's own read counts them. */
+  const readRunlessPrompts = Effect.fnUntraced(function* (id: OrchestrationV2ThreadShell["id"]) {
+    // Imported history was typed in another app or on another computer.
+    if (id.startsWith("import:") || id.startsWith("thread:import:")) return;
+    const projection = yield* readThread(id, ["messages"]);
+    if (projection === null) {
+      isComplete = false;
+      return;
+    }
+    const driver = driverOf(projection.thread.providerInstanceId);
+    for (const message of projection.messages) {
+      const at = DateTime.toEpochMillis(message.createdAt);
+      if (message.role !== "user" || message.createdBy !== "user" || message.runId !== null) continue;
+      if (message.scheduledTaskId !== undefined || !within(at, FROM)) continue;
+      const untyped =
+        message.text.trimStart().startsWith("/") || message.id.startsWith("async-answer:");
+      prompts.push({
+        t: thread(id),
+        at,
+        f: familyOf(driver, projection.thread.modelSelection.model),
+        ...(message.creationSource === "mobile" ? { phone: 1 } : {}),
+        ...(untyped ? { untyped: 1 } : {}),
+      });
+    }
   });
   const [first, ...rest] = own;
   if (first !== undefined && !(yield* read(first))) return null;
   yield* Effect.forEach(rest, read, { concurrency: THREADS_AT_ONCE, discard: true });
+  // Messages carry their whole text, so read them only where they can hold a prompt no run does:
+  // threads without runs, and threads made before the machine stored its first run.
+  const runsFrom = [...firstRunAt.values()].reduce((a, b) => Math.min(a, b), Infinity);
+  const older = own.filter((id) => firstRunAt.has(id) && millis(shells.get(id)!.createdAt)! < runsFrom);
+  yield* Effect.forEach([...runless, ...older], readRunlessPrompts, {
+    concurrency: THREADS_AT_ONCE,
+    discard: true,
+  });
 
   return {
     threads: Array.from(threads.keys()),
