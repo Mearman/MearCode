@@ -411,6 +411,7 @@ it("attributes hourly demand to each project and repository once across repeated
     [environment("a", report), environment("b", report)],
     USAGE_CONTRACT_VERSION,
   );
+  expect(usage.totalTokens).toBe(2320);
   expect(usage.byProject.get("two")?.totalTokens).toBe(1160);
   expect(usage.byRepo.get("org/service")?.byUtcHour.get(10)).toBe(2320);
   expect(usage.byRepo.get("org/service")?.byWeekday.get(5)).toBe(2320);
