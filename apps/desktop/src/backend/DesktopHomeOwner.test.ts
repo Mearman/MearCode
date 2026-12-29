@@ -402,12 +402,20 @@ describe("DesktopHomeOwner.sshServerProcesses", () => {
   it.each(ownershipCases)("finds the server of a record with $name", ({ processes, records }) => {
     const names = [...Object.keys(processes), "gone"];
     const pidOf = (name: string) => names.indexOf(name) + 2;
-    const running = Object.entries(processes).map(([name, { launchId, elsewhere }]) => ({
-      pid: pidOf(name),
-      port: elsewhere === "port" ? "3999" : "3773",
-      home: elsewhere === "home" ? "/home/me/.t3-dev" : "/home/me/.t3",
-      launchId,
-    }));
+    const running = Object.entries(processes).map(([name, process]) => {
+      const { launchId, elsewhere, extraArgument } = process;
+      const server = DesktopHomeOwner.parseSshServe(
+        [
+          "node /opt/t3 serve --host 127.0.0.1",
+          `--port ${elsewhere === "port" ? "3999" : "3773"}`,
+          `--base-dir ${elsewhere === "home" ? "/home/me/.t3-dev" : "/home/me/.t3"}`,
+          ...(launchId === undefined ? [] : [`--launch-id ${launchId}`]),
+          ...(extraArgument === true ? ["--log-level debug"] : []),
+        ].join(" "),
+      );
+      assert.isDefined(server);
+      return { pid: pidOf(name), ...server };
+    });
     const parents = new Map(
       Object.entries(processes).map(([name, { below }]) => [
         pidOf(name),

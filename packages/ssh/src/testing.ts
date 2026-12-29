@@ -10,6 +10,8 @@ export interface OwnershipProcess {
   readonly launchId?: string;
   /** Not the port and the home that the records have. */
   readonly elsewhere?: "port" | "home";
+  /** A host wrapper can add an argument to the command that it passes on. */
+  readonly extraArgument?: boolean;
   /** Named by its parent, another of the case's processes. */
   readonly below?: string;
 }
@@ -43,6 +45,14 @@ export const ownershipCases: ReadonlyArray<OwnershipCase> = [
   {
     name: "an ID: its own server below a wrapper",
     processes: { wrapper: { launchId: ID_1 }, p: { launchId: ID_1, below: "wrapper" } },
+    records: [{ key: "a", pid: "wrapper", launchId: ID_1, server: ["wrapper", "p"] }],
+  },
+  {
+    name: "an ID: its own server, to which its wrapper passed another argument",
+    processes: {
+      wrapper: { launchId: ID_1 },
+      p: { launchId: ID_1, extraArgument: true, below: "wrapper" },
+    },
     records: [{ key: "a", pid: "wrapper", launchId: ID_1, server: ["wrapper", "p"] }],
   },
   {
@@ -150,6 +160,11 @@ export const ownershipCases: ReadonlyArray<OwnershipCase> = [
     records: [{ key: "a", pid: "p", server: ["p"] }],
   },
   {
+    name: "no ID: a released app's server with another argument",
+    processes: { p: { extraArgument: true } },
+    records: [{ key: "a", pid: "p", server: ["p"] }],
+  },
+  {
     name: "no ID: a released app's server below a wrapper",
     processes: { wrapper: {}, p: { below: "wrapper" } },
     records: [{ key: "a", pid: "wrapper", server: ["wrapper", "p"] }],
@@ -204,6 +219,17 @@ export const ownershipCases: ReadonlyArray<OwnershipCase> = [
   {
     name: "no ID: a server with an ID at its PID, below the wrapper of a later launch cut short",
     processes: { wrapper: { launchId: ID_1 }, p: { launchId: ID_1, below: "wrapper" } },
+    records: [
+      { key: "a", pid: "p", server: [] },
+      { key: "b", pid: "wrapper", server: ["wrapper", "p"] },
+    ],
+  },
+  {
+    name: "no ID: the same, and the wrapper passed another argument to the server",
+    processes: {
+      wrapper: { launchId: ID_1 },
+      p: { launchId: ID_1, extraArgument: true, below: "wrapper" },
+    },
     records: [
       { key: "a", pid: "p", server: [] },
       { key: "b", pid: "wrapper", server: ["wrapper", "p"] },

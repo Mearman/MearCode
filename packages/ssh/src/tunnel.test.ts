@@ -1945,7 +1945,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ownership-" });
         // Another test on this machine can use the same IDs at the same time.
         const unique = (id: string) => `${id}${process.pid}`;
-        const args = ({ launchId, elsewhere }: OwnershipProcess) => [
+        const args = ({ launchId, elsewhere, extraArgument }: OwnershipProcess) => [
           "serve",
           "--host",
           "127.0.0.1",
@@ -1954,18 +1954,21 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           "--base-dir",
           elsewhere === "home" ? `${home}/.t3-dev` : `${home}/.t3`,
           ...(launchId === undefined ? [] : ["--launch-id", unique(launchId)]),
+          ...(extraArgument === true ? ["--log-level", "debug"] : []),
         ];
         // Prints its own PID, and starts the process below it if there is one.
         const idle = `process.stdout.write(process.pid + "\\n"); setInterval(() => {}, 1 << 30);`;
-        const wrap = `${idle} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(idle)}, ...process.argv.slice(1)], { stdio: "inherit" });`;
+        const wrap = (below: OwnershipProcess) =>
+          `${idle} require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(idle)}, ...${JSON.stringify(args(below))}], { stdio: "inherit" });`;
         const names = new Map<number, string>();
         for (const [name, process_] of Object.entries(processes)) {
           if (process_.below !== undefined) continue;
-          const child = Object.entries(processes).find(([, { below }]) => below === name)?.[0];
+          const [child, belowIt] =
+            Object.entries(processes).find(([, { below }]) => below === name) ?? [];
           const started = yield* realSpawner.spawn(
             ChildProcess.make(process.execPath, [
               "-e",
-              child === undefined ? idle : wrap,
+              belowIt === undefined ? idle : wrap(belowIt),
               ...args(process_),
             ]),
           );
