@@ -2351,12 +2351,11 @@ function messageIdForTurnItem(item: OrchestrationV2TurnItem): string | null {
   }
 }
 
-function sortMessagesByTurnItemOrder(
-  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
-  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
-  runs: ReadonlyArray<OrchestrationV2Run>,
+/** Gives each message the ordinal of the first of `turnItems` that names it, unless it has a lower one. */
+function addTurnItemOrdinals(
   messageOrdinals: Map<string, number>,
-): Array<OrchestrationV2ConversationMessage> {
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) {
   for (const turnItem of turnItems) {
     const messageId = messageIdForTurnItem(turnItem);
     if (messageId === null) {
@@ -2367,31 +2366,54 @@ function sortMessagesByTurnItemOrder(
       messageOrdinals.set(messageId, turnItem.ordinal);
     }
   }
+}
 
-  // A prompt that never ran has no item, such as a cancelled notice. It goes before the user messages that were sent after it, so that the last one is the latest. Runs number those sent in the same millisecond.
+/** The user messages without an ordinal, and those sent in the same millisecond as one of them. */
+function promptsToPlace(
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  messageOrdinals: ReadonlyMap<string, number>,
+) {
   const prompts = messages.filter((message) => message.role === "user");
-  const neverRan = prompts.filter((message) => !messageOrdinals.has(message.id));
-  if (neverRan.length > 0) {
-    const runOrdinals = new Map(runs.map(({ id, ordinal }) => [id, ordinal]));
-    const sent = ({ createdAt, runId }: OrchestrationV2ConversationMessage) => ({
-      at: DateTime.toEpochMillis(createdAt),
-      run: (runId === null ? undefined : runOrdinals.get(runId)) ?? 0,
-    });
-    const ran = prompts.flatMap((message) => {
-      const ordinal = messageOrdinals.get(message.id);
-      return ordinal === undefined ? [] : [{ ...sent(message), ordinal }];
-    });
-    for (const message of neverRan) {
-      const { at, run } = sent(message);
-      const next = ran.reduce(
-        (first, later) =>
-          later.at > at || (later.at === at && later.run > run)
-            ? Math.min(first, later.ordinal)
-            : first,
-        Infinity,
-      );
-      if (next !== Infinity) messageOrdinals.set(message.id, next);
-    }
+  const sentAt = new Set(
+    prompts
+      .filter(({ id }) => !messageOrdinals.has(id))
+      .map(({ createdAt }) => DateTime.toEpochMillis(createdAt)),
+  );
+  return prompts.filter(({ createdAt }) => sentAt.has(DateTime.toEpochMillis(createdAt)));
+}
+
+/** Sorts by `messageOrdinals`, then by when the message was sent. `runOrdinals` numbers the messages sent in the same millisecond. */
+function sortMessagesByTurnItemOrder(
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  messageOrdinals: Map<string, number>,
+  runOrdinals: ReadonlyMap<string, number>,
+): Array<OrchestrationV2ConversationMessage> {
+  const compareSent = (
+    left: OrchestrationV2ConversationMessage,
+    right: OrchestrationV2ConversationMessage,
+  ) => {
+    const run = ({ runId }: OrchestrationV2ConversationMessage) =>
+      (runId === null ? undefined : runOrdinals.get(runId)) ?? 0;
+    return (
+      DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
+      run(left) - run(right)
+    );
+  };
+
+  // A prompt that never ran has no item, such as a cancelled notice. It shares the ordinal of the first user message that was sent after it, and `compareSent` then puts it before that one, so that the last one sent is the latest.
+  const prompts = messages.filter((message) => message.role === "user");
+  const ran = prompts.flatMap((message) => {
+    const ordinal = messageOrdinals.get(message.id);
+    return ordinal === undefined ? [] : [{ message, ordinal }];
+  });
+  for (const message of prompts) {
+    if (messageOrdinals.has(message.id)) continue;
+    const next = ran.reduce(
+      (first, later) =>
+        compareSent(later.message, message) > 0 ? Math.min(first, later.ordinal) : first,
+      Infinity,
+    );
+    if (next !== Infinity) messageOrdinals.set(message.id, next);
   }
 
   return messages.toSorted((left, right) => {
@@ -2401,13 +2423,7 @@ function sortMessagesByTurnItemOrder(
       return leftOrdinal - rightOrdinal;
     }
 
-    const leftCreatedAt = DateTime.toEpochMillis(left.createdAt);
-    const rightCreatedAt = DateTime.toEpochMillis(right.createdAt);
-    if (leftCreatedAt !== rightCreatedAt) {
-      return leftCreatedAt - rightCreatedAt;
-    }
-
-    return left.id.localeCompare(right.id);
+    return compareSent(left, right) || left.id.localeCompare(right.id);
   });
 }
 
@@ -7971,6 +7987,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? storedTurnItems
             : yield* commandTurnItems(threadId, runs, promptRuns);
         const messageOrdinals = new Map<string, number>();
+        const readMessageOrdinals = Effect.fnUntraced(function* (
+          messageIds: ReadonlyArray<string> | undefined,
+        ) {
+          // Migration 94 indexes exactly this expression, type list and json_valid term: changing
+          // any, even the IN order, silently drops the index. ProjectionStore.test.ts asserts the plan.
+          const rows = yield* sql<{ message_id: string; ordinal: number }>`
+            SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
+              AND json_valid(payload_json)
+              ${messageIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') IN (SELECT value FROM json_each(${encodeIdList(messageIds)}))`}
+            GROUP BY json_extract(payload_json, '$.messageId')
+          `;
+          for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
+        });
         // Only user items can name a user message, so a user-only read needs no assistant items.
         const userOnly = messages.every((message) => message.role === "user");
         // The loaded items already order the messages when they hold every item the lookup reads.
@@ -8000,31 +8031,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               (filter.messageRoles.includes("user") && filter.messageRoles.includes("assistant")))
               ? undefined
               : messages.map((message) => message.id);
-          // Migration 94 indexes exactly this expression, type list and json_valid term: changing
-          // any, even the IN order, silently drops the index. ProjectionStore.test.ts asserts the plan.
-          const rows = yield* sql<{ message_id: string; ordinal: number }>`
-            SELECT json_extract(payload_json, '$.messageId') AS message_id, MIN(ordinal) AS ordinal
-            FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${threadId} AND type IN ('user_message', 'assistant_message')
-              AND json_valid(payload_json)
-              ${loadedMessageIds === undefined ? sql`` : sql`AND json_extract(payload_json, '$.messageId') IN (SELECT value FROM json_each(${encodeIdList(loadedMessageIds)}))`}
-            GROUP BY json_extract(payload_json, '$.messageId')
-          `;
-          for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
+          yield* readMessageOrdinals(loadedMessageIds);
         }
-        // A notification's item does not name its message, and a window can leave the item of a user message out. The item's id follows from the message's.
-        const unnamed =
+        addTurnItemOrdinals(messageOrdinals, turnItems);
+        const unplaced =
           messages.length > 1
-            ? messages.filter(
-                (message) =>
-                  message.role === "user" &&
-                  !messageOrdinals.has(message.id) &&
-                  (window !== undefined || message.notification !== undefined),
-              )
+            ? messages.filter(({ id, role }) => role === "user" && !messageOrdinals.has(id))
             : [];
-        if (unnamed.length > 0) {
+        const isNotice = (message: OrchestrationV2ConversationMessage) =>
+          message.notification !== undefined || message.delegatedCompletion !== undefined;
+        const ordinary = unplaced.filter((message) => !isNotice(message));
+        // A window can leave the item of a user message out.
+        if (window !== undefined && ordinary.length > 0)
+          yield* readMessageOrdinals(ordinary.map(({ id }) => id));
+        // The item of a notification does not name its message, but the item's id follows from the message's.
+        const notices = unplaced.filter(isNotice);
+        if (notices.length > 0) {
           const messageByItem = new Map(
-            unnamed.map(({ id }) => [IdAllocator.derive.userTurnItem({ messageId: id }), id]),
+            notices.map(({ id }) => [IdAllocator.derive.userTurnItem({ messageId: id }), id]),
           );
           const absent = new Set(messageByItem.keys());
           for (const item of turnItems) {
@@ -8046,12 +8070,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             }
           }
         }
-        const orderedMessages = sortMessagesByTurnItemOrder(
-          messages,
-          turnItems,
-          runs,
-          messageOrdinals,
+        const runOrdinals = new Map<string, number>(runs.map(({ id, ordinal }) => [id, ordinal]));
+        const toPlace = messages.length > 1 ? promptsToPlace(messages, messageOrdinals) : [];
+        const absentRuns = toPlace.flatMap(({ runId }) =>
+          runId === null || runOrdinals.has(runId) ? [] : [runId],
         );
+        if (toPlace.length > 1 && absentRuns.length > 0) {
+          const rows = yield* sql<{ run_id: string; ordinal: number }>`
+            SELECT run.run_id, run.ordinal
+            FROM json_each(${encodeIdList(absentRuns)}) AS wanted
+            CROSS JOIN orchestration_v2_projection_runs AS run
+              ON run.run_id = wanted.value
+          `;
+          for (const row of rows) runOrdinals.set(row.run_id, row.ordinal);
+        }
+        const orderedMessages = sortMessagesByTurnItemOrder(messages, messageOrdinals, runOrdinals);
         const projection = {
           thread,
           runs,

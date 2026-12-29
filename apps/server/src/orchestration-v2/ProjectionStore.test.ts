@@ -35,6 +35,7 @@ import type { OrchestrationMessageContext } from "@t3tools/contracts/composerCon
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
@@ -3362,6 +3363,8 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
     name: string,
     firstOrdinal: number,
     notification?: OrchestrationV2Notification,
+    // What makes the prompt a notification: the notice itself, or the tasks whose results it brings.
+    wake: Partial<OrchestrationV2ConversationMessage> = { notification },
   ) => {
     const runId = RunId.make(`run:${name}`);
     const nodeId = NodeId.make(`node:${name}:root`);
@@ -3393,7 +3396,7 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
           nodeId,
           role,
           text: `${name} ${role}`,
-          ...(notification === undefined || role !== "user" ? {} : { notification }),
+          ...(notification === undefined || role !== "user" ? {} : wake),
         }),
       );
     const turnItem = (index: number, payload: object) => ({
@@ -3481,6 +3484,49 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
     window.projection.messages.map((message) => message.id),
     [second.user, second.assistant],
   );
+  // The same goes for a user message that is no notification.
+  const third = conversation("third", 20);
+  for (const event of third.events) yield* store.apply(event as never);
+  const ordinaryWindow = yield* store.getThreadSnapshotWindow(threadId, {
+    rowLimit: 2,
+    pruneOffWindowMessages: true,
+  });
+  assert.notInclude(
+    ordinaryWindow.projection.turnItems.map((item) => item.type),
+    "user_message",
+  );
+  assert.deepEqual(
+    ordinaryWindow.projection.messages.map((message) => message.id),
+    [third.user, third.assistant],
+  );
+  // The wake for a delegated task's result has a notification item, but the message says so only by its tasks.
+  const taskId = NodeId.make("node:task");
+  const wake = conversation(
+    "wake",
+    30,
+    {
+      source: { kind: "delegated_task", taskIds: [taskId] },
+      outcome: "completed",
+      summary: "Delegated task finished",
+    },
+    {
+      delegatedCompletion: {
+        parentRunId: RunId.make("run:first"),
+        generation: 1,
+        taskIds: [taskId],
+      },
+    },
+  );
+  for (const event of wake.events) yield* store.apply(event as never);
+  const withWake = yield* store.getThreadSnapshot(threadId);
+  const everyMessage = [first, second, third, wake].flatMap(({ user, assistant }) => [
+    user,
+    assistant,
+  ]);
+  assert.deepEqual(
+    withWake.projection.messages.map((message) => message.id),
+    everyMessage,
+  );
   // A narrow read (ids, runs or one role) seeks only its own messages in the same index.
   const narrowReads = [
     {
@@ -3488,7 +3534,10 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
       loaded: [first.user, second.assistant],
     },
     { filter: { messageRunIds: [RunId.make("run:first")] }, loaded: [first.user, first.assistant] },
-    { filter: { messageRoles: ["user" as const] }, loaded: [first.user, second.user] },
+    {
+      filter: { messageRoles: ["user" as const] },
+      loaded: [first.user, second.user, third.user, wake.user],
+    },
   ];
   for (const { filter, loaded } of narrowReads) {
     const narrow = traceSqlStatements();
@@ -3516,12 +3565,91 @@ const messageOrdinalsReadThroughTheirIndex = Effect.gen(function* () {
   const withCancelled = yield* store.getThreadSnapshot(threadId);
   assert.deepEqual(
     withCancelled.projection.messages.map((message) => message.id),
-    [cancelled, first.user, first.assistant, second.user, second.assistant],
+    [cancelled, ...everyMessage],
   );
 });
 
 it.effect("reads message ordinals through their index", () =>
   messageOrdinalsReadThroughTheirIndex.pipe(Effect.provide(layerTest)),
+);
+
+// Every prompt is sent in the same millisecond, and the ids sort against the order they were sent in.
+const cancelledPromptsKeepTheirPlace = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = ThreadId.make("thread:cancelled-prompts");
+  const at = recordsAt(1);
+  yield* store.apply(recordsThreadCreated(threadId));
+  const prompts = ["d:ran", "c:cancelled", "b:cancelled", "a:ran"].map((name, index) => ({
+    id: MessageId.make(`message:${name}`),
+    runId: RunId.make(`run:${name}`),
+    ordinal: index + 1,
+    ran: name.endsWith(":ran"),
+  }));
+  for (const { id, runId, ordinal, ran } of prompts) {
+    yield* store.apply(
+      runEvent(
+        `event:${runId}`,
+        "run.created",
+        makeRun(threadId, runId, at, {
+          ordinal,
+          userMessageId: id,
+          status: ran ? "completed" : "cancelled",
+        }),
+      ),
+    );
+    yield* store.apply(
+      messageUpdatedEvent(
+        `event:${id}`,
+        makeMessage(threadId, id, at, { runId, role: "user", text: id }),
+      ),
+    );
+    if (!ran) continue;
+    yield* store.apply({
+      id: EventId.make(`event:item:${id}`),
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: at,
+      payload: {
+        id: IdAllocator.derive.userTurnItem({ messageId: id }),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: ordinal * 10,
+        status: "completed",
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        messageId: id,
+        inputIntent: "turn_start",
+        text: id,
+        attachments: [],
+      },
+    });
+  }
+  const sent = prompts.map(({ id }) => id);
+  const { projection } = yield* store.getThreadSnapshot(threadId);
+  assert.deepEqual(
+    projection.messages.map((message) => message.id),
+    sent,
+  );
+  // This read does not load the runs that number the prompts.
+  const { messages } = yield* store.getThreadRecords(threadId, ["messages"]);
+  assert.deepEqual(
+    messages.map((message) => message.id),
+    sent,
+  );
+});
+
+it.effect("keeps cancelled prompts before those sent after them in the same millisecond", () =>
+  cancelledPromptsKeepTheirPlace.pipe(Effect.provide(layerTest)),
 );
 
 const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(function* (
