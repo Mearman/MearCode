@@ -134,14 +134,18 @@ await section("400 cut turns", async () => {
   check(`400 ${APPNAME}: with the provider removed while the turn was starting again, the thread says why`, said && list.some((node) => /turned off or gone/.test(node.label)) && !has(list, YOU), { shown: say(list, /Not continued|stopped/), notices: await notices(removed) });
   await setProviders(C.settings.providerInstances); await sleep(4000);
   // The server starts again and its vault stays locked.
-  const wait = await steps("Waits for its secret", "locked"); const back = await steps("Secret read late", "locked"); await openThread(C.environmentId, wait, "Waits for its secret");
-  FS.writeFileSync(holdOp, ""); await C.stop(); await C.start(); const offered = await seen(STOP, 45_000); await sleep(3000); await cap("400-secret-waiting");
-  await sleep(8000); const kept = has(await nodes(), STOP);
-  await halt();
-  const ended = await seen(/Not continued: it was stopped/, 60_000); await cap("400-secret-stopped");
-  check(`400 ${APPNAME}: while a cut turn waits for a secret Stop stays offered, and ends the wait`, offered && kept && ended, { offered, kept, ended, notices: await notices(wait), runs: await C.runs(wait) });
-  await openThread(C.environmentId, back, "Secret read late"); FS.rmSync(holdOp, { force: true }); const late = await until(async () => (await C.view(back)).messages.some((m: any) => /steps done/.test(m.text)), 180_000); list = await cap("400-secret-late");
-  check(`400 ${APPNAME}: once the secret is read the other turn goes on`, late && (await C.runs(back)).length > 1 && !has(list, YOU), { runs: await C.runs(back), notices: await notices(back) });
+  // The server gives a secret about half a minute, less than two reads of a busy screen take, so Stop is pressed where it was before the restart.
+  const wait = await steps("Waits for its secret", "locked"); await openThread(C.environmentId, wait, "Waits for its secret"); await seen(STOP, 60_000); const spot = find(await nodes(), STOP)!;
+  FS.writeFileSync(holdOp, ""); await C.stop(); const from = Date.now(); await C.start();
+  const linked = await until(() => C.requests(from).some(({ what }) => /subscribeThread/.test(what) && what.includes(wait)), 40_000); await sleep(3000); D.shoot("400-secret-waiting");
+  const noticed = await notices(wait); const at = Math.round((Date.now() - from) / 1000); await D.tapAt(spot.x + spot.w / 2, spot.y + spot.h / 2); D.shoot("400-secret-pressed"); await confirm();
+  const ended = await until(async () => (await notices(wait)).some((line: string) => /it was stopped/.test(line)), 60_000); await sleep(3000); list = await cap("400-secret-stopped");
+  check(`400 ${APPNAME}: while a cut turn waits for a secret Stop stays offered, and ends the wait`, linked && ended && !noticed.some((line: string) => /Not continued/.test(line)), { linked, at, noticed, ended, notices: await notices(wait), shown: say(list, /stopped|interrupted|Not continued/i) });
+  FS.rmSync(holdOp, { force: true }); await C.stop(); await C.start(); await sleep(8000);
+  const back = await steps("Secret read late", "locked"); await openThread(C.environmentId, back, "Secret read late");
+  FS.writeFileSync(holdOp, ""); await C.stop(); await C.start(); await sleep(14_000); D.shoot("400-secret-late-waiting"); const before = await notices(back); FS.rmSync(holdOp, { force: true });
+  const late = await until(async () => (await C.view(back)).messages.some((m: any) => /steps done/.test(m.text)), 180_000); await sleep(3000); list = await cap("400-secret-late");
+  check(`400 ${APPNAME}: once the secret is read the other turn goes on`, late && (await C.runs(back)).length > 1 && !has(list, YOU), { before, runs: await C.runs(back), notices: await notices(back) });
   // A Stop pressed while the client has no link.
   const blind = await steps("Stopped without a link"); await openThread(C.environmentId, blind, "Stopped without a link"); await seen(STOP, 20_000); await C.link("cut"); await touch("evalbot", "3"); await until(async () => (await C.runs(blind)).length > 1, 60_000); await sleep(2000); await cap("400-offline");
   const pressed = has(await nodes(), STOP); if (pressed) await halt(); await sleep(2000); await cap("400-offline-stop"); await C.link("join");
