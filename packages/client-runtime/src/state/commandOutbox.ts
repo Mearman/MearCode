@@ -265,17 +265,24 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       Effect.andThen(Effect.sync(() => attempts.delete(commandId))),
       Effect.as("done" as const),
     );
+  /** Whether another tab, or this app before a restart, can still be waiting for its answer. */
+  const isInFlightElsewhere = Effect.fnUntraced(function* ({
+    commandId,
+    state,
+    inFlightUntil = 0,
+  }: CommandOutboxEntry) {
+    if (state !== "attempted" || attempts.has(commandId)) return false;
+    const left = inFlightUntil - DateTime.toEpochMillis(yield* DateTime.now);
+    // Never longer than an attempt lasts, whatever was done to the clock.
+    return left > 0 && left <= Duration.toMillis(IN_FLIGHT);
+  });
   /** Gives up on the entry as it was judged, or leaves it while another tab can be sending it. */
   const giveUp = Effect.fnUntraced(function* (
     judged: CommandOutboxEntry,
     reason: OutboxFailureReason,
   ) {
     const { commandId, state, inFlightUntil = 0 } = judged;
-    if (state === "attempted" && !attempts.has(commandId)) {
-      const left = inFlightUntil - DateTime.toEpochMillis(yield* DateTime.now);
-      // Never longer than an attempt lasts, whatever was done to the clock.
-      if (left > 0 && left <= Duration.toMillis(IN_FLIGHT)) return "later" as const;
-    }
+    if (yield* isInFlightElsewhere(judged)) return "later" as const;
     yield* revise(commandId, (entry) =>
       entry.state === state && (entry.inFlightUntil ?? 0) === inFlightUntil
         ? { ...entry, state: "failed", failure: { reason } }
@@ -490,6 +497,9 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     const storedCommands = capabilities.storedCommands === true;
     const reached = reachedCursor(environmentId, shell);
     if (entry.state === "attempted") {
+      // The tab that sends it may have pressed it on a live link. A repeat that overtook it would
+      // decide how it joins the thread.
+      if (yield* isInFlightElsewhere(entry)) return "later" as const;
       const next = yield* shouldRepeat(entry, session, storedCommands, reached);
       if (next !== "repeat") {
         const left = isTargeted

@@ -254,14 +254,19 @@ const makeHarness = Effect.fn("TestMessageOutbox.makeHarness")(function* (option
     send,
     stored,
     settle,
-    show: (row: Partial<OrchestrationV2ThreadShell>, status: "live" | "cached" = "live") =>
+    show: (
+      row: Partial<OrchestrationV2ThreadShell>,
+      status: "live" | "cached" = "live",
+      { settle: settles }: { readonly settle: boolean } = { settle: true },
+    ) =>
       Effect.gen(function* () {
         if (status === "live" && Option.isNone(yield* SubscriptionRef.get(session))) {
           yield* SubscriptionRef.set(session, Option.some(makeSession()));
         }
         if (status === "cached") yield* SubscriptionRef.set(session, Option.none());
         yield* SubscriptionRef.set(shell, shellOf(row, status));
-        yield* settle;
+        if (settles) yield* settle;
+        else yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
       }),
     sent: Queue.clear(sent),
   };
@@ -427,6 +432,20 @@ for (const stock of [false, true]) {
     );
   });
 }
+
+it.effect("leaves a message alone that another tab is still sending", () =>
+  Effect.gen(function* () {
+    const one = yield* makeHarness({ live: true, replies: { hello: ["lose"] } });
+    yield* one.send("hello");
+    yield* one.sent;
+    const other = yield* makeHarness({ disk: new Map(one.disk) });
+    yield* other.show({}, "live", { settle: false });
+    expect(yield* other.sent).toEqual([]);
+    yield* TestClock.adjust("2 minutes");
+    yield* other.settle;
+    expect(texts(yield* other.sent)).toEqual(["hello"]);
+  }),
+);
 
 describe("what a message was written against", () => {
   it.effect("sends what was seen to MearCode, which compares it", () =>
