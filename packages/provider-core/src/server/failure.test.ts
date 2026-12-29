@@ -225,33 +225,26 @@ it("explains ACP sign-in and MCP startup failures without exposing agent details
 
 it("classes a start that a usage limit refused by that limit, whatever its caller says", () => {
   const resetAt = "2026-12-29T12:00:00.000Z";
-  const cause = new ProviderAdapter.ProviderAdapterTurnStartError({
-    driver: ProviderDriverKind.make("codex"),
-    threadId: ThreadId.make("thread:start-limited"),
-    providerThreadId: ProviderThreadId.make("provider-thread:start-limited"),
-    runId: RunId.make("run:start-limited"),
-    usageLimit: { resetAt },
-    cause: new Error("private detail"),
-  });
-  const failure = makeProviderFailure({ cause: Cause.fail(cause), class: "provider_error" });
+  const refused = (usageLimit: ProviderAdapter.ProviderAdapterTurnStartError["usageLimit"]) =>
+    makeProviderFailure({
+      cause: Cause.fail(
+        new ProviderAdapter.ProviderAdapterTurnStartError({
+          driver: ProviderDriverKind.make("codex"),
+          threadId: ThreadId.make("thread:start-limited"),
+          providerThreadId: ProviderThreadId.make("provider-thread:start-limited"),
+          runId: RunId.make("run:start-limited"),
+          usageLimit,
+          cause: new Error("private detail"),
+        }),
+      ),
+      class: "provider_error",
+    });
+  const failure = refused({ resetAt });
   assert.deepInclude(failure, { class: "usage_limit", resetAt });
   assert.notInclude(failure.message, "private detail");
 
-  const named = makeProviderFailure({
-    cause: new ProviderAdapter.ProviderAdapterTurnStartError({
-      ...cause,
-      usageLimit: {
-        resetAt: null,
-        code: "sharing_limit",
-        message: "Your sharing limit is reached.",
-      },
-    }),
-  });
-  assert.deepInclude(named, {
-    class: "usage_limit",
-    code: "sharing_limit",
-    message: "Your sharing limit is reached.",
-  });
+  const named = { code: "sharing_limit", message: "Your sharing limit is reached." };
+  assert.deepInclude(refused({ resetAt: null, ...named }), { class: "usage_limit", ...named });
 });
 
 it("surfaces Codex managed requirements rejections for simple and compound policy variants", () => {
