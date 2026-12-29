@@ -23,7 +23,7 @@ const state = vi.hoisted(() => ({
   familyLookupFails: false,
   scopes: new Map<string, Set<string>>(),
   threads: [] as {
-    pendingBackgroundTasks: [];
+    pendingBackgroundTasks?: [];
     environmentId: EnvironmentId;
     id: ThreadId;
     projectId: ProjectId;

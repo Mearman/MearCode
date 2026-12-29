@@ -286,10 +286,12 @@ export function useThreadActionMenu(input: {
           }
           return;
         }
-        case "settle":
+        case "settle": {
           if (settleAndAdvance(threadRef)) return;
-          showSettleFailure(threadRef, await settleThread(threadRef));
+          const settled = await settleThread(threadRef);
+          if (settled._tag === "Failure") showSettleFailure(threadRef, settled);
           return;
+        }
         case "unsettle":
           await reportFailure(m(msg("Failed to un-settle thread")), () =>
             unsettleThread(threadRef),
