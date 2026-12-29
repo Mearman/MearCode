@@ -1,10 +1,11 @@
 import { CopilotClient } from "@microsoft/copilot-sdk";
 import { assert, describe, it, vi } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { ProviderContinuationRequests } from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { importedSessionId } from "@t3tools/provider-core/server/sessionFileMove";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as Effect from "effect/Effect";
@@ -15,8 +16,8 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   COPILOT_TEST_LAYER,
   FakeCopilotRuntime,
+  FakeCopilotSession,
   makeFakeCopilotAdapter,
-  type FakeCopilotSession,
 } from "./fakeCopilotSdk.ts";
 import {
   CopilotSdk,
@@ -674,6 +675,51 @@ describe("CopilotAdapter", () => {
           assert.equal((yield* refused.awaitTerminal()).status, "failed");
           yield* forked.rollback();
           assert.deepEqual(prompts(copilot.session), ["one", "two"]);
+        }),
+      ),
+    );
+
+    it.effect("keeps the conversation that a moved session came with", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { copilot, harness, thread } = yield* open({});
+          const movedTo = (name: string) => {
+            const threadId = ThreadId.make(`thread:import:${name}`);
+            const nativeId = importedSessionId("copilot-session", threadId);
+            const { nativeThreadRef, ...native } = thread.currentProviderThread();
+            assert.isNotNull(nativeThreadRef);
+            return harness.ensureThread({
+              threadId,
+              existingProviderThread: {
+                ...native,
+                id: ProviderThreadId.make(`provider-thread:${name}`),
+                appThreadId: threadId,
+                nativeThreadRef: { ...nativeThreadRef, nativeId },
+              },
+            });
+          };
+          const prompts = () =>
+            copilot.session.history.flatMap((event) =>
+              event.type === "user.message" ? [event.data.content] : [],
+            );
+          yield* thread.turn("asked there");
+          copilot.sessions.push(
+            new FakeCopilotSession(
+              importedSessionId("copilot-session", "thread:import:whole"),
+              copilot.session.options,
+              copilot,
+              copilot.session.history,
+            ),
+          );
+          const moved = yield* movedTo("whole");
+          yield* moved.turn("asked here");
+          yield* moved.rollback();
+          assert.deepEqual(prompts(), ["asked there"]);
+
+          // An empty session in its place would lose the conversation without a word.
+          const { length } = copilot.sessions;
+          yield* Effect.flip(movedTo("lost"));
+          assert.lengthOf(copilot.sessions, length);
         }),
       ),
     );

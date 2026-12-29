@@ -5,7 +5,9 @@
   "exports": {
     "./client": "./src/client.ts",
     "./settings": "./src/settings.ts",
-    "./server": "./src/server.ts"
+    "./server": "./src/server.ts",
+    "./server/sessionMove": "./src/server/sessionMove.ts",
+    "./server/usage": "./src/server/usage.ts"
   },
   "dependencies": {
     "@microsoft/copilot-sdk": "2.0.16",

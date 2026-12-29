@@ -53,7 +53,8 @@ import {
   enrichCopilotSnapshot,
   makePendingCopilotProvider,
 } from "./status.ts";
-import { copilotUsageReader } from "./usage.ts";
+import { makeCopilotSessionMove } from "./sessionMove.ts";
+import { copilotUsageReader, resolveCopilotSessionsDir } from "./usage.ts";
 
 const decodeSettings = Schema.decodeSync(CopilotSettings);
 
@@ -127,7 +128,12 @@ export const CopilotDriver: ProviderDriver<CopilotSettings, CopilotDriverEnv, Pa
       yield* makeLazyProviderAdapter({
         instanceId,
         driver: COPILOT_PROVIDER,
-        sessionMove: "unsupported",
+        sessionMove: makeCopilotSessionMove({
+          sessionsDir: yield* resolveCopilotSessionsDir(processEnv),
+          secrets: host.sessionSecrets,
+          fileSystem,
+          path,
+        }),
         getCapabilities: () => Effect.succeed(CopilotProviderCapabilities),
         planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
         loadModule: () => import("./adapter.ts"),

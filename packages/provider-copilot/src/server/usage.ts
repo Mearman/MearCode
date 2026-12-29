@@ -83,6 +83,18 @@ function parseRecord(value: unknown): readonly UsageRecord[] {
   ];
 }
 
+/** Where Copilot keeps its sessions, each in a folder with its id. */
+export const resolveCopilotSessionsDir = Effect.fn("resolveCopilotSessionsDir")(function* (
+  environment: NodeJS.ProcessEnv,
+) {
+  const path = yield* Path.Path;
+  const home =
+    ((yield* HostProcess.Platform) === "win32" ? environment.USERPROFILE : environment.HOME) ||
+    (yield* HostProcess.HomeDirectory);
+  const root = environment.COPILOT_HOME?.trim() || path.join(home, ".copilot");
+  return path.resolve(expandHomePath(root, home), "session-state");
+});
+
 const format: TranscriptUsageFormat<unknown> = {
   selectFields: {
     type: true,
@@ -119,13 +131,6 @@ export const copilotUsageReader: ProviderUsageReader<CopilotSettings, Path.Path>
   format,
   rateModel,
   directories: Effect.fn("copilotUsageReader.directories")(function* ({ environment }) {
-    const path = yield* Path.Path;
-    const home =
-      ((yield* HostProcess.Platform) === "win32" ? environment.USERPROFILE : environment.HOME) ||
-      (yield* HostProcess.HomeDirectory);
-    const root = environment.COPILOT_HOME?.trim() || path.join(home, ".copilot");
-    return [
-      { dir: path.resolve(expandHomePath(root, home), "session-state"), fileName: "events.jsonl" },
-    ];
+    return [{ dir: yield* resolveCopilotSessionsDir(environment), fileName: "events.jsonl" }];
   }),
 };
