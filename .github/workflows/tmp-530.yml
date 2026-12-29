@@ -124,6 +124,73 @@ jobs:
           name: android
           path: /tmp/check/out
           retention-days: 3
+  upstream:
+    name: Upstream Android
+    if: contains(github.event.head_commit.message, '[upstream]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CHECK_APP: nitro
+      CHECK_REV: after
+      CHECK_PLATFORM: android
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_PUBLIC_T3_BEHAVIOR_PROBE: "1"
+      SENTRY_DISABLE_AUTO_UPLOAD: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL; df -h / | tail -1
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts... --filter=t3...
+          save-pnpm-store: false
+      - name: Fetch the published T3 Code app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/upstream"
+          gh release download v0.1.19-nightly.20261229.6978 -R pingdotgg/t3code -p 't3code-nitro-android-*.apk' -O "$RUNNER_TEMP/upstream/app.apk"
+          echo "3c0beb87632d4e9cc28c3ad435c938f5e9d9b54b782e8158c0ab0e110d163286  $RUNNER_TEMP/upstream/app.apk" | sha256sum -c
+      - name: Seed
+        run: |
+          mkdir -p "$CHECK_ROOT/out"
+          node scripts/tmp-530-patch.ts
+          node scripts/tmp-530-seed.ts || { tail -40 "$CHECK_ROOT/env/server.log"; exit 1; }
+          mv "$CHECK_ROOT/env" "$CHECK_ROOT/env.seed"
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          s="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$s/sdkmanager" --install "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" > /dev/null
+          echo no | "$s/avdmanager" create avd -n check -k "system-images;android-35;google_apis;x86_64" -d pixel_7
+          nohup "$ANDROID_HOME/emulator/emulator" -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 180 "$ANDROID_HOME/platform-tools/adb" wait-for-device || { cat emulator.log; exit 1; }
+          timeout 400 bash -c 'until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -40 emulator.log; exit 1; }
+      - name: Check
+        run: |
+          check() { # name app rev apk
+            echo "@@@@@ $1"
+            adb uninstall com.t3tools.nitrotrial > /dev/null 2>&1 || true
+            adb install -g "$4"
+            CHECK_APP=$2 CHECK_REV=$3 timeout -k 10 1500 node scripts/tmp-530-mobile.ts || echo "::error::$1 stopped early"
+            mv "$CHECK_ROOT/out/shots" "$CHECK_ROOT/out/$1"
+          }
+          adb shell getprop ro.product.cpu.abilist
+          export ONLY='^(queue sheet|model picker|snooze list)'
+          check upstream nitro before "$RUNNER_TEMP/upstream/app.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: upstream-android
+          path: /tmp/check/out
+          retention-days: 3
   ios-build:
     name: Build iOS
     if: contains(github.event.head_commit.message, '[ios]')
