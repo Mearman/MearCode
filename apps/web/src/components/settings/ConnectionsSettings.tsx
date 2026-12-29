@@ -1,3 +1,4 @@
+import { unsentRemovalNote } from "@t3tools/client-runtime/state/outbox-notices";
 import {
   delegatableScopes,
   endpointDefaultPreferenceKey,
@@ -317,6 +318,7 @@ function ConnectionsSettingsContent({
   const primaryEnvironment = usePrimaryEnvironment();
   const peerLinkHosts = usePeerLinkHosts();
   const removeEnvironment = useAtomCommand(environmentCatalog.remove, { reportFailure: false });
+  const readUnsent = useAtomCommand(environmentCatalog.readUnsent);
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
   });
@@ -690,14 +692,19 @@ function ConnectionsSettingsContent({
   // deregistration.
   const [pendingT3ConnectRemoval, setPendingT3ConnectRemoval] =
     useState<EnvironmentPresentation | null>(null);
+  const [unsentNote, setUnsentNote] = useState<string | null>(null);
   const handleRemoveSavedBackend = async (environment: EnvironmentPresentation) => {
+    const unsent = await readUnsent(environment.environmentId);
+    const note = unsent._tag === "Success" ? unsentRemovalNote(unsent.value, m) : null;
+    setUnsentNote(note);
     if (environment.relayManaged && hasCloudPublicConfig()) {
       setPendingT3ConnectRemoval(environment);
       return;
     }
+    const question = gt`Remove ${{ environment: environment.label }} from this device?
+This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved.`;
     const confirmed = await requestConfirmDialog(
-      gt`Remove ${{ environment: environment.label }} from this device?
-This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved.`,
+      note === null ? question : `${question}\n\n${note}`,
       { variant: "destructive" },
     );
     if (confirmed === true) await removeSavedBackend(environment);
@@ -1768,6 +1775,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         <RemoveT3ConnectEnvironmentDialog
           environmentLabel={pendingT3ConnectRemoval?.label ?? null}
           environmentId={pendingT3ConnectRemoval?.environmentId ?? null}
+          unsentNote={unsentNote}
           onCancel={() => setPendingT3ConnectRemoval(null)}
           onConfirm={() => {
             if (!pendingT3ConnectRemoval) return;

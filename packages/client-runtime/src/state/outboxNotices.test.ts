@@ -15,6 +15,7 @@ import {
   outboxNoticeAnswer,
   outboxNotices,
   presentOutboxNotices,
+  unsentRemovalNote,
 } from "./outboxNotices.ts";
 
 const failed = (id: string, failure: CommandOutboxEntry["failure"]): CommandOutboxEntry => ({
@@ -61,6 +62,13 @@ it("tells of unreadable entries until they are kept, and again beside a new one"
       { id: "y", kept: false },
     ]),
   ).toEqual([{ type: "unreadable", ids: ["x", "y"] }]);
+});
+
+it("names what is unsent before a removal, and says nothing when there is none", () => {
+  expect(unsentRemovalNote([], mSource)).toBeNull();
+  const note = unsentRemovalNote(["one\nmore", "x".repeat(80), "three", "four"], mSource);
+  expect(note?.split("\n").slice(1)).toEqual(["“one”", `“${"x".repeat(60)}…”`, "“three”", "…"]);
+  expect(note).toContain("4 unsent texts");
 });
 
 it("takes an alert that nobody answered for one that nobody saw", () => {

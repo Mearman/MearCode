@@ -1125,6 +1125,7 @@
       { "one": ["Den här versionen kan inte läsa ", ["count"], " ändring som sparats på enheten, så den skickades inte. En senare version kanske kan det."], "other": ["Den här versionen kan inte läsa ", ["count"], " ändringar som sparats på enheten, så de skickades inte. En senare version kanske kan det."] }
     ]
   ],
+  "46e4db7d54fcf75a": [["count", "plural", { "one": ["Du har ", ["count"], " text som inte skickats till den. Texten blir kvar på enheten, utan sina bilagor:"], "other": ["Du har ", ["count"], " texter som inte skickats till den. De blir kvar på enheten, utan sina bilagor:"] }]],
   "acc03b4574ee55a1": "Väntar",
   "2e24961ec7c6c03d": "Kan gå förlorad",
   "62f63baa5c1beb19": "Väntar på synkronisering med sin miljö",
@@ -5479,6 +5480,7 @@
   "4b61dbff95d1e10f": "Kontrollerar om det kom fram",
   "22c324fe65ef7c7e": "Väntar på den här enheten",
   "06c2be2fcbaead67": "Miljön hade redan ändrat trådens läge för det.",
+  "d03310960f5d4b31": "Återställ läget",
   "6613dec18998c6c2": "Skicka ändå",
   "13b0a45f2232ddc7": "Skicka de efterföljande",
   "03c636d81b6867a1": "Lägg tillbaka i meddelandefältet",

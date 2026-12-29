@@ -1116,6 +1116,17 @@
       }
     ]
   ],
+  "46e4db7d54fcf75a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tienes ", ["count"], " texto sin enviar para él. Se queda en este dispositivo, sin sus adjuntos:"],
+        "many": ["Tienes ", ["count"], " textos sin enviar para él. Se quedan en este dispositivo, sin sus adjuntos:"],
+        "other": ["Tienes ", ["count"], " textos sin enviar para él. Se quedan en este dispositivo, sin sus adjuntos:"]
+      }
+    ]
+  ],
   "acc03b4574ee55a1": "Pendiente",
   "2e24961ec7c6c03d": "Puede perderse",
   "62f63baa5c1beb19": "Esperando para sincronizar con su entorno",
@@ -5725,6 +5736,7 @@
   "4b61dbff95d1e10f": "Comprobando si ha llegado",
   "22c324fe65ef7c7e": "Esperando en este dispositivo",
   "06c2be2fcbaead67": "El entorno ya había cambiado el modo del hilo para él.",
+  "d03310960f5d4b31": "Restablecer el modo",
   "6613dec18998c6c2": "Enviar de todos modos",
   "13b0a45f2232ddc7": "Enviar los siguientes",
   "03c636d81b6867a1": "Devolver al cuadro de texto",

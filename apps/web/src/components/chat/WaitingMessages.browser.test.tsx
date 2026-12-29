@@ -39,6 +39,8 @@ it("says what waits and why a message was not sent, and offers what can be done"
       ]}
       keeping="kept"
       canRestore
+      canSetBack={({ commandId }) => commandId === "one"}
+      onSetBack={({ commandId }) => press("back")(commandId)}
       onSendAnyway={press("anyway")}
       onSendTheRest={press("rest")}
       onRestore={press("restore")}
@@ -52,8 +54,9 @@ it("says what waits and why a message was not sent, and offers what can be done"
   await expect.element(page.getByText("Checking whether it arrived")).toBeVisible();
   expect(page.getByRole("button", { name: "Put back in the composer" }).elements()).toHaveLength(2);
 
+  await page.getByRole("button", { name: "Set the mode back" }).click();
   await page.getByRole("button", { name: "Send anyway" }).click();
   await page.getByRole("button", { name: "Send the ones after it" }).click();
   await page.getByRole("button", { name: "Put back in the composer" }).last().click();
-  expect(pressed).toEqual(["anyway one", "rest one", "restore two"]);
+  expect(pressed).toEqual(["back one", "anyway one", "rest one", "restore two"]);
 });

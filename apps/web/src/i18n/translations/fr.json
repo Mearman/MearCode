@@ -1119,6 +1119,17 @@
       }
     ]
   ],
+  "46e4db7d54fcf75a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Vous avez ", ["count"], " texte non envoyé pour lui. Il reste sur cet appareil, sans ses pièces jointes :"],
+        "many": ["Vous avez ", ["count"], " textes non envoyés pour lui. Ils restent sur cet appareil, sans leurs pièces jointes :"],
+        "other": ["Vous avez ", ["count"], " textes non envoyés pour lui. Ils restent sur cet appareil, sans leurs pièces jointes :"]
+      }
+    ]
+  ],
   "acc03b4574ee55a1": "En attente",
   "2e24961ec7c6c03d": "Peut être perdu",
   "62f63baa5c1beb19": "En attente de synchronisation avec son environnement",
@@ -5756,6 +5767,7 @@
   "4b61dbff95d1e10f": "Vérification de son arrivée",
   "22c324fe65ef7c7e": "En attente sur cet appareil",
   "06c2be2fcbaead67": "L’environnement avait déjà changé le mode du fil pour lui.",
+  "d03310960f5d4b31": "Rétablir le mode",
   "6613dec18998c6c2": "Envoyer quand même",
   "13b0a45f2232ddc7": "Envoyer les suivants",
   "03c636d81b6867a1": "Remettre dans la zone de saisie",

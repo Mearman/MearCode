@@ -142,6 +142,23 @@ export const stockObjection = (
     : "mode-changed";
 };
 
+/** The modes to set back after a stock server took them ahead of a message that it then refused. */
+export const modesToSetBack = (
+  { failure }: Pick<CommandOutboxEntry, "failure">,
+  thread: Pick<OrchestrationV2ThreadShell, "runtimeMode" | "interactionMode"> | null,
+) => {
+  const before = failure?.modesBefore;
+  if (before === undefined || thread === null) return undefined;
+  const { runtimeMode = thread.runtimeMode, interactionMode = thread.interactionMode } = before;
+  if (runtimeMode === thread.runtimeMode && interactionMode === thread.interactionMode) {
+    return undefined;
+  }
+  return {
+    ...(runtimeMode === thread.runtimeMode ? {} : { runtimeMode }),
+    ...(interactionMode === thread.interactionMode ? {} : { interactionMode }),
+  };
+};
+
 /** Whether the run that a steer or restart names is still the active one. */
 export const targetIsActive = (entry: MessageEntry, row: OrchestrationV2ThreadShell) =>
   (entry.action.type === "steer" || entry.action.type === "restart") &&

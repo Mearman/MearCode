@@ -160,6 +160,25 @@ export const outboxNotices = ({
   ];
 };
 
+const NAMED_TEXTS = 3;
+const NAMED_LENGTH = 60;
+/** What the question before a removal says of unsent text, or null when there is none. */
+export const unsentRemovalNote = (texts: ReadonlyArray<string>, resolve: M): string | null => {
+  const count = texts.length;
+  if (count === 0) return null;
+  const names = texts.slice(0, NAMED_TEXTS).map((text) => {
+    const line = text.trim().split("\n")[0] ?? "";
+    return `“${line.length > NAMED_LENGTH ? `${line.slice(0, NAMED_LENGTH)}…` : line}”`;
+  });
+  return [
+    resolve(
+      msg`${plural({ count }, { one: part`You have ${{ count }} unsent text for it. The text stays on this device, without its attachments:`, other: part`You have ${{ count }} unsent texts for it. They stay on this device, without their attachments:` })}`,
+    ),
+    ...names,
+    ...(count > NAMED_TEXTS ? ["…"] : []),
+  ].join("\n");
+};
+
 /** What a row shows for a change that waits: whether the device is sure to keep it. */
 export const waitingChangeLabel = (keeping: OutboxKeeping): Marked => {
   switch (keeping) {

@@ -933,11 +933,12 @@ const layerPlatformConnectionSource = Layer.effect(
 const layerEnvironmentOwnedDataCleanup = Layer.succeed(
   Persistence.EnvironmentOwnedDataCleanup,
   Persistence.EnvironmentOwnedDataCleanup.of({
-    unsent: (environmentId) =>
+    unsent: Effect.fn("Persistence.EnvironmentOwnedDataCleanup.unsent")((environmentId) =>
       Effect.sync(() => [
         ...unsentComposerTexts(environmentId),
         ...unsentIssueComments(appAtomRegistry, environmentId),
       ]),
+    ),
     clear: Effect.fn("Persistence.EnvironmentOwnedDataCleanup.clear")(function (environmentId) {
       return Effect.sync(() => {
         clearComposerDraftsEnvironment(environmentId);

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { CommandOutboxEntry, OutboxKeeping } from "@t3tools/client-runtime/platform";
 import { outboxFailureText, waitingChangeText } from "@t3tools/client-runtime/state/outbox-notices";
+import { modesToSetBack } from "@t3tools/client-runtime/state/stored-messages";
 import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
@@ -9,7 +10,7 @@ import { trimMessageText } from "@t3tools/shared/model";
 import { useGT, useMessages } from "gt-react";
 
 import { composerDraftHasUserContent, useComposerDraftStore } from "../../composerDraftStore";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { hydrateQueuedEditContext } from "./queuedMessageEdit";
@@ -61,6 +62,18 @@ export function WaitingMessages({
   const sendAnyway = useAtomCommand(threadEnvironment.sendAnyway);
   const sendTheRest = useAtomCommand(threadEnvironment.sendTheRest);
   const takeBack = useAtomCommand(threadEnvironment.takeBack);
+  const setRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode);
+  const setInteractionMode = useAtomCommand(threadEnvironment.setInteractionMode);
+  const thread = useAtomValue(environmentThreadShells.threadShellAtom(target));
+  const setBack = async (entry: CommandOutboxEntry) => {
+    const { runtimeMode, interactionMode } = modesToSetBack(entry, thread) ?? {};
+    if (runtimeMode !== undefined) {
+      await setRuntimeMode({ environmentId, input: { threadId, runtimeMode } });
+    }
+    if (interactionMode !== undefined) {
+      await setInteractionMode({ environmentId, input: { threadId, interactionMode } });
+    }
+  };
   const restore = async (commandId: CommandId) => {
     const result = await takeBack(commandId);
     if (result._tag === "Success" && result.value !== undefined) restoreToComposer(result.value);
@@ -70,6 +83,8 @@ export function WaitingMessages({
       entries={entries}
       keeping={keeping}
       canRestore={composerIsEmpty}
+      canSetBack={(entry) => modesToSetBack(entry, thread) !== undefined}
+      onSetBack={(entry) => void setBack(entry)}
       onSendAnyway={(commandId) => void sendAnyway(commandId)}
       onSendTheRest={(commandId) => void sendTheRest(commandId)}
       onRestore={(commandId) => void restore(commandId)}
@@ -81,6 +96,8 @@ export function WaitingMessageList({
   entries,
   keeping,
   canRestore,
+  canSetBack,
+  onSetBack,
   onSendAnyway,
   onSendTheRest,
   onRestore,
@@ -89,6 +106,8 @@ export function WaitingMessageList({
   readonly keeping: OutboxKeeping;
   /** Only into an empty composer: the text would replace what is there. */
   readonly canRestore: boolean;
+  readonly canSetBack: (entry: CommandOutboxEntry) => boolean;
+  readonly onSetBack: (entry: CommandOutboxEntry) => void;
   readonly onSendAnyway: (commandId: CommandId) => void;
   readonly onSendTheRest: (commandId: CommandId) => void;
   readonly onRestore: (commandId: CommandId) => void;
@@ -121,6 +140,11 @@ export function WaitingMessageList({
                 {gt`The environment had already changed the thread’s mode for it.`}
               </p>
             )}
+            {canSetBack(entry) ? (
+              <Button size="xs" variant="outline" onClick={() => onSetBack(entry)}>
+                {gt`Set the mode back`}
+              </Button>
+            ) : null}
             {entry.state === "attempted" ? null : (
               <div className="flex gap-1">
                 {failed ? (

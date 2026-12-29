@@ -3,6 +3,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { CommandOutboxEntry } from "@t3tools/client-runtime/platform";
 import { outboxFailureText, waitingChangeText } from "@t3tools/client-runtime/state/outbox-notices";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { modesToSetBack } from "@t3tools/client-runtime/state/stored-messages";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { msg } from "gt-i18n";
@@ -11,7 +12,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
 import { restoreComposerDraft } from "../../state/composerDrafts.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { threadEnvironment } from "../../state/threads.ts";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
 
@@ -24,11 +25,31 @@ async function putBack(threadRef: ScopedThreadRef, entry: CommandOutboxEntry) {
   restoreComposerDraft(scopedThreadKey(threadRef), action.text, action.context?.records ?? []);
 }
 
+async function setBack({ environmentId, threadId }: ScopedThreadRef, entry: CommandOutboxEntry) {
+  const thread = appAtomRegistry.get(
+    environmentThreadShells.threadShellAtom({ environmentId, threadId }),
+  );
+  const { runtimeMode, interactionMode } = modesToSetBack(entry, thread) ?? {};
+  if (runtimeMode !== undefined) {
+    await runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, {
+      environmentId,
+      input: { threadId, runtimeMode },
+    });
+  }
+  if (interactionMode !== undefined) {
+    await runAtomCommand(appAtomRegistry, threadEnvironment.setInteractionMode, {
+      environmentId,
+      input: { threadId, interactionMode },
+    });
+  }
+}
+
 /** The thread's messages that are still on this device, as on web. */
 export function WaitingMessages({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const theme = useTheme();
   const m = useMessages();
   const entries = useAtomValue(threadEnvironment.waitingMessagesAtom(threadRef));
+  const thread = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
   const keeping = useAtomValue(threadEnvironment.outboxKeepingAtom);
   if (entries.length === 0) return null;
   return (
@@ -63,6 +84,13 @@ export function WaitingMessages({ threadRef }: { readonly threadRef: ScopedThrea
               <Text fontSize={12} color={theme.muted} numberOfLines={0}>
                 {m(msg("The environment had already changed the thread’s mode for it."))}
               </Text>
+            )}
+            {modesToSetBack(entry, thread) === undefined ? null : (
+              <Button
+                label={m(msg("Set the mode back"))}
+                compact
+                onPress={() => void setBack(threadRef, entry)}
+              />
             )}
             {entry.state === "attempted" ? null : (
               <View layout={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>

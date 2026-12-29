@@ -2661,6 +2661,7 @@
   "4b61dbff95d1e10f": "Sprawdzanie, czy dotarła",
   "22c324fe65ef7c7e": "Czeka na tym urządzeniu",
   "06c2be2fcbaead67": "Środowisko zmieniło już dla niej tryb wątku.",
+  "d03310960f5d4b31": "Przywróć tryb",
   "6613dec18998c6c2": "Wyślij mimo to",
   "13b0a45f2232ddc7": "Wyślij następne",
   "03c636d81b6867a1": "Przywróć do pola wiadomości",
@@ -4512,6 +4513,18 @@
         "few": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."],
         "many": ["Ta wersja nie może odczytać ", ["count"], " zmian zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."],
         "other": ["Ta wersja nie może odczytać ", ["count"], " zmiany zapisanych na tym urządzeniu, więc ich nie wysłano. Może uda się to w późniejszej wersji."]
+      }
+    ]
+  ],
+  "46e4db7d54fcf75a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Masz dla niego ", ["count"], " niewysłany tekst. Pozostanie na tym urządzeniu bez załączników:"],
+        "few": ["Masz dla niego ", ["count"], " niewysłane teksty. Pozostaną na tym urządzeniu bez załączników:"],
+        "many": ["Masz dla niego ", ["count"], " niewysłanych tekstów. Pozostaną na tym urządzeniu bez załączników:"],
+        "other": ["Masz dla niego ", ["count"], " niewysłanego tekstu. Pozostaną na tym urządzeniu bez załączników:"]
       }
     ]
   ],

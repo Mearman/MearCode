@@ -14,6 +14,9 @@ import {
   type PullRequestRoutingPermission,
   type StoredPullRequestRoutingPermission,
 } from "../connection/pullRequestRoutingPermissions.ts";
+import { CommandOutboxStore } from "../platform/commandOutboxStore.ts";
+import { EnvironmentOwnedDataCleanup } from "../platform/persistence.ts";
+import { isMessageEntry } from "./storedMessages.ts";
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,
@@ -172,6 +175,25 @@ export function createEnvironmentCatalogAtoms<R, E>(
         Effect.flatMap((registry) => registry.remove(environmentId)),
       ),
   });
+  /** What a person wrote for the environment and did not send, to name before it is removed. */
+  const readUnsent = createRuntimeCommand(runtime, {
+    label: "environment-catalog:read-unsent",
+    execute: Effect.fn("EnvironmentCatalog.readUnsent")(function* (
+      environmentId: EnvironmentIdType,
+    ) {
+      const { unsent } = yield* EnvironmentOwnedDataCleanup;
+      const { update } = yield* CommandOutboxStore;
+      const { entries } = yield* update((stored) => stored);
+      const waiting = entries.flatMap((entry) =>
+        entry.environmentId === environmentId && isMessageEntry(entry) && "text" in entry.action
+          ? entry.action.text
+          : [],
+      );
+      return [...waiting, ...(yield* unsent(environmentId, { signedOut: false }))].filter(
+        (text) => text.trim() !== "",
+      );
+    }),
+  });
   const removeRelayEnvironments = createRuntimeCommand(runtime, {
     label: "environment-catalog:remove-relay-environments",
     scheduler: commandScheduler,
@@ -243,6 +265,7 @@ export function createEnvironmentCatalogAtoms<R, E>(
     sessionGenerationAtom,
     register,
     remove,
+    readUnsent,
     removeRoute,
     reorderRoutes,
     removeRelayEnvironments,

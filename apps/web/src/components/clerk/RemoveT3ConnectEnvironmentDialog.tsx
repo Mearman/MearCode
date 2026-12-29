@@ -19,11 +19,13 @@ import { useT3ConnectAccountPage } from "./T3ConnectAccountPages";
 export function RemoveT3ConnectEnvironmentDialog({
   environmentLabel,
   environmentId,
+  unsentNote,
   onCancel,
   onConfirm,
 }: {
   readonly environmentLabel: string | null;
   readonly environmentId: EnvironmentId | null;
+  readonly unsentNote: string | null;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }) {
@@ -72,6 +74,15 @@ export function RemoveT3ConnectEnvironmentDialog({
             <AlertDialogDescription>
               <T>This forgets its pairing, credentials, and cached threads here.</T>
             </AlertDialogDescription>
+            {unsentNote === null ? null : (
+              <AlertDialogDescription>
+                {unsentNote.split("\n").map((line, index) => (
+                  <span key={index} className="block">
+                    {line}
+                  </span>
+                ))}
+              </AlertDialogDescription>
+            )}
             <AlertDialogDescription>
               {shown.registration === "registered" ? (
                 <T>

@@ -2686,6 +2686,7 @@
   "4b61dbff95d1e10f": "Es wird geprüft, ob sie angekommen ist",
   "22c324fe65ef7c7e": "Wartet auf diesem Gerät",
   "06c2be2fcbaead67": "Die Umgebung hatte den Modus des Threads dafür bereits geändert.",
+  "d03310960f5d4b31": "Modus zurücksetzen",
   "6613dec18998c6c2": "Trotzdem senden",
   "13b0a45f2232ddc7": "Die folgenden senden",
   "03c636d81b6867a1": "Zurück ins Eingabefeld",
@@ -4245,6 +4246,7 @@
       }
     ]
   ],
+  "46e4db7d54fcf75a": [["count", "plural", { "one": ["Du hast dafür ", ["count"], " nicht gesendeten Text. Er bleibt ohne seine Anhänge auf diesem Gerät:"], "other": ["Du hast dafür ", ["count"], " nicht gesendete Texte. Sie bleiben ohne ihre Anhänge auf diesem Gerät:"] }]],
   "62f63baa5c1beb19": "Wartet auf die Synchronisierung mit seiner Umgebung",
   "48827272758b9af4": "Wartet auf die Synchronisierung mit der Umgebung. Dieses Gerät kann die Änderung vorher löschen, und ein privates Fenster tut das beim Schließen.",
   "6624612c3a2fadc3": "Nicht gespeichert",

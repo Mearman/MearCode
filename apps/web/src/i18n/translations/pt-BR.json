@@ -1130,6 +1130,17 @@
       }
     ]
   ],
+  "46e4db7d54fcf75a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Você tem ", ["count"], " texto não enviado para ele. O texto fica neste dispositivo, sem os anexos:"],
+        "many": ["Você tem ", ["count"], " textos não enviados para ele. Eles ficam neste dispositivo, sem os anexos:"],
+        "other": ["Você tem ", ["count"], " textos não enviados para ele. Eles ficam neste dispositivo, sem os anexos:"]
+      }
+    ]
+  ],
   "acc03b4574ee55a1": "Pendente",
   "2e24961ec7c6c03d": "Pode ser perdido",
   "62f63baa5c1beb19": "Aguardando sincronização com o ambiente",
@@ -5689,6 +5700,7 @@
   "4b61dbff95d1e10f": "Verificando se chegou",
   "22c324fe65ef7c7e": "Aguardando neste dispositivo",
   "06c2be2fcbaead67": "O ambiente já havia mudado o modo da conversa para ela.",
+  "d03310960f5d4b31": "Restaurar o modo",
   "6613dec18998c6c2": "Enviar mesmo assim",
   "13b0a45f2232ddc7": "Enviar as seguintes",
   "03c636d81b6867a1": "Devolver ao campo de texto",
