@@ -23165,12 +23165,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* addPlans(threadIds);
     for (const plan of plans.values()) {
       let abandoned: ReadonlyArray<ThreadId> = [];
-      const healUnlessAtWork = Effect.gen(function* () {
-        const current = (yield* projectionStore.getHealPlans(plan.threadId)).find(
-          ({ threadId }) => threadId === plan.threadId,
+      // Read when it is used: a session named earlier can serve a turn that began after a heal.
+      const readAtWork = projectionStore
+        .getHealPlans(plan.threadId)
+        .pipe(
+          Effect.flatMap((current) =>
+            Effect.filter(
+              current.find(({ threadId }) => threadId === plan.threadId)?.sessionIds ?? [],
+              providerSessions.isLive,
+            ),
+          ),
         );
+      const healUnlessAtWork = Effect.gen(function* () {
         // An agent still at work would write to the records that are about to move.
-        const atWork = yield* Effect.filter(current?.sessionIds ?? [], providerSessions.isLive);
+        const atWork = yield* readAtWork;
         if (atWork.length > 0) return atWork;
         const heal = yield* eventSink.healThread(plan.threadId);
         if (heal === undefined) return [];
@@ -23190,7 +23198,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return [];
       });
       yield* Effect.gen(function* () {
-        let atWork = plan.sessionIds;
+        let atWork = yield* readAtWork;
         do {
           // Before the lock: a close waits for the event its session is storing, which can wait
           // for that lock.
