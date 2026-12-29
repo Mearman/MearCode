@@ -88,8 +88,20 @@ export const waitFor = async (match: RegExp, ms = 60_000) => {
   const end = Date.now() + ms;
   for (;;) { const found = find(await nodes(), match); if (found) return found; if (Date.now() > end) throw new Error(`Nothing on screen matches ${match}`); await sleep(1500); }
 };
+/** The simulator tool refuses some presses on a loaded runner. One it says was not sent is safe to repeat. */
+export const axe = async (...args: string[]) => {
+  for (let attempt = 1; ; attempt++) {
+    try { run("axe", [...args, "--udid", udid]); return; }
+    catch (error) {
+      const text = String((error as { stderr?: string }).stderr ?? error); console.log(`AXE ${args[0]} ${attempt} ${text.trim().slice(0, 160)}`);
+      if (/may have been sent/.test(text)) return;
+      if (!/No input was sent/.test(text) || attempt === 8) throw error;
+      await sleep(3000);
+    }
+  }
+};
 export const tapAt = async (x: number, y: number) => {
-  if (ios) run("axe", ["tap", "-x", String(Math.round(x)), "-y", String(Math.round(y)), "--udid", udid]);
+  if (ios) await axe("tap", "-x", String(Math.round(x)), "-y", String(Math.round(y)));
   else adb("shell", "input", "tap", String(Math.round(x)), String(Math.round(y)));
   await sleep(2500);
 };
@@ -103,8 +115,8 @@ export const press = async (match: RegExp, done: () => Promise<boolean> | boolea
   return 0;
 };
 export const size = async () => { const seen = await nodes(); return { width: Math.max(...seen.map((n) => n.x + n.w)), height: Math.max(...seen.map((n) => n.y + n.h)) }; };
-export const drag = async (from: number, to: number) => { const { width, height } = await size(); const [x, y1, y2] = [width / 2, height * from, height * to].map((v) => String(Math.round(v))) as [string, string, string]; if (ios) run("axe", ["swipe", "--start-x", x, "--start-y", y1, "--end-x", x, "--end-y", y2, "--duration", "0.4", "--udid", udid]); else adb("shell", "input", "swipe", x, y1, x, y2, "500"); await sleep(2000); };
-export const type = async (text: string) => { if (ios) run("axe", ["type", text, "--udid", udid]); else adb("shell", "input", "text", text.replaceAll(" ", "%s")); await sleep(2500); };
+export const drag = async (from: number, to: number) => { const { width, height } = await size(); const [x, y1, y2] = [width / 2, height * from, height * to].map((v) => String(Math.round(v))) as [string, string, string]; if (ios) await axe("swipe", "--start-x", x, "--start-y", y1, "--end-x", x, "--end-y", y2, "--duration", "0.4"); else adb("shell", "input", "swipe", x, y1, x, y2, "500"); await sleep(2000); };
+export const type = async (text: string) => { if (ios) await axe("type", text); else adb("shell", "input", "text", text.replaceAll(" ", "%s")); await sleep(2500); };
 export const back = () => adb("shell", "input", "keyevent", "4");
 export const openUrl = async (url: string) => {
   if (ios) { simctl("openurl", udid, url); await sleep(4000); if (has(await nodes(), /^Open$/)) await tap(/^Open$/); }

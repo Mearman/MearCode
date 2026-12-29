@@ -1,19 +1,21 @@
 {
-  "android": [
+  "android": [],
+  "web": [],
+  "dist": [],
+  "ios": [
     {
       "app": "nitro",
-      "name": "400f",
-      "only": "^400|^foldedonly",
-      "build": "52411677740"
+      "name": "405b",
+      "only": "^(405|404|401 stop)",
+      "build": "52395628798",
+      "device": "iPhone 17 Pro"
     },
     {
       "app": "expo",
-      "name": "400f",
-      "only": "^400|^foldedonly",
-      "build": "52411677740"
+      "name": "405b",
+      "only": "^405 (at the|offline)",
+      "build": "52395628798",
+      "device": "iPhone 17 Pro"
     }
-  ],
-  "web": [],
-  "dist": [],
-  "ios": []
+  ]
 }
