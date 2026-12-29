@@ -1,4 +1,5 @@
 import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -323,7 +324,7 @@ export function createOptimisticThreadLifecycle<R, E>(
         ),
     );
   /** The thread's messages that wait or failed on this device, in the order they were written. */
-  const waitingMessagesAtom = Atom.family((key: string) => {
+  const waitingMessagesByKeyAtom = Atom.family((key: string) => {
     let previous: CommandOutboxEntries = EMPTY_QUEUED;
     return Atom.make((get) => {
       const next = get(storedAtom).entries.filter(
@@ -335,6 +336,9 @@ export function createOptimisticThreadLifecycle<R, E>(
       return previous;
     });
   });
+
+  const waitingMessagesAtom = (thread: ScopedThreadRef) =>
+    waitingMessagesByKeyAtom(threadKey(thread));
 
   return {
     sendMessage,

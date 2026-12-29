@@ -443,6 +443,7 @@ import {
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
+import { WaitingMessages } from "./chat/WaitingMessages";
 import type { HeldProviderSettings } from "@t3tools/client-runtime/state/queue-hold";
 import { QueueHoldLine } from "./chat/QueueHoldLine";
 import { useHeldRunsBanner } from "./chat/useHeldRunsBanner";
@@ -3959,6 +3960,7 @@ export default function ChatView(props: ChatViewProps) {
           onOpenThread={onOpenRelatedThreadStable}
           onImageExpand={onExpandDraftImage}
         />
+        <WaitingMessages environmentId={activeThread.environmentId} threadId={activeThread.id} />
       </>
     ) : null;
   const resendAfterWorkLocally = () => {
@@ -4702,7 +4704,7 @@ export default function ChatView(props: ChatViewProps) {
                                             ? gt`Sending feedback`
                                             : threadLoadError !== null
                                               ? gt`Could not load conversation`
-                                              : threadDetailLoading
+                                              : threadDetailLoading && !isServerThread
                                                 ? gt`Messages loading`
                                                 : worktreeSetupBlocksSend
                                                   ? gt`Preparing worktree`

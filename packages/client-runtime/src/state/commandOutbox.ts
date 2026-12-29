@@ -977,7 +977,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     const queuedAt = yield* DateTime.now;
     const commandId = CommandId.make(yield* random.uuidV4());
     // An idle child can be left out of the list. Without a row nothing is known of what was seen.
-    if (row === undefined) return yield* Effect.andThen(onStored, send(commandId));
+    if (row === undefined) return yield* Effect.ensuring(send(commandId), onStored);
     const session = yield* Effect.option(input.registry.run(environmentId, currentSession()));
     const synchronized = shell.commandHistory?.synchronizedSession;
     const isLive =
@@ -1029,7 +1029,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       Effect.catch((error) => (isLive ? Effect.succeed(false) : Effect.fail(error))),
       Effect.onError(() => Effect.sync(() => sending.delete(commandId))),
     );
-    yield* onStored;
+    if (isStored) yield* onStored;
     yield* ownCommandId(thread, commandId);
     if (isStored && !goesNow) {
       sending.delete(commandId);
@@ -1061,7 +1061,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       Effect.ensuring(
         Effect.suspend(() => {
           sending.delete(commandId);
-          return wake(environmentId);
+          return Effect.andThen(isStored ? Effect.void : onStored, wake(environmentId));
         }),
       ),
     );
