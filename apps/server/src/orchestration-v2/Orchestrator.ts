@@ -22613,7 +22613,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   {
                     ...common,
                     type: "run.updated" as const,
-                    payload: { ...run, continuationGivenUpAt: now, restartResumable: true },
+                    payload: {
+                      ...run,
+                      continuationGivenUpAt: now,
+                      restartResumable: true as const,
+                    },
                   },
                 ]
               : []),
