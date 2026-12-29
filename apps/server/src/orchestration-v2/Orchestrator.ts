@@ -314,7 +314,10 @@ import { withSetAsideTurns } from "./RecordHealing.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
-import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
+import {
+  ProviderSessionManagerV2,
+  type ProviderSessionManagerV2Error,
+} from "./ProviderSessionManager.ts";
 import { type ProviderSwitchPlanV2, ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import {
   isAutomaticCompletionRun,
@@ -23151,68 +23154,63 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const healRecords = Effect.fn("Orchestrator.healRecords")(function* (
     threadIds: ReadonlyArray<ThreadId>,
   ) {
-    const plans = new Map<
-      ThreadId,
-      Effect.Success<ReturnType<ProjectionStoreV2["Service"]["getHealPlans"]>>[number]
-    >();
-    const addPlans = Effect.fnUntraced(function* (ids: ReadonlyArray<ThreadId>) {
-      for (const threadId of ids) {
-        for (const plan of yield* projectionStore.getHealPlans(threadId)) {
-          if (!plans.has(plan.threadId)) plans.set(plan.threadId, plan);
-        }
-      }
-    });
-    yield* addPlans(threadIds);
-    for (const plan of plans.values()) {
+    const unreadableIds = new Set<ThreadId>();
+    for (const threadId of threadIds) {
+      for (const id of yield* projectionStore.getThreadsToHeal(threadId)) unreadableIds.add(id);
+    }
+    for (const threadId of unreadableIds) {
       let abandoned: ReadonlyArray<ThreadId> = [];
-      // Read when it is used: a session named earlier can serve a turn that began after a heal.
-      const readAtWork = projectionStore
-        .getHealPlans(plan.threadId)
-        .pipe(
-          Effect.flatMap((current) =>
-            Effect.filter(
-              current.find(({ threadId }) => threadId === plan.threadId)?.sessionIds ?? [],
-              providerSessions.isLive,
-            ),
-          ),
-        );
+      // Without the thread's lock: a close waits for the event that its session is storing, which
+      // can wait for that lock.
+      const endWork: Effect.Effect<void, ProjectionStoreV2Error | ProviderSessionManagerV2Error> =
+        Effect.gen(function* () {
+          // Read again for each close: a session listed before it can serve a newer turn by now.
+          const plan = yield* projectionStore.getHealPlan(threadId);
+          if (plan === undefined) return;
+          for (const sessionId of plan.sessionIdsToClose) {
+            if (!(yield* providerSessions.isLive(sessionId))) continue;
+            yield* providerSessions.close(sessionId);
+            return yield* endWork;
+          }
+          yield* Effect.forEach(plan.sessionIds, providerSessions.awaitReleases, { discard: true });
+        });
+      /** False when an agent is at work again, which would write to the records that move. */
       const healUnlessAtWork = Effect.gen(function* () {
-        // An agent still at work would write to the records that are about to move.
-        const atWork = yield* readAtWork;
-        if (atWork.length > 0) return atWork;
-        const heal = yield* eventSink.healThread(plan.threadId);
-        if (heal === undefined) return [];
+        const plan = yield* projectionStore.getHealPlan(threadId);
+        if (plan === undefined) return true;
+        for (const sessionId of plan.sessionIdsToClose) {
+          if (yield* providerSessions.isLive(sessionId)) return false;
+        }
+        for (const sessionId of plan.sessionIds) {
+          if (yield* providerSessions.isReleasing(sessionId)) return false;
+        }
+        const heal = yield* eventSink.healThread(threadId);
+        if (heal === undefined) return true;
         abandoned = heal.abandoned;
-        if (heal.stopped) yield* stopHealed(plan.threadId, "stop");
+        if (heal.stopped) yield* stopHealed(threadId, "stop");
         // The read that met the record can have cut an offer off after its wake was stored, and
         // the work that held a wake back can have gone with its conversation.
-        yield* offerDelegatedCompletionDeliveries(plan.threadId).pipe(
-          Effect.andThen(releaseHeldDelegatedWakes(plan.threadId, false)),
+        yield* offerDelegatedCompletionDeliveries(threadId).pipe(
+          Effect.andThen(releaseHeldDelegatedWakes(threadId, false)),
           Effect.catch((cause) =>
             Effect.logWarning("Could not offer the delegated results of a healed thread", {
-              threadId: plan.threadId,
+              threadId,
               cause,
             }),
           ),
         );
-        return [];
+        return true;
       });
       yield* Effect.gen(function* () {
-        let atWork = yield* readAtWork;
-        do {
-          // Before the lock: a close waits for the event its session is storing, which can wait
-          // for that lock.
-          for (const sessionId of atWork) yield* providerSessions.close(sessionId);
-          atWork = yield* threadDispatch.withLock(
-            plan.threadId,
-            Effect.uninterruptible(healUnlessAtWork),
-          );
-        } while (atWork.length > 0);
+        do yield* endWork;
+        while (
+          !(yield* threadDispatch.withLock(threadId, Effect.uninterruptible(healUnlessAtWork)))
+        );
       }).pipe(
         // The heal can cancel the very effect that runs it, and nothing else sends these stops.
         Effect.ensuring(
           Effect.suspend(() =>
-            Effect.forEach(abandoned, (threadId) => stopHealed(threadId, "stop-task"), {
+            Effect.forEach(abandoned, (childThreadId) => stopHealed(childThreadId, "stop-task"), {
               discard: true,
             }),
           ),

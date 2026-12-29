@@ -1344,8 +1344,8 @@ export const make = Effect.gen(function* () {
     const read = projections.getRuntimeRecoveryProjection(threadId);
     const healed = Effect.gen(function* () {
       // No session of the last process is left to close first, as a heal of live work would have to.
-      for (const plan of yield* projections.getHealPlans(threadId)) {
-        yield* eventSink.healThread(plan.threadId);
+      for (const unreadableId of yield* projections.getThreadsToHeal(threadId)) {
+        yield* eventSink.healThread(unreadableId);
       }
       return yield* read;
     });

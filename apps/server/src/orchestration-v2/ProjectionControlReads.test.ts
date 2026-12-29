@@ -361,6 +361,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
         isLive: () => Effect.succeed(true),
         attachedThreadIds: Effect.succeed(new Set()),
         awaitReleases: () => Effect.void,
+        isReleasing: () => Effect.succeed(false),
         close: () => Effect.void,
         closeInstance: () => Effect.void,
         release: () => Effect.void,

@@ -7,6 +7,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2ProviderTurnJson,
@@ -980,7 +981,10 @@ export const readThreadsToRetry = (sql: SqlClient.SqlClient, build: string) =>
     (rows) => new Set(rows.map((row) => ThreadId.make(row.thread_id))),
   );
 
-/** The sessions to close before a heal, or undefined when the thread has nothing to heal. */
+/**
+ * The thread's sessions, and those to close before a heal, or undefined when it has nothing to heal.
+ * A session that is closing can still have its agent at work after its turn has ended.
+ */
 export const readHealPlan = Effect.fn("RecordHealing.readHealPlan")(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
@@ -992,16 +996,17 @@ export const readHealPlan = Effect.fn("RecordHealing.readHealPlan")(function* (
       SELECT 1 FROM fork_healed_records
       WHERE thread_id = ${threadId} AND restorable = 1 AND tried_build <> ${build} LIMIT 1
     `;
-    return untried.length === 0 ? undefined : { sessionIds: [] };
+    return untried.length === 0 ? undefined : { sessionIds: [], sessionIdsToClose: [] };
   }
-  if (!(yield* touchesWork(sql, threadId, unreadable))) return { sessionIds: [] };
   const sessions = yield* sql<{ readonly provider_session_id: string }>`
     SELECT provider_session_id FROM orchestration_v2_projection_provider_session_bindings
     WHERE thread_id = ${threadId}
     UNION SELECT provider_session_id FROM orchestration_v2_projection_provider_threads
     WHERE thread_id = ${threadId} AND provider_session_id IS NOT NULL
   `;
-  return { sessionIds: sessions.map((row) => row.provider_session_id) };
+  const sessionIds = sessions.map((row) => ProviderSessionId.make(row.provider_session_id));
+  const stopsWork = yield* touchesWork(sql, threadId, unreadable);
+  return { sessionIds, sessionIdsToClose: stopsWork ? sessionIds : [] };
 });
 
 /** Whether an unreadable record is part of work under way, which cannot go on without it. */

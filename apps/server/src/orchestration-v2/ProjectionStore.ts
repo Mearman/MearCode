@@ -974,9 +974,10 @@ export interface OlderSettledThreadsListing {
 }
 
 interface HealPlan {
-  readonly threadId: ThreadId;
-  /** Sessions still at work on an unreadable record, to close before the thread is healed. */
+  /** Sessions of the thread whose releases must have ended before it is healed. */
   readonly sessionIds: ReadonlyArray<ProviderSessionId>;
+  /** Those that serve work with an unreadable record, to close before the thread is healed. */
+  readonly sessionIdsToClose: ReadonlyArray<ProviderSessionId>;
 }
 
 export interface ProjectionStoreV2Shape {
@@ -1512,10 +1513,14 @@ export interface ProjectionStoreV2Shape {
   readonly getConnectedThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
-  /** What to heal before a read of the thread can succeed, in the order to heal it. */
-  readonly getHealPlans: (
+  /** The threads to heal before a read of the thread can succeed, in the order to heal them. */
+  readonly getThreadsToHeal: (
     threadId: ThreadId,
-  ) => Effect.Effect<ReadonlyArray<HealPlan>, ProjectionStoreV2Error>;
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
+  /** What a heal of this one thread has to end first, or undefined when it has nothing to heal. */
+  readonly getHealPlan: (
+    threadId: ThreadId,
+  ) => Effect.Effect<HealPlan | undefined, ProjectionStoreV2Error>;
   /**
    * Heals one thread's records inside the caller's write transaction. The caller stores the events
    * in it too, as `EventSinkV2.healThread` does.
@@ -9066,22 +9071,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
 
-    const getHealPlans = Effect.fn("ProjectionStore.getHealPlans")(
-      function* (threadId: ThreadId) {
-        const plans: Array<HealPlan> = [];
-        for (const connectedId of yield* RecordHealing.readConnectedThreads(sql, threadId)) {
-          const plan = yield* RecordHealing.readHealPlan(sql, connectedId, healingBuild);
-          if (plan !== undefined) {
-            plans.push({
-              threadId: connectedId,
-              sessionIds: plan.sessionIds.map((id) => ProviderSessionId.make(id)),
-            });
-          }
-        }
-        return plans;
-      },
-      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
-    );
+    const getHealPlan = (threadId: ThreadId) =>
+      RecordHealing.readHealPlan(sql, threadId, healingBuild).pipe(
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+    const getThreadsToHeal = Effect.fn("ProjectionStore.getThreadsToHeal")(function* (
+      threadId: ThreadId,
+    ) {
+      const connected = yield* RecordHealing.readConnectedThreads(sql, threadId).pipe(
+        Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+      );
+      return yield* Effect.filter(connected, (id) =>
+        Effect.map(getHealPlan(id), (plan) => plan !== undefined),
+      );
+    });
 
     // Each turn start on a long thread decodes the same run rows again. Recent reads' rows stay
     // decoded by their exact JSON, so only new or changed rows decode; bounded to cap memory.
@@ -17037,7 +17040,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       endDeletedThreadProviderWork,
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
       getConnectedThreadIds: readOnReader(getConnectedThreadIds),
-      getHealPlans: readOnReader(getHealPlans),
+      getThreadsToHeal: readOnReader(getThreadsToHeal),
+      getHealPlan: readOnReader(getHealPlan),
       healThread,
       getThreadsToRetry: readOnReader(() =>
         RecordHealing.readThreadsToRetry(sql, healingBuild).pipe(

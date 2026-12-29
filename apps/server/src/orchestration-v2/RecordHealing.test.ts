@@ -2162,6 +2162,47 @@ it.effect(
     }).pipe(Effect.provide(layerDatabase)),
 );
 
+/** An adapter whose session is sent nothing, and that runs `atEnd` as its last step of a close. */
+const adapterEndingWith = (atEnd: Effect.Effect<void>) =>
+  ({
+    ...adapter,
+    openSession: (input) =>
+      Effect.gen(function* () {
+        const providerSession = makeProviderSession(input.providerSessionId, yield* DateTime.now);
+        yield* Effect.addFinalizer(() => atEnd);
+        const unused = () => Effect.die("Nothing is sent to the session");
+        return {
+          instanceId: TEST_PROVIDER_INSTANCE_ID,
+          driver: adapter.driver,
+          providerSessionId: input.providerSessionId,
+          providerSession,
+          events: Stream.never,
+          ensureThread: unused,
+          resumeThread: unused,
+          startTurn: unused,
+          steerTurn: unused,
+          interruptTurn: unused,
+          respondToRuntimeRequest: unused,
+          readThreadSnapshot: unused,
+          rollbackThread: unused,
+          forkThread: unused,
+        };
+      }),
+  }) satisfies ProviderAdapter.ProviderAdapter["Service"];
+
+const openSession = Effect.fnUntraced(function* (threadId: ThreadId) {
+  yield* (yield* ProviderSessionManager.ProviderSessionManagerV2).open({
+    threadId,
+    providerSessionId: turnIds(threadId, 1).session,
+    modelSelection: TEST_MODEL_SELECTION,
+    runtimePolicy: {
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: null,
+    },
+  });
+});
+
 it.effect("closes the live agent session before it moves the records of its turn", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -2173,54 +2214,20 @@ it.effect("closes the live agent session before it moves the records of its turn
     const storedAtClose: Array<unknown> = [];
     let lockedThreads: Effect.Effect<ReadonlyArray<ThreadId>> = Effect.succeed([]);
     const lockedAtClose: Array<ThreadId> = [];
-    const withSession = {
-      ...adapter,
-      openSession: (input) =>
-        Effect.gen(function* () {
-          const providerSession = makeProviderSession(input.providerSessionId, yield* DateTime.now);
-          yield* Effect.addFinalizer(() =>
-            stored.pipe(
-              Effect.orDie,
-              Effect.map((rows) => storedAtClose.push(...rows)),
-              Effect.andThen(Effect.suspend(() => lockedThreads)),
-              Effect.map((threadIds) => lockedAtClose.push(...threadIds)),
-            ),
-          );
-          const unused = () => Effect.die("Nothing is sent to the session");
-          return {
-            instanceId: TEST_PROVIDER_INSTANCE_ID,
-            driver: adapter.driver,
-            providerSessionId: input.providerSessionId,
-            providerSession,
-            events: Stream.never,
-            ensureThread: unused,
-            resumeThread: unused,
-            startTurn: unused,
-            steerTurn: unused,
-            interruptTurn: unused,
-            respondToRuntimeRequest: unused,
-            readThreadSnapshot: unused,
-            rollbackThread: unused,
-            forkThread: unused,
-          };
-        }),
-    } satisfies ProviderAdapter.ProviderAdapter["Service"];
+    const withSession = adapterEndingWith(
+      stored.pipe(
+        Effect.orDie,
+        Effect.map((rows) => storedAtClose.push(...rows)),
+        Effect.andThen(Effect.suspend(() => lockedThreads)),
+        Effect.map((threadIds) => void lockedAtClose.push(...threadIds)),
+      ),
+    );
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
       lockedThreads = (yield* ThreadCommandExecutor.ThreadCommandExecutor).activeKeys;
       yield* createThread(threadId);
       yield* storeTurn(threadId, 1, "running");
-      yield* sessions.open({
-        threadId,
-        providerSessionId: ids.session,
-        modelSelection: TEST_MODEL_SELECTION,
-        runtimePolicy: {
-          runtimeMode: "approval-required",
-          interactionMode: "default",
-          cwd: null,
-        },
-      });
+      yield* openSession(threadId);
       yield* damageRecord("nodes", ids.node);
       assert.deepEqual(storedAtClose, []);
 
@@ -2231,6 +2238,66 @@ it.effect("closes the live agent session before it moves the records of its turn
       assert.deepEqual(yield* stored, []);
     }).pipe(Effect.scoped, Effect.provide(serverOf("a", withSession)));
   }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect.each(["running", "ended"] as const)(
+  "a second heal waits until the session that the first one closes has ended, its turn %s",
+  (turn) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:closing-session");
+      const ids = turnIds(threadId, 1);
+      const closing = yield* Deferred.make<void>();
+      const mayEnd = yield* Deferred.make<void>();
+      const waited = yield* Deferred.make<void>();
+      const stored = sql`
+        SELECT payload_json FROM orchestration_v2_projection_provider_threads
+        WHERE provider_thread_id = ${ids.conversation}
+      `;
+      let storedAtEnd: ReadonlyArray<unknown> = [];
+      const withSession = adapterEndingWith(
+        Deferred.succeed(closing, undefined).pipe(
+          Effect.andThen(Deferred.await(mayEnd)),
+          Effect.andThen(stored),
+          Effect.orDie,
+          Effect.map((rows) => {
+            storedAtEnd = rows;
+          }),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* createThread(threadId);
+        yield* storeTurn(threadId, 1, "running");
+        yield* openSession(threadId);
+        yield* damageRecord("provider_threads", ids.conversation);
+        const first = yield* Effect.forkChild(orchestrator.getThreadProjection(threadId));
+        yield* Deferred.await(closing);
+        if (turn === "ended") {
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [turnEnded(threadId, yield* DateTime.now, "failed")],
+          });
+        }
+        const second = yield* orchestrator.getThreadProjection(threadId).pipe(
+          Effect.withTracer(
+            Tracer.make({
+              span: (options) => {
+                if (options.name === "KeyedHolds.awaitReleased")
+                  Deferred.doneUnsafe(waited, Exit.void);
+                return new Tracer.NativeSpan(options);
+              },
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* Effect.raceFirst(Deferred.await(waited), Fiber.await(second));
+        yield* Deferred.succeed(mayEnd, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        assert.deepEqual(storedAtEnd, [{ payload_json: REFUSED }]);
+        assert.deepEqual(yield* stored, []);
+      }).pipe(Effect.scoped, Effect.provide(serverOf("a", withSession)));
+    }).pipe(Effect.provide(layerDatabase)),
 );
 
 const QUEUE_START_RECORDS: ReadonlyArray<StoredRecordName> = [
