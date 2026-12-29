@@ -94,9 +94,22 @@ const TABLE: {
   compact: {
     action: { type: "compact", messageId, creationSource: "web", seen },
     mearcode: [
-      { ...dispatched, text: "/compact", seen, dispatchMode: { type: "queue_after_active" } },
+      {
+        ...dispatched,
+        text: "/compact",
+        idleCompaction: "onReturn",
+        seen,
+        dispatchMode: { type: "queue_after_active" },
+      },
     ],
-    stock: [{ ...dispatched, text: "/compact", dispatchMode: { type: "queue_after_active" } }],
+    stock: [
+      {
+        ...dispatched,
+        text: "/compact",
+        idleCompaction: "onReturn",
+        dispatchMode: { type: "queue_after_active" },
+      },
+    ],
   },
   "new-thread": {
     action: { type: "new-thread", launch },

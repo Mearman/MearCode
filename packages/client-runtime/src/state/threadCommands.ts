@@ -479,6 +479,15 @@ export function createThreadEnvironmentAtoms<R, E>(
     outboxKeepingAtom: optimistic.outboxKeepingAtom,
     discardStored: optimistic.discardStored,
     closeOutboxNotice: optimistic.closeOutboxNotice,
+    /** Sends a person's message, or keeps it on the device until it can go. */
+    sendTurn: optimistic.sendMessage(commands.startTurn),
+    sendTheRest: optimistic.sendTheRest,
+    sendAnyway: optimistic.sendAnyway,
+    takeBack: optimistic.takeBack,
+    waitingMessagesAtom: optimistic.waitingMessagesAtom,
+    setRuntimeMode: optimistic.own(commands.setRuntimeMode),
+    setInteractionMode: optimistic.own(commands.setInteractionMode),
+    interruptTurn: optimistic.own(commands.interruptTurn),
     // Queued inside the optimistic update, so it stays shown until the queued entry replaces it.
     settle: optimistic.wrap(
       optimistic.queueWhenOffline(commands.settle, () => ({ type: "settle" as const })),

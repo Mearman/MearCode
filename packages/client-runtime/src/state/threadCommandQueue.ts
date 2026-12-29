@@ -25,7 +25,13 @@ import type {
   OutboxKeeping,
 } from "../platform/commandOutboxStore.ts";
 import type { CommandOutboxEntries, TriageAction } from "../platform/storedAction.ts";
-import { applyStoredTriage, type CANCELLED_ON_DEVICE, makeCommandOutbox } from "./commandOutbox.ts";
+import {
+  applyStoredTriage,
+  type CANCELLED_ON_DEVICE,
+  type CommandOutbox,
+  makeCommandOutbox,
+  type MessagesWaitError,
+} from "./commandOutbox.ts";
 import * as EnvironmentShells from "./environmentShells.ts";
 import { type ShellCommandDispatch, shellCommandHistoryInvalidated } from "./environmentShells.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
@@ -116,13 +122,22 @@ export class ThreadCommandQueue extends Context.Service<
       thread: ScopedThreadRef,
       action: TriageAction,
       send: (commandId: CommandId) => Effect.Effect<A, E, R>,
-    ) => Effect.Effect<A | { readonly sequence: number }, E | CommandOutboxStorageError, R>;
+    ) => Effect.Effect<
+      A | { readonly sequence: number },
+      E | CommandOutboxStorageError | MessagesWaitError,
+      R
+    >;
     /** Undoes a settle or snooze; one still on the device is dropped without asking the server. */
     readonly cancelQueued: <A extends { readonly sequence: number }, E, R>(
       thread: ScopedThreadRef,
       cancels: TriageAction["type"],
       send: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A | typeof CANCELLED_ON_DEVICE, E | CommandOutboxStorageError, R>;
+    readonly sendMessage: CommandOutbox["sendMessage"];
+    readonly sendTheRest: CommandOutbox["sendTheRest"];
+    readonly sendAnyway: CommandOutbox["sendAnyway"];
+    readonly takeBack: CommandOutbox["takeBack"];
+    readonly ownCommandId: CommandOutbox["ownCommandId"];
     /** The environment's settles and snoozes kept on the device, then each change. */
     readonly queued: (environmentId: EnvironmentId) => Stream.Stream<CommandOutboxEntries>;
     /** All that is stored on the device, for every environment, then each change. */
@@ -293,6 +308,11 @@ const make = Effect.gen(function* () {
     optimistic,
     queueWhenOffline: outbox.queueWhenOffline,
     cancelQueued: outbox.cancelQueued,
+    sendMessage: outbox.sendMessage,
+    sendTheRest: outbox.sendTheRest,
+    sendAnyway: outbox.sendAnyway,
+    takeBack: outbox.takeBack,
+    ownCommandId: outbox.ownCommandId,
     queued: outbox.queued,
     stored: outbox.stored,
     storedFor: outbox.entriesOf,

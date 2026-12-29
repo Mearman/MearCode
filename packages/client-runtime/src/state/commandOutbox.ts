@@ -4,10 +4,12 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
   type OrchestrationV2Run,
+  type OrchestrationV2SeenThread,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { msg } from "gt-i18n";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -22,6 +24,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
+import { MarkedText, translatableMessage } from "../errors/translatable.ts";
 import { dispatchInSession } from "../operations/commands.ts";
 import {
   type CommandOutboxContents,
@@ -34,6 +37,8 @@ import type {
   CommandOutboxEntry,
   CommandOutboxFailure,
   HistoryCursor,
+  MessageAction,
+  StoredActionOf,
   TriageAction,
 } from "../platform/storedAction.ts";
 import {
@@ -51,6 +56,17 @@ import {
   type EnvironmentShellState,
 } from "./environmentShells.ts";
 import { afterLostHistory, storedCalls, triageOf } from "./storedActionKinds.ts";
+import {
+  asQueuedMessage,
+  endedByItself,
+  isMessageEntry,
+  isOnThread,
+  seenThread,
+  shownForMessage,
+  stockObjection,
+  targetIsActive,
+  waitsBehindAnother,
+} from "./storedMessages.ts";
 import type { ThreadShellUpdate } from "./threadCommandQueue.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
 
@@ -61,7 +77,23 @@ export type OutboxFailureReason =
   /** An attempt whose outcome nobody can tell. */
   | "history-lost"
   | "ended"
+  /** Reasons that a MearCode server gives itself, found by the device for a stock one. */
+  | "mode-changed"
+  | "stopped-or-held"
+  | "run-not-known"
+  | "run-stopped"
   | "refused";
+
+export class FilesNeedLinkError extends Schema.TaggedError<FilesNeedLinkError>()(
+  "FilesNeedLinkError",
+  { message: Schema.String, i18nMessage: Schema.optionalKey(MarkedText) },
+) {}
+
+/** A thread with work waiting on the device is neither settled nor snoozed. */
+export class MessagesWaitError extends Schema.TaggedError<MessagesWaitError>()(
+  "MessagesWaitError",
+  { message: Schema.String, i18nMessage: Schema.optionalKey(MarkedText) },
+) {}
 
 const isUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 const isRefusal = Schema.is(OrchestrationV2DispatchCommandError);
@@ -90,15 +122,20 @@ function seenState(thread: OrchestrationV2ThreadShell, withOrder = true) {
 }
 
 const isPending = (entry: CommandOutboxEntry) => entry.state !== "failed";
+const isTriage = (entry: CommandOutboxEntry) =>
+  isPending(entry) && triageOf(entry.action) !== undefined;
 /** Whether this outbox delivers the entry. Every other kind needs checks of its own first. */
 const isDeliverable = (entry: CommandOutboxEntry) =>
-  isPending(entry) && triageOf(entry.action) !== undefined;
-const isOnThread = (thread: ScopedThreadRef) => (entry: CommandOutboxEntry) =>
-  entry.environmentId === thread.environmentId && entry.threadId === thread.threadId;
+  isTriage(entry) || (isPending(entry) && isMessageEntry(entry));
+/** One that will start work once it is delivered, whoever delivers it. */
+const canStartWaiting = (entry: CommandOutboxEntry) =>
+  isPending(entry) && afterLostHistory(entry.action) === "ask";
 const mayHaveRun = (entry: CommandOutboxEntry) =>
   entry.state === "attempted" || entry.replacedAttempted === true;
 
 const FIRST_RETRY_DELAY = Duration.seconds(1);
+/** How many of its latest commands for a thread this device names as its own. */
+const OWN_COMMANDS = 50;
 /** How long an attempt waits for its answer. The connection can stay up without one. */
 const SEND_TIMEOUT = Duration.seconds(60);
 /** Longer than the timeout: a page in the background runs its timers late. */
@@ -198,6 +235,8 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
    * one that got it, so it answers a repeat from its receipt.
    */
   const attempts = new Map<CommandId, RpcSession>();
+  /** Messages that go out as they were pressed. Their outcome is not to be asked for meanwhile. */
+  const sending = new Set<CommandId>();
   /** Never fails: an entry that stays stored is judged again on the next synchronized shell. */
   const forget = (commandIds: ReadonlyArray<CommandId>) =>
     commandIds.length === 0
@@ -283,7 +322,11 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
         ? ("repeat" as const)
         : yield* lost;
     }
-    const call = storedCalls(entry, { storedCommands, latestRun: null }).at(-1);
+    const call = storedCalls(entry, {
+      storedCommands,
+      latestRun:
+        entry.shown.latestRunId === null ? null : { id: entry.shown.latestRunId, working: true },
+    }).at(-1);
     if (call === undefined) return "done" as const;
     const outcome = yield* requestInSession(session, ORCHESTRATION_V2_WS_METHODS.resolveCommand, {
       commandId,
@@ -341,6 +384,176 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     return { id: latest.id, working: isWorking(latest) };
   });
 
+  /** Sends the entry as an attempt that is stored first, and settles what is known of it then. */
+  const attemptSend = Effect.fnUntraced(function* <A, E, R, E2 = never, R2 = never>(
+    entry: CommandOutboxEntry,
+    {
+      session,
+      storedCommands,
+      reached,
+    }: {
+      readonly session: RpcSession;
+      readonly storedCommands: boolean;
+      readonly reached: HistoryCursor | undefined;
+    },
+    send: (session: RpcSession) => Effect.Effect<A, E, R>,
+    onRefused?: (failure: CommandOutboxFailure) => Effect.Effect<"done" | "later", E2, R2>,
+  ) {
+    const { commandId } = entry;
+    const now = yield* DateTime.now;
+    let isFirstAttempt = false;
+    // Not to be parted: an attempt that is stored without its session counts as one of another tab.
+    const attempt = yield* revise(commandId, (current) => {
+      // Another tab can have given up on it since it was read.
+      if (current.state === "failed") return current;
+      isFirstAttempt = current.state === "waiting";
+      return {
+        ...current,
+        state: "attempted",
+        inFlightUntil: DateTime.toEpochMillis(now) + Duration.toMillis(IN_FLIGHT),
+        // What is reached after the first attempt is added as it is synced.
+        ...(isFirstAttempt ? { cursors: reached === undefined ? [] : [reached] } : {}),
+      };
+    }).pipe(
+      Effect.tap((stored) =>
+        Effect.sync(() => {
+          if (stored?.state === "attempted") attempts.set(commandId, session);
+        }),
+      ),
+      Effect.uninterruptible,
+    );
+    if (attempt?.state !== "attempted") return "done" as const;
+    const sent = yield* Effect.exit(send(session));
+    if (Exit.isSuccess(sent)) {
+      yield* forget([commandId]);
+      return "done" as const;
+    }
+    // A connection that may only read: the server looked at the permission and at nothing else.
+    if (isAuthorizationFailure(sent.cause)) {
+      if (isFirstAttempt) {
+        attempts.delete(commandId);
+        yield* revise(
+          commandId,
+          ({ failure: _failure, inFlightUntil: _inFlightUntil, ...current }) => ({
+            ...current,
+            state: "waiting",
+            cursors: [],
+          }),
+        );
+      }
+      return "done" as const;
+    }
+    const error = Option.getOrUndefined(Cause.findErrorOption(sent.cause));
+    if (!isRefusal(error)) return "later" as const;
+    // A server that failed by itself records no refusal, and gets the entry again later.
+    if (storedCommands && error.reason === undefined) {
+      const next = yield* shouldRepeat(
+        { ...attempt, cursors: reached === undefined ? [] : [reached] },
+        session,
+        true,
+        reached,
+      );
+      return next === "repeat" ? ("later" as const) : next;
+    }
+    const failure = { reason: error.reason ?? "refused", detail: error.detail ?? error.message };
+    return yield* onRefused === undefined ? fail(commandId, failure) : onRefused(failure);
+  });
+
+  /** The steered run is over and took nothing of the message, which goes on under a new id. */
+  const asOrdinary = Effect.fnUntraced(function* (entry: CommandOutboxEntry) {
+    const next = asQueuedMessage(entry, CommandId.make(yield* random.uuidV4()));
+    yield* update((stored) =>
+      stored.map((other) => (other.commandId === entry.commandId ? next : other)),
+    );
+    attempts.delete(entry.commandId);
+    return "later" as const;
+  });
+
+  /**
+   * Sends a message that waited, or goes on with one whose reply was lost. It names how it joins the
+   * thread, and goes only if nobody changed what the person had seen. A MearCode server compares
+   * that itself, in the step that takes the message.
+   */
+  const deliverMessage = Effect.fnUntraced(function* (
+    entry: CommandOutboxEntry & { readonly action: MessageAction | StoredActionOf<"compact"> },
+    thread: OrchestrationV2ThreadShell | undefined,
+    shell: EnvironmentShellState,
+  ) {
+    const { commandId, environmentId } = entry;
+    const isTargeted = entry.action.type === "steer" || entry.action.type === "restart";
+    if (sending.has(commandId)) return "done" as const;
+    if (waitsBehindAnother(yield* read, entry)) return "done" as const;
+    const session = yield* currentSession();
+    const synchronized = shell.commandHistory?.synchronizedSession;
+    if (synchronized !== undefined && synchronized !== session) return "done" as const;
+    const { capabilities } = (yield* session.initialConfig).environment;
+    const storedCommands = capabilities.storedCommands === true;
+    const reached = reachedCursor(environmentId, shell);
+    if (entry.state === "attempted") {
+      const next = yield* shouldRepeat(entry, session, storedCommands, reached);
+      if (next !== "repeat") {
+        const left = isTargeted
+          ? (yield* read).find((other) => other.commandId === commandId)
+          : undefined;
+        return left !== undefined && endedByItself(left.failure?.reason)
+          ? yield* asOrdinary(left)
+          : next;
+      }
+    }
+    if (thread === undefined) return yield* giveUp(entry, "thread-gone");
+    // An attempt has the content that the server may already have.
+    if (entry.state === "waiting") {
+      const objection = storedCommands ? undefined : stockObjection(entry, thread);
+      if (objection !== undefined) return yield* giveUp(entry, objection);
+      // A run id can be issued again there, so the run is compared with the one shown.
+      if (isTargeted && !storedCommands && !targetIsActive(entry, thread)) {
+        return yield* asOrdinary(entry);
+      }
+    }
+    const latestRunId = thread.activeRunId ?? thread.latestRunId;
+    const calls = storedCalls(entry, {
+      storedCommands,
+      latestRun: latestRunId === null ? null : { id: latestRunId, working: true },
+    }).flatMap((call) => (call.type === "command" ? [call.command] : []));
+    const message = calls.at(-1);
+    if (message === undefined) {
+      yield* forget([commandId]);
+      return "done" as const;
+    }
+    // Only a stock server has any: it takes the modes ahead of the message.
+    const modes = calls.slice(0, -1).filter((command) => {
+      if (command.type === "thread.runtime-mode.set") {
+        return command.runtimeMode !== thread.runtimeMode;
+      }
+      return (
+        command.type !== "thread.interaction-mode.set" ||
+        command.interactionMode !== thread.interactionMode
+      );
+    });
+    return yield* attemptSend(
+      entry,
+      { session, storedCommands, reached },
+      (current) =>
+        Effect.forEach(modes, (command) => dispatchInSession(current, command), {
+          discard: true,
+        }).pipe(Effect.andThen(dispatchInSession(current, message)), Effect.timeout(SEND_TIMEOUT)),
+      (failure) =>
+        isTargeted && endedByItself(failure.reason)
+          ? asOrdinary(entry)
+          : fail(commandId, {
+              ...failure,
+              ...(modes.length === 0
+                ? {}
+                : {
+                    modesBefore: {
+                      runtimeMode: thread.runtimeMode,
+                      interactionMode: thread.interactionMode,
+                    },
+                  }),
+            }),
+    );
+  });
+
   /**
    * Sends a settle or snooze if the thread is still as it was shown. Everything goes over one
    * session, so that what was compared and what is asked are about the server that gets it. An
@@ -351,6 +564,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     thread: OrchestrationV2ThreadShell | undefined,
     shell: EnvironmentShellState,
   ) {
+    if (isMessageEntry(entry)) return yield* deliverMessage(entry, thread, shell);
     const triage = triageOf(entry.action);
     if (triage === undefined) return "done" as const;
     const { commandId, environmentId, threadId } = entry;
@@ -384,84 +598,22 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     if (latestRun === "changed") return yield* giveUpFor("thread-changed");
     const [call] = storedCalls(entry, { storedCommands, latestRun });
     if (call?.type !== "command") return "done" as const;
-
-    let isFirstAttempt = false;
-    // Not to be parted: an attempt that is stored without its session counts as one of another tab.
-    const attempt = yield* revise(commandId, (current) => {
-      // Another tab can have given up on it since it was read.
-      if (current.state === "failed") return current;
-      isFirstAttempt = current.state === "waiting";
-      return {
-        ...current,
-        state: "attempted",
-        inFlightUntil: DateTime.toEpochMillis(now) + Duration.toMillis(IN_FLIGHT),
-        // What is reached after the first attempt is added as it is synced.
-        ...(isFirstAttempt ? { cursors: reached === undefined ? [] : [reached] } : {}),
-      };
-    }).pipe(
-      Effect.tap((stored) =>
-        Effect.sync(() => {
-          if (stored?.state === "attempted") attempts.set(commandId, session);
-        }),
-      ),
-      Effect.uninterruptible,
-    );
-    if (attempt?.state !== "attempted") return "done" as const;
-    const sent = yield* Effect.exit(
+    return yield* attemptSend(entry, { session, storedCommands, reached }, (attempt) =>
       input.show(
         { environmentId, threadId },
         triage.update,
-        dispatchInSession(session, call.command).pipe(Effect.timeout(SEND_TIMEOUT)),
+        dispatchInSession(attempt, call.command).pipe(Effect.timeout(SEND_TIMEOUT)),
       ),
     );
-    if (Exit.isSuccess(sent)) {
-      yield* forget([commandId]);
-      return "done" as const;
-    }
-    // A connection that may only read: the server looked at the permission and at nothing else.
-    if (isAuthorizationFailure(sent.cause)) {
-      if (isFirstAttempt) {
-        attempts.delete(commandId);
-        yield* revise(
-          commandId,
-          ({ failure: _failure, inFlightUntil: _inFlightUntil, ...current }) => ({
-            ...current,
-            state: "waiting",
-            cursors: [],
-          }),
-        );
-      }
-      return "done" as const;
-    }
-    const error = Option.getOrUndefined(Cause.findErrorOption(sent.cause));
-    if (!isRefusal(error)) return "later" as const;
-    // A server that failed by itself records no refusal, and gets the entry again later.
-    if (storedCommands && error.reason === undefined) {
-      const next = yield* shouldRepeat(
-        { ...attempt, cursors: reached === undefined ? [] : [reached] },
-        session,
-        true,
-        reached,
-      );
-      return next === "repeat" ? ("later" as const) : next;
-    }
-    return yield* fail(commandId, {
-      reason: error.reason ?? "refused",
-      detail: error.detail ?? error.message,
-    });
   });
 
-  // What the current live replay read first; a change stored after that needs a new replay.
-  const replayed = new Map<EnvironmentId, ReadonlySet<CommandId>>();
-  // Returns "restart" when the shell moved past a read of the host, and "later" when an entry is
-  // left that this session may still deliver. Untraced: it runs on every shell status of every
-  // environment, mostly to read an empty store, and a traced call captures a stack each time.
-  const replayOnce = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
-    const pending = (yield* read).filter(isDeliverable);
-    replayed.set(environmentId, new Set(pending.map((entry) => entry.commandId)));
+  /** Goes through what waits for one thread, in order. A slow thread keeps no other waiting. */
+  const replayThread = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+    entries: CommandOutboxEntries,
+  ) {
     let next: "done" | "later" = "done";
-    for (const entry of pending) {
-      if (entry.environmentId !== environmentId) continue;
+    for (const entry of entries) {
       const { threadId, commandId } = entry;
       const find = (rows: OrchestrationV2ThreadFamily | null | undefined) =>
         rows?.threads.find((candidate) => candidate.id === threadId);
@@ -523,6 +675,32 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       if (outcome === "later") next = outcome;
     }
     return next;
+  });
+
+  // What the current live replay read first; a change stored after that needs a new replay.
+  const replayed = new Map<EnvironmentId, ReadonlySet<CommandId>>();
+  // Returns "restart" when the shell moved past a read of the host, and "later" when an entry is
+  // left that this session may still deliver. Untraced: it runs on every shell status of every
+  // environment, mostly to read an empty store, and a traced call captures a stack each time.
+  const replayOnce = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
+    const pending = (yield* read).filter(isDeliverable);
+    replayed.set(environmentId, new Set(pending.map((entry) => entry.commandId)));
+    const byThread = new Map<ThreadId, CommandOutboxEntry[]>();
+    for (const entry of pending) {
+      if (entry.environmentId !== environmentId) continue;
+      const entries = byThread.get(entry.threadId);
+      if (entries === undefined) byThread.set(entry.threadId, [entry]);
+      else entries.push(entry);
+    }
+    const outcomes = yield* Effect.forEach(
+      byThread.values(),
+      (entries) => replayThread(environmentId, entries),
+      { concurrency: "unbounded" },
+    );
+    return (
+      outcomes.find((outcome) => outcome === "restart") ??
+      (outcomes.includes("later") ? "later" : "done")
+    );
   });
   const replay = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
     let retries = 0;
@@ -649,6 +827,12 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   ) {
     const { environmentId, threadId } = thread;
     const commandId = CommandId.make(yield* random.uuidV4());
+    // As the server refuses it while a message is queued there.
+    if ((yield* read).some((entry) => isOnThread(thread)(entry) && canStartWaiting(entry))) {
+      return yield* new MessagesWaitError(
+        translatableMessage(msg("A message for this thread still waits on this device.")),
+      );
+    }
     // Read before sending: the change is judged against what the user saw when acting.
     const shell = yield* shellState(environmentId);
     const snapshot = Option.getOrNull(shell.snapshot);
@@ -723,8 +907,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       return stored.filter((entry) => !isTarget(entry));
     });
     const cancelledOnDevice = removed && attempted.length === 0;
-    const isPrior = (entry: CommandOutboxEntry) =>
-      isDeliverable(entry) && isOnThread(thread)(entry);
+    const isPrior = (entry: CommandOutboxEntry) => isTriage(entry) && isOnThread(thread)(entry);
     const putBack =
       attempted.length === 0
         ? Effect.void
@@ -744,6 +927,209 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
           cancelledOnDevice ? Effect.succeed(CANCELLED_ON_DEVICE) : Effect.fail(unavailable),
       ),
     );
+  });
+
+  /** Commands of this device for the thread that the shell may not show yet. */
+  const ownCommands = new Map<string, ReadonlyArray<CommandId>>();
+  /**
+   * The id for a command of this device, a new one unless `given`. What it changes in the thread
+   * counts as seen by whatever is written after it.
+   */
+  const ownCommandId = (thread: ScopedThreadRef, given?: CommandId) =>
+    Effect.gen(function* () {
+      const commandId = given ?? CommandId.make(yield* random.uuidV4());
+      const key = JSON.stringify([thread.environmentId, thread.threadId]);
+      ownCommands.set(key, [...(ownCommands.get(key) ?? []), commandId].slice(-OWN_COMMANDS));
+      return commandId;
+    });
+
+  /**
+   * Stores a message and sends it. With a synchronized link and nothing waiting ahead of it, `send`
+   * makes the command, on the session of that moment alone. Otherwise, and when that session is
+   * lost before the reply, the message has waited: it is then delivered as its stored action says.
+   * Fails as `send` does when the server refused it, and keeps nothing.
+   */
+  const sendMessage = Effect.fn("CommandOutbox.sendMessage")(function* <
+    A extends { readonly sequence: number },
+    E,
+    R,
+  >(
+    thread: ScopedThreadRef,
+    {
+      toAction,
+      hasFiles,
+      onStored,
+    }: {
+      readonly toAction: (
+        seen: OrchestrationV2SeenThread,
+        activeRunId: OrchestrationV2ThreadShell["activeRunId"],
+      ) => MessageAction | StoredActionOf<"compact">;
+      /** Its files are only kept on the server so far, so it does not wait on the device. */
+      readonly hasFiles: boolean;
+      /** Run once the device or the server has the text. */
+      readonly onStored: Effect.Effect<void>;
+    },
+    send: (commandId: CommandId) => Effect.Effect<A, E, R>,
+  ) {
+    const { environmentId, threadId } = thread;
+    const shell = yield* shellState(environmentId);
+    const row = Option.getOrUndefined(shell.snapshot)?.threads.find(({ id }) => id === threadId);
+    const queuedAt = yield* DateTime.now;
+    const commandId = CommandId.make(yield* random.uuidV4());
+    // An idle child can be left out of the list. Without a row nothing is known of what was seen.
+    if (row === undefined) return yield* Effect.andThen(onStored, send(commandId));
+    const session = yield* Effect.option(input.registry.run(environmentId, currentSession()));
+    const synchronized = shell.commandHistory?.synchronizedSession;
+    const isLive =
+      shell.status === "live" &&
+      Option.isSome(session) &&
+      (synchronized === undefined || synchronized === session.value);
+    if (hasFiles && !isLive) {
+      return yield* new FilesNeedLinkError(
+        translatableMessage(
+          msg("Files can only be sent while the environment is connected. Nothing was sent."),
+        ),
+      );
+    }
+    const reached = reachedCursor(environmentId, shell);
+    const key = JSON.stringify([environmentId, threadId]);
+    let goesNow = false;
+    sending.add(commandId);
+    const isStored = yield* update((stored) => {
+      const ahead = stored.filter((entry) => isOnThread(thread)(entry) && isMessageEntry(entry));
+      goesNow = isLive && !ahead.some((entry) => isPending(entry) || entry.letsPass !== true);
+      const own = [
+        ...new Set([
+          ...(ownCommands.get(key) ?? []),
+          ...stored.filter(isOnThread(thread)).map((entry) => entry.commandId),
+        ]),
+      ];
+      return [
+        // Work that is about to start takes back a settle or snooze that has not gone out.
+        ...stored.filter(
+          (entry) => !(isOnThread(thread)(entry) && isTriage(entry) && !mayHaveRun(entry)),
+        ),
+        {
+          commandId,
+          environmentId,
+          threadId,
+          action: toAction(seenThread(row, own), row.activeRunId),
+          queuedAt,
+          shown: shownForMessage(row, ahead.filter(isPending)),
+          state: goesNow ? "attempted" : "waiting",
+          cursors: goesNow && reached !== undefined ? [reached] : [],
+          ...(goesNow
+            ? { inFlightUntil: DateTime.toEpochMillis(queuedAt) + Duration.toMillis(IN_FLIGHT) }
+            : {}),
+        },
+      ];
+    }).pipe(
+      Effect.as(true),
+      // A device that stores nothing still sends on a live link, as before there was an outbox.
+      Effect.catch((error) => (isLive ? Effect.succeed(false) : Effect.fail(error))),
+      Effect.onError(() => Effect.sync(() => sending.delete(commandId))),
+    );
+    yield* onStored;
+    yield* ownCommandId(thread, commandId);
+    if (isStored && !goesNow) {
+      sending.delete(commandId);
+      yield* wakeFor(environmentId, commandId);
+      return { waits: true as const, commandId };
+    }
+    if (Option.isSome(session)) attempts.set(commandId, session.value);
+    return yield* send(commandId).pipe(
+      Effect.tap(() => forget([commandId])),
+      Effect.catchCause((cause) =>
+        Effect.gen(function* () {
+          const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+          const neverLeft = isUnavailable(error) && error.outcomeUnknown !== true;
+          if (!isStored || !(neverLeft || isUnavailable(error) || isLostTransportCause(cause))) {
+            yield* forget([commandId]);
+            return yield* Effect.failCause(cause);
+          }
+          if (neverLeft) {
+            attempts.delete(commandId);
+            yield* revise(commandId, ({ inFlightUntil: _inFlightUntil, ...entry }) => ({
+              ...entry,
+              state: "waiting",
+              cursors: [],
+            })).pipe(Effect.ignore);
+          }
+          return { waits: true as const, commandId };
+        }),
+      ),
+      Effect.ensuring(
+        Effect.suspend(() => {
+          sending.delete(commandId);
+          return wake(environmentId);
+        }),
+      ),
+    );
+  });
+
+  /** Lets the messages behind a failed one go, which stays until the person takes it back. */
+  const sendTheRest = Effect.fn("CommandOutbox.sendTheRest")(function* (commandId: CommandId) {
+    const entry = yield* revise(commandId, (stored) =>
+      stored.state === "failed" ? { ...stored, letsPass: true } : stored,
+    );
+    if (entry !== undefined) yield* wake(entry.environmentId);
+  });
+
+  /**
+   * Sends a failed message after the person saw why. One that the server refused gets a new id,
+   * since a refused id stays refused. One whose outcome is unknown keeps its id, so that a server
+   * which has it after all answers with that.
+   */
+  const sendAnyway = Effect.fn("CommandOutbox.sendAnyway")(function* (commandId: CommandId) {
+    const failed = (yield* read).find((entry) => entry.commandId === commandId);
+    if (failed?.state !== "failed" || !isMessageEntry(failed)) return;
+    const { environmentId, threadId, failure } = failed;
+    const shell = yield* shellState(environmentId);
+    const row = Option.getOrUndefined(shell.snapshot)?.threads.find(({ id }) => id === threadId);
+    const nextId =
+      failure?.reason === "history-lost" ? commandId : CommandId.make(yield* random.uuidV4());
+    yield* update((stored) =>
+      stored.map((entry) => {
+        if (entry.commandId !== commandId || !isMessageEntry(entry)) return entry;
+        const {
+          failure: _failure,
+          letsPass: _letsPass,
+          inFlightUntil: _until,
+          ...rest
+          // Refused for good, a steer goes on as a message: its run is over.
+        } = nextId === commandId ? entry : asQueuedMessage(entry, nextId);
+        const own = stored
+          .filter((other) => isOnThread(failed)(other) && other.commandId !== commandId)
+          .map((other) => other.commandId);
+        return {
+          ...rest,
+          commandId: nextId,
+          confirmed: true,
+          state: "waiting",
+          cursors: [],
+          ...(row === undefined
+            ? {}
+            : {
+                shown: { ...shownForMessage(row, []), title: row.title },
+                action: { ...rest.action, seen: seenThread(row, own) },
+              }),
+        };
+      }),
+    );
+    yield* wake(environmentId);
+  });
+
+  /** Takes a message off the device and returns it, unless the server may still take it. */
+  const takeBack = Effect.fn("CommandOutbox.takeBack")(function* (commandId: CommandId) {
+    let taken: CommandOutboxEntry | undefined;
+    yield* update((stored) => {
+      const entry = stored.find((other) => other.commandId === commandId);
+      if (entry === undefined || entry.state === "attempted") return stored;
+      taken = entry;
+      return stored.filter((other) => other !== entry);
+    });
+    if (taken !== undefined) yield* wake(taken.environmentId);
+    return taken;
   });
 
   /** Removes the entry if it is in `state`, and tells whether it is gone. */
@@ -780,9 +1166,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
         RcMap.get(syncs, environmentId),
         SubscriptionRef.changes(contents).pipe(
           Stream.map(({ entries }) =>
-            entries.filter(
-              (entry) => entry.environmentId === environmentId && isDeliverable(entry),
-            ),
+            entries.filter((entry) => entry.environmentId === environmentId && isTriage(entry)),
           ),
           Stream.changesWith(sameEntries),
         ),
@@ -804,6 +1188,11 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   return {
     queueWhenOffline,
     cancelQueued,
+    sendMessage,
+    sendTheRest,
+    sendAnyway,
+    takeBack,
+    ownCommandId,
     queued,
     stored,
     entriesOf,
@@ -817,3 +1206,5 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
 /** Thread ids with a change queued on the device. */
 export const queuedThreadIds = (entries: CommandOutboxEntries): ReadonlySet<ThreadId> =>
   new Set(entries.map((entry) => entry.threadId));
+
+export type CommandOutbox = Effect.Success<ReturnType<typeof makeCommandOutbox>>;

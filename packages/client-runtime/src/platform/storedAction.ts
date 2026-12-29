@@ -4,6 +4,7 @@ import {
   IsoDateTime,
   MessageId,
   NonNegativeInt,
+  PlanId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -35,6 +36,10 @@ const writtenFields = {
   /** The modes chosen with the message, where they differ from the ones shown. */
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
+  titleSeed: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Starts a new provider session (`/clear`). */
+  freshContext: Schema.optionalKey(Schema.Literal(true)),
+  sourcePlanRef: Schema.optionalKey(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
 };
 const messageFields = {
   ...writtenFields,
@@ -88,6 +93,7 @@ export type StoredActionOf<Type extends StoredAction["type"]> = Extract<
   { readonly type: Type }
 >;
 export type TriageAction = StoredActionOf<"settle" | "snooze">;
+export type MessageAction = StoredActionOf<"message" | "queued-message" | "steer" | "restart">;
 
 /** The newest point reached in one run of a server. */
 export const HistoryCursor = Schema.Struct({
@@ -101,6 +107,13 @@ export const CommandOutboxFailure = Schema.Struct({
   reason: Schema.String,
   /** The server's own words. */
   detail: Schema.optionalKey(Schema.String),
+  /** The thread's modes before the ones that a stock server took ahead of the refused message. */
+  modesBefore: Schema.optionalKey(
+    Schema.Struct({
+      runtimeMode: Schema.optionalKey(RuntimeMode),
+      interactionMode: Schema.optionalKey(ProviderInteractionMode),
+    }),
+  ),
 });
 export type CommandOutboxFailure = typeof CommandOutboxFailure.Type;
 
@@ -119,6 +132,20 @@ export const CommandOutboxEntry = Schema.Struct({
     latestRunId: Schema.NullOr(RunId),
     /** Names the thread in a notice after it left the list. */
     title: Schema.optionalKey(Schema.String),
+    /** The latest run in what a stock server can be compared by. It may issue a run id again. */
+    run: Schema.optionalKey(
+      Schema.Struct({
+        requestedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+        stopRequested: Schema.Boolean,
+      }),
+    ),
+    /** The modes that messages of this device waiting ahead of this one choose. */
+    modesAhead: Schema.optionalKey(
+      Schema.Struct({
+        runtimeModes: Schema.Array(RuntimeMode),
+        interactionModes: Schema.Array(ProviderInteractionMode),
+      }),
+    ),
   }),
   /**
    * `attempted` is stored before the command is sent, and the content never changes from then on:
@@ -127,6 +154,10 @@ export const CommandOutboxEntry = Schema.Struct({
    */
   state: Schema.Literals(["waiting", "attempted", "failed"]),
   failure: Schema.optionalKey(CommandOutboxFailure),
+  /** The person let the messages behind this failed one go. */
+  letsPass: Schema.optionalKey(Schema.Literal(true)),
+  /** The person chose to send it as it is, after what changed in the thread was shown. */
+  confirmed: Schema.optionalKey(Schema.Literal(true)),
   /**
    * Until when, in epoch milliseconds, the attempt can still be under way. Another tab that finds
    * the entry does not give up on it before that.

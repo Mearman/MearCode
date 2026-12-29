@@ -9,6 +9,7 @@ import type { CommandOutboxContents, OutboxKeeping } from "../platform/commandOu
 import type { CommandOutboxEntry, CommandOutboxFailure } from "../platform/storedAction.ts";
 import type { OutboxFailureReason } from "./commandOutbox.ts";
 import { type AtomCommand, runAtomCommand } from "./runtime.ts";
+import { isMessageEntry } from "./storedMessages.ts";
 
 /** Something stored on the device that will not be sent, shown until the person answers it. */
 export interface OutboxNotice {
@@ -59,7 +60,10 @@ export const outboxNoticeAnswer = (
   index: number,
 ): OutboxNoticeAnswer | "not-shown" => outboxNoticeButtons(about)[index]?.answer ?? "not-shown";
 
-const REASONS: Record<Exclude<OutboxFailureReason, "refused">, Marked> = {
+const REASONS: Record<
+  Exclude<OutboxFailureReason, "refused" | OrchestrationV2RefusalReason>,
+  Marked
+> = {
   "thread-changed": msg("The thread changed in the meantime, so this was not applied."),
   "thread-gone": msg("The thread is no longer in the list."),
   "history-lost": msg("It may already have been applied, so it was not sent again."),
@@ -81,7 +85,8 @@ const REFUSALS: Record<OrchestrationV2RefusalReason, Marked> = {
 };
 const REFUSED = msg("The environment refused it.");
 
-const reasonText = ({ reason, detail }: CommandOutboxFailure): Marked =>
+/** Why a stored action was not sent, for the person. */
+export const outboxFailureText = ({ reason, detail }: CommandOutboxFailure): Marked =>
   Object.entries({ ...REFUSALS, ...REASONS }).find(([known]) => known === reason)?.[1] ??
   detail ??
   REFUSED;
@@ -110,14 +115,17 @@ export const outboxNotices = ({
   const count = ids.length;
   return [
     ...entries.flatMap((entry) =>
-      // An app shows its own entries itself. Answering a notice would delete their text.
-      entry.state !== "failed" || entry.failure === undefined || entry.local !== undefined
+      // A message is shown where it was written. Answering a notice would delete its text.
+      entry.state !== "failed" ||
+      entry.failure === undefined ||
+      entry.local !== undefined ||
+      isMessageEntry(entry)
         ? []
         : [
             {
               id: entry.commandId,
               title: titleOf(entry),
-              description: reasonText(entry.failure),
+              description: outboxFailureText(entry.failure),
               about: { type: "failed" as const, commandId: entry.commandId },
             },
           ],
