@@ -151,14 +151,13 @@ export const piUsageReader: ProviderUsageReader<PiSettings, PiUsageReaderEnv> = 
     const home = yield* HostProcess.HomeDirectory;
     const platform = yield* HostProcess.Platform;
     const launchHome = piHome(environment, home, platform);
-    const sessionDirArg = config === undefined ? undefined : piLaunchSessionDir(config.launchArgs);
     const launchDir =
-      sessionDirArg === undefined ? undefined : expandHomePath(sessionDirArg, launchHome);
+      config === undefined
+        ? undefined
+        : absoluteLaunchSessionDir(path, config.launchArgs, launchHome);
     // --session-dir moves only T3-launched sessions; terminal sessions stay in Pi's own directory.
     return [
-      ...(launchDir !== undefined && path.isAbsolute(launchDir)
-        ? [{ dir: path.resolve(launchDir) }]
-        : []),
+      ...(launchDir === undefined ? [] : [{ dir: launchDir }]),
       { dir: yield* resolvePiSessionsDir(environment, launchHome) },
     ];
   }),
@@ -176,6 +175,26 @@ export function piLaunchSessionDir(launchArgs: string): string | undefined {
   }
   return sessionDir;
 }
+
+/** A relative --session-dir follows each launch's cwd, so only an absolute one names one folder. */
+const absoluteLaunchSessionDir = (path: Path.Path, launchArgs: string, home: string) => {
+  const argument = piLaunchSessionDir(launchArgs);
+  const dir = argument === undefined ? undefined : expandHomePath(argument, home);
+  return dir !== undefined && path.isAbsolute(dir) ? path.resolve(dir) : undefined;
+};
+
+/** Where the sessions go that T3 Code starts with these launch arguments. */
+export const resolvePiLaunchSessionsDir = Effect.fn("resolvePiLaunchSessionsDir")(function* (
+  launchArgs: string,
+  environment: NodeJS.ProcessEnv,
+) {
+  const path = yield* Path.Path;
+  const home = piHome(environment, yield* HostProcess.HomeDirectory, yield* HostProcess.Platform);
+  return (
+    absoluteLaunchSessionDir(path, launchArgs, home) ??
+    (yield* resolvePiSessionsDir(environment, home))
+  );
+});
 
 /** The home Pi resolves `~` against: the instance's HOME (USERPROFILE on Windows), else the host's. */
 export function piHome(

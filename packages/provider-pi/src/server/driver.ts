@@ -16,7 +16,8 @@ import {
   makeLazyProviderTextGeneration,
 } from "@t3tools/provider-core/server/lazyAdapter";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import { piUsageReader, type PiUsageReaderEnv } from "./usage.ts";
+import { makePiSessionMove } from "./sessionMove.ts";
+import { piUsageReader, type PiUsageReaderEnv, resolvePiLaunchSessionsDir } from "./usage.ts";
 import { PiMaintenanceResolver } from "./maintenance.ts";
 import type { PiAdapterDriverEnv } from "./adapter.ts";
 import { PiProviderCapabilities } from "./capabilities.ts";
@@ -132,7 +133,15 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
-      sessionMove: "unsupported",
+      sessionMove: makePiSessionMove({
+        sessionsDir: resolvePiLaunchSessionsDir(effectiveConfig.launchArgs, processEnv).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, pathService),
+        ),
+        secrets: host.sessionSecrets,
+        fileSystem,
+        path: pathService,
+      }),
       getCapabilities: () => Effect.succeed(PiProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => import("./adapter.ts"),
