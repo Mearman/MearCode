@@ -62,6 +62,12 @@ const readFrom = async (handle: NodeFSP.FileHandle, position: number, length: nu
   return buffer.subarray(0, offset);
 };
 
+/**
+ * How long one bounded call goes through a list before it returns what it has. A call has one
+ * deadline, which a slow but live mount would otherwise miss for the length of the list alone.
+ */
+export const BATCH_TIME_MS = 2_000;
+
 type ReadStep = "open" | "stat" | "read" | "close";
 
 /** Names the step in the error, which also crosses the process channel. */
@@ -92,12 +98,17 @@ export const hostFiles = {
       name: entry.name,
       kind: kindOf(entry),
     })),
-  /** Stats of `names` in the folder `path`, in order; undefined for one that cannot be read. */
+  /**
+   * Stats of `names` in the folder `path`, in order; undefined for one that cannot be read. Stops
+   * after `BATCH_TIME_MS`, so the result can be shorter than `names`, though never empty.
+   */
   statEntries: async (path: string, names: ReadonlyArray<string>, followLinks: boolean) => {
     const read = followLinks ? NodeFSP.stat : NodeFSP.lstat;
     const stats: Array<HostStats | undefined> = [];
+    const end = performance.now() + BATCH_TIME_MS;
     for (const name of names) {
       stats.push(await read(`${path}/${name}`).then(toStats, () => undefined));
+      if (performance.now() >= end) break;
     }
     return stats;
   },

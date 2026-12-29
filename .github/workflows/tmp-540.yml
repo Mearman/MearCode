@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS" in Linux) o=linux-amd64;; macOS) o=osx-arm64;; Windows) o=windows-amd64; choco install winfsp -y --no-progress;; esac
-          curl -fsSL -o rclone.zip "https://downloads.rclone.org/rclone-current-$o.zip" && unzip -q rclone.zip -d rclone-dl
+          curl -fsSL -o rclone.zip "https://downloads.rclone.org/rclone-current-$o.zip" && { [ "$RUNNER_OS" = Windows ] && 7z x -bso0 -orclone-dl rclone.zip || unzip -q rclone.zip -d rclone-dl; }
           f="$(ls -d rclone-dl/*/rclone rclone-dl/*/rclone.exe 2>/dev/null | head -1)"; f="$PWD/$f"
           [ "$RUNNER_OS" = Windows ] && f="$(cygpath -w "$f")"
           echo "RCLONE=$f" >> "$GITHUB_ENV"; "$f" version | head -1
@@ -45,6 +45,42 @@ jobs:
         shell: bash
         run: git checkout 80f9b7cfa2 -- apps packages
       - run: node scripts/tmp-540.ts
+  fixes:
+    if: contains(github.event.head_commit.message, '[fixes]')
+    name: fixes ${{ matrix.code }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [fixed, reviewed]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 40
+          filter: blob:none
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: false
+      - if: matrix.code == 'reviewed'
+        run: python3 scripts/tmp-unfix.py && cd apps/server && vp test run src/process/probeSlots.test.ts src/process/NonBlockingSpawner.test.ts src/workspace/TaskFolders.test.ts src/workspace/WorkspaceFileSystem.test.ts
+      - if: matrix.code == 'fixed'
+        run: cd apps/server && vp test run src/process src/workspace src/project src/assets src/auth src/htmlRender
+  check:
+    if: contains(github.event.head_commit.message, '[check]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: false
+      - run: rm scripts/tmp-* && vpr check
+      - if: always()
+        run: vp run knip:check
   tests:
     if: contains(github.event.head_commit.message, '[tests]')
     name: tests ${{ matrix.os }} ${{ matrix.part }}

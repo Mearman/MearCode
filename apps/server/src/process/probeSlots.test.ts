@@ -6,7 +6,7 @@ import * as NodeZlib from "node:zlib";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -33,7 +33,7 @@ import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClie
 import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as BlockedPaths from "./blockedPaths.ts";
-import { boundLookups } from "./boundedFiles.ts";
+import { boundLookups, dieStalled } from "./boundedFiles.ts";
 import { makeIsolatedFiles } from "./isolatedFiles.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
@@ -607,32 +607,122 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   },
 );
 
-it.live("asks for healthy folders here when the helper process does not start", () => {
-  const slots = makeProbeSlots();
-  return Effect.gen(function* () {
-    const helper = makeIsolatedFiles({
-      executable: process.execPath,
-      // Node is no build of this program, so it exits without an answer.
-      isExecutable: true,
-      environment: process.env,
-    });
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("the helper process", () => {
+  /** A helper for `slots` that one call past its deadline sends the others to. */
+  const useHelper = Effect.fnUntraced(function* (
+    slots: ProbeSlots,
+    host: Partial<Parameters<typeof makeIsolatedFiles>[0]> = {},
+    slotCount?: number,
+  ) {
+    const helper = makeIsolatedFiles(
+      {
+        executable: process.execPath,
+        isExecutable: false,
+        environment: process.env,
+        ...host,
+      },
+      slotCount,
+    );
     yield* Effect.addFinalizer(() => Effect.sync(helper.close));
     slots.useIsolated(helper);
     yield* probeWithDeadline("path", Effect.never, stalled, "/dead").pipe(
       Effect.flip,
       Effect.provideService(ProbeDeadline, Effect.void),
     );
-    const fileSystem = yield* FileSystem.FileSystem;
-    expect(
-      yield* boundLookups(fileSystem)
-        .exists(process.cwd())
-        .pipe(Effect.provideService(ProbeDeadline, Effect.never)),
-    ).toBe(true);
-  }).pipe(
-    Effect.scoped,
-    Effect.provideService(ProbeSlots, slots),
-    Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths()),
-    Effect.provide(NodeServices.layer),
+    return helper;
+  });
+  const alone = <A, E, R>(test: (slots: ProbeSlots) => Effect.Effect<A, E, R>) => {
+    const slots = makeProbeSlots();
+    return test(slots).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, slots),
+      Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths()),
+      Effect.provide(NodeServices.layer),
+    );
+  };
+
+  it.live.each([
+    // Node is no build of this program, so it exits without an answer.
+    { helper: "exits", script: undefined, executable: process.execPath },
+    { helper: "never answers", script: "#!/bin/sh\nexec sleep 60\n", executable: "" },
+    // Node throws for this path instead of emitting an error.
+    { helper: "cannot be spawned", script: undefined, executable: "helper\0" },
+  ])("asks for healthy folders here when the helper $helper", ({ script, executable }) =>
+    alone((slots) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const file = path.join(yield* fileSystem.makeTempDirectoryScoped(), "helper");
+        if (script !== undefined) {
+          yield* fileSystem.writeFileString(file, script);
+          yield* fileSystem.chmod(file, 0o755);
+        }
+        yield* useHelper(slots, {
+          isExecutable: true,
+          executable: script === undefined ? executable : file,
+        });
+        const found = boundLookups(fileSystem)
+          .exists(process.cwd())
+          .pipe(Effect.provideService(ProbeDeadline, Effect.never));
+        expect(yield* found).toBe(true);
+      }),
+    ),
+  );
+
+  it.live("never passes for an answer when it dies during a lookup", () =>
+    alone((slots) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const gate = path.join(yield* fileSystem.makeTempDirectoryScoped(), "gate");
+        NodeChildProcess.execFileSync("mkfifo", [gate]);
+        const helper = yield* useHelper(slots);
+        const asked = yield* Deferred.make<void>();
+        slots.useIsolated({
+          ...helper,
+          run: (call) =>
+            helper.run((calls) => Effect.andThen(Deferred.succeed(asked, undefined), call(calls))),
+        });
+        const lookup = yield* boundLookups(fileSystem, dieStalled)
+          .readFileString(gate)
+          .pipe(
+            Effect.orElseSucceed(() => "read as missing"),
+            Effect.catchDefect((defect) => Effect.succeed(String(defect))),
+            Effect.provideService(ProbeDeadline, Effect.never),
+            Effect.forkChild({ startImmediately: true }),
+          );
+        yield* Deferred.await(asked);
+        process.kill(helper.pid()!, "SIGKILL");
+        expect(yield* Fiber.join(lookup)).toContain("did not answer");
+        expect(helper.slots.anyOverdue()).toBe(false);
+      }),
+    ),
+  );
+
+  it.live("is replaced once calls that hang fill it", () =>
+    alone((slots) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fileSystem.makeTempDirectoryScoped();
+        const helper = yield* useHelper(slots, {}, 2);
+        const lookups = boundLookups(fileSystem);
+        for (const name of ["one", "two"]) {
+          const gate = path.join(directory, name);
+          NodeChildProcess.execFileSync("mkfifo", [gate]);
+          yield* lookups
+            .readFileString(gate)
+            .pipe(Effect.flip, Effect.provideService(ProbeDeadline, Effect.sleep("3 seconds")));
+        }
+        expect(helper.slots.blocked("path")).toBe(true);
+        const full = helper.pid();
+        expect(
+          yield* lookups.exists(directory).pipe(Effect.provideService(ProbeDeadline, Effect.never)),
+        ).toBe(true);
+        expect(helper.pid()).not.toBe(full);
+        expect(helper.slots.anyOverdue()).toBe(false);
+      }),
+    ),
   );
 });
 

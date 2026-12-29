@@ -6,10 +6,14 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import type * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
+import type * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as BlockedPaths from "./blockedPaths.ts";
+import { makeIsolatedFiles } from "./isolatedFiles.ts";
 import * as LaunchedChild from "./launchedChild.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
@@ -600,43 +604,106 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
   );
 });
 
-it.live("fails a native launch whose folder does not answer, before it starts", () => {
-  const release = Promise.withResolvers<void>();
-  const asked = Deferred.makeUnsafe<void>();
-  const launched: Array<string | undefined> = [];
-  const native = ChildProcessSpawner.make((command) =>
-    Effect.suspend(() => {
-      launched.push(command._tag === "StandardCommand" ? command.options.cwd : undefined);
-      return Effect.die("launched");
+describe("a native launch", () => {
+  /** Runs `test` with a native spawner that records what it is asked to launch. */
+  const withNative = <A, E>(
+    test: (native: {
+      readonly launched: ReadonlyArray<string | undefined>;
+      readonly launch: (
+        cwd: string,
+      ) => Effect.Effect<
+        unknown,
+        PlatformError.PlatformError,
+        ChildProcessSpawner.ChildProcessSpawner
+      >;
+      readonly slots: ProbeSlots;
+    }) => Effect.Effect<A, E, ChildProcessSpawner.ChildProcessSpawner | Scope.Scope>,
+  ) => {
+    const launched: Array<string | undefined> = [];
+    const native = ChildProcessSpawner.make((command) =>
+      Effect.suspend(() => {
+        launched.push(command._tag === "StandardCommand" ? command.options.cwd : undefined);
+        return Effect.die("launched");
+      }),
+    );
+    const slots = makeProbeSlots();
+    const launch = (cwd: string) =>
+      ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+        spawner.exitCode(ChildProcess.make("true", [], { cwd })),
+      );
+    return test({ launched, launch, slots }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        NonBlockingSpawner.layer.pipe(
+          Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, native)),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+      Effect.provideService(ProbeSlots, slots),
+      Effect.provideService(HostProcess.Platform, "darwin"),
+    );
+  };
+
+  it.live("fails when its folder does not answer, before it starts", () =>
+    withNative(({ launched, launch }) => {
+      const release = Promise.withResolvers<void>();
+      const asked = Deferred.makeUnsafe<void>();
+      const blockedPaths = BlockedPaths.makeBlockedPaths();
+      return Effect.gen(function* () {
+        const failure = yield* launch("/dead").pipe(
+          Effect.flip,
+          Effect.provideService(ProbeDeadline, Deferred.await(asked)),
+        );
+        expect(failure.reason._tag).toBe("Unknown");
+        expect(launched).toEqual([]);
+        expect(blockedPaths.current()).toMatchObject([
+          { path: "/dead", operation: "start-process", cause: "stalled" },
+        ]);
+        yield* Effect.exit(launch("/healthy"));
+        expect(launched).toEqual(["/healthy"]);
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => release.resolve())),
+        Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+        Effect.provideService(NonBlockingSpawner.AccessProbe, async (target) => {
+          if (target.toString() !== "/dead") return;
+          Deferred.doneUnsafe(asked, Effect.void);
+          await release.promise;
+        }),
+      );
     }),
   );
-  const launch = (cwd: string) =>
-    ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
-      spawner.exitCode(ChildProcess.make("true", [], { cwd })),
-    );
-  return Effect.gen(function* () {
-    const failure = yield* launch("/dead").pipe(
-      Effect.flip,
-      Effect.provideService(ProbeDeadline, Deferred.await(asked)),
-    );
-    expect(failure.reason._tag).toBe("Unknown");
-    expect(launched).toEqual([]);
-    yield* Effect.exit(launch("/healthy"));
-    expect(launched).toEqual(["/healthy"]);
-  }).pipe(
-    Effect.ensuring(Effect.sync(() => release.resolve())),
-    Effect.provide(
-      NonBlockingSpawner.layer.pipe(
-        Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, native)),
-        Layer.provideMerge(NodeServices.layer),
-      ),
+
+  it.live("does not start when the helper dies while it looks at the folder", () =>
+    withNative(({ launched, launch, slots }) =>
+      Effect.gen(function* () {
+        const helper = makeIsolatedFiles({
+          executable: process.execPath,
+          isExecutable: false,
+          environment: process.env,
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(helper.close));
+        slots.useIsolated({
+          ...helper,
+          run: (call) =>
+            helper.run((calls) =>
+              Effect.andThen(
+                Effect.sync(() => process.kill(helper.pid()!, "SIGKILL")),
+                call(calls),
+              ),
+            ),
+        });
+        yield* probeWithDeadline("spawn", Effect.never, Effect.fail("stalled"), "/dead").pipe(
+          Effect.flip,
+          Effect.provideService(ProbeDeadline, Effect.void),
+        );
+        expect(yield* helper.ready).toBe(true);
+        const failure = yield* launch("/healthy").pipe(
+          Effect.flip,
+          Effect.provideService(ProbeDeadline, Effect.never),
+        );
+        expect(failure.reason._tag).toBe("Unknown");
+        expect(launched).toEqual([]);
+      }).pipe(Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths())),
     ),
-    Effect.provideService(NonBlockingSpawner.AccessProbe, async (target) => {
-      if (target.toString() !== "/dead") return;
-      Deferred.doneUnsafe(asked, Effect.void);
-      await release.promise;
-    }),
-    Effect.provideService(ProbeSlots, makeProbeSlots()),
-    Effect.provideService(HostProcess.Platform, "darwin"),
   );
 });

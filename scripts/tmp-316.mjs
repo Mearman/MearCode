@@ -15,6 +15,11 @@ const healthy = Path.join(work, "healthy");
 FS.mkdirSync(Path.join(healthy, "api", ".git"), { recursive: true });
 FS.writeFileSync(Path.join(healthy, "notes.md"), "readable\n");
 const slow = process.env.SLOW === "1" ? await makeMount("slow", 30) : undefined;
+if (slow) { // More ignored files than one deadline covers on a slow mount.
+  CP.execFileSync("git", ["init", "-q", slow.project]);
+  FS.writeFileSync(Path.join(slow.project, ".gitignore"), "*.log\n");
+  for (let i = 0; i < 90; i++) FS.writeFileSync(Path.join(slow.project, `file-${String(i).padStart(3, "0")}.log`), "x");
+}
 const [one, two] = [await makeMount("one"), await makeMount("two")];
 const session = (name, cwd) => { const dir = Path.join(home, ".claude", "projects", `-${name}`); FS.mkdirSync(dir, { recursive: true });
   FS.writeFileSync(Path.join(dir, `${name}.jsonl`), [{ type: "user", cwd, sessionId: name, timestamp: "2026-08-23T12:00:00.000Z", message: { role: "user", content: "Fix it" } }, { type: "assistant", sessionId: name, timestamp: "2026-08-23T12:00:01.000Z", message: { role: "assistant", content: [{ type: "text", text: "Done" }] } }].map((line) => JSON.stringify(line)).join("\n") + "\n"); };
@@ -54,6 +59,8 @@ try {
       } else tc("qdisc", "change", "dev", "lo", "parent", "1:4", "handle", "40:", "netem", "delay", `${delay}ms`);
       const at = performance.now(); FS.statSync(Path.join(slow.project, "notes.md")); const stat = Math.round(performance.now() - at);
       const work = await within(Promise.all([scan(slow.project), scan(slow.project), ...Array.from({ length: 12 }, () => read(slow.project)), scan(healthy), read(healthy), call("agentSessions.scan", {})]), 240_000);
+      const ignored = await within(call("projects.listIgnoredFiles", { cwd: slow.project, query: ".log" }), 240_000);
+      check(`slow but live, ${delay * 2} ms: the ignored files are listed`, ok(ignored) && ignored.value.files.length > 0, ok(ignored) ? ignored.value.files.length : ignored);
       const list = await blocked();
       check(`slow but live, ${delay * 2} ms for each reply: scans and reads all work`, work?.every(ok), { stat, failed: work?.filter((exit) => !ok(exit)).slice(0, 2), folders: names(work?.[0])?.length, seconds: Math.round((performance.now() - at) / 1000) });
       check(`slow but live, ${delay * 2} ms: the session scan is complete`, ok(work?.at(-1)) && work.at(-1).value.truncated !== true, work?.at(-1)?.value);

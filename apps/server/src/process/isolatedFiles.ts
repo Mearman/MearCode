@@ -6,6 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 
 import {
@@ -33,13 +34,26 @@ export const LOOKUPS = [
 export type Lookup = (typeof LOOKUPS)[number];
 export type Lookups = Pick<FileSystem.FileSystem, Lookup>;
 
-export interface IsolatedFiles {
+/** The calls the helper process answers. Only for use inside `IsolatedFiles.run`. */
+export interface HelperCalls {
   readonly files: Lookups;
   readonly host: HostFiles;
+}
+
+export interface IsolatedFiles {
+  /**
+   * Runs `call` in the helper, starting one if needed. None when no helper could be asked, or when it
+   * went before the call ended, as in a crash or a shutdown. That says nothing about the path.
+   */
+  readonly run: <A, E, R>(
+    call: (helper: HelperCalls) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<Option.Option<A>, E, R>;
   /** How many calls the helper takes at once, and which of them hang. */
   readonly slots: ProbeSlots;
   /** Starts the helper if it is not running. False when it does not start. */
   readonly ready: Effect.Effect<boolean>;
+  /** Ends a helper whose calls all hang, for a new one. False when too many of those cannot die. */
+  readonly replace: () => boolean;
 }
 
 // Each hanging call keeps one of the helper's threads, and the rest go on answering. The slots
@@ -47,8 +61,12 @@ export interface IsolatedFiles {
 const HELPER_THREADS = 64;
 const HELPER_SLOTS = 48;
 const START_DEADLINE_MS = 30_000;
-const START_RETRY_MS = 60_000;
+// Each start loads the whole program, so neither is repeated for every lookup.
+const RETRY_AFTER_FAILED_START_MS = 60_000;
+const RETRY_AFTER_CRASH_MS = 5_000;
 const IDLE_TIMEOUT_MS = 60_000;
+// A process stuck on a dead mount cannot die until the mount answers, so replacing it has a limit.
+const MAX_UNREAPED_HELPERS = 4;
 
 /** Starts a process of this program that answers `ScannerFileRequest`s. */
 export const spawnFileHelper = (
@@ -78,8 +96,12 @@ export const spawnFileHelper = (
 interface Helper {
   readonly process: NodeChildProcess.ChildProcess;
   readonly ready: Promise<boolean>;
-  readonly asked: Map<number, (reply: ScannerFileReply | undefined) => void>;
+  readonly asked: Map<number, (reply: Answer) => void>;
+  /** Called once when the helper is gone. One for each call that runs in it. */
+  readonly whenGone: Set<() => void>;
+  gone: boolean;
 }
+type Answer = Exclude<ScannerFileReply, { readonly ready: true }>;
 
 /**
  * Lookups in one helper process, for when hanging calls hold the server's own threads. Unlike the
@@ -87,42 +109,59 @@ interface Helper {
  */
 export const makeIsolatedFiles = (
   host: Parameters<typeof spawnFileHelper>[0],
-): IsolatedFiles & { readonly close: () => void } => {
+  slotCount = HELPER_SLOTS,
+): IsolatedFiles & { readonly close: () => void; readonly pid: () => number | undefined } => {
   let helper: Helper | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let retryStartAt = 0;
+  let unreaped = 0;
   let nextId = 0;
   let closed = false;
 
+  /** Ends every call in `ended`, whether or not its process could die yet. */
+  const leave = (ended: Helper) => {
+    if (ended.gone) return;
+    ended.gone = true;
+    if (helper === ended) helper = undefined;
+    ended.asked.clear();
+    for (const notify of ended.whenGone) notify();
+    ended.whenGone.clear();
+  };
   const stop = (stopped: Helper) => {
-    if (helper === stopped) helper = undefined;
-    stopped.process.kill("SIGKILL");
-    if (stopped.process.connected) stopped.process.disconnect();
-    stopped.process.unref();
+    leave(stopped);
+    const child = stopped.process;
+    if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+      unreaped += 1;
+      child.once("exit", () => {
+        unreaped -= 1;
+      });
+    }
+    child.kill("SIGKILL");
+    if (child.connected) child.disconnect();
+    child.unref();
   };
   const start = (): Helper => {
     const child = spawnFileHelper(host, { UV_THREADPOOL_SIZE: String(HELPER_THREADS) });
     const ready = Promise.withResolvers<boolean>();
-    const started: Helper = { process: child, ready: ready.promise, asked: new Map() };
+    const started: Helper = {
+      process: child,
+      ready: ready.promise,
+      asked: new Map(),
+      whenGone: new Set([() => ready.resolve(false)]),
+      gone: false,
+    };
     let answering = false;
     const failed = () => {
+      clearTimeout(startTimer);
+      if (started.gone) return;
+      retryStartAt =
+        performance.now() + (answering ? RETRY_AFTER_CRASH_MS : RETRY_AFTER_FAILED_START_MS);
       stop(started);
-      // Not awaiting its exit: a process stuck on a dead mount cannot die yet.
-      ended();
     };
     const startTimer = setTimeout(failed, START_DEADLINE_MS);
     startTimer.unref();
-    const ended = () => {
-      if (helper === started) helper = undefined;
-      clearTimeout(startTimer);
-      // Each start loads the whole program, so one that fails is not repeated for every lookup.
-      if (!answering) retryStartAt = performance.now() + START_RETRY_MS;
-      ready.resolve(false);
-      for (const answer of started.asked.values()) answer(undefined);
-      started.asked.clear();
-    };
-    child.on("error", ended);
-    child.on("exit", ended);
+    child.on("error", failed);
+    child.on("exit", failed);
     child.on("message", (message) => {
       const reply = message as ScannerFileReply;
       if ("ready" in reply) {
@@ -141,7 +180,8 @@ export const makeIsolatedFiles = (
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       if (helper === undefined) return;
-      if (helper.asked.size === 0) stop(helper);
+      // `ready` has one of its own.
+      if (helper.whenGone.size <= 1) stop(helper);
       else stopWhenIdle();
     }, IDLE_TIMEOUT_MS);
     idleTimer.unref();
@@ -149,19 +189,29 @@ export const makeIsolatedFiles = (
   const running = async () => {
     if (closed || (helper === undefined && performance.now() < retryStartAt)) return undefined;
     stopWhenIdle();
-    const current = (helper ??= start());
-    return (await current.ready) ? current : undefined;
+    if (helper === undefined) {
+      try {
+        helper = start();
+      } catch {
+        // Node throws instead of emitting for some errors, such as too little memory for a fork.
+        retryStartAt = performance.now() + RETRY_AFTER_FAILED_START_MS;
+        return undefined;
+      }
+    }
+    const current = helper;
+    return (await current.ready) && !current.gone ? current : undefined;
   };
-  /** Undefined when the helper is gone, which says nothing about the path. */
-  const ask = async (request: ScannerFileRequest) => {
+  /** Settles only with the helper's own answer: `run` ends the call when the helper goes. */
+  const ask = async (request: ScannerFileRequest): Promise<Answer> => {
+    const answer = Promise.withResolvers<Answer>();
     const current = await running();
-    if (current === undefined) return undefined;
-    const answer = Promise.withResolvers<ScannerFileReply | undefined>();
-    const id = nextId++;
-    current.asked.set(id, answer.resolve);
-    current.process.send({ id, request }, (error) => {
-      if (error !== null && current.asked.delete(id)) answer.resolve(undefined);
-    });
+    if (current !== undefined) {
+      const id = nextId++;
+      current.asked.set(id, answer.resolve);
+      current.process.send({ id, request }, (error) => {
+        if (error !== null) stop(current);
+      });
+    }
     return answer.promise;
   };
 
@@ -169,24 +219,20 @@ export const makeIsolatedFiles = (
     (method: Lookup) =>
     (path: string, ...rest: ReadonlyArray<unknown>) =>
       Effect.promise(() => ask({ op: "lookup", method, args: [path, ...rest] })).pipe(
-        Effect.flatMap((reply) => {
-          if (reply !== undefined && "value" in reply) return Effect.succeed(reply.value);
-          const error = reply !== undefined && "error" in reply ? reply.error : undefined;
-          return Effect.fail(
-            PlatformError.systemError({
-              _tag: error?.tag ?? "TimedOut",
-              module: "FileSystem",
-              method,
-              pathOrDescriptor: path,
-              ...(error === undefined
-                ? {}
-                : {
-                    description: error.message,
-                    cause: Object.assign(new Error(error.message), { code: error.code }),
-                  }),
-            }),
-          );
-        }),
+        Effect.flatMap((reply) =>
+          "value" in reply
+            ? Effect.succeed(reply.value)
+            : Effect.fail(
+                PlatformError.systemError({
+                  _tag: reply.error.tag,
+                  module: "FileSystem",
+                  method,
+                  pathOrDescriptor: path,
+                  description: reply.error.message,
+                  cause: Object.assign(new Error(reply.error.message), { code: reply.error.code }),
+                }),
+              ),
+        ),
       );
   const info = (method: "lstat" | "stat") => (path: string) =>
     Effect.map(lookup(method)(path), (value) => decodeInfo(value as ReturnType<typeof encodeInfo>));
@@ -201,12 +247,9 @@ export const makeIsolatedFiles = (
     (method: keyof HostFiles) =>
     async (...args: ReadonlyArray<unknown>) => {
       const reply = await ask({ op: "host", method, args });
-      if (reply !== undefined && "value" in reply) return reply.value;
-      const error = reply !== undefined && "error" in reply ? reply.error : undefined;
-      throw Object.assign(new Error(error?.message ?? "The file helper process ended."), {
-        code: error === undefined ? "ETIMEDOUT" : error.code,
-        step: error?.step,
-      });
+      if ("value" in reply) return reply.value;
+      const { message, code, step } = reply.error;
+      throw Object.assign(new Error(message), { code, step });
     };
   // As above: the worker calls the same function.
   const hostFunctions = {
@@ -220,11 +263,34 @@ export const makeIsolatedFiles = (
     statEntries: hostCall("statEntries"),
   } satisfies Record<keyof HostFiles, unknown> as HostFiles;
 
+  const calls: HelperCalls = { files, host: hostFunctions };
+  const run: IsolatedFiles["run"] = (call) =>
+    Effect.promise(running).pipe(
+      Effect.flatMap((current) =>
+        current === undefined
+          ? Effect.succeedNone
+          : Effect.raceFirst(
+              Effect.asSome(call(calls)),
+              Effect.callback<Option.Option<never>>((resume) => {
+                const notify = () => resume(Effect.succeedNone);
+                if (current.gone) return notify();
+                current.whenGone.add(notify);
+                return Effect.sync(() => void current.whenGone.delete(notify));
+              }),
+            ),
+      ),
+    );
+
   return {
-    files,
-    host: hostFunctions,
-    slots: makeProbeSlots({ total: HELPER_SLOTS, perKind: HELPER_SLOTS }),
+    run,
+    slots: makeProbeSlots({ total: slotCount, perKind: slotCount }),
     ready: Effect.promise(async () => (await running()) !== undefined),
+    replace: () => {
+      if (unreaped >= MAX_UNREAPED_HELPERS) return false;
+      if (helper !== undefined) stop(helper);
+      return true;
+    },
+    pid: () => helper?.process.pid,
     close: () => {
       closed = true;
       clearTimeout(idleTimer);
@@ -233,7 +299,10 @@ export const makeIsolatedFiles = (
   };
 };
 
-/** Gives the process's probes a helper, which starts only once hanging calls take their slots. */
+/**
+ * Gives the process's probes a helper, which starts only once a call hangs or slots run out. It has to
+ * close after everything that looks at folders, so it belongs below the rest of the server.
+ */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const slots = yield* ProbeSlots;

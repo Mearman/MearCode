@@ -9802,7 +9802,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         `Diff file '${input.newPath}' resolves outside the review workspace.`,
       );
     }
-    if (yield* isServerInternalPath(realTarget)) {
+    const isInternal = isServerInternalPath(realTarget).pipe(
+      Effect.mapError((cause) =>
+        fileError("fs.realPath", `Could not resolve diff file '${input.newPath}'.`, cause),
+      ),
+    );
+    if (yield* isInternal) {
       return yield* fileError("fs.realPath", `Diff file '${input.newPath}' is not available.`);
     }
 
