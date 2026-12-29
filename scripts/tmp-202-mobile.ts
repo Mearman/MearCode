@@ -145,7 +145,7 @@ await section("continuing off", async () => {
   check("off: Resume goes on with the turn, which asks again", presses > 0 && !has(after, RESUME), { presses, ...state(T.offApproval) }); });
 await section("both", async () => {
   const ok = await until(ends("both", ["cancelled", "running"], ["approval pending live", "question pending message"]));
-  await show("both"); await cap("both-asked-again"); check("both: the turn continued, asks for the approval, and the question is open once", ok, state(T.both)); });
+  await show("both"); await cap("both-asked-again"); check("both: the turn continued, asks for the approval, and the question is open once", ok && has(await nodes(), ALLOW), state(T.both)); });
 await section("approval", async () => {
   const ok = await until(ends("approval", ["cancelled", "running"], ["approval pending live"]));
   await show("approval"); check("approval: the turn continued and asks again, once", ok && has(await cap("approval-asked-again"), ALLOW), state(T.approval));
