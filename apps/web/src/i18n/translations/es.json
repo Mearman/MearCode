@@ -8133,6 +8133,7 @@
   "1c39480bc32ff60c": ["Ningún host coincide con \"", { "i": 1, "v": "v" }, "\"."],
   "6498bf7f6fb1554a": "Nombre de usuario",
   "f625bc5e4ff61842": "Puerto",
+  "fdbd886a98ff1d16": "Con una máquina lenta puede tardar varios minutos. Puedes cerrar esta ventana: el intento continúa y se te avisará del resultado.",
   "c062521c475d6cf9": "Añadir entorno",
   "1b623443ebf74d30": "Proveedor",
   "bb51cc638d157ff8": "CLI de Codex",

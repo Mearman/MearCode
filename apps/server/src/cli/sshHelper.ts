@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- port probes are Promise helpers over raw node:net sockets and a node:http request
 // oxlint-disable effecttsgo/global-timers -- wait-ready polls in a plain async loop that sleeps between probes
-// oxlint-disable effecttsgo/global-date-in-effect -- the wait-ready deadline is tracked inside a plain async loop wrapped in Effect.promise
+// oxlint-disable effecttsgo/global-date -- the wait-ready deadline is tracked inside a plain async loop
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
@@ -64,46 +65,123 @@ const pickPort = Command.make("pick-port", {
   ),
 );
 
-export const probe = (port: number, probeTimeoutMs: number, host = "127.0.0.1") =>
+/** `pending` holds the request until it settles or its owner takes it out, which voids its answer. */
+export const probe = (port: number, host: string, pending = new Set<NodeHttp.ClientRequest>()) =>
   new Promise<"ready" | "refused" | "not-ready">((resolve) => {
-    const request = NodeHttp.get(
-      { hostname: host, port, path: "/", timeout: probeTimeoutMs },
-      (response) => {
-        response.resume();
-        response.once("end", () => {
-          const status = response.statusCode ?? 0;
-          resolve(status >= 200 && status < 300 ? "ready" : "not-ready");
-        });
-        response.once("close", () => resolve("not-ready"));
-      },
-    );
-    request.once("timeout", () => {
-      request.destroy();
-      resolve("not-ready");
+    const request = NodeHttp.get({ hostname: host, port, path: "/", agent: false }, (response) => {
+      response.resume();
+      response.once("end", () => {
+        const status = response.statusCode ?? 0;
+        resolve(status >= 200 && status < 300 && pending.has(request) ? "ready" : "not-ready");
+      });
+      response.once("close", () => resolve("not-ready"));
     });
-    request.once("error", (error: NodeJS.ErrnoException) =>
+    pending.add(request);
+    request.once("close", () => pending.delete(request));
+    request.on("error", (error: NodeJS.ErrnoException) =>
       resolve(error.code === "ECONNREFUSED" ? "refused" : "not-ready"),
     );
   });
 
+// An exited server that nobody reaped still accepts signal 0.
+const makeServerExited = (pid: number) => {
+  let psDueAt = 0;
+  return () => {
+    if (pid === 0) return false;
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      return error instanceof Error && "code" in error && error.code === "ESRCH";
+    }
+    try {
+      return /^State:.[ZX]/m.test(NodeFS.readFileSync(`/proc/${pid}/status`, "utf8"));
+    } catch {
+      // macOS has no /proc. Starting ps for every probe would load a host that is slow already.
+      if (Date.now() < psDueAt) return false;
+      psDueAt = Date.now() + 1_000;
+      const ps = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+        encoding: "utf8",
+      });
+      return /^Z/.test(ps.stdout ?? "");
+    }
+  };
+};
+
+/**
+ * Resolves to the launcher's exit code: 0 once the server answers, 2 once its port has refused every
+ * connection for `refusedTimeoutMs` or since process `pid` (0 for none) exited, 1 after `timeoutMs`.
+ * Unanswered probes stay open. REMOTE_WAIT_READY_SCRIPT in packages/ssh is the archive-free copy.
+ */
+const waitUntilReady = async (input: {
+  readonly port: number;
+  readonly timeoutMs: number;
+  readonly probeGapMs: number;
+  readonly host: string;
+  readonly refusedTimeoutMs: number;
+  readonly pid: number;
+}): Promise<0 | 1 | 2> => {
+  const start = Date.now();
+  const serverExited = makeServerExited(input.pid);
+  const pending = new Set<NodeHttp.ClientRequest>();
+  const abandon = () => {
+    for (const request of pending) {
+      pending.delete(request);
+      request.destroy();
+    }
+  };
+  let markAnswered: (result: "ready") => void = () => {};
+  const answered = new Promise<"ready">((resolve) => {
+    markAnswered = resolve;
+  });
+  let gapMs = input.probeGapMs;
+  let refusedSince: number | undefined = start;
+  try {
+    while (true) {
+      const leftMs = Math.max(0, start + input.timeoutMs - Date.now());
+      const own = probe(input.port, input.host, pending);
+      void own.then((result) => {
+        if (result === "ready") markAnswered(result);
+      });
+      let timer: NodeJS.Timeout | undefined;
+      const gap = new Promise<"waiting">((resolve) => {
+        timer = setTimeout(() => resolve("waiting"), Math.min(gapMs, leftMs));
+      });
+      const result = await Promise.race([own, answered, gap]);
+      // Left running, it would keep the command alive after its answer.
+      clearTimeout(timer);
+      if (result === "ready") return 0;
+      const now = Date.now();
+      if (result === "refused") {
+        // Nothing listens any more, so a late answer comes from a server that is closing.
+        abandon();
+        refusedSince ??= now;
+        if (now - refusedSince >= input.refusedTimeoutMs || serverExited()) return 2;
+      } else {
+        refusedSince = undefined;
+      }
+      if (now - start >= input.timeoutMs) return 1;
+      if (result === "waiting") gapMs = Math.min(gapMs * 2, 8 * input.probeGapMs);
+      else await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  } finally {
+    abandon();
+  }
+};
+
 const waitReady = Command.make("wait-ready", {
   port: Argument.Int("port"),
   timeoutMs: Argument.Int("timeout-ms"),
-  probeTimeoutMs: Argument.Int("probe-timeout-ms"),
+  probeGapMs: Argument.Int("probe-gap-ms"),
   host: Argument.Literals("host", ["127.0.0.1", "::1"]).pipe(Argument.withDefault("127.0.0.1")),
+  refusedTimeoutMs: Argument.Int("refused-timeout-ms").pipe(Argument.optional),
+  pid: Argument.Int("pid").pipe(Argument.withDefault(0)),
 }).pipe(
-  Command.withHandler(({ port, timeoutMs, probeTimeoutMs, host }) =>
+  Command.withHandler(({ refusedTimeoutMs, ...input }) =>
     Effect.promise(async () => {
-      const deadline = Date.now() + timeoutMs;
-      let refusedOnly = true;
-      while (Date.now() < deadline) {
-        const result = await probe(port, probeTimeoutMs, host);
-        if (result === "ready") return;
-        refusedOnly &&= result === "refused";
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      // The launcher reads 2 as "nothing listens on this port".
-      process.exitCode = refusedOnly ? 2 : 1;
+      process.exitCode = await waitUntilReady({
+        ...input,
+        refusedTimeoutMs: Option.getOrElse(refusedTimeoutMs, () => input.timeoutMs),
+      });
     }),
   ),
 );
@@ -176,6 +254,20 @@ const keepServer = Command.make("keep-server", {
   ),
 );
 
+/** Exits 0 when `version` is an exact version above this one, else 1. */
+const newerVersion = Command.make("newer-version", {
+  version: Argument.String("version"),
+}).pipe(
+  Command.withHandler(({ version }) =>
+    Effect.sync(() => {
+      const newer =
+        isExactServiceVersion(version) &&
+        compareExactServiceVersions(version, packageJson.version) > 0;
+      if (!newer) process.exitCode = 1;
+    }),
+  ),
+);
+
 const updateRemaining = Command.make("update-remaining", {
   markerFile: Argument.String("marker-file"),
 }).pipe(
@@ -227,5 +319,6 @@ export const sshHelperCommand = Command.make("__ssh-helper").pipe(
     homeOwned,
     ownerElsewhereCommand,
     keepServer,
+    newerVersion,
   ]),
 );

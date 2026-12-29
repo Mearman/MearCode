@@ -7596,6 +7596,7 @@
   "1c39480bc32ff60c": ["No hosts match \"", { "i": 1, "v": "v" }, "\"."],
   "6498bf7f6fb1554a": "Username",
   "f625bc5e4ff61842": "Port",
+  "fdbd886a98ff1d16": "A slow machine can take several minutes. You can close this window: the attempt goes on, and you are told how it ends.",
   "c062521c475d6cf9": "Add environment",
   "1b623443ebf74d30": "Provider",
   "bb51cc638d157ff8": "Codex CLI",

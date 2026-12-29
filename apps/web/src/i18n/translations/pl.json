@@ -8794,6 +8794,7 @@
   "1c39480bc32ff60c": ["Brak hostów pasujących do \\\"", { "i": 1, "v": "v" }, "\\\"."],
   "6498bf7f6fb1554a": "Nazwa użytkownika",
   "f625bc5e4ff61842": "Port",
+  "fdbd886a98ff1d16": "W przypadku wolnego komputera może to potrwać kilka minut. Możesz zamknąć to okno: próba będzie trwać dalej, a Ty otrzymasz informację o jej wyniku.",
   "c062521c475d6cf9": "Dodaj środowisko",
   "1b623443ebf74d30": "Dostawca",
   "bb51cc638d157ff8": "Codex CLI",

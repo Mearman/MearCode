@@ -8373,6 +8373,7 @@
   "1c39480bc32ff60c": ["Keine Hosts passen zu „", { "i": 1, "v": "v" }, "“."],
   "6498bf7f6fb1554a": "Benutzername",
   "f625bc5e4ff61842": "Port",
+  "fdbd886a98ff1d16": "Bei einem langsamen Rechner kann das mehrere Minuten dauern. Du kannst dieses Fenster schließen: Der Versuch läuft weiter, und du erfährst, wie er ausgeht.",
   "c062521c475d6cf9": "Umgebung hinzufügen",
   "1b623443ebf74d30": "Anbieter",
   "bb51cc638d157ff8": "Codex CLI",

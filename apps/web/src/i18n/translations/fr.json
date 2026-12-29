@@ -8185,6 +8185,7 @@
   "1c39480bc32ff60c": ["Aucun hôte ne correspond à « ", { "i": 1, "v": "v" }, " »."],
   "6498bf7f6fb1554a": "Nom d’utilisateur",
   "f625bc5e4ff61842": "Port",
+  "fdbd886a98ff1d16": "Avec une machine lente, cela peut prendre plusieurs minutes. Vous pouvez fermer cette fenêtre : la tentative continue et vous serez informé du résultat.",
   "c062521c475d6cf9": "Ajouter un environnement",
   "1b623443ebf74d30": "Fournisseur",
   "bb51cc638d157ff8": "CLI Codex",
