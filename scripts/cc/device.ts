@@ -156,7 +156,7 @@ export const setSwitch = async (label: RegExp, on: boolean) => {
     const seen = await nodes(); const found = switchOf(seen, label);
     if (!found) { await drag(0.75, 0.35); continue; }
     if ((found.value === "1") === on) return found;
-    await tapAt(found.x + found.w * (found.w > 400 ? 0.92 : 0.5), found.y + found.h / 2);
+    await tapAt(found.x + found.w * (found.w > 400 ? 0.92 : 0.5), found.y + found.h / 2); await sleep(2000);
   }
   throw new Error(`The switch ${label} never turned ${on ? "on" : "off"}`);
 };

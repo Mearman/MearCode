@@ -98,7 +98,7 @@ patch(
     ],
     [
       "  const messageId = `${sessionId}-m${turn}`;\n",
-      "  const messageId = `${sessionId}-m${turn}`;\n  const wanted = /\\[\\[chk:([a-z-]+)\\]\\]/.exec(prompt)?.[1];\n  if (wanted !== undefined) {\n    await streamText(sessionId, `RESULT ${JSON.stringify(await runCheck(sessionId, wanted, turn))}`, 0, messageId);\n    return { stopReason: cancelled.has(sessionId) ? \"cancelled\" : \"end_turn\" };\n  }\n",
+      "  const messageId = `${sessionId}-m${turn}`;\n  const wanted = /\\[\\[chk:([a-z-]+)\\]\\]/.exec(prompt)?.[1] ?? (/Continue where you left off/.test(prompt) ? \"steps\" : undefined);\n  if (wanted !== undefined) {\n    await streamText(sessionId, `RESULT ${JSON.stringify(await runCheck(sessionId, wanted, turn))}`, 0, messageId);\n    return { stopReason: cancelled.has(sessionId) ? \"cancelled\" : \"end_turn\" };\n  }\n",
     ],
   ],
   `
@@ -203,6 +203,10 @@ patch("apps/server/src/orchestration-v2/RunLiveness.ts", [
   ["export const RUN_QUIET_BOUND_MS = PROVIDER_RETRY_BUDGET_MS + 60_000;", "export const RUN_QUIET_BOUND_MS = 60_000;"],
   ["const TICK_MS = 60_000;", "const TICK_MS = 8_000;"],
 ]);
+// The notices offer Retry and Switch provider only for an agent that can resume, as Claude and Codex can.
+patch("packages/provider-acp/src/server/capabilities.ts", [
+  ["    supportsNativeResume: false,", "    supportsNativeResume: /446/.test(process.env.ONLY ?? \"\"),"],
+]);
 patch("apps/server/src/ws.ts", [
   [
     '(command.type === "prepared-run.retry"\n',
@@ -212,7 +216,7 @@ patch("apps/server/src/ws.ts", [
 patch("scripts/mobile-behavior/fake-fx.ts", [
   ["  const messageId = `${sessionId}-m${turn}`;\n", "  const messageId = `${sessionId}-m${process.pid}-${turn}`;\n"],
   ["  const id = `${sessionId}-check-${turn}`;\n", "  const id = `${sessionId}-check-${process.pid}-${turn}`;\n"],
-  ['    case "session/new": {\n', '    case "session/new": {\n      await whileHeld("hang-session");\n'],
+  ['    case "session/new": {\n', '    case "session/new": {\n      await whileHeld("hang-session");\n      if (refused()) return send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Check: no session can be opened." } });\n'],
   ['    case "session/resume":\n', '    case "session/resume":\n      await whileHeld("hang-load");\n      if (refused()) return send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Check: the session cannot be loaded." } });\n'],
   [
     '    case "question":\n      return elicit(sessionId, "Which option should I use?");\n',

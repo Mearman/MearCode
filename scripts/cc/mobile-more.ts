@@ -25,7 +25,8 @@ await section("455 slow connection", async () => {
   if (!rows.length) { await seen(SLOW, 60_000); list = await cap("455-environments-later"); }
   check(`455 ${APPNAME}: the environment row says so`, say(list, SLOW).length > 0, say(list, /Machine|connect/i));
   await openUrl(`${scheme}://new`); await sleep(6000); list = await cap("455-new-task");
-  if (!has(list, SLOW)) { const pick = find(list, /Machine A/); if (pick) { await D.tapAt(pick.x + pick.w / 2, pick.y + pick.h / 2); await sleep(2000); list = await cap("455-new-task-picker"); } }
+  if (!has(list, SLOW) && !has(list, /Machine A/) && has(list, /^acme-app/)) { await tap(/^acme-app/); await sleep(4000); list = await cap("455-new-task-draft"); }
+  if (!has(list, SLOW)) { const pick = find(list, /^Choose environment/) ?? find(list, /Machine A/); if (pick) { await D.tapAt(pick.x + pick.w / 2, pick.y + pick.h / 2); await sleep(2000); list = await cap("455-new-task-picker"); } }
   check(`455 ${APPNAME}: the new task picker says so`, has(list, SLOW), say(list, /Machine|connect|environment/i));
   await openThread(A.environmentId, id, "On a slow link"); const still = await seen(SLOW, 60_000);
   await A.link("delay?ms=0"); const cleared = await gone(SLOW, 420_000); await cap("455-cleared");
@@ -50,7 +51,7 @@ await section("419 a machine that keeps its list back", async () => {
   const b = await second(); await fresh([A.pairingUrl, b.pairingUrl]); await sleep(5000); await cap("419-two-machines");
   D.stop(); await b.hold("list", "subscribeShell|/api/orchestration/shell"); await D.launch(); await sleep(3000);
   const link = `${scheme}://new?prompt=${encodeURIComponent("Fix the build PROMPT-LINK")}&repo=${encodeURIComponent("example/acme-app")}`;
-  const since = Date.now(); await openUrl(link); const opened = await seen(/PROMPT-LINK/, 40_000); const seconds = Math.round((Date.now() - since) / 1000); await cap("419-prompt-link");
+  const since = Date.now(); await openUrl(link); const told = await seen(/^Prompt from a link$|PROMPT-LINK/, 40_000); const seconds = Math.round((Date.now() - since) / 1000); if (has(await nodes(), /^Prompt from a link$/)) { await cap("419-prompt-told"); await tap(/^OK$/i); await sleep(1500); } const opened = told && await seen(/PROMPT-LINK/, 10_000); await cap("419-prompt-link");
   const held = b.requests(since - 60_000).filter((entry) => entry.held).length;
   check(`419 ${APPNAME}: a prompt link opens although one connected machine owes its list`, opened && held > 0, { seconds, held });
   await openUrl(`${scheme}://pull-requests`); await sleep(9000); const list = await cap("419-pull-requests"); await sleep(8000); const later = await cap("419-pull-requests-later");
@@ -70,7 +71,6 @@ await section("446 notices", async () => {
   const quiet = await silent("A quiet turn", "quiet"); const command = await silent("A long command", "long-command"); const sw = await silent("Switch it", "quiet"); const move = await silent("Move it", "quiet"); const lost = await silent("Fails after the Stop", "quiet"); const lost2 = await silent("Switch fails after the Stop", "quiet");
   await sleep(5000); A.put("hang-session"); const unstarted = await silent("Never starts", "quiet");
   if (!(await until(async () => (await Promise.all([quiet, command, sw, move, lost, lost2, unstarted].map(liveness))).every(Boolean), 200_000))) console.log("LIVENESS", JSON.stringify(await Promise.all([quiet, command, sw, move, lost, lost2, unstarted].map(liveness))));
-  A.take("hang-session");
   await openUrl(`${scheme}://`); if (!ios) { D.stop(); await D.launch(); } await sleep(5000); const rows = await cap("446-list");
   check(`446 ${APPNAME}: the rows say Quiet and Not started, and the long command's row does not`, say(rows, /Quiet\b/).length > 0 && say(rows, /Not started/).length > 0 && !rows.some((node) => /A long command.*(Quiet|Not started)/.test(node.label)), { quiet: say(rows, /Quiet\b/), unstarted: say(rows, /Not started/), command: say(rows, /long command/) });
   await openThread(A.environmentId, quiet, "A quiet turn"); await seen(/has been quiet since/, 20_000); let list = await cap("446-quiet");
@@ -81,18 +81,18 @@ await section("446 notices", async () => {
   check(`446 ${APPNAME}: Keep waiting puts the notice away and leaves the turn running`, !has(await nodes(), /Still running/) && (await statuses(A, command)).at(-1)!.startsWith("running"));
   await openThread(A.environmentId, unstarted, "Never starts"); await seen(/has not started since/, 20_000); list = await cap("446-not-started");
   check(`446 ${APPNAME}: a turn that never starts says so and offers Retry`, has(list, /The agent has not started since/) && has(list, /^Retry$/), say(list, /started|session|Retry|Switch|Stop/));
-  await press(/^Retry$/, async () => (await statuses(A, unstarted)).length > 1, 2); await sleep(2000); await cap("446-retried");
+  await press(/^Retry$/, async () => (await statuses(A, unstarted)).length > 1, 2); await sleep(2000); await cap("446-retried"); A.take("hang-session");
   check(`446 ${APPNAME}: Retry stops the turn and starts it again`, (await statuses(A, unstarted)).length === 2, await statuses(A, unstarted));
   await openThread(A.environmentId, sw, "Switch it"); await press(/^Switch provider$/, async () => has(await nodes(), /^Continue with Second Bot$/)); await cap("446-switch-choices");
   await press(/^Continue with Second Bot$/, async () => (await statuses(A, sw)).length > 1, 2); await sleep(2000); await cap("446-switched");
   check(`446 ${APPNAME}: Switch provider stops the turn and goes on with the other one`, /evalbot_two/.test((await statuses(A, sw)).at(-1) ?? ""), await statuses(A, sw));
   await openThread(A.environmentId, move, "Move it"); await press(/^Stop and move$/, async () => has(await nodes(), /Continue on another machine|running turn is stopped/)); await sleep(3000); list = await cap("446-move-sheet");
   const before = await statuses(A, move); check(`446 ${APPNAME}: Stop and move does not stop the turn before a machine is picked`, has(list, /The running turn is stopped once you choose where to move/) && before.at(-1)!.startsWith("running"), before);
-  await press(/^Machine B/, async () => !(await statuses(A, move)).at(-1)!.startsWith("running") || has(await nodes(), /^(Move|Add project and move)$/), 2); if (has(await nodes(), /^acme-app/)) { await tap(/^acme-app/); } if (has(await nodes(), /^(Move|Add project and move)$/)) await press(/^(Move|Add project and move)$/, async () => !(await statuses(A, move)).at(-1)!.startsWith("running"), 2);
+  await press(/^Machine B/, async () => !(await statuses(A, move)).at(-1)!.startsWith("running") || has(await nodes(), /^(Move|Add project and move)$/), 2); if (has(await nodes(), /^acme-app$/)) { await tap(/^acme-app$/); } if (has(await nodes(), /^(Move|Add project and move)$/)) await press(/^(Move|Add project and move)$/, async () => !(await statuses(A, move)).at(-1)!.startsWith("running"), 2);
   const arrived = await until(async () => { const answer = await fetch(`${b.origin}/api/orchestration/shell`, { headers: b.headers() }); return /Move it/.test(await answer.text()); }, 60_000); await cap("446-moved");
   check(`446 ${APPNAME}: after a machine is picked the turn stops and the thread moves`, !(await statuses(A, move)).at(-1)!.startsWith("running") && arrived, { runs: await statuses(A, move), arrived });
   for (const [id, title, how] of [[lost, "Fails after the Stop", "retry"], [lost2, "Switch fails after the Stop", "switch"]] as const) {
-    await openThread(A.environmentId, id, title); await seen(/has been quiet since/, 20_000); on("fail-dispatch");
+    if (!ios) { D.stop(); await D.launch(); } await openThread(A.environmentId, id, title); await seen(/has been quiet since/, 20_000); on("fail-dispatch");
     if (how === "retry") await tap(/^Stop and continue$/); else { await press(/^Switch provider$/, async () => has(await nodes(), /^Continue with Second Bot$/)); await tap(/^Continue with Second Bot$/); }
     const alert = await seen(/^Could not continue the thread$/, 45_000); await cap(`446-alert-${how}`); off("fail-dispatch");
     check(`446 ${APPNAME}: a ${how} that fails after the Stop shows an alert`, alert && !(await statuses(A, id)).at(-1)!.startsWith("running"), await statuses(A, id)); if (alert) await tap(/^OK$/i).catch(() => {});
@@ -113,7 +113,10 @@ await section("400 cut turns", async () => {
   } }).create();
   await sleep(8000);
   const steps = async (title: string, instance = "evalbot") => { const id = await C.launch(title, "Take the six steps. [[chk:steps]]", { wait: false, instance }); await C.running(id); await sleep(3000); return id; };
-  const touch = async (instance: string, value: string) => C.rpc("server.updateSettings", { patch: { providerInstances: { ...C.settings.providerInstances, [instance]: { ...C.settings.providerInstances[instance], environment: [...C.settings.providerInstances[instance].environment, { name: "CHECK_EXTRA", value, sensitive: false }] } } } });
+  // Over the wire a secret is the variable's value; only the stored file keeps it beside an empty one.
+  const wire = (all: any) => Object.fromEntries(Object.entries(all).map(([name, entry]: [string, any]) => [name, { ...entry, environment: entry.environment.map(({ secret, ...variable }: any) => (secret ? { ...variable, value: secret } : variable)) }]));
+  const setProviders = (all: any) => C.rpc("server.updateSettings", { patch: { providerInstances: wire(all) } });
+  const touch = async (instance: string, value: string) => setProviders({ ...C.settings.providerInstances, [instance]: { ...C.settings.providerInstances[instance], environment: [...C.settings.providerInstances[instance].environment, { name: "CHECK_EXTRA", value, sensitive: false }] } });
   const notices = async (id: string) => (await C.view(id)).turnItems.filter((item: any) => /system_notice|error/.test(item.type)).map((item: any) => `${item.type}: ${(item.message ?? item.text ?? item.failure?.message ?? item.title ?? "").slice(0, 160)}`);
   const STOP = /^Stop( agent)?$/; const YOU = /You stopped/;
   await fresh([C.pairingUrl]);
@@ -121,9 +124,9 @@ await section("400 cut turns", async () => {
   const went = await until(async () => (await C.view(changed)).messages.some((m: any) => /steps done/.test(m.text)), 120_000); await sleep(3000); let list = await cap("400-settings");
   check(`400 ${APPNAME}: with a provider's settings changed mid-turn, the turn goes on and does not read as stopped`, went && !has(list, YOU), { runs: await C.runs(changed), notices: await notices(changed), shown: say(list, /stopped|resum|continu|Cancel|exited/i) });
   const removed = await steps("Provider removed", "evalbot_two"); await openThread(C.environmentId, removed, "Provider removed"); C.put("hang-load"); C.put("hang-session"); await touch("evalbot_two", "2"); await sleep(9000);
-  const { evalbot_two: _gone, ...rest } = C.settings.providerInstances; await C.rpc("server.updateSettings", { patch: { providerInstances: rest } }); const said = await seen(/Not continued/, 90_000); C.take("hang-load"); C.take("hang-session"); await sleep(2000); list = await cap("400-removed");
+  const { evalbot_two: _gone, ...rest } = C.settings.providerInstances; await setProviders(rest); await sleep(5000); C.take("hang-load"); C.take("hang-session"); const said = await seen(/Not continued/, 90_000); await sleep(2000); list = await cap("400-removed");
   check(`400 ${APPNAME}: with the provider removed while the turn was starting again, the thread says why`, said && list.some((node) => /turned off or gone/.test(node.label)) && !has(list, YOU), { shown: say(list, /Not continued|stopped/), notices: await notices(removed) });
-  await C.rpc("server.updateSettings", { patch: { providerInstances: C.settings.providerInstances } }); await sleep(4000);
+  await setProviders(C.settings.providerInstances); await sleep(4000);
   // The server starts again and its vault stays locked.
   const wait = await steps("Waits for its secret", "locked"); const back = await steps("Secret read late", "locked"); await openThread(C.environmentId, wait, "Waits for its secret");
   FS.writeFileSync(holdOp, ""); await C.stop(); await C.start(); const offered = await seen(STOP, 45_000); await sleep(3000); await cap("400-secret-waiting");
@@ -140,11 +143,11 @@ await section("400 cut turns", async () => {
   check(`400 ${APPNAME}: a Stop pressed without a link that names an ended turn is refused in an alert, and Stop is offered for the new one`, pressed && refused && again, { pressed, refused, again, active, after: await C.runs(blind) });
   // Stopped after its notice, while it is still the latest turn.
   const late2 = await steps("Stopped after its notice", "locked"); await openThread(C.environmentId, late2, "Stopped after its notice"); const run = (await C.view(late2)).runs.at(-1).id;
-  await C.rpc("server.updateSettings", { patch: { providerInstances: { ...C.settings.providerInstances, locked: { ...C.settings.providerInstances.locked, enabled: false } } } }); await seen(/Not continued/, 60_000); await cap("400-notice"); const dispatched = await C.command({ type: "run.interrupt", threadId: late2, runId: run }).then(() => "sent", (error) => String(error).slice(0, 200)); const label = await seen(/Run interrupted/, 20_000); await cap("400-interrupted");
-  check(`400 ${APPNAME}: a cut turn stopped after its notice reads as interrupted while it is the latest`, label, { dispatched, runs: await C.runs(late2) });
-  await C.rpc("server.updateSettings", { patch: { providerInstances: C.settings.providerInstances } }); await sleep(4000);
+  await setProviders({ ...C.settings.providerInstances, locked: { ...C.settings.providerInstances.locked, enabled: false } }); await seen(/Not continued/, 60_000); await cap("400-notice"); const dispatched = await C.command({ type: "run.interrupt", threadId: late2, runId: run }).then(() => "sent", (error) => String(error).slice(0, 200)); const label = await seen(/Run interrupted/, 20_000); await cap("400-interrupted");
+  check(`400 ${APPNAME}: a cut turn stopped after its notice reads as interrupted while it is the latest`, label, { dispatched, runs: await C.runs(late2), items: (await C.view(late2)).turnItems.slice(-4).map((item: any) => [item.type, item.status]) });
+  await setProviders(C.settings.providerInstances); await sleep(4000);
   // In the list, before it is opened.
-  const failed = await steps("Failed in the list", "locked"); await openUrl(`${scheme}://`); if (!ios) { D.stop(); await D.launch(); } await C.rpc("server.updateSettings", { patch: { providerInstances: Object.fromEntries(Object.entries(C.settings.providerInstances).filter(([name]) => name !== "locked")) } }); await until(async () => (await notices(failed)).some((line: string) => /Not continued/.test(line)), 60_000); await sleep(4000); const rows = await cap("400-list"); const row = find(rows, /^Failed in the list/);
+  const failed = await steps("Failed in the list", "locked"); await openUrl(`${scheme}://`); if (!ios) { D.stop(); await D.launch(); } await setProviders(Object.fromEntries(Object.entries(C.settings.providerInstances).filter(([name]) => name !== "locked"))); await until(async () => (await notices(failed)).some((line: string) => /Not continued/.test(line)), 60_000); await sleep(4000); const rows = await cap("400-list"); const row = find(rows, /^Failed in the list/);
   const near = row ? rows.filter((node) => Math.abs(node.y - row.y) < (ios ? 40 : 110)).map((node) => node.label) : [];
   check(`400 ${APPNAME}: a cut turn whose provider is gone shows Failed in the list until it is opened`, near.some((text) => /\bFailed\b(?! in the list)/.test(text)), near);
   await openThread(C.environmentId, failed, "Failed in the list"); await sleep(4000); if (!ios) D.back(); else await openUrl(`${scheme}://`); await sleep(4000); const opened = await cap("400-list-opened"); const row2 = find(opened, /^Failed in the list/); console.log("OPENED", JSON.stringify(row2 && opened.filter((node) => Math.abs(node.y - row2.y) < (ios ? 40 : 110)).map((node) => node.label)));

@@ -26,18 +26,6 @@
     },
     {
       "app": "nitro",
-      "name": "455-419",
-      "only": "^(455|419)",
-      "build": "52411677740"
-    },
-    {
-      "app": "expo",
-      "name": "455-419",
-      "only": "^(455|419)",
-      "build": "52411677740"
-    },
-    {
-      "app": "nitro",
       "name": "446",
       "only": "^446",
       "build": "52411677740"
@@ -62,32 +50,19 @@
     },
     {
       "app": "nitro",
-      "name": "492-update",
-      "only": "^492 update",
+      "name": "419",
+      "only": "^419 a machine",
       "build": "52411677740"
     },
     {
       "app": "expo",
-      "name": "492-update",
-      "only": "^492 update",
+      "name": "455-419",
+      "only": "^(455|419 a machine)",
       "build": "52411677740"
     }
   ],
   "ios": [],
-  "dist": [
-    {
-      "name": "now",
-      "ref": "v0.31.0"
-    },
-    {
-      "name": "before-333",
-      "ref": "v0.19.0"
-    },
-    {
-      "name": "before-443",
-      "ref": "d91b193f241ca7865122f293313f5423536dbc1c"
-    }
-  ],
+  "dist": [],
   "web": [
     {
       "name": "339",

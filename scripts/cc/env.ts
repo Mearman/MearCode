@@ -80,9 +80,10 @@ export class Server {
   settings: any;
   get origin() { return `http://127.0.0.1:${this.port}`; }
   headers() { return { authorization: `Bearer ${this.token}`, [ORCHESTRATION_PROTOCOL_HEADER]: String(ORCHESTRATION_PROTOCOL_VERSION) }; }
+  /** On loopback only: a server on every address tells clients of them, and they would go round the link. */
   async start() {
     const out = FS.openSync(Path.join(ROOT, `server-${this.name}.log`), "a"); const [command, ...rest] = this.program;
-    this.process = CP.spawn(command!, [...rest, "serve", "--host", "0.0.0.0", "--port", String(this.port), "--base-dir", this.base, "--no-browser", "--log-level", "warn", ...(this.options.bare ? [] : [this.workspace])], { env: { ...process.env, T3CODE_ENVIRONMENT_LABEL: `Machine ${this.name.toUpperCase()}`, ...this.options.env, HOME: Path.join(this.base, "home"), T3CODE_TELEMETRY_ENABLED: "false" }, stdio: ["ignore", out, out] });
+    this.process = CP.spawn(command!, [...rest, "serve", "--host", "127.0.0.1", "--port", String(this.port), "--base-dir", this.base, "--no-browser", "--log-level", "warn", ...(this.options.bare ? [] : [this.workspace])], { env: { ...process.env, T3CODE_ENVIRONMENT_LABEL: `Machine ${this.name.toUpperCase()}`, ...this.options.env, HOME: Path.join(this.base, "home"), T3CODE_TELEMETRY_ENABLED: "false" }, stdio: ["ignore", out, out] });
     children.add(this.process);
     if (!(await until(async () => { const status = await fetch(`${this.origin}/api/auth/session`).then((r) => r.status, () => 0); return status !== 0 && status !== 503; }, 120_000))) throw new Error(`Server ${this.name} never started`);
   }

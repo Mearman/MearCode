@@ -100,7 +100,7 @@ jobs:
   dist:
     name: Web client ${{ matrix.ref }}
     needs: plan
-    if: needs.plan.outputs.web != '[]'
+    if: needs.plan.outputs.dist != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -151,6 +151,8 @@ jobs:
         with:
           name: dist-${{ matrix.dist }}
           path: apps/web/dist
+          run-id: 52418495978
+          github-token: ${{ github.token }}
       - name: Prepare
         run: |
           mkdir -p "$CHECK_ROOT/out" /tmp/stock

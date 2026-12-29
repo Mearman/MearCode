@@ -15,7 +15,7 @@ const section = async (name: string, body: () => Promise<void>) => {
   try { await body(); } catch (error) { check(`${name}: ran to its end`, false, String(error).slice(0, 500)); await cap(`error-${name.replace(/\W+/g, "-").slice(0, 40)}`).catch(() => {}); }
 };
 const say = (list: D.Node[], match: RegExp) => list.filter((node) => match.test(node.label)).map((node) => node.label.slice(0, 120));
-const LOADING = /Loading messages/;
+const LOADING = /Loading messages/; const BUSY = /Loading messages|Syncing messages/;
 const onScreen = (node: D.Node | undefined, height: number) => node !== undefined && node.y >= 0 && node.y < height;
 
 await D.boot(process.env.CHECK_DEVICE);
@@ -79,14 +79,15 @@ await section("492 update from the version before", async () => {
 // ---------------------------------------------------------------- 405
 /** Opens a thread with its detail held back, reads the message's place, lets the detail come and reads it again. */
 const provisional = async (name: string, id: string, title: string, mark: RegExp, tolerance: number) => {
+  // A connected app reads a thread as its turns end, so it is installed again with nothing saved.
   await A.holdThread(id);
-  D.stop(); await D.launch(); await openThread(A.environmentId, id, title); await sleep(3500);
+  await fresh([A.pairingUrl]); await openThread(A.environmentId, id, title); await sleep(3500);
   const before = await cap(`405-${name}-held`); const one = find(before, mark);
   const status = say(before, LOADING);
   check(`405 ${APPNAME} ${name}: held back, the title, the state and the newest message are on screen`, has(before, new RegExp(`^${title}`)) && status.length > 0 && one !== undefined, { status, message: one && [one.x, one.y, one.w, one.h] });
   await A.release(id);
-  await gone(LOADING, 30_000); await sleep(5000);
-  const after = await cap(`405-${name}-loaded`); const two = find(after, mark); const count = after.filter((node) => mark.test(node.label) && node.type === one?.type).length;
+  await gone(BUSY, 30_000); await sleep(5000);
+  const after = await cap(`405-${name}-loaded`); const two = find(after, mark); const count = after.filter((node) => node.label === two?.label && node.type === two.type).length;
   const moved = one && two ? Math.round(two.y + two.h - (one.y + one.h)) : null;
   check(`405 ${APPNAME} ${name}: the message does not move when the detail loads, and shows once`, moved !== null && Math.abs(moved) <= tolerance && count === 1, { movedPx: moved, tolerance, count, scrollToEnd: has(after, /^Scroll to (bottom|end)$/i) });
   return { before, after, one, two };
@@ -94,7 +95,6 @@ const provisional = async (name: string, id: string, title: string, mark: RegExp
 const newestText = async (id: string) => { const { messages } = await A.view(id); const last = messages.filter((m: any) => m.text.trim()).at(-1); return last as { id: string; text: string; role: string }; };
 const endOf = (text: string) => new RegExp(text.trim().split(/\n+/).at(-1)!.slice(-60).replace(/[^\w ]/g, "."));
 await section("405 provisional row", async () => {
-  await fresh([A.pairingUrl]);
   const px = ios ? 2 : 8;
   const long = await thread("Long reply", "LONG", 4, "stream:400:0"); const message = await newestText(long);
   const first = await provisional("long", long, "Long reply", endOf(message.text), px);
@@ -108,7 +108,7 @@ await section("405 provisional row", async () => {
   console.log("ATTACH", JSON.stringify(view.messages.map((m: any) => [m.role, m.text.slice(0, 300), m.attachments?.length])));
 });
 await section("405 while the thread runs", async () => {
-  await fresh([A.pairingUrl]); const px = ios ? 2 : 8;
+  const px = ios ? 2 : 8;
   const tools = await thread("Tool calls below", "TOOL", 4); await A.send(tools, "MARK-TOOLS read all of the files [[chk:reads]]"); await A.running(tools); await sleep(3000);
   await provisional("tool-calls", tools, "Tool calls below", /MARK-TOOLS/, px); A.letGo("reads");
   const stream = await thread("Reply being written", "FLOW", 4); await A.send(stream, "MARK-STREAM explain it all [[eval:stream:4000:120]]"); await A.running(stream); await sleep(6000);
@@ -117,11 +117,11 @@ await section("405 while the thread runs", async () => {
   await provisional("card", card, "Card below", /MARK-CARD/, px);
 });
 await section("405 at the last user message", async () => {
+  const id = await thread("Opens at my message", "MINE", 4, "stream:300:0"); await A.holdThread(id);
   await fresh([A.pairingUrl]);
   await settings("follow-ups"); await setSwitch(/^Open threads at your last message/, true); await cap("405-last-message-setting");
-  const id = await thread("Opens at my message", "MINE", 4, "stream:300:0"); await A.holdThread(id);
   D.stop(); await D.launch(); await openThread(A.environmentId, id, "Opens at my message"); await sleep(3500); const before = await cap("405-mine-held");
-  await A.release(id); await gone(LOADING, 30_000); await sleep(5000); const after = await cap("405-mine-loaded"); const mine = find(after, /Question 4 of MINE/); const { height } = await D.size();
+  await A.release(id); await gone(BUSY, 30_000); await sleep(5000); const after = await cap("405-mine-loaded"); const mine = find(after, /Question 4 of MINE/); const { height } = await D.size();
   check(`405 ${APPNAME}: a thread set to open at the last user message shows the newest message held back, then opens at that message`, before.some((node) => node.type !== "Button" && node.label.length > 80) && onScreen(mine, height * 0.5), { mine: mine && [mine.y, mine.h], height });
 });
 await section("405 offline, links and quoting", async () => {
@@ -129,14 +129,14 @@ await section("405 offline, links and quoting", async () => {
   await fresh([A.pairingUrl]); await sleep(8000); D.home(); await sleep(4000); D.stop();
   await A.link("cut"); await D.launch(); await openThread(A.environmentId, id, "Off the network"); await sleep(5000); const list = await cap("405-offline");
   check(`405 ${APPNAME}: with the machine offline, a thread that was never opened shows its title and newest message`, has(list, text), say(list, /copy|offline|connect|loading/i));
-  await A.link("join"); await A.holdThread(id); D.stop(); await D.launch(); await openThread(A.environmentId, id, "Off the network"); await sleep(4000);
+  await A.link("join"); await A.holdThread(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Off the network"); await sleep(4000);
   const hold = async (name: string) => { const node = find(await nodes(), text)!; const x = Math.round(node.x + Math.min(node.w / 2, 300)), y = Math.round(node.y + node.h - Math.min(30, node.h / 2)); if (ios) D.run("axe", ["touch", "-x", String(x), "-y", String(y), "--down", "--up", "--delay", "1.2", "--udid", D.udid]); else D.adb("shell", "input", "swipe", String(x), String(y), String(x), String(y), "1200"); await sleep(2500); return cap(name); };
   const menu = await hold("405-select-held"); if (!ios) D.back(); await sleep(1500);
   await A.release(id); D.stop(); await D.launch(); await openThread(A.environmentId, id, "Off the network"); await gone(LOADING); await sleep(3000);
   const loaded = await hold("405-select-loaded"); if (!ios) D.back();
   const QUOTE = /quote/i;
   check(`405 ${APPNAME}: selected text in the provisional row offers no quoting`, !menu.some((node) => QUOTE.test(node.label)), { held: say(menu, /quote|copy|select|share/i), loaded: say(loaded, /quote|copy|select|share/i) });
-  await A.holdThread(id); D.stop(); await D.launch(); await openThread(A.environmentId, id, "Off the network", message.id); await sleep(3500); await cap("405-link-held"); await A.release(id); await gone(LOADING); await sleep(5000);
+  await A.holdThread(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Off the network", message.id); await sleep(3500); await cap("405-link-held"); await A.release(id); await gone(LOADING); await sleep(5000);
   const linked = await cap("405-link-loaded"); const node = find(linked, text); const { height } = await D.size();
   check(`405 ${APPNAME}: a message link to the newest reply lands on it`, onScreen(node, height), node && [node.y, node.h, height]);
 });
@@ -144,7 +144,7 @@ await section("405 large screen", async () => {
   if (ios) return;
   D.adb("shell", "wm", "size", "1600x2560"); D.adb("shell", "wm", "density", "320"); await sleep(4000);
   try {
-    await fresh([A.pairingUrl]); const id = await thread("On a tablet", "SLAB", 4);
+    const id = await thread("On a tablet", "SLAB", 4);
     await provisional("tablet", id, "On a tablet", endOf((await newestText(id)).text), 8);
   } finally { D.adb("shell", "wm", "size", "reset"); D.adb("shell", "wm", "density", "reset"); await sleep(4000); }
 });
@@ -170,8 +170,8 @@ await section("300 queue line", async () => {
   const notice = await queued(A, "Notice ahead");
   A.db((db) => { const rows = (db.prepare("SELECT rowid, payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ?").all(notice) as any[]).map((row) => ({ rowid: row.rowid, run: JSON.parse(row.payload_json) })).filter(({ run }) => run.status === "queued"); const first = rows.sort((a, b) => a.run.ordinal - b.run.ordinal)[0]!.run;
     const message = db.prepare("SELECT rowid, payload_json FROM orchestration_v2_projection_messages WHERE message_id = ?").get(first.userMessageId) as any; const value = JSON.parse(message.payload_json);
-    db.prepare("UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE rowid = ?").run(JSON.stringify({ ...value, createdBy: "system", notification: { source: { kind: "background_task" }, outcome: "completed", summary: "Build finished" } }), message.rowid); console.log("NOTICE", Object.keys(value).join()); });
-  list = await showQueue(A, notice, "Notice ahead", "300-notice");
+    db.prepare("UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE rowid = ?").run(JSON.stringify({ ...value, createdBy: "system", notification: { source: { kind: "command", commandCount: 1 }, outcome: "completed", summary: "Build finished" } }), message.rowid); console.log("NOTICE", Object.keys(value).join()); });
+  await fresh([A.pairingUrl]); list = await showQueue(A, notice, "Notice ahead", "300-notice");
   check(`300 ${APPNAME}: a message behind an automatic notice names it`, has(list, /Behind: /), say(list, LINE));
 });
 await section("300 stock server", async () => {
