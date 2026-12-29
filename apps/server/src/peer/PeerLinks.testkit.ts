@@ -22,7 +22,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../auth/http.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
 import * as McpOAuthHttp from "../auth/mcpOAuthHttp.ts";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -64,7 +64,7 @@ export const layerEnvironmentAuth = (prefix: string, policy?: ManagedPolicySumma
   EnvironmentAuth.layer.pipe(
     Layer.provideMerge(ManagedPolicy.layerTest()),
     Layer.provideMerge(ServerSettings.layerTest({}, policy)),
-    Layer.provide(Sqlite.layerMemory),
+    Layer.provideMerge(Sqlite.layerMemory),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(ServerEnvironment.layerIdentity),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix })),
@@ -164,6 +164,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       config: Context.get(authContext, ServerConfig.ServerConfig),
       descriptor,
       bearers,
+      sql: Context.get(authContext, SqlClient.SqlClient),
       /** How often its descriptor was asked for, as a probe of whether it answers. */
       probes,
       /** While set, its descriptor never answers, as a machine that is asleep. */

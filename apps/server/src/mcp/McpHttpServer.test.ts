@@ -89,6 +89,7 @@ const layerEnvironment = Layer.succeed(ServerEnvironment.ServerEnvironment, {
 const layerSessionRegistry = McpSessionRegistry.layer.pipe(
   Layer.provide(layerEnvironment),
   Layer.provide(NodeCrypto.layer),
+  Layer.merge(Sqlite.layerMemory),
 );
 
 const makeLayerMcpSupport = (prefix: string) =>

@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts/assets";
 import {
   authScopeResponse,
+  AuthAccessReadScope,
   AuthAccessStreamError,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
@@ -165,7 +166,9 @@ import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Clock from "effect/Clock";
 import * as Option from "effect/Option";
+import type { ClientActivityReportInput } from "@t3tools/contracts/background";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -199,6 +202,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
+import * as LastUsedDevice from "./orchestration-v2/LastUsedDevice.ts";
 import * as MessageDevices from "./orchestration-v2/MessageDevices.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -3010,9 +3014,41 @@ export const layerServerConfigWsRpc = (options: {
     }),
   );
 
-export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSessionId) =>
+const DEVICE_USE_RECORD_INTERVAL_MS = 60_000;
+
+/** Records that the user is at this connection's device, at most once a minute. */
+const makeRecordDeviceUse = Effect.fnUntraced(function* (options: {
+  readonly currentSession: EnvironmentAuth.AuthenticatedSession;
+  readonly messageDevice: WsConnectionContext["messageDevice"];
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  // Someone who may not list this environment's devices is not its owner.
+  const ownersSession = options.currentSession.scopes.includes(AuthAccessReadScope);
+  let recordedAt = Number.NEGATIVE_INFINITY;
+  return Effect.fnUntraced(function* (report: ClientActivityReportInput) {
+    // Focus alone outlasts the user, who may have walked away.
+    if (!ownersSession || !report.visible || !report.recentlyInteracted) return;
+    const now = yield* Clock.currentTimeMillis;
+    if (now - recordedAt < DEVICE_USE_RECORD_INTERVAL_MS) return;
+    const device = yield* options.messageDevice;
+    if (device === undefined) return;
+    recordedAt = now;
+    const host = yield* LastUsedDevice.readHostMachine(yield* environment.getEnvironmentId);
+    yield* LastUsedDevice.recordDeviceUse(sql, host, device).pipe(
+      Effect.catch((cause) => Effect.logWarning("Failed to store the last used device", { cause })),
+    );
+  });
+});
+
+export const layerServerLifecycleAndTelemetryWsRpc = (options: {
+  readonly currentSession: EnvironmentAuth.AuthenticatedSession;
+  readonly messageDevice: WsConnectionContext["messageDevice"];
+}) =>
   ServerLifecycleAndTelemetryWsRpcGroup.toLayer(
     Effect.gen(function* () {
+      const currentSessionId = options.currentSession.sessionId;
+      const recordDeviceUse = yield* makeRecordDeviceUse(options);
       const analytics = yield* AnalyticsService.AnalyticsService;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
@@ -3050,6 +3086,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                 input,
               ),
             ),
+            Effect.andThen(recordDeviceUse(input)),
           ),
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
           Stream.unwrap(
@@ -3597,7 +3634,7 @@ const layerWsRpc = (
       settingsClient,
       directFileAttachments,
     }),
-    layerServerLifecycleAndTelemetryWsRpc(currentSession.sessionId),
+    layerServerLifecycleAndTelemetryWsRpc({ currentSession, messageDevice }),
     layerAuthAccessWsRpc(currentSession.sessionId),
     layerOrchestrationReadWsRpc,
     layerOrchestrationDispatchWsRpc({

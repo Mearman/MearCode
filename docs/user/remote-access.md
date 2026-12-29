@@ -61,6 +61,8 @@ Routes MearCode finds for a machine you added through T3 Connect still sign in t
 
 Each message tells the agent whether you sent it from the machine the agent runs on. If you are on another device, the agent also gets its kind, its system and, on your own network or Tailscale, its name, so that it does not open a browser or a permission prompt where you are not. Over T3 Connect there is no name.
 
+For a prompt you did not send, such as a scheduled task or another agent's message, the agent gets the device you last used and roughly how long ago. Agents on [linked environments](#link-another-environment) with Full access learn it too when they are given work; other links are not told. Only clients that may see **Sharing & access** count as yours.
+
 Only the agent gets this. It is not part of the thread, so other people who can read the thread do not see it. While a thread has a [guest link](./guest-links.md), or a client is paired that may read threads but not see **Sharing & access**, the agent learns only whether you are at its machine. When it cannot tell, for example over T3 Connect from a computer with the same system or from an older desktop app, the agent is told that the device may not be its machine.
 
 ### Slow connections

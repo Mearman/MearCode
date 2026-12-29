@@ -18,6 +18,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { USER_DEVICE_HEADER } from "../orchestration-v2/LastUsedDevice.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** The only MCP protocol version a T3 Code `/mcp` registers. */
@@ -49,6 +50,8 @@ export class PeerMcpClient extends Context.Service<
       readonly questionCursor?: string | undefined;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      /** The device the user last used, sent as `T3-User-Device`. */
+      readonly userDevice?: string;
       /**
        * For a call the peer takes once per `clientRequestId`: a lost reply is repeated once.
        * While the outcome is unknown, `onUnknown` runs and `hint` ends the failure.
@@ -362,6 +365,7 @@ const make = Effect.gen(function* () {
         {
           ...limitHeader,
           ...senderHeader,
+          ...(input.userDevice === undefined ? {} : { [USER_DEVICE_HEADER]: input.userDevice }),
           ...(input.questionCursor === undefined
             ? {}
             : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),

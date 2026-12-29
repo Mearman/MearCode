@@ -77,6 +77,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
+import { recordDeviceUse } from "../orchestration-v2/LastUsedDevice.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -737,6 +738,7 @@ const makeLaptop = Effect.gen(function* () {
   return {
     links: Context.get(linking, PeerLinks.PeerLinks),
     peers: Context.get(linking, PeerMcpClient.PeerMcpClient),
+    sql: Context.get(linking, SqlClient.SqlClient),
     call,
     callAsClient,
     callAfterRestart,
@@ -935,6 +937,38 @@ it.effect(
         expect(yield* Ref.get(b.bearers)).toHaveLength(0);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { access: "full-access", kept: 1 },
+  { access: "auto", kept: 0 },
+] as const)("tells a $access link which device the user last used", ({ access, kept }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a, b } = yield* setupLinked(access);
+      yield* a.sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, default_provider, runtime_mode, interaction_mode, title,
+          created_at, updated_at, payload_json
+        ) VALUES ('thread:laptop-full', '', '', '', '', '', '', '', '{}')
+      `;
+      const host = { environmentId: laptop.environmentId, os: "macOS", name: "laptop" };
+      yield* recordDeviceUse(a.sql, host, { machine: "this", deviceType: "desktop" });
+      const sent = yield* a.call("thread:laptop-full", "t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        message: "Go on.",
+      });
+      expect(sent.isError).toBe(false);
+      expect(
+        yield* b.sql`SELECT machine, environment_id, os, name FROM fork_last_used_device`,
+      ).toEqual(
+        [
+          { machine: "other", environment_id: laptop.environmentId, os: "macOS", name: "laptop" },
+        ].slice(0, kept),
+      );
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("keeps a forwarded wait short and its retries scoped to the caller", () =>

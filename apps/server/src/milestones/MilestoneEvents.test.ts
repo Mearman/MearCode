@@ -165,6 +165,7 @@ const serve = Effect.gen(function* () {
         ),
       ),
       Layer.provide(ServerSettings.layerTest({ workflowsEnabled: true })),
+      Layer.provide(SqlitePersistence.layerMemory),
       Layer.provide(
         Layer.succeed(
           McpHttpServer.McpClientAuthenticator,

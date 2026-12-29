@@ -161,6 +161,27 @@ const messageDevices: ForkMigration = [
   }),
 ];
 
+// The device the user last used, for prompts they did not send. One row, as there is one user.
+const lastUsedDevice: ForkMigration = [
+  10,
+  "LastUsedDevice",
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`
+      CREATE TABLE fork_last_used_device (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        used_at INTEGER NOT NULL,
+        machine TEXT NOT NULL,
+        environment_id TEXT,
+        not_on TEXT,
+        device_type TEXT NOT NULL,
+        os TEXT,
+        name TEXT
+      )
+    `,
+  ),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
@@ -171,6 +192,7 @@ export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
       peerSendUploads,
       storedCommands,
       messageDevices,
+      lastUsedDevice,
     ],
   },
 );

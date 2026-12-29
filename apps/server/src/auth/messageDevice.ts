@@ -49,7 +49,7 @@ export function clientMachine(input: {
   return sameOs ? "this" : otherOs;
 }
 
-const HOST_OS: Partial<Record<NodeJS.Platform, string>> = {
+export const HOST_OS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: "macOS",
   win32: "Windows",
   linux: "Linux",

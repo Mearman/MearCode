@@ -25,6 +25,19 @@ interface MessageDeviceRow {
   readonly shared: 0 | 1;
 }
 
+/** Whether someone who may not list the user's devices can read `thread`. */
+export const othersReadThread = (sql: SqlClient.SqlClient) => sql`(
+  json_extract(thread.payload_json, '$.guestShare') IS NOT NULL OR EXISTS (
+    SELECT 1 FROM auth_sessions AS session
+    WHERE session.revoked_at IS NULL
+      AND session.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      -- Agents, and this machine's own commands.
+      AND session.subject NOT IN ('mcp-client', 'cli')
+      AND session.scopes LIKE '%"orchestration:read"%'
+      AND session.scopes NOT LIKE '%"access:read"%'
+  )
+)`;
+
 /** The devices of these messages, without their details while others can read the thread. */
 export const readMessageDevices = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -34,15 +47,7 @@ export const readMessageDevices = Effect.fnUntraced(function* (
   if (messageIds.length === 0) return new Map<MessageId, MessageDevice>();
   const rows = yield* sql<MessageDeviceRow>`
     SELECT device.message_id, device.machine, device.device_type, device.os, device.name,
-      json_extract(thread.payload_json, '$.guestShare') IS NOT NULL OR EXISTS (
-        SELECT 1 FROM auth_sessions AS session
-        WHERE session.revoked_at IS NULL
-          AND session.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-          -- Agents, and this machine's own commands.
-          AND session.subject NOT IN ('mcp-client', 'cli')
-          AND session.scopes LIKE '%"orchestration:read"%'
-          AND session.scopes NOT LIKE '%"access:read"%'
-      ) AS shared
+      ${othersReadThread(sql)} AS shared
     FROM fork_message_devices AS device
     JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = ${threadId}
     WHERE ${sql.in("device.message_id", messageIds)}
@@ -91,7 +96,7 @@ const DEVICE_NOUNS = {
   unknown: undefined,
 } satisfies Record<AuthClientMetadataDeviceType, string | undefined>;
 
-const describeDevice = (device: MessageDevice) =>
+export const describeDevice = (device: MessageDevice): string =>
   [
     device.os,
     DEVICE_NOUNS[device.deviceType],

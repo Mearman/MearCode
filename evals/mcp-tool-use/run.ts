@@ -14,7 +14,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthClientMetadataDeviceType } from "@t3tools/contracts/auth";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
 import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
@@ -61,6 +61,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import { withLastUsedDeviceNote } from "../../apps/server/src/orchestration-v2/LastUsedDevice.ts";
 import { withDeviceNote } from "../../apps/server/src/orchestration-v2/MessageDevices.ts";
 import { withSiblingTasks } from "../../apps/server/src/orchestration-v2/siblingTasks.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
@@ -470,6 +471,8 @@ export const McpToolUseCase = Schema.Struct({
         deviceType: AuthClientMetadataDeviceType,
         os: Schema.optional(Schema.String),
         name: Schema.optional(Schema.String),
+        /** Set for a prompt a scheduled task sent: how long ago the user last used the device. */
+        minutesAgo: Schema.optional(Schema.Number),
       }),
     ),
     remoteQuestion: Schema.optional(
@@ -1542,13 +1545,25 @@ export const buildMessages = (sample: Sample) => {
     }
     if (turn.text) push(turn.role, text(turn.text));
   }
-  const userText = withDeviceNote(
-    { attachments: [] },
+  const sentText =
     testCase.promptContext === undefined
       ? testCase.prompt
-      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext }),
-    testCase.setup.sentFrom,
-  );
+      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+  const { sentFrom } = testCase.setup;
+  const userText =
+    sentFrom?.minutesAgo === undefined
+      ? withDeviceNote({ attachments: [] }, sentText, sentFrom)
+      : withLastUsedDeviceNote(
+          withMessageSenderNote(
+            {
+              createdBy: "user",
+              creationSource: "server",
+              scheduledTaskId: ScheduledTaskId.make("task:eval"),
+            },
+            sentText,
+          ),
+          { ...sentFrom, minutesAgo: sentFrom.minutesAgo },
+        );
   const scheduled = testCase.setup.precedingScheduledResponse;
   const prompt = withInlineContext(
     sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),

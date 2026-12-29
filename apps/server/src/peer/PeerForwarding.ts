@@ -23,6 +23,7 @@ import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -45,6 +46,7 @@ import { refusesArgument } from "../mcp/unknownArguments.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
+import * as LastUsedDevice from "../orchestration-v2/LastUsedDevice.ts";
 import * as PeerSends from "./PeerSends.ts";
 
 type Scope = McpInvocationContext.McpInvocationScope;
@@ -240,6 +242,7 @@ const make = Effect.gen(function* () {
   const crypto = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const sends = yield* PeerSends.make;
+  const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
 
   /**
@@ -484,6 +487,20 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
+    // Only a full-access link is the user's own, so only it learns where they are.
+    const userDevice =
+      caller === undefined
+        ? undefined
+        : yield* links.get(environmentId).pipe(
+            Effect.flatMap((link) =>
+              // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: how far this environment trusts the link.
+              Option.isSome(link) && link.value.access === "full-access"
+                ? LastUsedDevice.userDeviceHeader(sql, caller.id)
+                : Effect.undefined,
+            ),
+            // The call matters, and the device is only a hint.
+            Effect.orElseSucceed(() => undefined),
+          );
     const attempt = (
       kept?: Effect.Success<ReturnType<typeof keepKey>>,
       uploads: PeerSends.SentUploads = {},
@@ -495,6 +512,7 @@ const make = Effect.gen(function* () {
         arguments: { ...args, ...namingCopies(args.attachments, uploads) },
         limits,
         ...(sender === undefined ? {} : { sender }),
+        ...(userDevice === undefined ? {} : { userDevice }),
         ...((use === "creates" || use === "repeats") && shownKey !== undefined
           ? {
               repeat: {

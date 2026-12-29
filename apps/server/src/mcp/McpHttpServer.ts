@@ -12,6 +12,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
@@ -50,6 +51,8 @@ import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as LastUsedDevice from "../orchestration-v2/LastUsedDevice.ts";
+import { linkHasFullAccessHere } from "../policy/linkAccess.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -354,6 +357,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const sql = yield* SqlClient.SqlClient;
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -476,6 +480,20 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
+    }
+    const userDevice = request.headers[LastUsedDevice.USER_DEVICE_HEADER];
+    // Only a full-access link acts as this environment's user, so only it may say where they are.
+    if (
+      userDevice !== undefined &&
+      limited.client?.linked === true &&
+      linkHasFullAccessHere(limited.client.access, runtimeModeCeiling)
+    ) {
+      const host = yield* LastUsedDevice.readHostMachine(limited.environmentId);
+      yield* LastUsedDevice.heedUserDeviceHeader(sql, host, userDevice).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to store the last used device", { cause }),
+        ),
+      );
     }
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =

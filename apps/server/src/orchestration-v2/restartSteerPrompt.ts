@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 
 import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import { withLastUsedDeviceNote } from "./LastUsedDevice.ts";
 import { type MessageDevice, withDeviceNote } from "./MessageDevices.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -45,6 +46,9 @@ const promptPartText = (
     ? `User message:\n${text}`
     : text;
 };
+
+const notSentByUser = (message: OrchestrationV2ConversationMessage) =>
+  message.createdBy === "agent" || message.scheduledTaskId !== undefined;
 
 const canJoinPrompt = (message: OrchestrationV2ConversationMessage) =>
   message.delegatedCompletion === undefined &&
@@ -164,11 +168,19 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
       providerMessage.threadId,
       promptMessages.map(messageIdOf),
     );
-    const promptText = promptMessages
+    const sentPrompt = promptMessages
       .map((part, index) =>
         promptPartText(part, promptMessages[index - 1]?.createdBy, devices.get(messageIdOf(part))),
       )
       .join("\n\n");
+    // A message of the user's own says where they are now.
+    const promptText =
+      devices.size > 0 || !notSentByUser(providerMessage)
+        ? sentPrompt
+        : withLastUsedDeviceNote(
+            sentPrompt,
+            yield* store.getLastUsedDevice(providerMessage.threadId),
+          );
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {
       promptText,
