@@ -1,3 +1,4 @@
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import { vcsActionLabelText } from "@t3tools/client-runtime/state/vcs";
 import { useMessages } from "gt-react-native";
 import { useMemo } from "react";
@@ -12,8 +13,11 @@ import type { GitRepositoryTarget } from "./thread-git-target";
 import { useThreadSelection } from "./use-thread-selection";
 import { useSelectedThreadWorktree } from "./use-selected-thread-worktree";
 
-/** Git state for the selected thread's own folder, or for `repository` when given. */
-export function useSelectedThreadGitState(repository?: GitRepositoryTarget) {
+/**
+ * Git state for the selected thread's own folder, or for `repository` when given. `unasked` is for
+ * the thread's screen, which nobody opened to see its branches.
+ */
+export function useSelectedThreadGitState(repository?: GitRepositoryTarget, unasked = false) {
   const messages = useMessages();
   const { selectedThread } = useThreadSelection();
   const threadWorktree = useSelectedThreadWorktree();
@@ -24,19 +28,24 @@ export function useSelectedThreadGitState(repository?: GitRepositoryTarget) {
     cwd: selectedThreadCwd,
   };
   const gitActionState = useVcsActionState(selectedThreadGitTarget);
-  const sourceControlDiscovery = useEnvironmentQuery(
+  const discoveryAtom =
     selectedThread === null
       ? null
       : sourceControlEnvironment.discovery({
           environmentId: selectedThread.environmentId,
           input: {},
-        }),
+        });
+  const sourceControlDiscovery = useEnvironmentQuery(
+    unasked && selectedThread !== null && discoveryAtom !== null
+      ? inBackground(selectedThread.environmentId, discoveryAtom)
+      : discoveryAtom,
   );
 
   const selectedThreadBranchTarget = {
     environmentId: selectedThread?.environmentId ?? null,
     cwd: selectedThreadCwd,
     query: null,
+    unasked,
   };
   const selectedThreadBranchState = useBranches(selectedThreadBranchTarget);
   const selectedThreadBranches = useMemo(

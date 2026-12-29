@@ -64,7 +64,8 @@ const selectedThreadStatusRevalidation = createVcsStatusRevalidationAtomFamily({
  * Git actions for the selected thread's own folder, or for `repository` when given. A repository
  * keeps the thread as the owner of the work but never writes its branch back onto the thread.
  */
-export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
+/** `unasked` is for the thread's screen, which nobody opened to see its branches. */
+export function useSelectedThreadGitActions(repository?: GitRepositoryTarget, unasked = false) {
   const m = useMessages();
   const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -112,6 +113,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
     environmentId: selectedThread?.environmentId ?? null,
     cwd: selectedThreadGitRootCwd,
     query: null,
+    unasked,
   };
   const branchState = useBranches(branchTarget);
   const updateThreadGitContext = async (

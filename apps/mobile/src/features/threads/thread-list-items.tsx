@@ -1379,6 +1379,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
     environmentId: pendingTask.environmentId,
     cwd:
       isDraft && pendingDraftBranchNeedsRefs(pendingTask.draft, draftDefaults) ? projectCwd : null,
+    unasked: true,
   });
   const branch = isDraft
     ? resolvePendingDraftBranch({

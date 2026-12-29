@@ -1,3 +1,4 @@
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import {
   legacyThreadPullRequestKey,
   threadPullRequestKeyOf,
@@ -335,9 +336,11 @@ export function useBranches(input: {
   readonly environmentId: EnvironmentId | null;
   readonly cwd: string | null;
   readonly query?: string | null;
+  /** For a view that nobody opened to see the branches. */
+  readonly unasked?: boolean;
 }) {
   const query = trimAsciiWhitespace(input.query ?? "");
-  return useEnvironmentQuery(
+  const branches =
     input.environmentId !== null && input.cwd !== null
       ? vcsEnvironment.listRefs({
           environmentId: input.environmentId,
@@ -347,7 +350,11 @@ export function useBranches(input: {
             limit: VCS_REF_LIST_LIMIT,
           },
         })
-      : null,
+      : null;
+  return useEnvironmentQuery(
+    input.unasked === true && input.environmentId !== null && branches !== null
+      ? inBackground(input.environmentId, branches)
+      : branches,
   );
 }
 
