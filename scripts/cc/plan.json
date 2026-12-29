@@ -1,9 +1,27 @@
 {
   "android": [
     {
+      "app": "nitro",
+      "name": "400b",
+      "only": "^400",
+      "build": "52411677740"
+    },
+    {
       "app": "expo",
-      "name": "300",
-      "only": "^300",
+      "name": "400b",
+      "only": "^400",
+      "build": "52411677740"
+    },
+    {
+      "app": "nitro",
+      "name": "419b",
+      "only": "^419 a machine",
+      "build": "52411677740"
+    },
+    {
+      "app": "expo",
+      "name": "419b",
+      "only": "^419 a machine",
       "build": "52411677740"
     }
   ],

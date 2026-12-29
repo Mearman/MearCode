@@ -260,7 +260,8 @@ patch("scripts/mobile-behavior/fake-fx.ts", [
       while (!cancelled.has(sessionId)) await sleep(200);
       return null;
     case "steps":
-      for (let step = 1; step <= 6 && !cancelled.has(sessionId); step++) {
+    case "long-steps":
+      for (let step = 1; step <= (wanted === "steps" ? 6 : 40) && !cancelled.has(sessionId); step++) {
         const toolCallId = \`\${id}-step-\${step}\`;
         update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: \`Step \${step}\`, kind: "execute", status: "in_progress", rawInput: { command: \`step \${step}\` } });
         await sleep(6000);
