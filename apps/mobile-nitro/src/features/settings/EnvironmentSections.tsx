@@ -48,6 +48,7 @@ import { useRef, useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
+import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { openUrl } from "../../platform/native.ts";
 import {
   environmentCatalog,
@@ -227,18 +228,16 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
   );
 }
 
-const COPY_FEEDBACK_MS = 1200;
-
 /** The fingerprint a person compares with the one the machine itself shows. */
 export function FingerprintSection(props: {
   readonly environment: ExecutionEnvironmentDescriptor;
 }) {
   const m = useMessages();
-  const theme = useTheme();
-  const [copied, setCopied] = useState(false);
+  const [copiedText, showCopied] = useCopyFeedback();
   const fingerprint = machineFingerprint(props.environment);
   if (fingerprint === null) return null;
   const text = machineFingerprintText(fingerprint, m);
+  const copied = copiedText === text;
   return (
     <GroupedSection
       title={m(MACHINE_FINGERPRINT_TITLE)}
@@ -246,24 +245,19 @@ export function FingerprintSection(props: {
     >
       {fingerprint.kind === "known" ? (
         <>
-          <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>
-            {machineFingerprintLines(text).map((groups) => (
-              <View key={groups.join("")} layout={{ flexDirection: "row", flexWrap: "wrap" }}>
-                {groups.map((group) => (
-                  <Text key={group} fontSize={17} color={theme.foreground}>
-                    {group}
-                  </Text>
-                ))}
-              </View>
-            ))}
-          </View>
+          {/* One text, so that a screen reader has one stop. It may also wrap after any group. */}
+          <TextBlock
+            title={machineFingerprintLines(text)
+              .map((groups) => groups.join("\u200B"))
+              .join("\n")}
+            lines={[]}
+          />
           <ActionRow
             icon={copied ? "checkmark" : "doc.on.doc"}
             title={copied ? m(msg("Copied")) : m(msg("Copy"))}
             onPress={() => {
               copyText(text);
-              setCopied(true);
-              setTimeout(() => setCopied(false), COPY_FEEDBACK_MS);
+              showCopied(text);
             }}
           />
         </>
