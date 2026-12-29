@@ -12,12 +12,15 @@ import { hasDesktopNotifications } from "../threadNotifications";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
 
-const isMicrophoneDenied = () =>
-  navigator.permissions.query({ name: "microphone" as PermissionName }).then(
-    ({ state }) => state === "denied",
-    // A browser rejects a name it does not know.
-    () => false,
-  );
+async function isMicrophoneDenied() {
+  try {
+    const { state } = await navigator.permissions.query({ name: "microphone" as PermissionName });
+    return state === "denied";
+  } catch {
+    // A browser rejects a name it does not know, and some have no permissions to ask over HTTP.
+    return false;
+  }
+}
 
 export const permissionCheck = createPermissionCheck({
   presentationsAtom: environmentPresentations.presentationsAtom,
