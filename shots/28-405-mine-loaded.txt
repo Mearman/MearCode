@@ -1,0 +1,45 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Opens at my message, Actions Menu |  | 72,66,97,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+Heading | Part 1 |  | 14,-803,374,30 | 
+GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs. |  | 14,-770,374,166 | 
+GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why. |  | 14,-601,374,166 | 
+GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 14,-432,374,166 | 
+GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and. |  | 14,-263,374,166 | 
+GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module. |  | 14,-94,374,166 | 
+StaticText | Copy message |  | 16,78,30,30 | 
+StaticText | Copy message link |  | 50,78,30,30 | 
+StaticText | Quote message |  | 84,78,30,30 | 
+StaticText | Fork from this response |  | 118,78,30,30 | 
+StaticText | 12:03 PM |  | 152,86,53,15 | 
+GenericElement | Question 4 of MINE. [[eval:stream:300:0]] |  | 214,146,160,48 | 
+StaticText | 12:03 PM |  | 235,215,53,15 | 
+StaticText | Copy message |  | 292,208,28,28 | 
+StaticText | Copy message link |  | 324,208,28,28 | 
+StaticText | Quote message |  | 356,208,28,28 | 
+Heading | Part 1 |  | 14,250,374,30 | 
+GenericElement | file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the. |  | 14,283,374,166 | 
+GenericElement | short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the. |  | 14,452,374,166 | 
+GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs. |  | 14,621,374,166 | 
+GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why. |  | 14,790,374,166 | 
+GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 14,959,374,166 | 
+StaticText | Copy message link |  | 50,1131,30,30 | 
+StaticText | 12:03 PM |  | 152,1139,53,15 | 
+Slider | Vertical scroll bar, 7 pages | 89% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 7 pages | 89% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Button | Scroll to latest |  | 181,736,40,40 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+StaticText | Send |  | 346,788,44,44 | 
+Image | Up |  | 361,803,15,15 | 

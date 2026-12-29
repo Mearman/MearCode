@@ -1,0 +1,42 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Reply being written, Actions Menu |  | 72,66,100,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+Heading | Part 1 |  | 14,-4,374,30 | 
+GenericElement | file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the. |  | 14,29,374,166 | 
+GenericElement | short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the. |  | 14,198,374,166 | 
+GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs. |  | 14,367,374,166 | 
+GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then. |  | 14,536,374,74 | 
+StaticText | Copy message |  | 16,616,30,30 | 
+StaticText | Copy message link |  | 50,616,30,30 | 
+StaticText | Quote message |  | 84,616,30,30 | 
+StaticText | Fork from this response |  | 118,616,30,30 | 
+StaticText | 11:45 AM |  | 152,624,52,15 | 
+GenericElement | MARK-STREAM explain it all [[eval:stream:4000:120]] |  | 162,684,212,48 | 
+StaticText | 11:45 AM |  | 236,753,52,15 | 
+StaticText | Copy message link |  | 324,746,28,28 | 
+Heading | Part 1 |  | 14,837,374,30 | 
+GenericElement | then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused. |  | 14,870,374,166 | 
+GenericElement | summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change. |  | 14,1039,374,166 | 
+GenericElement | file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the. |  | 14,1208,374,166 | 
+GenericElement | short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the. |  | 14,1377,374,166 | 
+GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs. |  | 14,1546,374,166 | 
+Heading | Part 2 |  | 14,1715,374,31 | 
+GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why. |  | 14,1749,374,166 | 
+Slider | Vertical scroll bar, 20 pages | 22% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 20 pages | 22% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Button | Scroll to latest |  | 181,736,40,40 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+Button | Stop |  | 346,788,44,44 | 
+Image | Stop |  | 361,803,15,15 | 

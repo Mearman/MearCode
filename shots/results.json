@@ -1,0 +1,147 @@
+[
+  {
+    "name": "405 nitro/iOS long: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Done · Loading messages…\"],\"message\":[14,603,374,119]}"
+  },
+  {
+    "name": "405 nitro/iOS long: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS: the provisional reply has the message link button and no copy or quote",
+    "ok": true,
+    "detail": "{\"held\":[\"Copy message link: true\",\"Copy message: false\",\"Quote message: false\",\"Fork: false\"],\"loaded\":[\"Copy message link: true\",\"Copy message: false\",\"Quote message: false\",\"Fork: false\"]}"
+  },
+  {
+    "name": "405 nitro/iOS short: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Done · Loading messages…\"],\"message\":[14,671,374,51]}"
+  },
+  {
+    "name": "405 nitro/iOS short: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS settled: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Done · Loading messages…\"],\"message\":[14,649,374,73]}"
+  },
+  {
+    "name": "405 nitro/iOS settled: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS attachments: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Done · Loading messages…\"],\"message\":[14,325,374,142]}"
+  },
+  {
+    "name": "405 nitro/iOS attachments: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS tool-calls: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Quiet · Loading messages…\"],\"message\":[126,586,248,48]}"
+  },
+  {
+    "name": "405 nitro/iOS tool-calls: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS streaming: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Working · Loading messages…\"],\"message\":[162,684,212,48]}"
+  },
+  {
+    "name": "405 nitro/iOS streaming: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS card: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Input · Loading messages…\"],\"message\":[77,440,296,26]}"
+  },
+  {
+    "name": "405 nitro/iOS card: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-0: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Working · Loading messages…\"],\"message\":[159,684,215,48]}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-0: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-1: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Working · Loading messages…\"],\"message\":[162,684,212,48]}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-1: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-2: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Working · Loading messages…\"],\"message\":[160,684,214,48]}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-2: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-3: held back, the title, the state and the newest message are on screen",
+    "ok": false,
+    "detail": "{\"status\":[\"Done · Loading messages…\"]}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-3: the message does not move when the detail loads, and shows once",
+    "ok": false,
+    "detail": "{\"movedPx\":null,\"tolerance\":2,\"count\":0,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-4: held back, the title, the state and the newest message are on screen",
+    "ok": true,
+    "detail": "{\"status\":[\"Working · Loading messages…\"],\"message\":[159,684,215,48]}"
+  },
+  {
+    "name": "405 nitro/iOS streaming-4: the message does not move when the detail loads, and shows once",
+    "ok": true,
+    "detail": "{\"movedPx\":0,\"tolerance\":2,\"count\":1,\"scrollToEnd\":false}"
+  },
+  {
+    "name": "404 a reply being written, again and again: ran to its end",
+    "ok": false,
+    "detail": "Error: Command failed: axe tap -x 364 -y 84 --udid 8060E8D6-ADAF-40E7-B4A5-AB3667C76B6F\nError: The input was refused. No input was sent.\n"
+  },
+  {
+    "name": "405 nitro/iOS: a thread set to open at the last user message shows the newest message held back, then opens at that message",
+    "ok": true,
+    "detail": "{\"mine\":[146,48],\"height\":1161}"
+  },
+  {
+    "name": "405 offline, links and quoting: ran to its end",
+    "ok": false,
+    "detail": "Error: Command failed: axe tap -x 364 -y 84 --udid 8060E8D6-ADAF-40E7-B4A5-AB3667C76B6F\nError: The input was refused. No input was sent.\n"
+  },
+  {
+    "name": "401 nitro/iOS: one press of Stop asks once",
+    "ok": true,
+    "detail": "{\"dialogsPerPress\":[1,1,1,1],\"runs\":[\"completed\"]}"
+  }
+]

@@ -1,0 +1,29 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Short thread, Actions Menu |  | 72,66,91,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+GenericElement | OLDER-TINY what does the parser do? [[eval:stream:12:0]] |  | 83,534,291,48 | 
+StaticText | 11:36 AM |  | 236,603,52,15 | 
+StaticText | Copy message |  | 292,596,28,28 | 
+StaticText | Copy message link |  | 324,596,28,28 | 
+StaticText | Quote message |  | 356,596,28,28 | 
+Heading | Part 1 |  | 14,638,374,30 | 
+GenericElement | agent module it changed the the before what safe edits test of. |  | 14,671,374,51 | 
+StaticText | Copy message link |  | 50,728,30,30 | 
+StaticText | 11:36 AM |  | 152,736,52,15 | 
+Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+StaticText | Send |  | 346,788,44,44 | 
+Image | Up |  | 361,803,15,15 | 

@@ -1,0 +1,18 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | Settings |  | 16,62,44,44 | 
+Heading | Add Environment |  | 124,73,153,22 | 
+Button | Add environment |  | 346,66,36,36 | 
+StaticText | Tap to scan |  | 163,249,76,17 | 
+StaticText | On desktop, open Sharing & access or run t3 pair. |  | 40,320,322,17 | 
+StaticText | Or enter the address and code |  | 16,396,370,17 | 
+TextField |  | http://192.168.64.4:62136 | 151,422,216,48 | 
+StaticText | Address |  | 35,436,104,21 | 
+TextField |  | 58J6LP27GJSP | 151,471,216,48 | 
+StaticText | Code |  | 35,485,104,21 | 
+StaticText | For machines on your local network or tailnet. The machine keeps its own provider credentials. |  | 16,528,370,40 | 
+StaticText | Sign in to T3 Connect |  | 121,606,160,20 | 
+StaticText | Connect to all your computers automatically. |  | 16,646,370,20 | 
+Slider | Vertical scroll bar, 1 page | 0% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 1 page | 0% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 

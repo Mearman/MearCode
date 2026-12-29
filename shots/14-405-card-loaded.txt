@@ -1,0 +1,49 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Card below, Actions Menu |  | 72,66,100,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+Heading | Part 1 |  | 14,-248,374,30 | 
+GenericElement | file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the. |  | 14,-215,374,166 | 
+GenericElement | short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the. |  | 14,-46,374,166 | 
+GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs. |  | 14,123,374,166 | 
+GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then. |  | 14,292,374,74 | 
+StaticText | Copy message |  | 16,372,30,30 | 
+StaticText | Copy message link |  | 50,372,30,30 | 
+StaticText | Quote message |  | 84,372,30,30 | 
+StaticText | Fork from this response |  | 118,372,30,30 | 
+StaticText | 11:47 AM |  | 152,380,51,15 | 
+GenericElement | MARK-CARD which one [[chk:question]] |  | 77,440,296,26 | 
+StaticText | 11:47 AM |  | 237,487,51,15 | 
+StaticText | Copy message link |  | 324,480,28,28 | 
+StaticText | Which option should I use? |  | 46,565,174,17 | 
+Slider | Vertical scroll bar, 9 pages | 97% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 9 pages | 97% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+GenericElement | Which option should I use? |  | 27,539,199,27 | 
+StaticText | Option |  | 29,572,344,17 | 
+Button | First (not selected) |  | 29,597,344,56 | 
+StaticText | First |  | 45,615,276,20 | 
+Button | Second (not selected) |  | 29,653,344,56 | 
+StaticText | Second |  | 45,671,276,20 | 
+Slider | Vertical scroll bar, 1 page | 0% | 340,537,30,172 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 29,676,344,30 | 
+Slider | Vertical scroll bar, 1 page | 0% | 340,537,30,172 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 29,676,344,30 | 
+Button | Collapse user input |  | 29,719,44,44 | 
+Image | go down |  | 43,733,16,16 | 
+StaticText | Submit answer |  | 146,731,111,20 | 
+Button | Stop |  | 329,719,44,44 | 
+Image | Stop |  | 345,735,13,13 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+Button | Stop |  | 346,788,44,44 | 
+Image | Stop |  | 361,803,15,15 | 

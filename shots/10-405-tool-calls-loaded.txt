@@ -1,0 +1,37 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Tool calls below, Actions Menu |  | 72,66,90,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+Heading | Part 1 |  | 14,-102,374,30 | 
+GenericElement | file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the. |  | 14,-69,374,166 | 
+GenericElement | short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the. |  | 14,100,374,166 | 
+GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs. |  | 14,269,374,166 | 
+GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then. |  | 14,438,374,74 | 
+StaticText | Copy message |  | 16,518,30,30 | 
+StaticText | Copy message link |  | 50,518,30,30 | 
+StaticText | Quote message |  | 84,518,30,30 | 
+StaticText | Fork from this response |  | 118,518,30,30 | 
+StaticText | 11:43 AM |  | 152,526,52,15 | 
+GenericElement | MARK-TOOLS read all of the files [[chk:reads]] |  | 126,586,248,48 | 
+StaticText | 11:43 AM |  | 236,655,52,15 | 
+StaticText | Copy message link |  | 324,648,28,28 | 
+StaticText | Read file |  | 46,733,56,17 | 
+Slider | Vertical scroll bar, 6 pages | 97% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 6 pages | 97% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+StaticText | The agent has been quiet since 11:43 AM |  | 25,701,352,17 | 
+StaticText | Last seen: Read file |  | 25,722,352,17 | 
+StaticText | Keep waiting |  | 25,749,85,17 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+Button | Stop |  | 346,788,44,44 | 
+Image | Stop |  | 361,803,15,15 | 

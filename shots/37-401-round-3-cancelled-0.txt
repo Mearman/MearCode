@@ -1,0 +1,31 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Stopped once, Actions Menu |  | 72,66,94,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+GenericElement | Take the steps. [[chk:long-steps]] |  | 123,706,250,26 | 
+StaticText | 12:08 PM |  | 235,753,53,15 | 
+StaticText | Copy message |  | 292,746,28,28 | 
+StaticText | Copy message link |  | 324,746,28,28 | 
+StaticText | Quote message |  | 356,746,28,28 | 
+GenericElement | RESULT "steps done" |  | 14,829,162,27 | 
+StaticText | Copy message |  | 16,862,30,30 | 
+StaticText | Copy message link |  | 50,862,30,30 | 
+StaticText | Quote message |  | 84,862,30,30 | 
+StaticText | Fork from this response |  | 118,862,30,30 | 
+StaticText | 12:12 PM |  | 152,870,51,15 | 
+Slider | Vertical scroll bar, 2 pages | 70% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 2 pages | 70% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+StaticText | Send |  | 346,788,44,44 | 
+Image | Up |  | 361,803,15,15 | 

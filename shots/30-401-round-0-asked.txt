@@ -1,0 +1,39 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Stopped once, Actions Menu |  | 72,66,94,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+GenericElement | Take the steps. [[chk:long-steps]] |  | 123,706,250,26 | 
+StaticText | 12:08 PM |  | 235,753,53,15 | 
+StaticText | Copy message |  | 292,746,28,28 | 
+StaticText | Copy message link |  | 324,746,28,28 | 
+StaticText | Quote message |  | 356,746,28,28 | 
+StaticText | Running step |  | 46,831,85,17 | 
+Slider | Vertical scroll bar, 2 pages | 79% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 2 pages | 79% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+Button | Stop |  | 346,788,44,44 | 
+Image | Stop |  | 361,803,15,15 | 
+Sheet | Stop agent? |  | 41,375,320,152 | 
+StaticText | Stop agent? |  | 71,397,260,20 | 
+StaticText | Stop Stopped once? |  | 71,425,260,18 | 
+Slider | Vertical scroll bar, 2 pages | 0% | 328,375,30,72 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 41,414,320,30 | 
+Slider | Vertical scroll bar, 2 pages | 0% | 328,375,30,72 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 41,414,320,30 | 
+Button | Cancel |  | 57,463,140,48 | 
+Button | Stop |  | 205,463,140,48 | 
+Slider | Vertical scroll bar, 1 page | 0% | 328,447,30,80 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 41,494,320,30 | 
+Slider | Vertical scroll bar, 1 page | 0% | 328,447,30,80 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 41,494,320,30 | 
