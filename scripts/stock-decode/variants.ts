@@ -31,19 +31,17 @@ export function variants(
   }
 }
 
-/**
- * A value the schema's own check refuses is not a message this build can send. Each field of a
- * refused object is moved into an accepted one, so that no literal is left untried with it.
- */
+/** Swap one field at a time in both directions. Repairing a refused row preserves dependent fields that would fail if moved into the accepted row separately. */
 function passing(values: unknown[], accepts: (value: unknown) => boolean, path: string): unknown[] {
   const valid = values.filter(accepts);
   const refused = values.filter((value) => !accepts(value)) as Array<Record<string, unknown>>;
   const [base] = valid as Array<Record<string, unknown>>;
   if (base === undefined) throw new Error(`No value passes the check of ${path}.`);
   const moved = refused.flatMap((value) =>
-    Object.entries(value)
-      .map(([key, entry]) => ({ ...base, [key]: entry }))
-      .filter(accepts),
+    [
+      ...Object.entries(value).map(([key, entry]) => ({ ...base, [key]: entry })),
+      ...Object.entries(base).map(([key, entry]) => ({ ...value, [key]: entry })),
+    ].filter(accepts),
   );
   const result = [...valid, ...moved];
   const kept = new Set(result.flatMap((value) => chosen(value)));
