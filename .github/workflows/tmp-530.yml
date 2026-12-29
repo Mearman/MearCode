@@ -41,7 +41,7 @@ jobs:
         run: cd apps/mobile-nitro && vp test run
       - name: apps/mobile's tests with it
         if: ${{ !cancelled() }}
-        run: cd apps/mobile && vp test run src/components/ui src/lib src/features/home src/features/layout
+        run: cd apps/mobile && vp test run src/components src/lib src/state src/features/home src/features/layout
       - name: Checks
         if: ${{ !cancelled() }}
         run: vp run check $(git diff --name-only 41d7c779d7 HEAD -- apps | grep -E '\.tsx?$')
