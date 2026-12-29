@@ -162,7 +162,7 @@ jobs:
           echo "STOCK=$(find /tmp/stock -type f -name t3 -perm -u+x | head -1)" >> "$GITHUB_ENV"
           node scripts/cc/patch.ts
           if [ "${{ matrix.desktop }}" = true ]; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq libsecret-1-dev pkg-config xvfb > /dev/null
+            sudo apt-get update -qq && sudo apt-get install -y -qq libsecret-1-dev pkg-config xvfb gnome-keyring dbus-x11 > /dev/null
             vp run --filter @t3tools/desktop ensure:electron
             vp run build:desktop > "$CHECK_ROOT/build.log" 2>&1 || { tail -40 "$CHECK_ROOT/build.log"; exit 1; }
             echo "DESKTOP=$(node -p "require('./apps/desktop/node_modules/electron')")" >> "$GITHUB_ENV"
@@ -173,7 +173,7 @@ jobs:
       - name: Check
         run: |
           run=(timeout -k 10 2400 node scripts/cc/web.ts)
-          if [ -n "${DESKTOP:-}" ]; then run=(xvfb-run -a -s "-screen 0 1440x960x24" "${run[@]}"); fi
+          if [ -n "${DESKTOP:-}" ]; then export XDG_CURRENT_DESKTOP=GNOME; run=(dbus-run-session -- bash -c 'printf check | gnome-keyring-daemon --unlock --components=secrets > /dev/null; sleep 2; exec "$@"' _ xvfb-run -a -s "-screen 0 1440x960x24" "${run[@]}"); fi
           set -o pipefail; "${run[@]}" 2>&1 | tee "$CHECK_ROOT/out/log.txt" || { tail -30 "$CHECK_ROOT"/server-*.log; exit 1; }
       - name: Gather
         if: always()
