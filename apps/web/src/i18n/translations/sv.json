@@ -13067,5 +13067,13 @@
   "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data.",
   "ac2f19c5b8c88927": "Återställ spara trådar innan du öppnar dem till standard",
   "4e4c0f3d211a6a77": "offline cache förladda bakgrund data bandbredd",
-  "755a9fb6e4a22de6": ["Det gick inte att lista de sparade trådarna: ", ["cause"]]
+  "755a9fb6e4a22de6": ["Det gick inte att lista de sparade trådarna: ", ["cause"]],
+  "c128f17a85858ee3": "Lågdataläge",
+  "ea9332c4741b2afe": "Synkronisera nu",
+  "479491b31c58c0f4": "Håller tillbaka det du inte har bett om: att spara trådar i förväg, uppdateringar och det extra runt en tråd. Trådar du öppnar, meddelanden, svar och väntande frågor laddas alltid direkt.",
+  "48eedecd72b1693c": "Automatiskt är på medan enhetens anslutning har datapriser, och för en miljö vars anslutning är långsam.",
+  "67fedb460bd39a9f": "Automatiskt är på för en miljö vars anslutning är långsam. Enheten anger inte om dess anslutning har datapriser.",
+  "769e4c61df2e42da": "Återställ lågdataläge till standard",
+  "a0c3d808e99f3b1c": "Dataanvändning",
+  "c14894860a3ab81c": "datapriser långsam anslutning bandbredd bakgrund synkronisering internetdelning spara"
 }

@@ -9,6 +9,7 @@ import {
   type EnvironmentCatalogState,
   enabledEnvironmentIds,
 } from "@t3tools/client-runtime/state/connections";
+import { lowDataAtom } from "@t3tools/client-runtime/state/low-data";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -214,7 +215,9 @@ export function createLocalKeepAliveEnvironmentIdsAtom(
 ) {
   let previous: ReadonlyArray<EnvironmentId> = [];
   return Atom.make((get): ReadonlyArray<EnvironmentId> => {
-    const next = localKeepAliveEnvironmentIds(get(catalogValueAtom));
+    const next = localKeepAliveEnvironmentIds(get(catalogValueAtom)).filter(
+      (environmentId) => !get(lowDataAtom(environmentId)),
+    );
     if (arrayElementsEqual(previous, next)) return previous;
     previous = next;
     return next;

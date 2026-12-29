@@ -8482,5 +8482,10 @@
   "6aa6f5c0366f2336": [["label"], ", tous les fils affichés"],
   "33312173e5d08a50": [["label"], ", fils en cours affichés"],
   "c04f288910b851ca": "Enregistrer les fils avant de les ouvrir",
-  "e2bf4a2fefae6574": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Consomme plus de données."
+  "e2bf4a2fefae6574": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Consomme plus de données.",
+  "c128f17a85858ee3": "Mode données réduites",
+  "ea9332c4741b2afe": "Synchroniser maintenant",
+  "479491b31c58c0f4": "Retient ce que vous n’avez pas demandé : l’enregistrement anticipé des fils, les actualisations et les à-côtés d’un fil. Les fils que vous ouvrez, les messages, les réponses et les questions en attente se chargent toujours aussitôt.",
+  "48eedecd72b1693c": "Le mode automatique est actif tant que la connexion de cet appareil est limitée, et pour un environnement dont la connexion est lente.",
+  "67fedb460bd39a9f": "Le mode automatique est actif pour un environnement dont la connexion est lente. Cet appareil n’indique pas si sa connexion est limitée."
 }

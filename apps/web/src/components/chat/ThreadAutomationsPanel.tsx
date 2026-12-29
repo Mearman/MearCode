@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -80,7 +81,10 @@ export function ThreadAutomationsPanel(props: {
     serverEnvironment.runScheduledTaskNow.permissionAtom(props.environmentId),
   );
   const tasksQuery = useEnvironmentQuery(
-    serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} }),
+    inBackground(
+      props.environmentId,
+      serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} }),
+    ),
     useMessages(),
   );
   const setTaskEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {

@@ -4,6 +4,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { appAtomRegistry } from "../state/registry.ts";
 
@@ -48,7 +49,9 @@ export const homeWidgetSourcesAtom = Atom.make((get): HomeWidgetSources => {
   for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
     catalog.add(environmentId);
     if (presentation.connection.phase !== "connected") continue;
-    const result = get(serverEnvironment.homeWidgetsLive({ environmentId, input: {} }));
+    const result = get(
+      inBackground(environmentId, serverEnvironment.homeWidgetsLive({ environmentId, input: {} })),
+    );
     const widgets = AsyncResult.isSuccess(result)
       ? result.value.widgets
       : // Only a server without the method (an unknown-tag defect) means it has no widgets;

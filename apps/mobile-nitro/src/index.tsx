@@ -182,6 +182,7 @@ const appLoad = import("./platform/intlPolyfills.ts")
         }
         // Before the first render, so Chats lays out its shelves and filters once.
         (await import("./state/preferences.ts")).loadPreferences();
+        (await import("./state/lowData.ts")).installLowDataMode();
         const { App } = await import("./App.tsx");
         markStartupPhase("App module evaluated");
         return { App, stopPrewarming };

@@ -1,3 +1,4 @@
+import { lowDataAnywhereAtom, syncNow } from "@t3tools/client-runtime/state/low-data";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
@@ -87,6 +88,7 @@ import {
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
+  RefreshCwIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
@@ -105,6 +107,7 @@ import {
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useStore } from "zustand";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
@@ -522,6 +525,7 @@ function OpenCommandPaletteDialog(props: {
   });
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const lowDataWaits = useAtomValue(lowDataAnywhereAtom);
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
@@ -1667,6 +1671,17 @@ function OpenCommandPaletteDialog(props: {
   }
 
   if (portForwardItem) actionItems.push(portForwardItem);
+  if (lowDataWaits) {
+    actionItems.push({
+      kind: "action",
+      value: "action:sync-now",
+      searchTerms: ["sync", "refresh", "low-data mode", "background"],
+      title: gt`Sync now`,
+      description: gt`Low-data mode`,
+      icon: <RefreshCwIcon className={ITEM_ICON_CLASS} />,
+      run: async () => syncNow(appAtomRegistry),
+    });
+  }
 
   const promptLinkTarget = paletteRouteTarget
     ? paletteRouteTarget.kind === "server"

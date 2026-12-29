@@ -8218,5 +8218,10 @@
   "6aa6f5c0366f2336": [["label"], ", visar alla trådar"],
   "33312173e5d08a50": [["label"], ", visar arbetande trådar"],
   "c04f288910b851ca": "Spara trådar innan du öppnar dem",
-  "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data."
+  "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data.",
+  "c128f17a85858ee3": "Lågdataläge",
+  "ea9332c4741b2afe": "Synkronisera nu",
+  "479491b31c58c0f4": "Håller tillbaka det du inte har bett om: att spara trådar i förväg, uppdateringar och det extra runt en tråd. Trådar du öppnar, meddelanden, svar och väntande frågor laddas alltid direkt.",
+  "48eedecd72b1693c": "Automatiskt är på medan enhetens anslutning har datapriser, och för en miljö vars anslutning är långsam.",
+  "67fedb460bd39a9f": "Automatiskt är på för en miljö vars anslutning är långsam. Enheten anger inte om dess anslutning har datapriser."
 }

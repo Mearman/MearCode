@@ -8621,5 +8621,10 @@
   "6aa6f5c0366f2336": [["label"], ", zeigt alle Threads"],
   "33312173e5d08a50": [["label"], ", zeigt arbeitende Threads"],
   "c04f288910b851ca": "Threads vor dem Öffnen speichern",
-  "e2bf4a2fefae6574": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Verbraucht mehr Daten."
+  "e2bf4a2fefae6574": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Verbraucht mehr Daten.",
+  "c128f17a85858ee3": "Datensparmodus",
+  "ea9332c4741b2afe": "Jetzt synchronisieren",
+  "479491b31c58c0f4": "Hält zurück, was du nicht angefordert hast: das Vorabspeichern von Threads, das Aktualisieren und das Beiwerk rund um einen Thread. Threads, die du öffnest, Nachrichten, Antworten und wartende Fragen laden immer sofort.",
+  "48eedecd72b1693c": "Automatisch ist aktiv, solange die Verbindung dieses Geräts getaktet ist, und für eine Umgebung mit langsamer Verbindung.",
+  "67fedb460bd39a9f": "Automatisch ist für eine Umgebung mit langsamer Verbindung aktiv. Dieses Gerät gibt nicht an, ob seine Verbindung getaktet ist."
 }

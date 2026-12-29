@@ -289,5 +289,6 @@ export function createMobileNetworkState(adapter: MobileNetworkAdapter) {
     layerConnectivity,
     networkPathChanges,
     readNetworkState,
+    subscribeState,
   };
 }

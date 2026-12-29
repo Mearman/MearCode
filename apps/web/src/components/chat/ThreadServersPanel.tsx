@@ -69,7 +69,7 @@ export const ThreadServersPanel = memo(function ThreadServersPanel(props: Thread
 function ThreadServersList(props: ThreadServersPanelProps) {
   const m = useMessages();
   const gt = useGT();
-  const servers = useThreadDiscoveredPorts(props);
+  const servers = useThreadDiscoveredPorts({ ...props, unasked: true });
   const canOpen = useEnvironmentScope(props.environmentId, AuthPreviewOperateScope);
   const canStop = useAtomValue(
     previewEnvironment.stopLocalServer.permissionAtom(props.environmentId),

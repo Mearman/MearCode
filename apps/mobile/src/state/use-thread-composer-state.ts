@@ -1,4 +1,5 @@
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
@@ -535,10 +536,13 @@ export function useThreadComposerState(input: {
   const latestRun = selectedThread?.latestRun ?? null;
   const promptSuggestionQuery = useEnvironmentQuery(
     selectedThread && latestRun !== null && serverConfig?.settings.promptSuggestionsEnabled === true
-      ? orchestrationEnvironment.v2.promptSuggestion({
-          environmentId: selectedThread.environmentId,
-          input: { threadId: selectedThread.id },
-        })
+      ? inBackground(
+          selectedThread.environmentId,
+          orchestrationEnvironment.v2.promptSuggestion({
+            environmentId: selectedThread.environmentId,
+            input: { threadId: selectedThread.id },
+          }),
+        )
       : null,
   );
   // A fresh session cannot see what the suggestion refers to; a queued edit owns the composer.

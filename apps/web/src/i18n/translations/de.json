@@ -13584,5 +13584,13 @@
   "e2bf4a2fefae6574": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Verbraucht mehr Daten.",
   "ac2f19c5b8c88927": "Threads vor dem Öffnen speichern auf Standard zurücksetzen",
   "4e4c0f3d211a6a77": "offline Zwischenspeicher vorab laden Hintergrund Daten Bandbreite",
-  "755a9fb6e4a22de6": ["Die gespeicherten Threads konnten nicht aufgelistet werden: ", ["cause"]]
+  "755a9fb6e4a22de6": ["Die gespeicherten Threads konnten nicht aufgelistet werden: ", ["cause"]],
+  "c128f17a85858ee3": "Datensparmodus",
+  "ea9332c4741b2afe": "Jetzt synchronisieren",
+  "479491b31c58c0f4": "Hält zurück, was du nicht angefordert hast: das Vorabspeichern von Threads, das Aktualisieren und das Beiwerk rund um einen Thread. Threads, die du öffnest, Nachrichten, Antworten und wartende Fragen laden immer sofort.",
+  "48eedecd72b1693c": "Automatisch ist aktiv, solange die Verbindung dieses Geräts getaktet ist, und für eine Umgebung mit langsamer Verbindung.",
+  "67fedb460bd39a9f": "Automatisch ist für eine Umgebung mit langsamer Verbindung aktiv. Dieses Gerät gibt nicht an, ob seine Verbindung getaktet ist.",
+  "769e4c61df2e42da": "Datensparmodus auf Standard zurücksetzen",
+  "a0c3d808e99f3b1c": "Datenverbrauch",
+  "c14894860a3ab81c": "getaktet langsame Verbindung Bandbreite Hintergrund Synchronisierung Tethering sparen"
 }

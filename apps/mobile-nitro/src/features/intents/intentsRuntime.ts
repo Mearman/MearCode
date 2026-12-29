@@ -1,3 +1,4 @@
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import { atomCommandFailureMessage, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   EnvironmentId,
@@ -39,7 +40,12 @@ const catalogSourceAtom = Atom.make((get): IntentCatalogSource => {
   for (const [environmentId, presentation] of get(environmentPresentations.presentationsAtom)) {
     labels.set(environmentId, presentation.entry.target.label);
     if (presentation.connection.phase !== "connected") continue;
-    const tasks = get(serverEnvironment.scheduledTasksLive({ environmentId, input: {} }));
+    const tasks = get(
+      inBackground(
+        environmentId,
+        serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+      ),
+    );
     if (!AsyncResult.isSuccess(tasks)) continue;
     for (const task of tasks.value.tasks) {
       scheduledTasks.push({ environmentId, id: task.id, title: task.title });

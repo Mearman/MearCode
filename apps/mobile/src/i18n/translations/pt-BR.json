@@ -8426,5 +8426,10 @@
   "6aa6f5c0366f2336": [["label"], ", mostrando todas as conversas"],
   "33312173e5d08a50": [["label"], ", mostrando threads em andamento"],
   "c04f288910b851ca": "Salvar conversas antes de abri-las",
-  "e2bf4a2fefae6574": "Mantém neste dispositivo as conversas recentes, não lidas e em espera, para que abram na hora e possam ser lidas sem conexão. Usa mais dados."
+  "e2bf4a2fefae6574": "Mantém neste dispositivo as conversas recentes, não lidas e em espera, para que abram na hora e possam ser lidas sem conexão. Usa mais dados.",
+  "c128f17a85858ee3": "Modo de dados reduzidos",
+  "ea9332c4741b2afe": "Sincronizar agora",
+  "479491b31c58c0f4": "Adia o que você não pediu: salvar conversas com antecedência, atualizar e os extras em torno de uma conversa. As conversas que você abre, as mensagens, as respostas e as perguntas em espera sempre carregam na hora.",
+  "48eedecd72b1693c": "Automático fica ativo enquanto a conexão deste dispositivo for limitada e para um ambiente cuja conexão esteja lenta.",
+  "67fedb460bd39a9f": "Automático fica ativo para um ambiente cuja conexão esteja lenta. Este dispositivo não informa se a conexão é limitada."
 }

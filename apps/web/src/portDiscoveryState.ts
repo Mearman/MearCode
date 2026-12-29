@@ -1,3 +1,4 @@
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS,
@@ -41,23 +42,29 @@ export function boundConfiguredLocalServerUrls(
 
 function useDiscoveredPorts(
   environmentId: EnvironmentId | null,
-  configuredUrls?: ReadonlyArray<string>,
+  unasked: boolean,
 ): ReadonlyArray<DiscoveredLocalServer> {
-  return useDiscoveredPortsState(environmentId, configuredUrls).servers;
+  return useDiscoveredPortsState(environmentId, undefined, unasked).servers;
 }
 
+/** `unasked` is for a reader that nobody opened to see the servers. */
 export function useDiscoveredPortsState(
   environmentId: EnvironmentId | null,
   configuredUrls?: ReadonlyArray<string>,
+  unasked = false,
 ): DiscoveredPortsState {
   const boundedConfiguredUrls = boundConfiguredLocalServerUrls(configuredUrls);
-  const query = useEnvironmentQuery(
+  const servers =
     environmentId === null
       ? null
       : previewEnvironment.discoveredServers({
           environmentId,
           input: boundedConfiguredUrls.length ? { configuredUrls: boundedConfiguredUrls } : {},
-        }),
+        });
+  const query = useEnvironmentQuery(
+    servers !== null && environmentId !== null && unasked
+      ? inBackground(environmentId, servers)
+      : servers,
   );
   return {
     servers: query.data?.servers ?? EMPTY_PORTS,
@@ -68,8 +75,9 @@ export function useDiscoveredPortsState(
 export function useThreadDiscoveredPorts(input: {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | null;
+  readonly unasked?: boolean;
 }): ReadonlyArray<DiscoveredLocalServer> {
-  const ports = useDiscoveredPorts(input.environmentId);
+  const ports = useDiscoveredPorts(input.environmentId, input.unasked === true);
   return input.threadId
     ? ports.filter(
         (port) =>

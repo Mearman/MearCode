@@ -12789,5 +12789,13 @@
   "e2bf4a2fefae6574": "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data.",
   "ac2f19c5b8c88927": "Reset save threads before you open them to default",
   "4e4c0f3d211a6a77": "offline cache preload background data bandwidth",
-  "755a9fb6e4a22de6": ["Could not list the saved threads: ", ["cause"]]
+  "755a9fb6e4a22de6": ["Could not list the saved threads: ", ["cause"]],
+  "c128f17a85858ee3": "Low-data mode",
+  "ea9332c4741b2afe": "Sync now",
+  "479491b31c58c0f4": "Hold back what you did not ask for: saving threads ahead, refreshing, and the extras around a thread. Threads you open, messages, answers and waiting questions always load at once.",
+  "48eedecd72b1693c": "Automatic is on while this device's connection is metered, and for an environment whose connection is slow.",
+  "67fedb460bd39a9f": "Automatic is on for an environment whose connection is slow. This device does not say whether its connection is metered.",
+  "769e4c61df2e42da": "Reset low-data mode to default",
+  "a0c3d808e99f3b1c": "Data use",
+  "c14894860a3ab81c": "metered slow connection bandwidth background sync tethering saver"
 }

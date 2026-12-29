@@ -1,3 +1,4 @@
+import type { LowDataMode } from "@t3tools/contracts/settings";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -129,6 +130,13 @@ export const saveMobilePreferences = mobilePreferencesState.savePreferences;
 export const saveThreadsAheadAtom = Atom.make((get): boolean => {
   const preferences = get(mobilePreferencesAtom);
   return AsyncResult.isSuccess(preferences) && preferences.value.saveThreadsAhead === true;
+});
+
+/** Null until the preferences have loaded. Off if they could not be, so that nothing waits for ever. */
+export const lowDataModeAtom = Atom.make((get): LowDataMode | null => {
+  const preferences = get(mobilePreferencesAtom);
+  if (AsyncResult.isSuccess(preferences)) return preferences.value.lowDataMode ?? "off";
+  return AsyncResult.isFailure(preferences) ? "off" : null;
 });
 
 export const usageLimitsShowUsedAtom = Atom.make((get): boolean | null => {

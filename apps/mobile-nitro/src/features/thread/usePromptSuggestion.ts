@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import { offeredPromptSuggestion } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -30,10 +31,13 @@ export function usePromptSuggestion(
   );
   const result = useAtomValue(
     enabled && shell?.latestRun
-      ? orchestrationEnvironment.v2.promptSuggestion({
+      ? inBackground(
           environmentId,
-          input: { threadId: shell.id },
-        })
+          orchestrationEnvironment.v2.promptSuggestion({
+            environmentId,
+            input: { threadId: shell.id },
+          }),
+        )
       : NO_SUGGESTION,
   );
   return offeredPromptSuggestion(

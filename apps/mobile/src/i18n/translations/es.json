@@ -8462,5 +8462,10 @@
   "6aa6f5c0366f2336": [["label"], ", mostrando todos los hilos"],
   "33312173e5d08a50": [["label"], ", mostrando hilos en curso"],
   "c04f288910b851ca": "Guardar los hilos antes de abrirlos",
-  "e2bf4a2fefae6574": "Conserva en este dispositivo los hilos recientes, sin leer y en espera, para que se abran al instante y puedan leerse sin conexión. Usa más datos."
+  "e2bf4a2fefae6574": "Conserva en este dispositivo los hilos recientes, sin leer y en espera, para que se abran al instante y puedan leerse sin conexión. Usa más datos.",
+  "c128f17a85858ee3": "Modo de datos reducidos",
+  "ea9332c4741b2afe": "Sincronizar ahora",
+  "479491b31c58c0f4": "Aplaza lo que no has pedido: guardar hilos por adelantado, actualizar y los extras alrededor de un hilo. Los hilos que abres, los mensajes, las respuestas y las preguntas en espera siempre se cargan al instante.",
+  "48eedecd72b1693c": "Automático se activa mientras la conexión de este dispositivo sea de uso medido, y para un entorno cuya conexión sea lenta.",
+  "67fedb460bd39a9f": "Automático se activa para un entorno cuya conexión sea lenta. Este dispositivo no indica si su conexión es de uso medido."
 }

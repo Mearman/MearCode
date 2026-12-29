@@ -16,6 +16,7 @@ import {
   type ServerSettingsPatch,
   type ClientSettingsPatch,
   type ClientSettings,
+  type LowDataMode,
   type EnvironmentIdentificationMode,
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";
@@ -291,6 +292,23 @@ export const saveThreadsAheadAtom = Atom.make((get): boolean => {
   const update = () => get.setSelf(read());
   get.addFinalizer(subscribeClientSettings(update));
   get.addFinalizer(subscribeClientSettingsHydration(update));
+  return read();
+});
+
+/** Null until the settings have loaded. Off once they could not be read, so that nothing waits for ever. */
+export const lowDataModeAtom = Atom.make((get): LowDataMode | null => {
+  let failed = false;
+  const read = () =>
+    isClientSettingsHydrated() ? getClientSettings().lowDataMode : failed ? "off" : null;
+  const update = () => get.setSelf(read());
+  get.addFinalizer(subscribeClientSettings(update));
+  get.addFinalizer(subscribeClientSettingsHydration(update));
+  if (!isClientSettingsHydrated()) {
+    ensureClientSettingsHydrated().catch(() => {
+      failed = true;
+      update();
+    });
+  }
   return read();
 });
 
