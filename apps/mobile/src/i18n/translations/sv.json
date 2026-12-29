@@ -5882,6 +5882,7 @@
   "7c2deafa0f649acf": ["Ta bort bilagor från utkastet innan du återställer meddelandet. Meddelanden kan innehålla högst ", ["max"], " bilagor."],
   "4cbc877d12a5a1c1": "Det ej skickade meddelandet kunde inte återställas.",
   "ef1c884368ed50a4": "Meddelandet kunde inte skickas.",
+  "28846ef77c2a6f87": "Meddelandet skickades inte",
   "c47a7c5b9dbf582f": "En bilaga kunde inte laddas upp.",
   "a4ef3b14c4cb1d21": [
     [

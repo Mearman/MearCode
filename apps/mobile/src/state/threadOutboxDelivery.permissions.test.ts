@@ -678,6 +678,17 @@ describe("a message that waited, against what was on screen", () => {
     expect(state.draftText).toContain("Keep this queued");
   });
 
+  it("gives back the first message of a thread that somebody has used since", async () => {
+    state.config.environment.capabilities = { storedCommands: true };
+    onTestFinished(() => {
+      state.config.environment.capabilities = {};
+    });
+    state.row = { ...row, itemCount: 2, latestRunId: "run" };
+    await wait({ shown: { ...shown, isEmpty: true } });
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.draftText).toContain("Keep this queued");
+  });
+
   it("goes on stock when nothing changed", async () => {
     state.row = row;
     await wait({ runtimeMode: "approval-required" });

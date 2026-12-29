@@ -66,6 +66,7 @@ import {
   shownForMessage,
   stockObjection,
   targetIsActive,
+  usedSinceShown,
   waitsBehindAnother,
   withRenamedCommand,
 } from "./storedMessages.ts";
@@ -517,6 +518,9 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     if (thread === undefined) return yield* giveUp(entry, "thread-gone");
     // An attempt has the content that the server may already have.
     if (entry.state === "waiting") {
+      if (entry.confirmed !== true && usedSinceShown(entry, thread)) {
+        return yield* giveUp(entry, "thread-changed");
+      }
       const objection = storedCommands ? undefined : stockObjection(entry, thread);
       if (objection !== undefined) return yield* giveUp(entry, objection);
       // A run id can be issued again there, so the run is compared with the one shown.

@@ -132,6 +132,8 @@ export const CommandOutboxEntry = Schema.Struct({
     latestRunId: Schema.NullOr(RunId),
     /** Names the thread in a notice after it left the list. */
     title: Schema.optionalKey(Schema.String),
+    /** The thread had no messages, and none of this device waited ahead of this one. */
+    isEmpty: Schema.optionalKey(Schema.Literal(true)),
     /** The latest run in what a stock server can be compared by. It may issue a run id again. */
     run: Schema.optionalKey(
       Schema.Struct({

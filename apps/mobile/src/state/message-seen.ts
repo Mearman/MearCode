@@ -21,13 +21,15 @@ export function seenForMessage(ref: ScopedThreadRef): Pick<QueuedThreadMessage, 
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[
       scopedThreadKey(ref.environmentId, ref.threadId)
     ] ?? [];
+  const { isEmpty, ...always } = shownForMessage(row, []);
+  const shown = isEmpty === true && ahead.length === 0 ? { ...always, isEmpty } : always;
   return {
     seen: seenThread(
       row,
       ahead.map(({ commandId }) => commandId),
     ),
     shown: {
-      ...shownForMessage(row, []),
+      ...shown,
       modesAhead: {
         runtimeModes: ahead.flatMap(({ runtimeMode }) => runtimeMode ?? []),
         interactionModes: ahead.flatMap(({ interactionMode }) => interactionMode ?? []),

@@ -3,7 +3,7 @@ import { trimMessageText } from "@t3tools/shared/model";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { outboxFailureText } from "@t3tools/client-runtime/state/outbox-notices";
-import { stockObjection } from "@t3tools/client-runtime/state/stored-messages";
+import { stockObjection, usedSinceShown } from "@t3tools/client-runtime/state/stored-messages";
 import { isBackgroundWorkRefusal } from "@t3tools/client-runtime/state/thread-execution";
 import * as Dialog from "../components/ui/Dialog";
 import {
@@ -15,6 +15,7 @@ import {
   type AtomCommandResult,
   awaitAtomResult,
   reportAtomCommandResult,
+  runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import { threadFamilyRead, type ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { currentThreadGroup } from "@t3tools/client-runtime/state/thread-groups";
@@ -785,6 +786,40 @@ function reportCommandFailure(
   };
 }
 
+/** A stock server took the modes ahead of a message that it then refused. */
+function offerModesBefore(
+  { environmentId, threadId, runtimeMode, interactionMode }: QueuedThreadMessage,
+  before: EnvironmentThreadShell,
+  m: M,
+): void {
+  const setsRuntimeMode = runtimeMode !== undefined && runtimeMode !== before.runtimeMode;
+  const setsInteractionMode =
+    interactionMode !== undefined && interactionMode !== before.interactionMode;
+  if (!setsRuntimeMode && !setsInteractionMode) return;
+  const setBack = async () => {
+    if (setsRuntimeMode) {
+      await runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, {
+        environmentId,
+        input: { threadId, runtimeMode: before.runtimeMode },
+      });
+    }
+    if (setsInteractionMode) {
+      await runAtomCommand(appAtomRegistry, threadEnvironment.setInteractionMode, {
+        environmentId,
+        input: { threadId, interactionMode: before.interactionMode },
+      });
+    }
+  };
+  Dialog.alert(
+    m(msg("Message not sent")),
+    m(msg("The environment had already changed the thread’s mode for it.")),
+    [
+      { text: m(msg("Dismiss")), style: "cancel" },
+      { text: m(msg("Set the mode back")), onPress: () => void setBack() },
+    ],
+  );
+}
+
 interface ThreadOutboxRetry {
   readonly attempt: number;
   readonly notBefore: number;
@@ -940,6 +975,16 @@ export function createThreadOutboxDelivery(): {
     const { seen, shown } = queuedMessage;
     const compared = waited.has(queuedMessage.messageId) ? seen : undefined;
     const serverCompares = serverConfig.environment.capabilities.storedCommands === true;
+    const usedRow =
+      compared === undefined || attempted.has(queuedMessage.messageId)
+        ? undefined
+        : readThreadRow(queuedMessage);
+    if (usedRow !== undefined && shown !== undefined && usedSinceShown({ shown }, usedRow)) {
+      return yield* restoreQueuedMessage(
+        queuedMessage,
+        initialMessages(outboxFailureText({ reason: "thread-changed" })),
+      );
+    }
     if (compared !== undefined && !serverCompares && !attempted.has(queuedMessage.messageId)) {
       const row = readThreadRow(queuedMessage);
       if (row === undefined || shown === undefined) return yield* retryDelivery;
@@ -1148,6 +1193,7 @@ export function createThreadOutboxDelivery(): {
       return yield* retryDelivery;
     }
     if (failure?.action === "restore") {
+      if (compared !== undefined && !serverCompares) offerModesBefore(queuedMessage, thread, m);
       return yield* restoreQueuedMessage(
         persistedMessage,
         failure.message,

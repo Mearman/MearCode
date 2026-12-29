@@ -82,6 +82,9 @@ export const shownForMessage = (
     thread: null,
     latestRunId: row.activeRunId ?? row.latestRunId,
     title: row.title,
+    ...(ahead.length === 0 && row.itemCount === 0 && row.latestRunId === null
+      ? { isEmpty: true as const }
+      : {}),
     run: latestRunOf(row),
     modesAhead: {
       runtimeModes: actions.flatMap(({ runtimeMode }) => runtimeMode ?? []),
@@ -141,6 +144,12 @@ export const stockObjection = (
     ? undefined
     : "mode-changed";
 };
+
+/** Whether somebody has used a thread that was empty when its first message was written. */
+export const usedSinceShown = (
+  { shown }: Pick<CommandOutboxEntry, "shown">,
+  row: OrchestrationV2ThreadShell,
+) => shown.isEmpty === true && (row.itemCount > 0 || row.latestRunId !== null);
 
 /** The modes to set back after a stock server took them ahead of a message that it then refused. */
 export const modesToSetBack = (

@@ -449,6 +449,24 @@ it.effect("leaves a message alone that another tab is still sending", () =>
 );
 
 describe("what a message was written against", () => {
+  it.effect("gives back the first message of a thread that somebody has used since", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({});
+      yield* h.send("first");
+      yield* h.send("second");
+      yield* h.show({ itemCount: 2, latestRunId: RUN, latestRunRequestedAt: NOW });
+      expect(yield* h.sent).toEqual([]);
+      expect(yield* h.stored).toEqual([
+        ["first", "failed", "thread-changed"],
+        ["second", "waiting", undefined],
+      ]);
+      const { entries } = yield* h.store.update((all) => all);
+      yield* h.outbox.sendAnyway(entries[0]!.commandId);
+      yield* h.settle;
+      expect(texts(yield* h.sent)).toEqual(["first", "second"]);
+    }),
+  );
+
   it.effect("sends what was seen to MearCode, which compares it", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness({
