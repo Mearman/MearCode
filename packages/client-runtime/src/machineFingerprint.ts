@@ -21,6 +21,17 @@ export function machineFingerprint(
   return environment.capabilities.machineIdentity === true ? { kind: "unavailable" } : null;
 }
 
+/**
+ * The fingerprint's groups in two lines, for a screen too narrow for one. Each group keeps the
+ * hyphen after it. Draw each as a text of its own, so that a line never ends inside one, and copy
+ * the fingerprint itself.
+ */
+export function machineFingerprintLines(fingerprint: string): ReadonlyArray<ReadonlyArray<string>> {
+  const groups = fingerprint.split(/(?<=-)/);
+  const half = Math.ceil(groups.length / 2);
+  return [groups.slice(0, half), groups.slice(half)];
+}
+
 export function machineFingerprintText(fingerprint: MachineFingerprint, resolve: M = mSource) {
   return fingerprint.kind === "known"
     ? fingerprint.fingerprint

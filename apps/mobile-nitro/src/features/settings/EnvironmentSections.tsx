@@ -19,6 +19,7 @@ import {
   MACHINE_FINGERPRINT_HELP,
   MACHINE_FINGERPRINT_TITLE,
   machineFingerprint,
+  machineFingerprintLines,
   machineFingerprintText,
 } from "@t3tools/client-runtime/machine-fingerprint";
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
@@ -233,6 +234,7 @@ export function FingerprintSection(props: {
   readonly environment: ExecutionEnvironmentDescriptor;
 }) {
   const m = useMessages();
+  const theme = useTheme();
   const [copied, setCopied] = useState(false);
   const fingerprint = machineFingerprint(props.environment);
   if (fingerprint === null) return null;
@@ -244,7 +246,17 @@ export function FingerprintSection(props: {
     >
       {fingerprint.kind === "known" ? (
         <>
-          <TextBlock title={text} lines={[]} />
+          <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>
+            {machineFingerprintLines(text).map((groups) => (
+              <View key={groups.join("")} layout={{ flexDirection: "row", flexWrap: "wrap" }}>
+                {groups.map((group) => (
+                  <Text key={group} fontSize={17} color={theme.foreground}>
+                    {group}
+                  </Text>
+                ))}
+              </View>
+            ))}
+          </View>
           <ActionRow
             icon={copied ? "checkmark" : "doc.on.doc"}
             title={copied ? m(msg("Copied")) : m(msg("Copy"))}

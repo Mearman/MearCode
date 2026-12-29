@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { machineFingerprint } from "./machineFingerprint.ts";
+import { machineFingerprint, machineFingerprintLines } from "./machineFingerprint.ts";
 
 const stock = { repositoryIdentity: true };
 const mearcode = { repositoryIdentity: true, machineIdentity: true };
 
 describe("machineFingerprint", () => {
+  it("lays a fingerprint out in two lines of whole groups that join to the same text", () => {
+    const fingerprint = "EH7D-DX5B-KSRG-CYTL-7BKA-I36S-E4NX-X3KL";
+    const lines = machineFingerprintLines(fingerprint);
+    expect(lines).toEqual([
+      ["EH7D-", "DX5B-", "KSRG-", "CYTL-"],
+      ["7BKA-", "I36S-", "E4NX-", "X3KL"],
+    ]);
+    expect(lines.flat().join("")).toBe(fingerprint);
+  });
+
   it.each([
     ["a stock server, or one that has not looked yet", { capabilities: stock }, null],
     [
