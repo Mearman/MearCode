@@ -53,6 +53,7 @@ import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
 import * as ServerConfigModule from "../src/config.ts";
 import * as DirectEndpoints from "../src/environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "../src/environment/RemoteOpenTargets.ts";
+import * as MachineIdentity from "../src/environment/MachineIdentity.ts";
 import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
 import * as EnvironmentTheme from "../src/environmentTheme.ts";
 import * as HomeWidgets from "../src/homeWidgets.ts";
@@ -323,6 +324,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     ),
     Layer.succeed(TerminalManager.TerminalManager, input.terminalManager),
     ServerSelfUpdate.layerRefusedUpdates,
+    MachineIdentity.layerAbsent,
     Layer.succeed(
       HostResources.HostResources,
       HostResources.HostResources.of({

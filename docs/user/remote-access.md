@@ -34,6 +34,8 @@ Run `mearcode connect request status` to check progress or `mearcode connect req
 
 Environments use their machine's name. To rename one on every device, choose **Rename…** from its menu in **Settings → Environments**, run `mearcode environment name "Big Box"` on the host, or set `"environmentName"` in its `userdata/settings.json`. Connected devices show the new name right away.
 
+Every machine also has a fingerprint that stays the same when it is renamed, updated or moved to another address. **Settings → Sharing & access** shows it for the selected machine, on mobile the machine's page in Settings does, and `mearcode environment fingerprint` prints it on the machine itself (add `--base-dir` if its server uses another data folder). If the two differ, this device is connected to another machine. A match does not prove that nobody is in between, because anyone who can reach a machine can copy its fingerprint. A copy of a machine's database without its `userdata/secrets` folder is a new machine with its own fingerprint.
+
 ### Approve new devices
 
 By default, any device signed into your T3 Connect account can connect. Turn on **Require approval for new devices** in **Settings → Sharing & access** on the host so new devices must present a short code (valid 10 minutes) that you approve from an existing device or via `mearcode auth connect-device approve <code>`. Revoke devices anytime in **Settings → Sharing & access** or `mearcode auth connect-device revoke <code>`.

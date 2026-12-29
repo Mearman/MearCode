@@ -1497,6 +1497,9 @@
   "66436082d2f0231b": ["Add ", ["server"], " to T3 Code"],
   "dd93409ad3cb22af": "Every agent gets it from T3 Code. The agent's own config stays as it is.",
   "b3fe8ed17dd750df": "Every agent on the environments you choose gets it.",
+  "5cfe4e097b35f8b3": "Machine fingerprint",
+  "8ba1ce140255c441": ["Compare it with what ", ["command"], " shows on the machine. If its server uses another data folder, add ", ["flag"], "."],
+  "332a395949aabfce": "This machine has no identity key to show. Its server log says why.",
   "02e51bc910b0155a": "Every agent in this environment gets it.",
   "f47d94b0ae4fdfcb": "Secrets stay on the environment that has them, so enter them again for this one.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
@@ -8023,5 +8026,15 @@
   "6aa6f5c0366f2336": [["label"], ", showing all threads"],
   "33312173e5d08a50": [["label"], ", showing working threads"],
   "c04f288910b851ca": "Save threads before you open them",
-  "e2bf4a2fefae6574": "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data."
+  "e2bf4a2fefae6574": "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data.",
+  "b866285175236a69": "Context too large",
+  "f542987c889853a5": "The conversation is too large for the model",
+  "33aa53d690e25a7c": "Compact it, or go on without the earlier messages. Sending again fails the same way.",
+  "dacc66d5f22c69d9": "The conversation could not be compacted",
+  "cb60075ded00ee7e": "Try again, or go on without the earlier messages. Nothing was removed.",
+  "a68d5d74846411f7": "Compact context",
+  "b04e043fafe2f780": "Fresh session",
+  "feb1fd5956ae6e9b": "Go on without the earlier messages. Sending again fails the same way.",
+  "112cff004a42bdbd": "Go on without the earlier messages. Nothing was removed.",
+  "2bb749f34a7bcb45": "Nothing to compact"
 }

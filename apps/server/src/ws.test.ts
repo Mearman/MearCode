@@ -142,6 +142,7 @@ import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.t
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
+import * as MachineIdentity from "./environment/MachineIdentity.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
@@ -439,6 +440,7 @@ const makeLayerConfigSources = () => {
   const platform = Layer.mergeAll(
     FeatureFlags.layer,
     ServerSelfUpdate.layerRefusedUpdates,
+    MachineIdentity.layerAbsent,
     McpProviderSessions.layer,
     EventLoopMonitor.layer,
     Keybindings.layer,
@@ -2278,6 +2280,56 @@ it.effect.each([
     const change = yield* Queue.take(responses);
     if (change.type !== "discoveryUpdated") return yield* Effect.die("Expected a discovery update");
     assert.deepEqual(change.payload.blockedPaths, asks ? [] : undefined);
+    yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+  }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
+it.effect("an identity key that becomes known or unavailable reaches a connected client", () =>
+  Effect.gen(function* () {
+    const { state } = yield* MachineIdentity.MachineIdentity;
+    const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+    const server = yield* RpcServer.makeNoSerialization(RpcGroup.make(WsSubscribeServerConfigRpc), {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) =>
+        response._tag === "Chunk"
+          ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
+              discard: true,
+            })
+          : Effect.void,
+    }).pipe(
+      Effect.provide(
+        makeServerConfigRpcLayer("identity-test").pipe(
+          Layer.provide(layerServerConfigRpcServices("identity-test")),
+        ),
+      ),
+    );
+    const requestId = RpcMessage.RequestId("identity");
+    yield* server.write(0, {
+      _tag: "Request",
+      id: requestId,
+      tag: WS_METHODS.subscribeServerConfig,
+      payload: { discoveryDeltas: true },
+      headers: Headers.empty,
+    });
+    const nextEnvironment = Effect.gen(function* () {
+      const event = yield* Queue.take(responses);
+      yield* server.write(0, { _tag: "Ack", requestId });
+      if (event.type !== "snapshot") return yield* Effect.die("Expected a config snapshot");
+      return event.config.environment;
+    });
+
+    const pending = yield* nextEnvironment;
+    assert.isUndefined(pending.identityKey);
+    assert.isUndefined(pending.capabilities.machineIdentity);
+
+    yield* SubscriptionRef.set(state, { status: "unavailable" });
+    const unavailable = yield* nextEnvironment;
+    assert.isUndefined(unavailable.identityKey);
+    assert.isTrue(unavailable.capabilities.machineIdentity);
+
+    yield* SubscriptionRef.set(state, { status: "known", publicKey: "a-key" });
+    const known = yield* nextEnvironment;
+    assert.deepEqual(known, { ...unavailable, identityKey: "a-key" });
     yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
   }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );

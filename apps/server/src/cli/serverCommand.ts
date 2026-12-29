@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as CliError from "effect/cli/CliError";
 
@@ -110,14 +111,19 @@ export const startCommand = Command.make("start", { ...sharedServerCommandFlags 
 );
 
 // Serve never bootstraps a project, so it does not offer the flag that asks for one.
-const { autoBootstrapProjectFromCwd: _, ...serveCommandFlags } = sharedServerCommandFlags;
+const { autoBootstrapProjectFromCwd: _, ...sharedServeFlags } = sharedServerCommandFlags;
+const serveCommandFlags = {
+  ...sharedServeFlags,
+  // Only read from outside: the SSH launch script finds its server again by it (packages/ssh).
+  launchId: Flag.String("launch-id").pipe(Flag.withHidden, Flag.optional),
+};
 
 export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
   Command.withShortDescription("Run T3 Code in this terminal, with no browser."),
   Command.withDescription(
     "Run T3 Code in this terminal without opening a browser, and print pairing details. The background service runs this too, without printing them: pair with `t3 pair`. To set up access from your other devices, run `t3 up`.",
   ),
-  Command.withHandler((flags) =>
+  Command.withHandler(({ launchId: _launchId, ...flags }) =>
     runServerCommand(
       { ...flags, autoBootstrapProjectFromCwd: Option.none() },
       {

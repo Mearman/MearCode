@@ -15,6 +15,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestConsole from "effect/testing/TestConsole";
 
 import { runCliWith } from "../binCli.ts";
+import * as ServerConfig from "../config.ts";
 import { descriptorOf, servePeer } from "../peer/PeerLinks.testkit.ts";
 
 const layerCliRuntime = Layer.mergeAll(
@@ -92,6 +93,12 @@ it.effect("links a file of environments, reports each line, and fails when one d
       // A pairing code is never printed, whether it worked or not.
       expect(report).not.toContain(firstCode);
       expect(report).not.toContain("not-a-code");
+      // Only a server makes an identity key: one that had lost its own would take this one up.
+      yield* runCli(["environment", "list", "--base-dir", baseDir]);
+      const { secretsDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      expect((yield* fs.readDirectory(secretsDir)).filter((name) => /identity/.test(name))).toEqual(
+        [],
+      );
       expect((yield* one.linkedSessions).length).toBe(1);
       expect(yield* two.linkedSessions).toEqual([]);
       expect((yield* three.linkedSessions).length).toBe(1);
@@ -141,4 +148,37 @@ it.effect("links a file of environments, reports each line, and fails when one d
       expect(redacted).not.toMatch(/alice|hunter2|s3cret/);
     }),
   ).pipe(Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
+);
+
+it.effect("prints the fingerprint of an identity key and never creates or replaces one", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-environment-fingerprint-" });
+    const { secretsDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+    const keyFile = NodePath.join(secretsDir, "machine-identity-ed25519-private-key.bin");
+    const fingerprint = (...args: ReadonlyArray<string>) =>
+      runCli(["environment", "fingerprint", "--base-dir", baseDir, ...args]);
+
+    const missing = yield* fingerprint().pipe(Effect.flip);
+    expect(String(missing)).toContain("has no identity key");
+    expect(yield* fs.exists(keyFile)).toBe(false);
+
+    // The published private key of RFC 8032 section 7.1, test 1.
+    const privateKey = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    yield* fs.writeFile(keyFile, Uint8Array.from(Buffer.from(privateKey, "hex")));
+    yield* fingerprint();
+    yield* fingerprint("--json");
+    const printed = (yield* TestConsole.logLines).join("\n");
+    expect(printed).toContain("EH7D-DX5B-KSRG-CYTL-7BKA-I36S-E4NX-X3KL\n");
+    expect(printed).toContain(
+      '{"fingerprint":"EH7D-DX5B-KSRG-CYTL-7BKA-I36S-E4NX-X3KL","identityKey":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}',
+    );
+
+    yield* fs.writeFile(keyFile, new Uint8Array());
+    const damaged = yield* fingerprint().pipe(Effect.flip);
+    expect(damaged).toMatchObject({
+      userMessage: expect.stringContaining("identity key cannot be read"),
+    });
+    expect((yield* fs.readFile(keyFile)).length).toBe(0);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(layerCliRuntime, TestConsole.layer))),
 );

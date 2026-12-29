@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { render, stubGlobal } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { ToastProvider } from "../ui/toast";
 
 const mocks = vi.hoisted(() => ({
   connectSshEnvironment: vi.fn<(input: unknown) => Promise<AtomCommandResult<void, Error>>>(
@@ -240,5 +241,38 @@ describe("AddEnvironmentDialog", () => {
     expect(mocks.connectSshEnvironment).toHaveBeenCalledOnce();
 
     await expectDefaultModeAfterReopen();
+  });
+
+  it("leaves the form usable after closing it on a slow SSH attempt, and reports how that ends", async () => {
+    using _bridge = setup();
+    let fail: (result: AtomCommandResult<void, Error>) => void = () => {};
+    mocks.connectSshEnvironment.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          fail = resolve;
+        }),
+    );
+    await using _screen = await render(
+      <ToastProvider>
+        <Owner />
+      </ToastProvider>,
+    );
+
+    // Notifications are dialogs too, so the form is found by its name.
+    const form = page.getByRole("dialog", { name: "Add Environment" });
+    await openDialogOnSsh();
+    await userEvent.fill(page.getByPlaceholder("Search hosts or type devbox"), "devbox");
+    await userEvent.click(form.getByRole("button", { name: "Add environment" }));
+    await expect.element(page.getByText(/^A slow machine can take/)).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(form).not.toBeInTheDocument();
+
+    await openDialogOnSsh();
+    await expect.element(page.getByPlaceholder("Search hosts or type devbox")).toBeEnabled();
+    fail(AsyncResult.fail(new Error("devbox did not answer")));
+    await expect.element(page.getByText("Could not add backend").first()).toBeInTheDocument();
+    // The error belongs to the closed attempt, not to the form that is open now.
+    await expect.element(form).toBeVisible();
+    await expect.element(form.getByRole("alert")).not.toBeInTheDocument();
   });
 });

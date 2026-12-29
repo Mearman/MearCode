@@ -25,6 +25,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as MachineIdentity from "../environment/MachineIdentity.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
@@ -200,7 +201,7 @@ const layerSecrets = Layer.mergeAll(
 ).pipe(Layer.provideMerge(layerBase));
 
 const layerIdentityAndStores = Layer.mergeAll(
-  ServerEnvironment.layer,
+  ServerEnvironment.layer.pipe(Layer.provide(MachineIdentity.layerAbsent)),
   AssetSigner.layer,
   AnalyticsService.layer,
   DocumentText.layer,

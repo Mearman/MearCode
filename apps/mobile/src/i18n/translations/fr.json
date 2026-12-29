@@ -1497,6 +1497,9 @@
   "66436082d2f0231b": ["Ajouter ", ["server"], " à T3 Code"],
   "dd93409ad3cb22af": "Chaque agent le reçoit de T3 Code. La configuration propre de l’agent reste inchangée.",
   "b3fe8ed17dd750df": "Chaque agent des environnements choisis le reçoit.",
+  "5cfe4e097b35f8b3": "Empreinte de la machine",
+  "8ba1ce140255c441": ["Comparez-la avec celle qu’affiche ", ["command"], " sur la machine. Si son serveur utilise un autre dossier de données, ajoutez ", ["flag"], "."],
+  "332a395949aabfce": "Cette machine n’a pas de clé d’identité à afficher. Le journal de son serveur en donne la raison.",
   "02e51bc910b0155a": "Chaque agent de cet environnement le reçoit.",
   "f47d94b0ae4fdfcb": "Les secrets restent sur l’environnement qui les détient, saisissez-les donc à nouveau pour celui-ci.",
   "2e9a0d339c3466d9": "La barre inférieure affiche les trois premières sections activées à côté de Paramètres. Les autres sections apparaissent en haut de Paramètres. Les sections masquées n’apparaissent qu’ici. Paramètres reste toujours en dernier. Enregistré sur cet appareil.",
@@ -8543,5 +8546,15 @@
   "6aa6f5c0366f2336": [["label"], ", tous les fils affichés"],
   "33312173e5d08a50": [["label"], ", fils en cours affichés"],
   "c04f288910b851ca": "Enregistrer les fils avant de les ouvrir",
-  "e2bf4a2fefae6574": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Consomme plus de données."
+  "e2bf4a2fefae6574": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Consomme plus de données.",
+  "b866285175236a69": "Contexte trop volumineux",
+  "f542987c889853a5": "La conversation est trop volumineuse pour le modèle",
+  "33aa53d690e25a7c": "Compactez-la ou continuez sans les messages précédents. Un nouvel envoi échouera de la même façon.",
+  "dacc66d5f22c69d9": "Impossible de compacter la conversation",
+  "cb60075ded00ee7e": "Réessayez ou continuez sans les messages précédents. Rien n’a été supprimé.",
+  "a68d5d74846411f7": "Compacter le contexte",
+  "b04e043fafe2f780": "Nouvelle session",
+  "feb1fd5956ae6e9b": "Continuez sans les messages précédents. Un nouvel envoi échouera de la même façon.",
+  "112cff004a42bdbd": "Continuez sans les messages précédents. Rien n’a été supprimé.",
+  "2bb749f34a7bcb45": "Rien à compacter"
 }
