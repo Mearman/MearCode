@@ -7,6 +7,7 @@ import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -20,6 +21,19 @@ interface Reading {
   readonly limits: ServerProviderUsageLimits;
 }
 
+const encodeSamples = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String,
+        id: Schema.String,
+        observed: Schema.Finite,
+        resets: Schema.Finite,
+        used: Schema.Finite,
+      }),
+    ),
+  ),
+);
 const hour = 3_600_000;
 const day = 24 * hour;
 const accountKey = (source: string, account: string) => JSON.stringify([source, account]);
@@ -82,13 +96,14 @@ export const recordQuota = Effect.fn("QuotaHistory.record")(function* (
     }),
   );
 
+  const samplesJson = yield* encodeSamples(samples);
   const rates = yield* sql.withTransaction(
     Effect.gen(function* () {
       yield* sql`DELETE FROM fork_quota_history WHERE observed < ${now - 7 * day}`;
       yield* sql`
       INSERT OR IGNORE INTO fork_quota_history(account, window_id, observed, resets, used)
       SELECT value->>'key', value->>'id', value->>'observed', value->>'resets', value->>'used'
-      FROM json_each(${JSON.stringify(samples)})
+      FROM json_each(${samplesJson})
     `;
       return yield* sql<{ account: string; id: string; rate: number }>`
       WITH deltas AS (
