@@ -916,8 +916,12 @@ other_record_has() {
     if [ -n "$PROCESS_ID" ] && [ "$FILE_ID" = "$PROCESS_ID" ]; then return 0; fi
     [ -n "$FILE_PID" ] && [ "$OTHER_DIR/pid" -nt "$1/pid" ] || continue
     [ "$FILE_PID" != "$RECORD_PID" ] || return 0
-    managed_server_running "$FILE_PID" && [ "\${MANAGED_ARGS##* serve --host }" = "$RECORD_COMMAND" ] || continue
-    [ -z "$PROCESS_ID" ] || return 0
+    managed_server_running "$FILE_PID" || continue
+    if [ -n "$PROCESS_ID" ]; then
+      case "$MANAGED_ARGS " in *" --launch-id $PROCESS_ID "*) return 0 ;; esac
+      continue
+    fi
+    [ "\${MANAGED_ARGS##* serve --host }" = "$RECORD_COMMAND" ] || continue
     case "$BELOW_RECORDED" in *" $FILE_PID "*) return 0 ;; esac
     case " $(process_tree "$FILE_PID" | tr '\\n' ' ')" in *" $RECORD_PID "*) return 0 ;; esac
   done
@@ -1734,9 +1738,11 @@ fi
 # would lose the home to it or take the home from it, so wait while the home is
 # held and start one only once it is free. The managed server an update just
 # stopped may still be exiting. The sleep count bounds a host clock that stops.
+# Looked up once, since this launch holds the lock and so no recorded server can appear meanwhile.
+find_server "$STATE_DIR"
 OWNER_WAITED=0
 OWNER_DEADLINE=$(($(date +%s) + @@T3_READY_TIMEOUT_SECONDS@@))
-while [ -z "$REMOTE_PORT" ] && find_server "$STATE_DIR" && [ -z "$RECORD_SERVERS" ] && home_owned; do
+while [ -z "$REMOTE_PORT" ] && [ -z "$RECORD_SERVERS" ] && home_owned; do
   if adopt_default_server; then break; fi
   REMOTE_PID=""
   REMOTE_PORT=""

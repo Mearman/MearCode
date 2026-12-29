@@ -91,11 +91,12 @@ A launch gives its server an ID, `serve --launch-id`, and records it with the PI
 says whose a server is: another process can get it, and a host wrapper can spawn the server instead of
 replacing itself, with either outliving the other. Which live processes are a record's server:
 
-1. If the record has an ID, all processes with that ID, whatever has the recorded PID.
+1. If the record has an ID, all processes with that ID, whatever has the recorded PID. That includes a
+   server restarted by hand with the whole command, ID included.
 2. If there are none, the process with the recorded PID, but only if all of this holds:
    - Not both have an ID. A released app writes and passes none, and a launch can be cut short before
      it records its own.
-   - It runs the command of a launch with the record's port and this home. One started by hand does not.
+   - It runs the command of a launch with the record's port and this home. One started by hand usually does not.
    - It is not in another managed record: none has its ID, and none that was written later names the
      same PID or another process of that server. A PID has one process at a time, so the server of the
      earlier record is gone.
@@ -105,15 +106,19 @@ replacing itself, with either outliving the other. Which live processes are a re
 
 3. Otherwise the server is gone, and a disconnect signals nothing.
 
-| Record     | With its ID | At the recorded PID                        | The record's server                                  |
-| ---------- | ----------- | ------------------------------------------ | ---------------------------------------------------- |
-| ID         | Alive       | Anything or nothing                        | The processes with its ID                            |
-| ID         | None        | Another ID                                 | None                                                 |
-| ID or none | None        | No ID, this port and home, no other claim  | That process and those below it, from a released app |
-| None       |             | An ID that no other managed record has     | The processes with that ID                           |
-| None       |             | An ID that another managed record has      | None                                                 |
-| ID or none | None        | In a managed record that was written later | None                                                 |
-| ID or none | None        | Another port or home, or no server         | None                                                 |
+| Record     | With its ID | At the recorded PID | Port, home and other records                                            | The record's server                                  |
+| ---------- | ----------- | ------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------- |
+| ID         | Alive       | Anything or nothing | Not looked at                                                           | The processes with its ID                            |
+| ID         | None        | Another ID          | Not looked at                                                           | None                                                 |
+| ID or none | None        | No ID               | Its port, this home, no other claim                                     | That process and those below it, from a released app |
+| None       |             | An ID               | Its port, this home, no other claim                                     | The processes with that ID                           |
+| ID or none | None        | An ID or none       | Another port or home                                                    | None                                                 |
+| ID or none | None        | An ID or none       | Claimed by another managed record: it has that ID, or was written later | None                                                 |
+| ID or none | None        | No server           | Not looked at                                                           | None                                                 |
+
+One case is not told apart. A released app's wrapper has died, so its record names no live process,
+while its server lives and has the PID in the older record of a dead server on the same port. That
+older record then claims it.
 
 The scripts in `packages/ssh` and `DesktopHomeOwner.ts` each implement this. The cases in
 `packages/ssh/src/testing.ts` run against both.

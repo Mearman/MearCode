@@ -104,10 +104,11 @@ export const readLiveHomeOwner = Effect.fn("DesktopHomeOwner.readLiveHomeOwner")
 const SSH_LAUNCH_LOCK_WAIT = Duration.seconds(10);
 const SSH_LAUNCH_LOCK_HOLD = Duration.minutes(2);
 
-// The SSH launch script in packages/ssh starts exactly this command line. Released apps' scripts
-// pass no launch ID.
+// How the SSH launch script in packages/ssh starts a server. A host wrapper can add arguments.
 const SSH_LAUNCHED_SERVE =
-  / serve --host 127\.0\.0\.1 --port (?<port>\d+) --base-dir (?<home>.+?)(?: --launch-id (?<id>[\d-]+))?$/u;
+  / serve --host 127\.0\.0\.1 --port (?<port>\d+) --base-dir (?<home>.+?)(?= --[a-z]|$)/u;
+// Released apps' scripts pass no ID.
+const SSH_LAUNCH_ID = / --launch-id (?<id>[\d-]+)(?= |$)/u;
 
 interface SshServeProcess {
   readonly pid: number;
@@ -115,6 +116,13 @@ interface SshServeProcess {
   readonly home: string;
   readonly launchId: string | undefined;
 }
+
+/** Undefined if the arguments are not those of a server that the SSH launch script started. */
+export const parseSshServe = (args: string): Omit<SshServeProcess, "pid"> | undefined => {
+  const { port, home } = SSH_LAUNCHED_SERVE.exec(args)?.groups ?? {};
+  if (port === undefined || home === undefined) return undefined;
+  return { port, home, launchId: SSH_LAUNCH_ID.exec(args)?.groups?.id };
+};
 
 /** What `<home>/ssh-launch/<key>/` says of a server that an app on another machine launched. */
 interface SshServerRecord {
@@ -194,9 +202,8 @@ const listProcesses = Effect.tryPromise({
       const [, pid, parent, args] = /^\s*(\d+)\s+(\d+)\s(.*)$/u.exec(line) ?? [];
       if (args === undefined) continue;
       parents.set(Number(pid), Number(parent));
-      const { port, home, id } = SSH_LAUNCHED_SERVE.exec(args.trimEnd())?.groups ?? {};
-      if (port === undefined || home === undefined) continue;
-      servers.push({ pid: Number(pid), port, home, launchId: id });
+      const server = parseSshServe(args.trimEnd());
+      if (server !== undefined) servers.push({ pid: Number(pid), ...server });
     }
     return { parents, servers };
   }),
