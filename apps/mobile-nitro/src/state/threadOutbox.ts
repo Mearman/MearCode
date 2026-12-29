@@ -22,14 +22,13 @@ import { msg } from "gt-i18n";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { OutboxPairings } from "../connection/storage.ts";
 import { m as mNow } from "../i18n/messages.ts";
-import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles } from "./attachmentCache.ts";
 import { cacheOutboxFiles } from "./commandOutboxFiles.ts";
 import { nitroCommandOutboxStore } from "./commandOutboxStore.ts";
 import { unsentAttachmentsAtom, uploadAttachmentsForSend } from "./composerAttachments.ts";
 import { environmentShell } from "./environments.ts";
-import { alert, showAlert } from "../ui/uikit.ts";
+import { alert } from "../ui/uikit.ts";
 import { createNewChatStorage, type QueuedNewChat } from "./newChatStorage.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
@@ -465,54 +464,24 @@ function readPairings() {
   ).catch(() => null);
 }
 
-/** Lists what `load` returns; false when that fails or the pairings cannot be read. */
-async function restoreSavedChats(load: typeof storage.load): Promise<boolean> {
-  const loaded = await load().catch(() => null);
-  if (loaded === null) return false;
-  const { chats, held } = loaded;
-  if (chats.length > 0) {
-    const pairings = await readPairings();
-    if (pairings === null) return false;
-    const outbox = readOutbox();
-    const ids = new Set(outbox.map((chat) => chat.messageId));
-    const restored = [...outbox];
-    for (const chat of chats) {
-      if (pairings.get(chat.environmentId) !== (chat.pairingId ?? null)) {
-        (pendingDiskCleanup ??= []).push(...chat.attachments);
-      } else if (!ids.has(chat.messageId)) restored.push(chat);
-    }
-    if (pendingDiskCleanup) await writeOutbox(restored).catch(() => undefined);
-    if (restored.length > outbox.length) publishOutbox(restored);
+/** Lists the saved chats; false when they or the pairings cannot be read. */
+async function restoreSavedChats(): Promise<boolean> {
+  const chats = await storage.load().catch(() => null);
+  if (chats === null) return false;
+  if (chats.length === 0) return true;
+  const pairings = await readPairings();
+  if (pairings === null) return false;
+  const outbox = readOutbox();
+  const ids = new Set(outbox.map((chat) => chat.messageId));
+  const restored = [...outbox];
+  for (const chat of chats) {
+    if (pairings.get(chat.environmentId) !== (chat.pairingId ?? null)) {
+      (pendingDiskCleanup ??= []).push(...chat.attachments);
+    } else if (!ids.has(chat.messageId)) restored.push(chat);
   }
-  if (held) void reportHeldChats();
+  if (pendingDiskCleanup) await writeOutbox(restored).catch(() => undefined);
+  if (restored.length > outbox.length) publishOutbox(restored);
   return true;
-}
-
-/** Says that chats are held back by their old file. New ones are sent meanwhile. */
-async function reportHeldChats() {
-  const answer = await showAlert(
-    mNow(msg("Some queued messages could not be loaded")),
-    mNow(
-      msg(
-        "Unreadable records and attachment files are still saved. Other messages can still be sent.",
-      ),
-    ),
-    [{ title: mNow(msg("Dismiss")), style: "cancel" }, { title: mNow(msg("Retry")) }],
-  );
-  if (answer === 1) {
-    // Unreadable pairings would lose the chats once their file has released them.
-    const restored = await runSerialized(
-      async () => (await readPairings()) !== null && (await restoreSavedChats(storage.loadHeld)),
-    );
-    if (!restored) await reportHeldChats();
-  } else if (answer === -1) {
-    // Nothing was on screen to show it on.
-    const stop = onAppStateChange((state) => {
-      if (state !== "active") return;
-      stop();
-      void reportHeldChats();
-    });
-  }
 }
 
 /**
@@ -520,7 +489,7 @@ async function reportHeldChats() {
  * resolves false and is retried by the next send, so saved chats are never overwritten unread.
  */
 export function startThreadOutbox(): Promise<boolean> {
-  started ??= restoreSavedChats(storage.load).then((restored) => {
+  started ??= restoreSavedChats().then((restored) => {
     if (!restored) {
       started = undefined;
       return false;

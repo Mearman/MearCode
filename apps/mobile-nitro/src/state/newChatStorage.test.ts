@@ -98,7 +98,7 @@ const settle: CommandOutboxEntry = {
 };
 
 const load = (storage: ReturnType<typeof createNewChatStorage>) =>
-  Effect.promise(async () => (await storage.load()).chats);
+  Effect.promise(() => storage.load());
 
 it.effect("moves the chats that the version before stored into the shared outbox, once", () =>
   Effect.gen(function* () {

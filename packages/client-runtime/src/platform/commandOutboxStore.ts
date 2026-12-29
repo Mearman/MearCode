@@ -188,7 +188,8 @@ const importedEntry = (raw: unknown): unknown =>
 const hasLocal = Schema.is(Schema.Struct({ local: Schema.Unknown }));
 const hasCommandId = Schema.is(Schema.Struct({ commandId: Schema.String }));
 /** Tells whether an entry is already stored, also one that cannot be decoded. */
-const identityOf = (raw: unknown) => (hasCommandId(raw) ? raw.commandId : JSON.stringify(raw));
+export const outboxIdentityOf = (raw: unknown) =>
+  hasCommandId(raw) ? raw.commandId : JSON.stringify(raw);
 
 const storedCursors = (text: string | null): typeof StoredCursors.Type =>
   text === null ? {} : Option.getOrElse(decodeCursors(text), () => ({}));
@@ -244,8 +245,13 @@ export function makeCommandOutboxStore(
   const addRaws = (raws: ReadonlyArray<unknown>, entryOf: (raw: unknown) => unknown) =>
     storage.modify((stored) => {
       const held = documentOf(stored.entries);
-      const ids = new Set(held.entries.map(identityOf));
-      const added = raws.filter((raw) => !ids.has(identityOf(raw))).map(entryOf);
+      const ids = new Set(held.entries.map(outboxIdentityOf));
+      const added = raws
+        .filter((raw) => {
+          const id = outboxIdentityOf(raw);
+          return !ids.has(id) && ids.add(id);
+        })
+        .map(entryOf);
       return added.length === 0
         ? {}
         : { entries: encodeDocument({ ...held, entries: [...held.entries, ...added] }) };
@@ -292,7 +298,7 @@ export function makeCommandOutboxStore(
                 for (const raw of document.entries) {
                   const entry = readEntry(raw);
                   if (entry === undefined) {
-                    const id = identityOf(raw);
+                    const id = outboxIdentityOf(raw);
                     unreadable.set(
                       {
                         id,
@@ -331,7 +337,7 @@ export function makeCommandOutboxStore(
                       ...contents.unreadable.map(
                         (entry) =>
                           unreadable.get(entry) ??
-                          document.entries.find((raw) => identityOf(raw) === entry.id),
+                          document.entries.find((raw) => outboxIdentityOf(raw) === entry.id),
                       ),
                     ],
                     ...(kept.length === 0 ? {} : { kept }),
@@ -452,10 +458,11 @@ export function makeCommandOutboxStore(
             );
             if (revised.size === 0) return {};
             const ids = new Set(
-              held.entries.flatMap((raw) => (revised.has(raw) ? [] : identityOf(raw))),
+              held.entries.flatMap((raw) => (revised.has(raw) ? [] : outboxIdentityOf(raw))),
             );
             const entries = held.entries.flatMap(
-              (raw) => revised.get(raw)?.filter((next) => !ids.has(identityOf(next))) ?? [raw],
+              (raw) =>
+                revised.get(raw)?.filter((next) => !ids.has(outboxIdentityOf(next))) ?? [raw],
             );
             return { entries: encodeDocument({ ...held, entries }) };
           }),
