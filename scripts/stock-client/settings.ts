@@ -15,6 +15,8 @@ export interface FeatureValue {
 
 export interface FeatureRun {
   readonly name: string;
+  /** What a MearCode client keeps on its device; none leaves its defaults. */
+  readonly clientSettings: Record<string, unknown>;
   readonly settings: Record<string, unknown>;
   /** `T3CODE_FEATURE_FLAGS`. */
   readonly featureFlags: string;
@@ -25,6 +27,9 @@ interface Switched {
   readonly name: string;
   readonly feature: Feature;
 }
+
+/** The optional features that a device switches on for itself. */
+const CLIENT_SETTINGS_ON = { saveThreadsAhead: true, lowDataMode: "on" };
 
 /** What turns each server flag on in `T3CODE_FEATURE_FLAGS`. Leaving it out turns it off. */
 const FLAGS_ON = {
@@ -76,6 +81,7 @@ export function featureRuns(
     const settings = nested(values).settings;
     return {
       name: count === 1 ? state : `${state}-${index + 1}`,
+      clientSettings: state === "off" ? {} : CLIENT_SETTINGS_ON,
       settings: isRecord(settings) ? settings : {},
       featureFlags: state === "off" ? "" : Object.values(FLAGS_ON).join(","),
       reported: values,
