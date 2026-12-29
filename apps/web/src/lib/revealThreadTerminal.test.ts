@@ -90,7 +90,7 @@ it("closes a sheet panel that covers the drawer terminal it reveals", () => {
   expect(drawerState()).toMatchObject({ terminalOpen: true, activeTerminalId: "drawer-terminal" });
 });
 
-it("leaves alone a panel that the thread's own window does not draw", () => {
+it("uncovers the drawer in a pop-out and keeps its side chat tab", () => {
   const panels = useRightPanelStore.getState();
   panels.openThread(threadRef, ThreadId.make("side-chat"));
   panels.setMaximized(threadRef, true);
@@ -100,6 +100,10 @@ it("leaves alone a panel that the thread's own window does not draw", () => {
 
   revealThreadTerminal(threadRef, "drawer-terminal", { sheetLayout: true });
 
-  expect(panelState()).toBe(stored);
+  expect(panelState()).toEqual({
+    isOpen: false,
+    activeSurfaceId: stored.activeSurfaceId,
+    surfaces: stored.surfaces,
+  });
   expect(drawerState()).toMatchObject({ terminalOpen: true, activeTerminalId: "drawer-terminal" });
 });
