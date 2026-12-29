@@ -22,7 +22,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
 import { useEffect } from "react";
 
-import { useRightPanelStore } from "../rightPanelStore";
+import { openPanelInPlace, useRightPanelStore } from "../rightPanelStore";
 import {
   isThreadPoppedOut,
   revealThreadPopout,
@@ -111,22 +111,16 @@ export function useSideChatParentId(ref: ScopedThreadRef | null): ThreadId | nul
   );
 }
 
-/**
- * Side chat quotes open on their parent thread, where the side chat is a tab. A parent in a
- * thread pop-out shows no such tab, so there the side chat's own page shows the quote.
- */
+/** Side chat quotes open on their parent thread, where the side chat is a tab. */
 export function assistantCitationRoute(
   citation: AssistantCitation,
   parentThreadId: ThreadId | null,
 ) {
-  const tabOnParent =
-    parentThreadId !== null &&
-    !isThreadPoppedOut(scopeThreadRef(citation.environmentId, parentThreadId));
   return {
     to: "/$environmentId/$threadId" as const,
     params: {
       environmentId: citation.environmentId,
-      threadId: tabOnParent ? parentThreadId : citation.threadId,
+      threadId: parentThreadId ?? citation.threadId,
     },
     hash: assistantCitationHash(citation),
     resetScroll: false,
@@ -159,13 +153,19 @@ export async function openAssistantCitation(
     showThreadPopoutCitation(threadRef, { citation, activation: randomUUID() });
     return;
   }
+  if (parentThreadId !== null) {
+    const parentRef = scopeThreadRef(citation.environmentId, parentThreadId);
+    if (await revealThreadPopout(parentRef)) {
+      showThreadPopoutCitation(parentRef, { citation, activation: randomUUID() });
+      return;
+    }
+  }
   void navigate(assistantCitationNavigation(citation, parentThreadId));
 }
 
 /**
  * Reveals the location's side chat quote in its tab on `parentThreadId`, moving off the side
- * chat's own route. Links, reloads and late-loading shells all land here, not only clicks. The
- * quote stays on the side chat's own route while the parent is in a thread pop-out.
+ * chat's own route. Links, reloads and late-loading shells all land here, not only clicks.
  */
 export function revealSideChatCitation(
   router: Pick<AnyRouter, "navigate" | "state">,
@@ -185,7 +185,11 @@ export function revealSideChatCitation(
     return;
   }
   const parentRef = scopeThreadRef(citation.environmentId, parentThreadId);
-  if (isThreadPoppedOut(parentRef)) return;
+  if (isThreadPoppedOut(parentRef)) {
+    showThreadPopoutCitation(parentRef, { citation, activation });
+    void revealThreadPopout(parentRef);
+    return;
+  }
   useRightPanelStore.getState().openThread(parentRef, citation.threadId);
   if (routeThreadRef.threadId === parentThreadId) return;
   return router.navigate({
@@ -202,6 +206,7 @@ export function useSideChatCitationReveal(
   routeThreadRef: ScopedThreadRef | null,
   citation: AssistantCitation | null,
   activation: string,
+  poppedOut: boolean,
 ) {
   const router = useRouter();
   const sourceRef =
@@ -222,6 +227,16 @@ export function useSideChatCitationReveal(
     ) {
       return;
     }
+    if (poppedOut) {
+      if (threadId === parentThreadId) {
+        openPanelInPlace(() =>
+          useRightPanelStore
+            .getState()
+            .openThread(scopeThreadRef(environmentId, threadId), sideChatThreadId),
+        );
+      }
+      return;
+    }
     void revealSideChatCitation(
       router,
       scopeThreadRef(environmentId, threadId),
@@ -229,5 +244,5 @@ export function useSideChatCitationReveal(
       parentThreadId,
       activation,
     );
-  }, [router, environmentId, threadId, sideChatThreadId, parentThreadId, activation]);
+  }, [router, environmentId, threadId, sideChatThreadId, parentThreadId, activation, poppedOut]);
 }

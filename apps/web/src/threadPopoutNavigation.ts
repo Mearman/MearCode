@@ -1,11 +1,13 @@
 import type { AnyRouter, ParsedLocation } from "@tanstack/react-router";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { getMessages } from "gt-react";
 
 import { openThreadLinkPrompt } from "./components/promptLinks/linkedPrompt";
 import { getClientSettings } from "./hooks/useSettings";
-import { assistantCitationFromLocation } from "./lib/assistantCitationNavigation";
+import { assistantCitationFromLocation, sideChatParentId } from "./lib/assistantCitationNavigation";
 import { randomUUID } from "./lib/utils";
+import { readThreadShell } from "./state/entities";
 import {
   revealThreadPopout,
   showThreadPopoutCitation,
@@ -35,9 +37,11 @@ function forwardThreadLink(
     void getMessages().then((m) => openThreadLinkPrompt(threadRef, search, m));
   }
   const citation = assistantCitationFromLocation(location.href);
+  if (citation?.environmentId !== threadRef.environmentId) return;
+  const sourceRef = scopeThreadRef(citation.environmentId, citation.threadId);
   if (
-    citation?.environmentId === threadRef.environmentId &&
-    citation.threadId === threadRef.threadId
+    citation.threadId === threadRef.threadId ||
+    sideChatParentId(readThreadShell(sourceRef)) === threadRef.threadId
   ) {
     showThreadPopoutCitation(threadRef, {
       citation,

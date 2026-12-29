@@ -1,6 +1,6 @@
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 
-import { useRightPanelStore } from "../../rightPanelStore";
+import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
 import { threadPopoutWindow } from "../../threadPopoutStore";
 import { retainChatOverlays } from "./threadOverlayRetention";
 
@@ -12,7 +12,12 @@ export function dismissChatOverlaysIn(view: Window) {
   retainChatOverlays((key) => {
     const threadRef = parseScopedThreadKey(key);
     if (threadRef === null) return false;
-    if ((threadPopoutWindow(threadRef) ?? window) !== view) return true;
+    if (
+      (threadPopoutWindow(threadRef) ??
+        threadPopoutWindow(rightPanelHostRef(threadRef)) ??
+        window) !== view
+    )
+      return true;
     // A link clicked in the overlay may still be looking up its file; it must not reopen this.
     useRightPanelStore.getState().markUserAction(threadRef);
     return false;

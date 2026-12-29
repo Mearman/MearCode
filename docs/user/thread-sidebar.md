@@ -141,7 +141,7 @@ On web and desktop, subagents, side chats, and [threads on linked machines](./re
 - Hold `Cmd`/`Ctrl` while clicking (or middle-click) to open in the main view instead.
 - Change the default in **Settings → Chat → Open subagents and side chats in**.
 - From a right-panel tab, choose **Open in main view** to promote it.
-- On web and desktop, a link to a side chat opens it as its own page. So does choosing a thread above the one you are in, from the title bar or **Lineage**. The title bar shows the chain of parents, and right-clicking a name there opens that thread's menu.
+- A link to a side chat opens it in its parent’s panel when the parent is popped out, or as its own page otherwise. Choosing a thread above the one you are in from the title bar or **Lineage** opens its own view. The title bar shows the chain of parents, and right-clicking a name there opens that thread's menu.
 - On mobile, they open in the inspector where available, or full screen otherwise.
 
 ## Pop a thread out into its own window (beta)
@@ -149,18 +149,18 @@ On web and desktop, subagents, side chats, and [threads on linked machines](./re
 In the desktop app, enable **Settings → Labs → Thread pop-out windows**. Then choose **Pop out into window** from the thread's title menu, its right-click menu in the sidebar, or the command palette. You can also bind a key to `thread.popout`. The thread opens in its own window, so you can keep it on another screen while you work in the main window.
 
 - Opening an already popped-out thread brings its window forward, including when it is minimised, and keeps the main window where it is. Turn off **Settings → Chat → Opening threads → Focus popped-out threads** to see the placeholder in the main window when selecting the thread there. If the window cannot come forward, use **Bring back here** on the placeholder.
-- A pop-out shows one thread with its thread details, terminal, and right panel. Files, diffs, pull requests, and commands you open or run there stay in that window. It has no thread list.
-- To bring a thread back, choose **Return to main window** from the pop-out's title menu, or **Bring back here** in the main window. Closing the pop-out also returns the thread, and leaves the main window where it is. A running turn and open terminals continue.
+- A pop-out has the thread’s details, terminal, and right panel. Files, diffs, pull requests, and commands you open or run there stay in that window. It has no thread list.
+- To bring a thread back, choose **Return to main window** from the pop-out's title menu, or **Bring back here** in the main window. Closing the pop-out also returns the thread, and leaves the main window where it is. Running turns and open terminals continue, and side chat tabs come back with the thread.
 - When you follow a link to another thread from a pop-out, its own window comes forward if it has one. Otherwise, the thread opens in the main window. A quote takes you to the quoted text in the window that shows it.
 - New threads, Settings, and the command palette open in the main window. The pop-out stays open.
-- A browser tab that the desktop app hosts stays in the main window. Its tab in the pop-out offers **Return to main window to view browser**. Side chats and other threads opened as right-panel tabs show again when the thread returns.
+- A browser tab that the desktop app hosts stays in the main window. Its tab in the pop-out offers **Return to main window to view browser**.
 - Pop-outs close with the main window.
 
 ## Side chats
 
 Ask a quick side question about a thread without polluting its history. A side chat starts with the parent thread's context, folder, model, and permissions while the parent keeps working.
 
-- **Start** (web/desktop): Send `/side <question>` or `/btw <question>`, or choose **Side chat** from the right panel's **+** menu.
+- **Start** (web/desktop): Send `/side <question>` or `/btw <question>`, or choose **Side chat** from the right panel's **+** menu. In a desktop pop-out, the side chat opens in that window.
 - **Ask about a passage** (web/desktop): Select text in a message or an HTML preview in the chat and click **Ask in side chat**. A new side chat opens with the selection quoted in its composer. Nothing is sent until you send it, and the parent thread's draft stays as it is. The action shows once the thread's worktree is set up, and needs a server that supports side chats.
 - Side chats stay in their original project. To continue in another project, choose **Fork from this response** under a reply, then move the new thread. On web and desktop, **Context from** links back to the thread that supplied the side chat's context.
 - **Find later**: Listed under **Side chats** in thread details (web/desktop) or above the composer (mobile); hidden from the main sidebar.

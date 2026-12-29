@@ -41,6 +41,7 @@ import {
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { registerOpenFavoriteEditorCommand } from "./chat/OpenInPickerShortcut";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
+import { ReopenClosedViewShortcut } from "./ReopenClosedViewShortcut";
 import { QuitHoldOverlay } from "./QuitHoldOverlay";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "./ui/empty";
@@ -189,11 +190,14 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
                     )}
                   />
                 ) : (
-                  <ChatView
-                    environmentId={threadRef.environmentId}
-                    threadId={threadRef.threadId}
-                    routeKind="server"
-                  />
+                  <>
+                    <ChatView
+                      environmentId={threadRef.environmentId}
+                      threadId={threadRef.threadId}
+                      routeKind="server"
+                    />
+                    <ReopenClosedViewShortcut popoutThreadRef={threadRef} />
+                  </>
                 )}
               </ComposerHandleContext>
             </SharedTooltipProvider>

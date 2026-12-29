@@ -15,11 +15,12 @@ import { useMessages, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
-import { useClosedViewStore } from "../closedViewStore";
+import { useClosedViewStore, type ClosedViewEntry } from "../closedViewStore";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentCatalog } from "../connection/catalog";
 import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
+import { isElementOfAnyWindow, useOwnerWindow } from "../lib/ownerWindow";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
@@ -116,7 +117,17 @@ type OwnerFamilies = ReadonlyMap<string, OrchestrationV2ThreadFamily | null>;
 const familyRow = (families: OwnerFamilies, ref: ScopedThreadRef) =>
   families.get(scopedThreadKey(ref))?.threads.find((row) => row.id === ref.threadId) ?? null;
 
-export function ReopenClosedViewShortcut() {
+export function ReopenClosedViewShortcut({
+  popoutThreadRef,
+}: {
+  readonly popoutThreadRef?: ScopedThreadRef;
+}) {
+  const view = useOwnerWindow();
+  const popoutKey = popoutThreadRef && scopedThreadKey(popoutThreadRef);
+  const belongsToWindow = (entry: ClosedViewEntry) =>
+    popoutKey === undefined ||
+    (entry.kind === "panel-tab" && scopedThreadKey(entry.threadRef) === popoutKey);
+  const hasClosedView = () => useClosedViewStore.getState().entries.some(belongsToWindow);
   const m = useMessages();
   const gt = useGT();
   const navigate = useNavigate();
@@ -127,11 +138,12 @@ export function ReopenClosedViewShortcut() {
     target?.kind === "draft" ? state.getDraftSession(target.draftId) : null,
   );
   const threadRef =
-    target?.kind === "server"
+    popoutThreadRef ??
+    (target?.kind === "server"
       ? target.threadRef
       : draft
         ? (draft.promotedTo ?? scopeThreadRef(draft.environmentId, draft.threadId))
-        : null;
+        : null);
   const terminalOpen = useTerminalUiStateStore(
     (state) =>
       selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen,
@@ -217,7 +229,12 @@ export function ReopenClosedViewShortcut() {
   };
 
   const reopenNext = useEffectEvent(async (request: ReopenNavigation) => {
-    const requested = new Set(useClosedViewStore.getState().entries.map((entry) => entry.id));
+    const requested = new Set(
+      useClosedViewStore
+        .getState()
+        .entries.filter(belongsToWindow)
+        .map((entry) => entry.id),
+    );
     const workflowRunIds = new Map<EnvironmentId, ReadonlySet<string> | null>();
     const ownerFamilies = new Map<string, OrchestrationV2ThreadFamily | null>();
     let plan = planReopen(requested, workflowRunIds, ownerFamilies);
@@ -274,6 +291,7 @@ export function ReopenClosedViewShortcut() {
         return;
       }
       useClosedViewStore.getState().remove(restore.id);
+      if (popoutKey !== undefined) return;
     }
     // Workflows need a navigation to restore. Leave the entry for the next press
     // if the user has already moved elsewhere.
@@ -371,26 +389,28 @@ export function ReopenClosedViewShortcut() {
       });
   });
 
+  const canReopen = useEffectEvent(hasClosedView);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown and the desktop menu action for the reopen closed view shortcut
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
-        isCommandPaletteOpen() ||
-        useClosedViewStore.getState().entries.length === 0 ||
-        (event.target instanceof HTMLElement && event.target.closest("[data-keybinding-capture]"))
+        isCommandPaletteOpen(view) ||
+        !canReopen() ||
+        (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]"))
       )
         return;
       const command = resolveShortcutCommand(event, keybindings, {
         matchCommand: (candidate) => candidate === "view.reopenClosed",
         readContext: () => ({
-          terminalFocus: isTerminalFocused(),
+          terminalFocus: isTerminalFocused(view.document),
           terminalOpen,
-          previewFocus: isPreviewFocused(),
+          previewFocus: isPreviewFocused(view.document),
           previewOpen,
           rightPanelOpen,
           editableFocus: isEditableFocused(event.target),
-          modelPickerOpen: isModelPickerOpen(),
+          modelPickerOpen: isModelPickerOpen(view.document),
         }),
       });
       if (command !== "view.reopenClosed") return;
@@ -399,20 +419,23 @@ export function ReopenClosedViewShortcut() {
       event.stopPropagation();
       if (!event.repeat) enqueueReopen();
     };
-    window.addEventListener("keydown", onKeyDown, true);
-    const unsubscribe = window.desktopBridge?.onMenuAction((action) => {
-      if (action === "view.reopenClosed" && !isCommandPaletteOpen()) enqueueReopen();
-    });
+    view.addEventListener("keydown", onKeyDown, true);
+    const unsubscribe =
+      popoutKey === undefined
+        ? window.desktopBridge?.onMenuAction((action) => {
+            if (action === "view.reopenClosed" && !isCommandPaletteOpen()) enqueueReopen();
+          })
+        : undefined;
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      view.removeEventListener("keydown", onKeyDown, true);
       unsubscribe?.();
     };
-  }, [keybindings, previewOpen, rightPanelOpen, terminalOpen]);
+  }, [keybindings, popoutKey, previewOpen, rightPanelOpen, terminalOpen, view]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers forwarded shortcut chords with the desktop preview bridge and clears them on cleanup
   useEffect(() => {
     const preview = window.desktopBridge?.preview;
-    if (!preview) return;
+    if (popoutKey !== undefined || !preview) return;
     const options = {
       context: {
         previewFocus: true,
@@ -444,7 +467,7 @@ export function ReopenClosedViewShortcut() {
     return () => {
       void preview.setForwardedShortcuts([]).catch(() => undefined);
     };
-  }, [hasHistory, keybindings, terminalOpen]);
+  }, [hasHistory, keybindings, popoutKey, terminalOpen]);
 
   return null;
 }
