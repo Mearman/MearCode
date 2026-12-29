@@ -26,7 +26,7 @@ await section("455 slow connection", async () => {
   check(`455 ${APPNAME}: the environment row says so`, say(list, SLOW).length > 0, say(list, /Machine|connect/i));
   await openUrl(`${scheme}://new`); await sleep(6000); list = await cap("455-new-task");
   if (!has(list, SLOW) && !has(list, /Machine A/) && has(list, /^acme-app/)) { await tap(/^acme-app/); await sleep(4000); list = await cap("455-new-task-draft"); }
-  if (!has(list, SLOW)) { const pick = find(list, /^Choose environment/) ?? find(list, /Machine A/); if (pick) { await D.tapAt(pick.x + pick.w / 2, pick.y + pick.h / 2); await sleep(2000); list = await cap("455-new-task-picker"); } }
+  if (!has(list, SLOW)) { const pick = find(list, /^Choose environment/) ?? find(list, /Machine A/); if (pick) { await D.tapAt(pick.x + pick.w / 2, pick.y + pick.h / 2); await sleep(2000); /* A deep link counts as a return to the app, which judges the link anew. */ await seen(SLOW, 150_000); list = await cap("455-new-task-picker"); } }
   check(`455 ${APPNAME}: the new task picker says so`, has(list, SLOW), say(list, /Machine|connect|environment/i));
   await openThread(A.environmentId, id, "On a slow link"); const still = await seen(SLOW, 60_000);
   await A.link("delay?ms=0"); const cleared = await gone(SLOW, 420_000); await cap("455-cleared");
