@@ -29,6 +29,7 @@ import { useRef, useState } from "react";
 import { View } from "react-native";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { useCopyFeedback } from "../../lib/useCopyFeedback";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -58,8 +59,6 @@ import {
   environmentReleaseSource,
   releaseCheckValue,
 } from "./environmentUpdateCheck";
-
-const COPY_FEEDBACK_MS = 1200;
 
 export function SettingsEnvironmentDetailRouteScreen({
   route,
@@ -94,8 +93,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
   const [connectionExpanded, setConnectionExpanded] = useState(false);
-  const [fingerprintCopied, setFingerprintCopied] = useState(false);
-  const fingerprintCopiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [copiedFingerprint, showFingerprintCopied] = useCopyFeedback();
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
   const [updatingProviders, setUpdatingProviders] = useState<
@@ -364,19 +362,17 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     </View>
                     {fingerprint.kind === "known" ? (
                       <SettingsActionRow
-                        icon={fingerprintCopied ? "checkmark" : "doc.on.doc"}
-                        label={fingerprintCopied ? gt`Copied` : gt`Copy`}
+                        icon={
+                          copiedFingerprint === fingerprint.fingerprint ? "checkmark" : "doc.on.doc"
+                        }
+                        label={
+                          copiedFingerprint === fingerprint.fingerprint ? gt`Copied` : gt`Copy`
+                        }
                         onPress={() => {
                           void tryCopyTextWithHaptic(fingerprint.fingerprint, {
                             target: "machine fingerprint",
                           }).then((done) => {
-                            if (!done) return;
-                            clearTimeout(fingerprintCopiedTimer.current);
-                            setFingerprintCopied(true);
-                            fingerprintCopiedTimer.current = setTimeout(
-                              () => setFingerprintCopied(false),
-                              COPY_FEEDBACK_MS,
-                            );
+                            if (done) showFingerprintCopied(fingerprint.fingerprint);
                           });
                         }}
                       />
