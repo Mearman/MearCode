@@ -102,7 +102,7 @@ function layerDesktopWindow(
     dispatchSnapShotEvent: () => Effect.void,
     zoomMain: () => Effect.void,
     allowThreadPopout: () => Effect.void,
-    revealThreadPopout: () => Effect.void,
+    revealThreadPopout: () => Effect.succeed(false),
     threadPopout: () => Effect.succeedNone,
     runMainContentsCommand: () => Effect.void,
     syncAppearance: Effect.void,

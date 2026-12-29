@@ -667,9 +667,9 @@ export const allowThreadPopout = DesktopIpc.makeIpcMethod({
 export const revealThreadPopout = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REVEAL_THREAD_POPOUT_CHANNEL,
   payload: Schema.String,
-  result: Schema.Void,
+  result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.revealThreadPopout")(function* (name) {
-    yield* (yield* DesktopWindow.DesktopWindow).revealThreadPopout(name);
+    return yield* (yield* DesktopWindow.DesktopWindow).revealThreadPopout(name);
   }),
 });
 

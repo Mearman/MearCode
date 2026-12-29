@@ -1,3 +1,5 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { parseThreadLinkPrompt } from "@t3tools/shared/promptLinksCopy";
 import type { LinkedPrompt } from "@t3tools/shared/promptLinks";
 import { type M, mSource, msg, plural, part } from "gt-react";
 
@@ -12,7 +14,8 @@ import { discardComposerDraftContent } from "~/lib/discardComposerDraft";
 
 import { hasPendingKeys } from "../chat/pendingKeys";
 import { countPreparingComposerImages } from "../chat/preparingComposerImages";
-import { toastManager } from "../ui/toast";
+import { getFormattingLocale } from "../../i18n/runtime";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 
 export function warnAboutHiddenCharacters(prompt: LinkedPrompt, m: M): void {
   if (prompt.hiddenCharacters === 0) return;
@@ -80,4 +83,20 @@ export function placeLinkedPrompt(
       },
     },
   });
+}
+
+/** Places a prompt from a thread link in the shared draft for that thread. */
+export function openThreadLinkPrompt(threadRef: ScopedThreadRef, search: string, m: M): void {
+  const parsed = parseThreadLinkPrompt(search, m, { locale: getFormattingLocale() });
+  if (!parsed.ok) {
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title: m(msg("Could not open the linked prompt")),
+        description: parsed.error,
+      }),
+    );
+  } else if (parsed.value !== null) {
+    placeLinkedPrompt(threadRef, parsed.value, undefined, m);
+  }
 }

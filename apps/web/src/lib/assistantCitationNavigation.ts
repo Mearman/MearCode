@@ -149,13 +149,13 @@ export function assistantCitationNavigation(
  * and the window of the click stays where it is: the route of such a thread is a placeholder in
  * the main window, and its tab on a parent is one too.
  */
-export function openAssistantCitation(
+export async function openAssistantCitation(
   navigate: ReturnType<typeof useNavigate>,
   citation: AssistantCitation,
   parentThreadId: ThreadId | null,
 ) {
   const threadRef = scopeThreadRef(citation.environmentId, citation.threadId);
-  if (revealThreadPopout(threadRef)) {
+  if (await revealThreadPopout(threadRef)) {
     showThreadPopoutCitation(threadRef, { citation, activation: randomUUID() });
     return;
   }
