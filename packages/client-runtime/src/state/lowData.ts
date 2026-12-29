@@ -254,9 +254,14 @@ export function inBackground<A, E>(
     (get): Result => {
       const { registry } = get;
       const syncs = get(syncRequestsAtom);
+      const waitsNow = get(waitingAtom);
       const self = get.self<Result>();
-      const last = self._tag === "Some" ? self.value : AsyncResult.initial<A, E>(false);
-      if (!get(waitingAtom)) {
+      // A first read that the mode cut short is not loading any more.
+      const last =
+        self._tag === "Some" && !(waitsNow && AsyncResult.isInitial(self.value))
+          ? self.value
+          : AsyncResult.initial<A, E>(false);
+      if (!waitsNow) {
         waits.set(registry, { syncs, loading: undefined });
         return get(source);
       }

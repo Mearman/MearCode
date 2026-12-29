@@ -1,7 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -10,7 +9,6 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
-  createLowDataModeAtom,
   inBackground,
   LOW_DATA_RECOVERY_MS,
   lowDataAtom,
@@ -114,145 +112,123 @@ describe("runLowDataMode", () => {
   );
 });
 
-/** A reader of a query that counts how often it runs, with low-data mode as `mode` says. */
-const makeReader = Effect.fn("makeReader")(function* () {
+/**
+ * A source that counts how often it is asked and answers when told to, and its background reader.
+ * Everything happens at once, so no test has to wait. Low-data mode is on until `end`.
+ */
+const makeReader = Effect.fn("makeReader")(function* (
+  options: Parameters<typeof inBackground>[2] & { readonly replays?: number } = {},
+) {
+  const { replays, ...readerOptions } = options;
+  type Result = AsyncResult.AsyncResult<number | string>;
   const registry = yield* Effect.acquireRelease(
     Effect.sync(() => AtomRegistry.make()),
     (made) => Effect.sync(() => made.dispose()),
   );
-  const mode = Atom.make<"on" | "off">("on").pipe(Atom.keepAlive);
-  let runs = 0;
-  const source = Atom.make(Effect.promise(() => Promise.resolve((runs += 1))));
-  const reader = inBackground(machineA, source);
-  yield* Effect.acquireRelease(
-    Effect.sync(() =>
-      startLowDataMode(
-        registry,
-        createLowDataModeAtom({
-          runtime: Atom.runtime(Layer.empty),
-          modeAtom: mode,
-          meteredAtom: Atom.make(null),
-          presentationsAtom: Atom.make(new Map()),
-        }),
-      ),
-    ),
-    (stop) => Effect.sync(stop),
+  let asked = 0;
+  const source = Atom.writable<Result, Result>(
+    (get) => {
+      asked += 1;
+      return replays === undefined
+        ? AsyncResult.waitingFrom(get.self<Result>())
+        : AsyncResult.success(replays, { waiting: true });
+    },
+    (get, result) => get.setSelf(result),
   );
-  /** Lets the queries and the registry's own tasks finish. */
-  const settled = Effect.promise(async () => {
-    for (let turn = 0; turn < 10; turn += 1) {
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-  });
+  const reader = inBackground(machineA, source, readerOptions);
+  const start = () => startLowDataMode(registry, Atom.make(null));
   return {
     registry,
     source,
-    reader,
-    settled,
-    turn: (next: "on" | "off") =>
-      Effect.andThen(
-        Effect.sync(() => registry.set(mode, next)),
-        settled,
-      ),
-    sync: Effect.andThen(
-      Effect.sync(() => syncNow(registry)),
-      settled,
-    ),
-    runs: () => runs,
+    start,
+    end: start(),
+    mount: () => registry.mount(reader),
+    shown: () => registry.get(reader),
+    answer: (value: number | string, more: { readonly waiting?: boolean } = {}) =>
+      registry.set(source, AsyncResult.success(value, more)),
+    asked: () => asked,
   };
 });
 
 describe("inBackground", () => {
-  it.live("reads nothing while the mode is on, and once for each time it is asked to sync", () =>
+  it.effect("asks nothing while the mode is on, and once for each sync", () =>
     Effect.gen(function* () {
-      const { registry, reader, settled, sync, runs } = yield* makeReader();
+      const { registry, mount, shown, answer, asked } = yield* makeReader();
       // Asked before anyone read it, so it is not for this reader.
-      yield* sync;
-      registry.mount(reader);
-      yield* settled;
+      syncNow(registry);
+      mount();
       expect(registry.get(lowDataAtom(machineA))).toBe(true);
-      expect(registry.get(reader)).toMatchObject({ _tag: "Initial", waiting: false });
-      expect(runs()).toBe(0);
+      expect(shown()).toMatchObject({ _tag: "Initial", waiting: false });
+      expect(asked()).toBe(0);
 
-      yield* sync;
-      expect(registry.get(reader)).toMatchObject({ _tag: "Success", value: 1, waiting: false });
-      yield* settled;
-      expect(runs()).toBe(1);
-      yield* sync;
-      expect(registry.get(reader)).toMatchObject({ _tag: "Success", value: 2 });
-      expect(runs()).toBe(2);
+      syncNow(registry);
+      expect(asked()).toBe(1);
+      answer("first");
+      expect(shown()).toMatchObject({ _tag: "Success", value: "first" });
+      // It has let the source go, so what comes later is not for it.
+      answer("unasked");
+      expect(shown()).toMatchObject({ value: "first" });
+      syncNow(registry);
+      expect(asked()).toBe(2);
+      answer("second");
+      expect(shown()).toMatchObject({ value: "second" });
     }).pipe(Effect.scoped),
   );
 
-  it.live("reads as usual once the mode ends, and keeps what it had when it starts", () =>
+  it.effect("reads as usual once the mode ends, and keeps what it had when it starts", () =>
     Effect.gen(function* () {
-      const { registry, reader, turn, runs } = yield* makeReader();
-      registry.mount(reader);
-      yield* turn("off");
-      expect(registry.get(reader)).toMatchObject({ _tag: "Success", value: 1 });
-      yield* turn("on");
-      expect(registry.get(reader)).toMatchObject({ _tag: "Success", value: 1 });
-      expect(runs()).toBe(1);
+      const { mount, shown, answer, asked, start, end } = yield* makeReader();
+      mount();
+      end();
+      expect(asked()).toBe(1);
+      expect(shown()).toMatchObject({ _tag: "Initial", waiting: true });
+      const endAgain = start();
+      expect(shown()).toMatchObject({ _tag: "Initial", waiting: false });
+      endAgain();
+      answer("live");
+      start();
+      answer("unasked");
+      expect(shown()).toMatchObject({ value: "live" });
     }).pipe(Effect.scoped),
   );
 
-  it.live("a sync waits for the answer behind a saved one", () =>
+  it.effect("what a person opens is read at once", () =>
     Effect.gen(function* () {
-      const { registry, sync } = yield* makeReader();
-      const query = Atom.make((get) =>
-        Effect.gen(function* () {
-          yield* Effect.promise(() => Promise.resolve());
-          get.setSelf(AsyncResult.success("saved", { waiting: true }));
-          yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
-          return "asked";
-        }),
-      );
-      const reader = inBackground(machineA, query, { settles: true });
-      registry.mount(reader);
-      yield* sync;
-      expect(registry.get(reader)).toMatchObject({ _tag: "Success", value: "asked" });
-    }).pipe(Effect.scoped),
-  );
-
-  it.live("what a person opens is read at once", () =>
-    Effect.gen(function* () {
-      const { registry, source, settled, runs } = yield* makeReader();
+      const { registry, source, asked } = yield* makeReader();
       registry.mount(source);
-      yield* settled;
-      expect(runs()).toBe(1);
+      expect(asked()).toBe(1);
     }).pipe(Effect.scoped),
   );
 
-  it.live("a live stream is let go after the first value that a sync brings", () =>
+  it.effect("a sync waits for the answer behind a saved one", () =>
     Effect.gen(function* () {
-      const { registry, settled, sync } = yield* makeReader();
-      let open = 0;
-      const live = Atom.make(
-        Stream.callback<number>((queue) =>
-          Effect.acquireRelease(
-            Effect.sync(() => {
-              open += 1;
-              Queue.offerUnsafe(queue, open * 10);
-            }),
-            () =>
-              Effect.sync(() => {
-                open -= 1;
-              }),
-          ),
-        ),
-      );
-      const reader = inBackground(machineA, live);
-      registry.mount(reader);
-      yield* settled;
-      expect(open).toBe(0);
-      yield* sync;
-      expect(AsyncResult.getOrElse(registry.get(reader), () => null)).toBe(10);
-      expect(open).toBe(0);
+      const { registry, mount, shown, answer } = yield* makeReader({ settles: true });
+      mount();
+      syncNow(registry);
+      answer("saved", { waiting: true });
+      expect(shown()).toMatchObject({ _tag: "Initial" });
+      answer("asked");
+      expect(shown()).toMatchObject({ value: "asked" });
+    }).pipe(Effect.scoped),
+  );
 
-      const silent = Atom.make(Stream.callback<number>(() => Effect.sync(() => void (open += 1))));
-      registry.mount(inBackground(machineA, silent, { skipsSync: true }));
-      yield* sync;
-      expect(open).toBe(0);
+  it.effect("a sync takes the value that a live stream replays, and lets it go", () =>
+    Effect.gen(function* () {
+      const { registry, mount, shown, answer } = yield* makeReader({ replays: 10 });
+      mount();
+      syncNow(registry);
+      expect(shown()).toMatchObject({ _tag: "Success", value: 10 });
+      answer(11, { waiting: true });
+      expect(shown()).toMatchObject({ value: 10 });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("a sync does not open a stream that only speaks when something happens", () =>
+    Effect.gen(function* () {
+      const { registry, mount, asked } = yield* makeReader({ skipsSync: true });
+      mount();
+      syncNow(registry);
+      expect(asked()).toBe(0);
     }).pipe(Effect.scoped),
   );
 });
