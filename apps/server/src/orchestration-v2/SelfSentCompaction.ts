@@ -20,7 +20,10 @@ export const isSelfSentCompaction = Effect.fn("SelfSentCompaction.isSelfSentComp
   return message !== undefined && idleCompactionOf(message) !== undefined;
 });
 
-/** Whether the run is one that ended as done although it did not compact. */
+/**
+ * Whether the run is one that ended as done although it failed or never started. One that a restart
+ * cut after it started leaves no error, so it is not told from one that compacted.
+ */
 export const endedWithoutCompacting = Effect.fn("SelfSentCompaction.endedWithoutCompacting")(
   function* (
     projections: Pick<ProjectionStoreV2Shape, "getMessagesById" | "getThreadRecords">,

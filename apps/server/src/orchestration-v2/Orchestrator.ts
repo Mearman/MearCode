@@ -4578,13 +4578,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const releaseUnattendedHolds = Effect.fn("Orchestrator.releaseUnattendedHolds")(function* (
     threadId: ThreadId,
     completedRunId: RunId,
+    // Otherwise something else ended the wait, such as a continuation that was given up.
+    options?: { readonly asItsRunEnds: true },
   ) {
     const held = yield* projectionStore.getHeldQueuedRuns(threadId);
     if (held.length === 0) return;
     const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
     const completedRun = runs.find((run) => run.id === completedRunId);
     if (completedRun === undefined) return;
-    if (yield* SelfSentCompaction.endedWithoutCompacting(projectionStore, completedRun)) return;
+    if (
+      options?.asItsRunEnds === true &&
+      (yield* SelfSentCompaction.endedWithoutCompacting(projectionStore, completedRun))
+    )
+      return;
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
       ["messages", "turnItems"],
@@ -22026,7 +22032,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .withLock(
             threadId,
             (run.status === "completed"
-              ? releaseUnattendedHolds(threadId, run.id)
+              ? releaseUnattendedHolds(threadId, run.id, { asItsRunEnds: true })
               : Effect.void
             ).pipe(
               Effect.andThen(
