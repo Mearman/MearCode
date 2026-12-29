@@ -89,6 +89,8 @@ import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { codexModelProvider } from "../codexModelProvider.ts";
+import { makeCodexSessionMove } from "../CodexSessionMove.ts";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -302,7 +304,23 @@ export const CodexDriver: ProviderDriver<
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
-      sessionMove: "unsupported",
+      sessionMove: makeCodexSessionMove({
+        homePath: homeLayout.sharedHomePath,
+        modelProvider: fileSystem
+          .readFileString(pathService.join(homeLayout.sharedHomePath, "config.toml"))
+          .pipe(
+            Effect.orElseSucceed(() => ""),
+            Effect.map((configToml) =>
+              codexModelProvider(
+                configToml,
+                resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+              ),
+            ),
+          ),
+        secrets: host.sessionSecrets,
+        fileSystem,
+        path: pathService,
+      }),
       checksVersionAtHandshake: true,
       requiresInstallationWhileRunning: true,
       viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(login.changed)),
