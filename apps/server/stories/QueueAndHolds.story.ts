@@ -568,7 +568,7 @@ describe("Spec: Queue and Holds", () => {
     ) =>
       turnItems.flatMap((item) =>
         item.type === "run_interrupt_request" && item.unresponsiveAt !== undefined
-          ? [{ runId: item.runId, sessions: item.unansweredSessions }]
+          ? [{ runId: item.runId, sessions: item.unansweredSessionIds }]
           : [],
       );
 
@@ -599,7 +599,8 @@ describe("Spec: Queue and Holds", () => {
     });
 
     it.effect("offers Force stop after the newest run stopped and an older session did not", () => {
-      const story = twoSessions("queue-unanswered-behind-stopped");
+      const work = { running: true };
+      const story = twoSessions("queue-unanswered-behind-stopped", work);
       const t1 = Thread.ref("unanswered-behind-stopped");
       const threads = providerThreads(t1);
       return story(
@@ -632,8 +633,38 @@ describe("Spec: Queue and Holds", () => {
           assert.deepEqual<unknown>(unansweredStops(turnItems), [
             {
               runId: runs[1]?.id ?? null,
-              sessions: [{ id: older?.providerSessionId, listed: false }],
+              sessions: [older?.providerSessionId],
             },
+          ]);
+        }),
+        // The offer goes with the work, though no event tells that unlisted work ended.
+        Story.advance("5 seconds"),
+        Story.projection(t1, ({ turnItems }) => {
+          assert.lengthOf(unansweredStops(turnItems), 1);
+          work.running = false;
+        }),
+        Story.advance("5 seconds"),
+        Story.projection(t1, ({ turnItems }) => assert.isEmpty(unansweredStops(turnItems))),
+      );
+    });
+
+    it.effect("offers Force stop when a second Stop of the same run goes unanswered", () => {
+      const story = twoSessions("queue-second-stop");
+      const t1 = Thread.ref("second-stop");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.stop(t1)),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(t1)),
+        Story.runs(t1, ["interrupted"]),
+        Story.advance("1 second"),
+        Story.when(Thread.stop(t1)),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        doesNotAnswer,
+        Story.projection(t1, ({ providerSessions, runs, turnItems }) => {
+          assert.deepEqual<unknown>(unansweredStops(turnItems), [
+            { runId: runs[0]?.id, sessions: [providerSessions[0]?.id] },
           ]);
         }),
       );
@@ -739,7 +770,7 @@ describe("Spec: Queue and Holds", () => {
           assert.deepEqual<unknown>(unansweredStops(turnItems), [
             {
               runId: runs[1]?.id ?? null,
-              sessions: [{ id: older?.providerSessionId, listed: false }],
+              sessions: [older?.providerSessionId],
             },
           ]);
         }),

@@ -650,7 +650,7 @@ export function makeRunStopSelector() {
         next?.runId !== stop?.runId ||
         next?.requestedAt !== stop?.requestedAt ||
         next?.background !== stop?.background ||
-        next?.unlisted !== stop?.unlisted
+        next?.working !== stop?.working
       )
         stop = next;
     }

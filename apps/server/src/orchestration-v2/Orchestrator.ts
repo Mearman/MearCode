@@ -129,6 +129,7 @@ import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
+  answersInterrupt,
   cancelledBeforeStart,
   contextBoundaryOrdinal,
   conversationProviderThread,
@@ -1095,6 +1096,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "checkpoint.rollback.fail":
     case "thread.background-work.settle":
     case "thread.interrupt.unresponsive":
+    case "thread.interrupt.answered":
     case "thread.stop":
     case "thread.handoff.update":
     case "thread.link-origin.adopt":
@@ -2285,7 +2287,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return withId;
       });
 
-  const { sessionHasBackgroundWork, busyProviderThreads } =
+  const { sessionHasBackgroundWork, busyProviderThreads, sessionStillWorks } =
     makeSessionBackgroundWork(providerSessions);
 
   // A delegate can deliver its result while a silent command still runs in the provider.
@@ -17124,8 +17126,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerTurnId: command.providerTurnId,
         })
         .pipe(mapDispatchError(command));
-      const { thread, runs, providerThreads, providerSessions } = yield* projectionStore
-        .getThreadRecords(command.threadId, ["runs", "providerThreads", "providerSessions"])
+      const { runs, providerThreads } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs", "providerThreads"])
         .pipe(mapDispatchError(command));
       const turnRun = runs.find(
         (candidate) =>
@@ -17145,47 +17147,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const sessionId = providerThreads.find(
         ({ id }) => id === command.providerThreadId,
       )?.providerSessionId;
-      let unanswered: { readonly id: ProviderSessionId; readonly listed: boolean } | undefined;
-      if (!isActiveRun(turnRun) && sessionId != null) {
-        const { turnItems: openItems } = yield* projectionStore
-          .getThreadRecords(command.threadId, ["turnItems"], {
-            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
-            turnItemStatuses: ["pending", "running", "waiting"],
-          })
-          .pipe(mapDispatchError(command));
-        const listed =
-          derivePendingBackgroundWork({
-            latestRun: turnRun,
-            providerThreads: providerThreads.filter(({ id }) => id === command.providerThreadId),
-            bound: { threadId: command.threadId, providerSessions },
-            turnItems: openItems,
-            activeProviderThreadId: thread.activeProviderThreadId,
-            hasActiveRun: false,
-            runs,
-          }).length > 0;
-        const busy = yield* busyProviderThreads({ thread, providerThreads, providerSessions });
-        if (listed || busy.some(({ providerSessionId }) => providerSessionId === sessionId)) {
-          unanswered = { id: sessionId, listed };
-        }
-      }
+      const unanswered =
+        !isActiveRun(turnRun) &&
+        sessionId != null &&
+        (yield* sessionStillWorks(projectionStore, command.threadId, sessionId).pipe(
+          mapDispatchError(command),
+        ))
+          ? sessionId
+          : undefined;
       const now = yield* DateTime.now;
       for (const run of stoppedRuns) {
         const signals = turnItems.filter((item) => item.runId === run.id);
+        const request = signals.find((item) => item.type === "run_interrupt_request");
+        if (request?.type !== "run_interrupt_request") continue;
         // A provider that stopped late already wrote the result; it needs no Force stop. The result
         // of another session's run says nothing about this one.
         if (
-          signals.some((item) => item.type === "run_interrupt_result") &&
+          signals.some(
+            (item) => item.type === "run_interrupt_result" && answersInterrupt(item, request),
+          ) &&
           (run === turnRun || unanswered === undefined)
         ) {
           continue;
         }
-        const request = signals.find((item) => item.type === "run_interrupt_request");
-        if (request?.type !== "run_interrupt_request") continue;
-        const known = request.unansweredSessions ?? [];
-        const added =
-          unanswered === undefined || known.some(({ id }) => id === unanswered.id)
-            ? []
-            : [unanswered];
+        const known = request.unansweredSessionIds ?? [];
+        const added = unanswered === undefined || known.includes(unanswered) ? [] : [unanswered];
         if (request.unresponsiveAt !== undefined && added.length === 0) continue;
         yield* emit(
           events,
@@ -17200,13 +17186,61 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: {
             ...request,
             unresponsiveAt: request.unresponsiveAt ?? now,
-            ...(added.length === 0 ? {} : { unansweredSessions: [...known, ...added] }),
+            ...(added.length === 0 ? {} : { unansweredSessionIds: [...known, ...added] }),
             updatedAt: now,
           },
         });
       }
     },
   );
+
+  const dispatchInterruptAnswered = Effect.fn("Orchestrator.dispatchInterruptAnswered")(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "thread.interrupt.answered" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { turnItems } = yield* loadProjectionForCommand(command, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemStatuses: ["completed"],
+    });
+    const requests = turnItems.flatMap((item) =>
+      item.type === "run_interrupt_request" &&
+      item.unansweredSessionIds?.includes(command.providerSessionId)
+        ? [item]
+        : [],
+    );
+    const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
+      runIds: requests.flatMap((item) => (item.runId === null ? [] : [item.runId])),
+    });
+    const now = yield* DateTime.now;
+    for (const { unansweredSessionIds, unresponsiveAt, ...request } of requests) {
+      const run = runs.find((candidate) => candidate.id === request.runId);
+      if (run === undefined) continue;
+      const left = (unansweredSessionIds ?? []).filter((id) => id !== command.providerSessionId);
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        runId: run.id,
+        ...(request.nodeId === null ? {} : { nodeId: request.nodeId }),
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...request,
+          ...(left.length === 0 ? {} : { unansweredSessionIds: left }),
+          // A run that still goes on did not answer either.
+          ...(unresponsiveAt === undefined || (left.length === 0 && !isActiveRun(run))
+            ? {}
+            : { unresponsiveAt }),
+          updatedAt: now,
+        },
+      });
+    }
+  });
 
   const dispatchBackgroundWorkSettle = Effect.fn("Orchestrator.dispatchBackgroundWorkSettle")(
     function* (
@@ -20974,6 +21008,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.interrupt.unresponsive":
         yield* dispatchInterruptUnresponsive(command, events);
         break;
+      case "thread.interrupt.answered":
+        yield* dispatchInterruptAnswered(command, events);
+        break;
       case "thread.fork":
         yield* dispatchThreadFork(command, events);
         break;
@@ -21285,6 +21322,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.
           command.type === "thread.pull-request.watch" ||
           command.type === "thread.interrupt.unresponsive" ||
+          command.type === "thread.interrupt.answered" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" &&
             (command.allowAlreadySettled === true || command.holdQueue === true)) ||

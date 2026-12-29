@@ -1,12 +1,19 @@
+import type { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderSession,
   OrchestrationV2ProviderThread,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import { isLiveProviderSession } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  derivePendingBackgroundWork,
+  isLiveProviderSession,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { idleStopRun } from "@t3tools/shared/threadConversation";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { isActiveRun } from "./CommandPolicy.ts";
+import type { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import type { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 
 /** Asks live provider sessions for the background work that a projection does not always list. */
@@ -92,5 +99,43 @@ export function makeSessionBackgroundWork(
     return busy;
   });
 
-  return { sessionHasBackgroundWork, busyProviderThreads };
+  /** Whether work that ended runs left in the session goes on, listed on the thread or not. */
+  const sessionStillWorks = Effect.fn("sessionBackgroundWork.sessionStillWorks")(function* (
+    store: Pick<ProjectionStoreV2["Service"], "getThreadRecords">,
+    threadId: ThreadId,
+    providerSessionId: ProviderSessionId,
+  ) {
+    const { turnItems } = yield* store.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+      turnItemStatuses: ["pending", "running", "waiting"],
+    });
+    const { thread, runs, providerThreads, providerSessions } = yield* store.getThreadRecords(
+      threadId,
+      ["runs", "providerThreads", "providerSessions"],
+      { stopRunIds: turnItems.flatMap((item) => (item.runId === null ? [] : [item.runId])) },
+    );
+    const session = providerSessions.find(({ id }) => id === providerSessionId);
+    if (session === undefined || !isLiveProviderSession(session)) return false;
+    const owned = providerThreads.filter((owner) => owner.providerSessionId === providerSessionId);
+    const latestRun = idleStopRun(runs);
+    const listed = derivePendingBackgroundWork({
+      // A newer run that is active hides older work from the list, but does not end it.
+      latestRun:
+        latestRun !== undefined && isActiveRun(latestRun)
+          ? { ...latestRun, status: "completed" }
+          : latestRun,
+      providerThreads: owned,
+      bound: { threadId, providerSessions },
+      turnItems: turnItems.filter((item) => owned.some(({ id }) => id === item.providerThreadId)),
+      activeProviderThreadId: thread.activeProviderThreadId,
+      hasActiveRun: false,
+      runs,
+    });
+    if (listed.length > 0) return true;
+    return (
+      (yield* busyProviderThreads({ thread, providerThreads: owned, providerSessions })).length > 0
+    );
+  });
+
+  return { sessionHasBackgroundWork, busyProviderThreads, sessionStillWorks };
 }

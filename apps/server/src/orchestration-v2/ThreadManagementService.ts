@@ -819,13 +819,16 @@ const FORCE_STOP_INTERRUPT_WAIT = "5 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
 
-/** Whether `run` started once `removed` had left the queue. A run still being prepared counts. */
-function ranAfterRemoval(run: OrchestrationV2Run, removed: OrchestrationV2Run): boolean {
-  const ranAt = run.startedAt ?? run.completedAt;
+/**
+ * Whether shells still show `removed` as the latest run although `run` is the one that ran last, by
+ * the rule of `latestUnheldRun`. Whoever names it otherwise has not seen what `run` did since.
+ */
+function shownInsteadOf(removed: OrchestrationV2Run, run: OrchestrationV2Run): boolean {
   return (
-    ranAt === null ||
-    removed.completedAt === null ||
-    DateTime.isGreaterThan(ranAt, removed.completedAt)
+    run.ordinal < removed.ordinal &&
+    run.completedAt !== null &&
+    removed.completedAt !== null &&
+    DateTime.isLessThan(run.completedAt, removed.completedAt)
   );
 }
 
@@ -2498,12 +2501,10 @@ const make = Effect.gen(function* () {
           const removed = records.runs.find(
             (run) => run.id === input.runId && removedBeforeStart(run),
           );
-          const ranSince =
-            removed !== undefined && target !== undefined && ranAfterRemoval(target, removed);
           if (
             input.runId !== undefined &&
             input.runId !== target?.id &&
-            (removed === undefined || ranSince)
+            (removed === undefined || (target !== undefined && !shownInsteadOf(removed, target)))
           ) {
             return yield* new OrchestrationV2ForceStopThreadError({
               threadId: input.threadId,

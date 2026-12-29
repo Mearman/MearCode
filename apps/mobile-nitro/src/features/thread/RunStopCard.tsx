@@ -48,23 +48,18 @@ export function RunStopCard({ thread }: { readonly thread: EnvironmentThreadShel
   };
   return (
     <View
-      layout={{ paddingTop: 12, paddingLeft: 12, paddingRight: 12, borderWidth: 1 }}
+      layout={{ gap: 4, padding: 12, borderWidth: 1 }}
       style={{
         background: theme.screen,
         borderColor: colorWithAlpha(theme.warningForeground, 0x40 / 255),
         cornerRadius: 12,
       }}
     >
-      <Text
-        fontSize={14}
-        fontWeight="medium"
-        color={theme.warningForeground}
-        layout={{ paddingBottom: 12 }}
-      >
+      <Text fontSize={14} fontWeight="medium" color={theme.warningForeground}>
         {m(msg("Not responding to Stop"))}
       </Text>
       {permitted && config?.environment.capabilities.threadForceStop === true ? (
-        <View layout={{ flexDirection: "row", marginTop: -12 }}>
+        <View layout={{ flexDirection: "row", marginTop: -8, marginBottom: -12 }}>
           <RecoveryAction
             label={stopping ? m(msg("Force stopping...")) : m(msg("Force stop"))}
             disabled={stopping}
