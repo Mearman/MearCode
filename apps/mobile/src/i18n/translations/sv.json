@@ -8253,6 +8253,7 @@
   "33312173e5d08a50": [["label"], ", visar arbetande trådar"],
   "c04f288910b851ca": "Spara trådar innan du öppnar dem",
   "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data.",
+  "5c6c9ddeaeef1e49": "T3 Code kan inte se om aviseringar är tillåtna här. Kontrollera det i enhetens inställningar.",
   "f996f067d82be6e0": "Behörighetskontroll",
   "828a2b529ed8ec8d": "T3 Code får inte skicka aviseringar på den här enheten",
   "fad97d0c80775d5d": "Tillåt aviseringar för T3 Code i inställningarna för den här enheten eller webbläsaren om du vill veta när en agent behöver dig.",

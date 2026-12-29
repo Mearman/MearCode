@@ -31,7 +31,7 @@ export const permissionCheck = createPermissionCheck({
       { environmentId, input: {} },
       { reportFailure: false },
     ),
-  readDenied: async (entries) => {
+  readDevice: async (entries) => {
     const [localNetwork, notifications, microphone, camera] = await Promise.all([
       readLocalNetworkBlock(localNetworkAddresses(entries), (address) =>
         t3Platform()
@@ -47,6 +47,6 @@ export const permissionCheck = createPermissionCheck({
     if (notifications) denied.push("notifications");
     if (microphone) denied.push("microphone");
     if (camera) denied.push("camera");
-    return denied;
+    return { denied };
   },
 });

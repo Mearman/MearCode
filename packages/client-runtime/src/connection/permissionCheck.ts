@@ -14,6 +14,13 @@ export type LocalNetworkBlock = Extract<RequestBlockCause, `local_network_${stri
 /** What this device was asked to allow and did not. One it was never asked for is not denied. */
 export type DeniedPermission = LocalNetworkBlock | "notifications" | "microphone" | "camera";
 
+/** What this device answered about its own permissions. */
+export interface DevicePermissions {
+  readonly denied: ReadonlyArray<DeniedPermission>;
+  /** The app is set to send notifications, and cannot read whether the system lets it. */
+  readonly notificationsUnknown?: true;
+}
+
 export interface PermissionNotice {
   readonly key: string;
   readonly title: string;

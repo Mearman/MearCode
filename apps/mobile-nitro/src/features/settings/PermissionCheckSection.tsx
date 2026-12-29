@@ -68,7 +68,7 @@ export function PermissionCheckSection() {
           )}
         </View>
       ))}
-      {state.denied === null || state.denied.length === 0 ? null : (
+      {state.device === null || state.device.denied.length === 0 ? null : (
         <ActionRow
           key="open-settings"
           icon="gearshape"

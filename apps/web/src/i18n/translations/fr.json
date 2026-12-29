@@ -13428,6 +13428,7 @@
   "ac2f19c5b8c88927": "Rétablir la valeur par défaut pour enregistrer les fils avant de les ouvrir",
   "4e4c0f3d211a6a77": "hors ligne cache préchargement arrière-plan données bande passante",
   "755a9fb6e4a22de6": ["Impossible de lister les fils enregistrés : ", ["cause"]],
+  "5c6c9ddeaeef1e49": "T3 Code ne peut pas savoir si les notifications sont autorisées ici. Vérifiez-le dans les réglages de cet appareil.",
   "828a2b529ed8ec8d": "T3 Code n’est pas autorisé à envoyer des notifications sur cet appareil",
   "fad97d0c80775d5d": "Pour savoir quand un agent a besoin de vous, autorisez les notifications de T3 Code dans les réglages de cet appareil ou de ce navigateur.",
   "1344aaa3860ecdd0": "T3 Code n’est pas autorisé à utiliser le micro de cet appareil",

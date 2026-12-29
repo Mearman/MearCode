@@ -13369,6 +13369,7 @@
   "ac2f19c5b8c88927": "Restablecer guardar los hilos antes de abrirlos al valor predeterminado",
   "4e4c0f3d211a6a77": "sin conexión caché precargar segundo plano datos ancho de banda",
   "755a9fb6e4a22de6": ["No se pudieron listar los hilos guardados: ", ["cause"]],
+  "5c6c9ddeaeef1e49": "T3 Code no puede saber si aquí se permiten las notificaciones. Compruébalo en los ajustes de este dispositivo.",
   "828a2b529ed8ec8d": "T3 Code no tiene permiso para enviar notificaciones en este dispositivo",
   "fad97d0c80775d5d": "Para saber cuándo te necesita un agente, permite las notificaciones de T3 Code en los ajustes de este dispositivo o navegador.",
   "1344aaa3860ecdd0": "T3 Code no tiene permiso para usar el micrófono de este dispositivo",

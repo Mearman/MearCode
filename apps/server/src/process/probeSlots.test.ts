@@ -174,26 +174,35 @@ it.effect.each([
 
 it.effect("a permission check ends without an answer from a place that hangs, and says so", () => {
   const blockedPaths = BlockedPaths.makeBlockedPaths();
-  for (const [path, ask] of [
-    ["/srv/hangs", () => Effect.never],
-    ["/srv/back", (clear: () => void) => Effect.sync(clear)],
-  ] as const) {
-    const listing = blockedPaths.report({ path, operation: "find-sessions", cause: "stalled" });
-    listing.claimRechecks("device", ask(listing.clear));
-  }
+  const slots = makeProbeSlots();
+  let asked = 0;
   return Effect.gen(function* () {
-    const check = yield* Effect.forkChild(
-      checkPermissions({ checkFoldersNow: () => Effect.succeed(true) }),
-      { startImmediately: true },
-    );
+    yield* probeWithDeadline(
+      "path",
+      Effect.suspend(() => (++asked === 1 ? Effect.fail(nodeError("EIO")) : Effect.never)),
+      stalled,
+      "/srv/share",
+    ).pipe(Effect.flip);
+    const check = checkPermissions({ checkFoldersNow: () => Effect.succeed(true) });
+    // Whoever started the call that hangs leaves, which must not hide that it still has its slot.
+    const left = yield* Effect.forkChild(check, { startImmediately: true });
+    yield* TestClock.adjust(0);
+    expect(asked).toBe(2);
+    yield* Fiber.interrupt(left);
+    const waits = yield* Effect.forkChild(check, { startImmediately: true });
     yield* TestClock.adjust("1 second");
-    const { complete, blocked } = yield* Fiber.join(check);
+    const { complete, blocked } = yield* Fiber.join(waits);
     expect(complete).toBe(false);
-    expect(blocked.map(({ path }) => path)).toEqual(["/srv/hangs"]);
+    expect(blocked.map(({ path }) => path)).toEqual(["/srv/share"]);
+    expect(slots.anyOverdue("path")).toBe(true);
+    // The place is not asked again, which would take another slot for a mount known to be dead.
+    yield* TestClock.adjust("1 minute");
+    expect(asked).toBe(2);
   }).pipe(
-    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeSlots, slots),
     Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
     Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
   );
 });
 

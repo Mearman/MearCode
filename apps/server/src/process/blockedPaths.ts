@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Predicate from "effect/Predicate";
@@ -143,18 +144,23 @@ export const makeBlockedPaths = (): BlockedPaths => {
       serverStart = start;
       if (places.size > 0) changed();
     },
-    askAgain: (deadline) =>
-      Effect.raceFirst(
+    askAgain: Effect.fnUntraced(function* (deadline) {
+      // Detached: a waiter that leaves must not end a call that hangs, which keeps its slot and is
+      // counted as overdue only by its own deadline.
+      const asks = yield* Effect.forkDetach(
         Effect.suspend(() =>
           Effect.forEach(
             [...places.values()].flatMap(({ rechecks }) => [...rechecks.values()]),
             ({ ask }) => ask,
-            // Side by side, so that one that hangs does not keep the others from being asked.
             { discard: true, concurrency: "unbounded" },
           ),
-        ).pipe(Effect.as(true)),
-        deadline.pipe(Effect.as(false)),
-      ),
+        ),
+      );
+      return yield* Effect.raceFirst(
+        Effect.as(Effect.interruptible(Fiber.join(asks)), true),
+        Effect.as(Effect.interruptible(deadline), false),
+      );
+    }),
     current: () => listed,
     listen: (listener) => {
       listeners.add(listener);

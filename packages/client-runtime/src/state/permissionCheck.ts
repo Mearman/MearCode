@@ -8,7 +8,7 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import {
   canCheckPermissions,
-  type DeniedPermission,
+  type DevicePermissions,
   devicePermissionNotices,
   machineCheckView,
   type MachineCheckView,
@@ -20,14 +20,14 @@ import type { AtomCommandResult } from "./runtime.ts";
 
 export interface PermissionCheckState {
   readonly running: boolean;
-  /** What this device denies the app. Null until a check has read it. */
-  readonly denied: ReadonlyArray<DeniedPermission> | null;
+  /** Null until a check has read it. */
+  readonly device: DevicePermissions | null;
   readonly machines: ReadonlyMap<EnvironmentId, MachineCheckOutcome>;
 }
 
 const NOT_CHECKED: PermissionCheckState = {
   running: false,
-  denied: null,
+  device: null,
   machines: new Map(),
 };
 
@@ -51,9 +51,9 @@ export function createPermissionCheck<E>(input: {
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
   ) => Promise<AtomCommandResult<ServerPermissionCheckResult, E>>;
-  readonly readDenied: (
+  readonly readDevice: (
     entries: ReadonlyArray<ConnectionCatalogEntry>,
-  ) => Promise<ReadonlyArray<DeniedPermission>>;
+  ) => Promise<DevicePermissions>;
 }) {
   const stateAtom = Atom.make(NOT_CHECKED).pipe(Atom.keepAlive, Atom.withLabel("permission-check"));
 
@@ -80,8 +80,8 @@ export function createPermissionCheck<E>(input: {
     try {
       await Promise.all([
         input
-          .readDenied(presentations.map(([, { entry }]) => entry))
-          .then((denied) => registry.update(stateAtom, (state) => ({ ...state, denied }))),
+          .readDevice(presentations.map(([, { entry }]) => entry))
+          .then((device) => registry.update(stateAtom, (state) => ({ ...state, device }))),
         ...machines.map(async (environmentId) => {
           const result = await input.checkMachine(registry, environmentId);
           settle(
@@ -117,7 +117,7 @@ export function permissionCheckRows(
 ): ReadonlyArray<PermissionCheckRow> {
   const label = resolve(msg("This device"));
   const device: ReadonlyArray<PermissionCheckRow> =
-    state.denied === null
+    state.device === null
       ? state.running
         ? [{ key: "device", label, notices: [], status: resolve(msg("Checking…")) }]
         : []
@@ -125,11 +125,19 @@ export function permissionCheckRows(
           {
             key: "device",
             label,
-            notices: devicePermissionNotices(state.denied, resolve),
-            status: state.denied.length === 0 ? resolve(msg("Nothing is missing.")) : null,
+            notices: devicePermissionNotices(state.device.denied, resolve),
+            status: state.device.notificationsUnknown
+              ? resolve(
+                  msg(
+                    "T3 Code cannot read whether notifications are allowed here. Check that in the settings of this device.",
+                  ),
+                )
+              : state.device.denied.length === 0
+                ? resolve(msg("Nothing is missing."))
+                : null,
           },
         ];
-  const started = state.running || state.denied !== null;
+  const started = state.running || state.device !== null;
   const machines = [...presentations].flatMap(([environmentId, presentation]) => {
     if (!presentation.entry.enabled) return [];
     const target = machineCheckTarget(presentation);

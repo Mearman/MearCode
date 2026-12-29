@@ -1297,6 +1297,8 @@ export interface DesktopBridge {
   checkSystemPermission: (pane: SystemSettingsPane) => Promise<boolean>;
   /** Why a request got no answer, which the page cannot see; absent in versions without it. */
   readRequestBlock?: (input: DesktopRequestBlockInput) => Promise<DesktopRequestBlock>;
+  /** The system's own setting for this app, which the page cannot see; absent in older versions. */
+  isMicrophoneDenied?: () => Promise<boolean>;
   probeRemoteEditors: () => Promise<readonly EditorId[]>;
   /**
    * Pastes the clipboard in the focused page of the main window, or of the thread pop-out

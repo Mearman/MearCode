@@ -14212,6 +14212,7 @@
   "ac2f19c5b8c88927": "Przywróć domyślne ustawienie zapisywania wątków przed otwarciem",
   "4e4c0f3d211a6a77": "offline pamięć podręczna wstępne ładowanie w tle dane przepustowość",
   "755a9fb6e4a22de6": ["Nie udało się wyświetlić listy zapisanych wątków: ", ["cause"]],
+  "5c6c9ddeaeef1e49": "T3 Code nie może sprawdzić, czy powiadomienia są tu dozwolone. Sprawdź to w ustawieniach tego urządzenia.",
   "828a2b529ed8ec8d": "T3 Code nie może wysyłać powiadomień na tym urządzeniu",
   "fad97d0c80775d5d": "Aby wiedzieć, kiedy agent cię potrzebuje, zezwól na powiadomienia T3 Code w ustawieniach tego urządzenia lub przeglądarki.",
   "1344aaa3860ecdd0": "T3 Code nie może używać mikrofonu tego urządzenia",

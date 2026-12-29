@@ -31,8 +31,9 @@ export const permissionCheck = createPermissionCheck({
       { environmentId, input: {} },
       { reportFailure: false },
     ),
-  readDenied: async (entries) => {
-    const readBlock = window.desktopBridge?.readRequestBlock;
+  readDevice: async (entries) => {
+    const bridge = window.desktopBridge;
+    const readBlock = bridge?.readRequestBlock;
     const [localNetwork, microphoneDenied] = await Promise.all([
       readBlock === undefined
         ? isLocalNetworkDenied(navigator).then((denied) =>
@@ -43,19 +44,16 @@ export const permissionCheck = createPermissionCheck({
               ? "local_network_macos"
               : null,
           ),
-      isMicrophoneDenied(),
+      bridge?.isMicrophoneDenied?.() ?? isMicrophoneDenied(),
     ]);
     const denied: DeniedPermission[] = [];
     if (localNetwork !== null) denied.push(localNetwork);
-    // Only while this device is set to use them.
-    if (
-      hasDesktopNotifications(getClientSettings().notificationMode) &&
-      typeof Notification !== "undefined" &&
-      Notification.permission === "denied"
-    ) {
+    // Only while this device is set to use them. Electron grants them to every page itself.
+    const notifies = hasDesktopNotifications(getClientSettings().notificationMode);
+    if (notifies && typeof Notification !== "undefined" && Notification.permission === "denied") {
       denied.push("notifications");
     }
     if (microphoneDenied) denied.push("microphone");
-    return denied;
+    return { denied, ...(notifies && bridge !== undefined ? { notificationsUnknown: true } : {}) };
   },
 });

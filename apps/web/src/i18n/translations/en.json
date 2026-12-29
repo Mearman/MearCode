@@ -12827,6 +12827,7 @@
   "ac2f19c5b8c88927": "Reset save threads before you open them to default",
   "4e4c0f3d211a6a77": "offline cache preload background data bandwidth",
   "755a9fb6e4a22de6": ["Could not list the saved threads: ", ["cause"]],
+  "5c6c9ddeaeef1e49": "T3 Code cannot read whether notifications are allowed here. Check that in the settings of this device.",
   "828a2b529ed8ec8d": "T3 Code is not allowed to send notifications on this device",
   "fad97d0c80775d5d": "To hear when an agent needs you, allow notifications for T3 Code in the settings of this device or browser.",
   "1344aaa3860ecdd0": "T3 Code is not allowed to use this device's microphone",

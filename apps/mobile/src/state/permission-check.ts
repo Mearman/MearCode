@@ -14,11 +14,10 @@ import { readNativeRequestBlock } from "../native/requestBlock";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
 
-// Android says "denied" of notifications that were never asked for too, but can still ask then.
 // A permission that cannot be read is not known to be denied.
-const isDenied = (read: Promise<{ readonly status: string; readonly canAskAgain: boolean }>) =>
+const isDenied = (read: Promise<{ readonly status: string }>) =>
   read.then(
-    ({ status, canAskAgain }) => status === "denied" && !canAskAgain,
+    ({ status }) => status === "denied",
     () => false,
   );
 
@@ -31,12 +30,17 @@ export const permissionCheck = createPermissionCheck({
       { environmentId, input: {} },
       { reportFailure: false },
     ),
-  readDenied: async (entries) => {
+  readDevice: async (entries) => {
     const [localNetwork, notifications, microphone, camera] = await Promise.all([
       readLocalNetworkBlock(localNetworkAddresses(entries), (address) =>
         readNativeRequestBlock(address, true).then(nativeRequestBlock, () => null),
       ),
-      isDenied(Notifications.getPermissionsAsync()),
+      // Android also says "denied" of notifications that were never asked for, but can ask then.
+      isDenied(
+        Notifications.getPermissionsAsync().then((permission) =>
+          permission.canAskAgain ? { status: "undetermined" } : permission,
+        ),
+      ),
       isDenied(getRecordingPermissionsAsync()),
       isDenied(Camera.getCameraPermissionsAsync()),
     ]);
@@ -45,6 +49,6 @@ export const permissionCheck = createPermissionCheck({
     if (notifications) denied.push("notifications");
     if (microphone) denied.push("microphone");
     if (camera) denied.push("camera");
-    return denied;
+    return { denied };
   },
 });

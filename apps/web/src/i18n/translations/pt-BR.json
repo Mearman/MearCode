@@ -13329,6 +13329,7 @@
   "ac2f19c5b8c88927": "Redefinir salvar conversas antes de abri-las para o padrão",
   "4e4c0f3d211a6a77": "offline cache pré-carregar segundo plano dados largura de banda",
   "755a9fb6e4a22de6": ["Não foi possível listar as threads salvas: ", ["cause"]],
+  "5c6c9ddeaeef1e49": "O T3 Code não consegue saber se as notificações são permitidas aqui. Verifique nas configurações deste dispositivo.",
   "828a2b529ed8ec8d": "O T3 Code não tem permissão para enviar notificações neste dispositivo",
   "fad97d0c80775d5d": "Para saber quando um agente precisa de você, permita as notificações do T3 Code nas configurações deste dispositivo ou navegador.",
   "1344aaa3860ecdd0": "O T3 Code não tem permissão para usar o microfone deste dispositivo",

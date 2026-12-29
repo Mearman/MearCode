@@ -13622,6 +13622,7 @@
   "ac2f19c5b8c88927": "Threads vor dem Öffnen speichern auf Standard zurücksetzen",
   "4e4c0f3d211a6a77": "offline Zwischenspeicher vorab laden Hintergrund Daten Bandbreite",
   "755a9fb6e4a22de6": ["Die gespeicherten Threads konnten nicht aufgelistet werden: ", ["cause"]],
+  "5c6c9ddeaeef1e49": "T3 Code kann nicht erkennen, ob Benachrichtigungen hier erlaubt sind. Prüfe das in den Einstellungen dieses Geräts.",
   "828a2b529ed8ec8d": "T3 Code darf auf diesem Gerät keine Benachrichtigungen senden",
   "fad97d0c80775d5d": "Damit du erfährst, wann ein Agent dich braucht, erlaube Benachrichtigungen für T3 Code in den Einstellungen dieses Geräts oder Browsers.",
   "1344aaa3860ecdd0": "T3 Code darf das Mikrofon dieses Geräts nicht verwenden",

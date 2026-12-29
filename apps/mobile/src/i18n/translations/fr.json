@@ -8517,6 +8517,7 @@
   "33312173e5d08a50": [["label"], ", fils en cours affichés"],
   "c04f288910b851ca": "Enregistrer les fils avant de les ouvrir",
   "e2bf4a2fefae6574": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Consomme plus de données.",
+  "5c6c9ddeaeef1e49": "T3 Code ne peut pas savoir si les notifications sont autorisées ici. Vérifiez-le dans les réglages de cet appareil.",
   "f996f067d82be6e0": "Vérification des autorisations",
   "828a2b529ed8ec8d": "T3 Code n’est pas autorisé à envoyer des notifications sur cet appareil",
   "fad97d0c80775d5d": "Pour savoir quand un agent a besoin de vous, autorisez les notifications de T3 Code dans les réglages de cet appareil ou de ce navigateur.",

@@ -13105,6 +13105,7 @@
   "ac2f19c5b8c88927": "Återställ spara trådar innan du öppnar dem till standard",
   "4e4c0f3d211a6a77": "offline cache förladda bakgrund data bandbredd",
   "755a9fb6e4a22de6": ["Det gick inte att lista de sparade trådarna: ", ["cause"]],
+  "5c6c9ddeaeef1e49": "T3 Code kan inte se om aviseringar är tillåtna här. Kontrollera det i enhetens inställningar.",
   "828a2b529ed8ec8d": "T3 Code får inte skicka aviseringar på den här enheten",
   "fad97d0c80775d5d": "Tillåt aviseringar för T3 Code i inställningarna för den här enheten eller webbläsaren om du vill veta när en agent behöver dig.",
   "1344aaa3860ecdd0": "T3 Code får inte använda enhetens mikrofon",
