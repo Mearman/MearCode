@@ -1572,9 +1572,8 @@ export function createThreadOutboxDelivery(): {
         const inputs = appAtomRegistry.get(deliveryInputsAtom);
         const queue = inputs.queuedMessagesByThreadKey[threadKey] ?? [];
         const step = nextStep(threadKey, queue, inputs);
-        for (const { messageId } of queue) {
-          if (step._tag !== "Dispatch" || step.messageId !== messageId) waited.add(messageId);
-        }
+        // One that only follows another out goes as it was pressed, as before.
+        if (step._tag !== "Dispatch") for (const { messageId } of queue) waited.add(messageId);
         if (step._tag === "Backoff") {
           scheduleRetry(step.messageId);
           return;
@@ -1611,7 +1610,7 @@ export function createThreadOutboxDelivery(): {
         );
         if (sent) clearRetry(step.messageId);
         else {
-          waited.add(step.messageId);
+          for (const { messageId } of queue) waited.add(messageId);
           scheduleRetry(step.messageId);
         }
       }),

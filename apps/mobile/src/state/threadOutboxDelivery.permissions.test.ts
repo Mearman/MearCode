@@ -605,6 +605,27 @@ describe("a message that could not go as it was pressed", () => {
   });
 });
 
+it("two quick sends on a live link both go with the mode they were pressed with", async () => {
+  setOperateGrant("secondary", true);
+  startDelivery();
+  await Promise.all([
+    state.manager.enqueue(message({ dispatchMode: "auto" })),
+    state.manager.enqueue(
+      message({
+        dispatchMode: "steer",
+        messageId: MessageId.make("second"),
+        commandId: CommandId.make("second"),
+        createdAt: "2026-09-05T00:00:01.000Z",
+      }),
+    ),
+  ]);
+  await vi.waitFor(() => expect(remaining()).toEqual([]));
+  expect(state.start.mock.calls.map(([call]) => call.input.dispatchMode)).toEqual([
+    "auto",
+    "steer",
+  ]);
+});
+
 describe("compaction before a queued send", () => {
   const compactTurn = {
     commandId: "command:compact",
