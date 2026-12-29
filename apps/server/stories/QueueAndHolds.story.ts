@@ -1034,6 +1034,42 @@ describe("Spec: Queue and Holds", () => {
     );
   });
 
+  it.effect(
+    "a refused continuation releases its agent message over a compaction cut before",
+    () => {
+      const story = Story.make({
+        name: "idle-compaction-refused-continuation",
+        continueThreadsAfterServerUpdate: true,
+        providers: { claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true } },
+      });
+      const t1 = Thread.ref("compaction-refused-continuation");
+      return story(
+        Story.runningTurn(t1, "work"),
+        Story.emit(
+          Provider.backgroundTasks(t1, [
+            { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+          ]),
+        ),
+        Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+        Story.when(Thread.send(t1, "/compact", { idleCompaction: "onReturn" })),
+        Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
+
+        // The first restart ends the compaction as done and continues the lost work.
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+        Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
+        Story.when(Thread.queue(t1, "report back", { createdBy: "agent", creationSource: "mcp" })),
+
+        // The second cuts that continuation before it starts, and the snooze refuses the next one.
+        Story.reconcile("startup", {
+          abortInFlightCalls: true,
+          beforeEffects: [Thread.snooze(t1, "2100-01-01T00:00:00.000Z")],
+        }),
+        Story.turnStarts(t1, /report back/),
+        Story.emit(Provider.turnCompleted(t1)),
+      );
+    },
+  );
+
   it.effect("a self-sent compaction that failed releases no message held before it", () => {
     const story = Story.make({ name: "queue-held-before-idle-compaction" });
     const t1 = Thread.ref("held-before-compaction");

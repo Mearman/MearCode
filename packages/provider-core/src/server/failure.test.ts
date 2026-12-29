@@ -236,6 +236,22 @@ it("classes a start that a usage limit refused by that limit, whatever its calle
   const failure = makeProviderFailure({ cause: Cause.fail(cause), class: "provider_error" });
   assert.deepInclude(failure, { class: "usage_limit", resetAt });
   assert.notInclude(failure.message, "private detail");
+
+  const named = makeProviderFailure({
+    cause: new ProviderAdapter.ProviderAdapterTurnStartError({
+      ...cause,
+      usageLimit: {
+        resetAt: null,
+        code: "sharing_limit",
+        message: "Your sharing limit is reached.",
+      },
+    }),
+  });
+  assert.deepInclude(named, {
+    class: "usage_limit",
+    code: "sharing_limit",
+    message: "Your sharing limit is reached.",
+  });
 });
 
 it("surfaces Codex managed requirements rejections for simple and compound policy variants", () => {
