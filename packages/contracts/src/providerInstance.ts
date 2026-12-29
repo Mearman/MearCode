@@ -100,7 +100,8 @@ const InstanceQuota = Schema.Struct({
       (quota.reserveOwner === "instance" &&
         quota.dedicated_for !== undefined &&
         quota.borrow_policy.projects.length > 0 &&
-        !quota.borrow_policy.projects.includes("*")) ||
+        !quota.borrow_policy.projects.includes("*") &&
+        !quota.borrow_policy.projects.includes(quota.dedicated_for)) ||
       "Borrowing needs a dedicated instance-owned reserve and explicit projects.",
   ),
 );
@@ -185,3 +186,23 @@ export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
 /** Driver-kind ids keep stored selections routable without migration. */
 export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
   ProviderInstanceId.make(driver);
+
+/** A source account is one reserve even if several instances refer to it. */
+export const ProviderInstanceConfigs = Schema.Record(
+  ProviderInstanceId,
+  ProviderInstanceConfig,
+).check(
+  Schema.makeFilter((instances) => {
+    const owners = new Map<string, string>();
+    for (const instance of Object.values(instances)) {
+      const quota = instance.quota;
+      if (!quota?.source || !quota.reserveOwner) continue;
+      const id = JSON.stringify([quota.source.id, quota.source.account]);
+      const owner = owners.get(id);
+      if (owner && (owner !== quota.reserveOwner || owner === "instance"))
+        return "A quota source account may have only one reserve owner.";
+      owners.set(id, quota.reserveOwner);
+    }
+    return true;
+  }),
+);

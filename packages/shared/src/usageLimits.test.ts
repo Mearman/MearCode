@@ -1480,3 +1480,29 @@ describe("new thread quota groups", () => {
     },
   );
 });
+
+it("keeps a closed dedicated instance out of defaults and explicit choices for another project", () => {
+  const instanceId = ProviderInstanceId.make("dedicated");
+  const driver = ProviderDriverKind.make("codex");
+  const selection = { instanceId, model: "test" };
+  const defaults = {
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [instanceId]: { driver, quota: { group: "shared", dedicated_for: "owner" } },
+      },
+    },
+    defaultSelection: selection,
+    fallbackSelection: null,
+    projectId: ProjectId.make("other"),
+    providers: [provider({ instanceId })],
+    now,
+  };
+  expect(resolveNewThreadModelSelection(defaults).selection).toBeNull();
+  expect(
+    resolveNewThreadModelSelection({ ...defaults, explicitSelection: selection }).selection,
+  ).toBeNull();
+  expect(
+    resolveNewThreadModelSelection({ ...defaults, projectId: ProjectId.make("owner") }).selection,
+  ).toBe(selection);
+});

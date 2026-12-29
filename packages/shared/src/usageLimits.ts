@@ -183,6 +183,7 @@ function forecastScore(
     if (window.kind !== "session" && window.kind !== "weekly") continue;
     if (window.modelIds && !window.modelIds.includes(model)) continue;
     if (!windowLimitsModel(window, model)) continue;
+    if (window.scope && !scopeToken(model).includes(scopeToken(window.scope))) continue;
     const age = now - Date.parse(window.observedAt ?? limits.checkedAt);
     if (!(age >= 0 && age <= MAX_READING_AGE) || !window.resetsAt) return undefined;
     const hours = (Date.parse(window.resetsAt) - now) / HOUR_MS;
@@ -195,11 +196,18 @@ function forecastScore(
         return undefined;
       if (
         window.kind === "weekly" &&
-        (window.burnPerHour === undefined || remaining <= demand + policy.reserve_7d_percent)
+        (window.burnPerHour === undefined ||
+          window.hasTrend === false ||
+          remaining <= demand + policy.reserve_7d_percent)
       )
         return undefined;
     }
-    if (!window.modelIds && !window.id.startsWith("seven_day_") && !window.id.includes("/")) {
+    if (
+      !window.scope &&
+      !window.modelIds &&
+      !window.id.startsWith("seven_day_") &&
+      !window.id.includes("/")
+    ) {
       weekly ||= window.kind === "weekly";
       session ||= window.kind === "session";
     }
@@ -219,16 +227,26 @@ export function resolveNewThreadModelSelection(input: {
 }) {
   const selection = input.explicitSelection ?? input.defaultSelection;
   const unchanged = { selection, fallback: null };
-  if (input.explicitSelection || !selection) return unchanged;
+  if (!selection) return unchanged;
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
   const window = exhaustedUsageWindow(provider, input.now, selection.model);
   const settings = input.settings;
   const projectId = input.projectId ?? null;
   const quota = settings?.providerInstances[selection.instanceId]?.quota;
+  const dedicated = quota?.dedicated_for !== undefined && quota.dedicated_for !== projectId;
+  const blocked =
+    dedicated &&
+    (!provider ||
+      !settings ||
+      !resolveProjectProviderInstanceEnabled(settings, projectId, selection.instanceId) ||
+      forecastScore(provider, selection.model, input.now, settings, projectId) === undefined);
+  const denied = { selection: null, fallback: null, balanced: true };
+  if (input.explicitSelection) return blocked ? denied : unchanged;
   if (quota && provider && settings && (window || quota.dedicated_for !== projectId)) {
-    let best = window
-      ? Number.NEGATIVE_INFINITY
-      : forecastScore(provider, selection.model, input.now, settings, projectId);
+    let best =
+      window || blocked
+        ? Number.NEGATIVE_INFINITY
+        : forecastScore(provider, selection.model, input.now, settings, projectId);
     let chosen = provider;
     for (const candidate of input.providers) {
       const policy = settings.providerInstances[candidate.instanceId]?.quota;
@@ -261,6 +279,7 @@ export function resolveNewThreadModelSelection(input: {
       };
     }
   }
+  if (blocked) return denied;
   if (!input.fallbackSelection) return unchanged;
   const fallback = input.providers.find(
     (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
