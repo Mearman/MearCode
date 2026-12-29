@@ -681,6 +681,7 @@ function OpenCommandPaletteContent() {
     );
     return [...actions, ...projectItems, ...threadItems];
   }, [
+    lowDataWaits,
     activeThread,
     activeThreadRef,
     boringSidebarEnabled,

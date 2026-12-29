@@ -614,6 +614,7 @@ export function CommandPalette(props: {
     );
     return [...actions, ...projectItems, ...threadItems];
   }, [
+    lowDataWaits,
     selectTab,
     activeThread,
     activeThreadRef,
