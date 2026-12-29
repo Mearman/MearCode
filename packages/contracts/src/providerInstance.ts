@@ -180,15 +180,8 @@ export const ProviderInstanceMutation = Schema.Union([
 ]);
 export type ProviderInstanceMutation = typeof ProviderInstanceMutation.Type;
 
-export const ProviderInstanceConfigMap = Schema.Record(ProviderInstanceId, ProviderInstanceConfig);
-export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
-
-/** Driver-kind ids keep stored selections routable without migration. */
-export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
-  ProviderInstanceId.make(driver);
-
 /** A source account is one reserve even if several instances refer to it. */
-export const ProviderInstanceConfigs = Schema.Record(
+export const ProviderInstanceConfigMap = Schema.Record(
   ProviderInstanceId,
   ProviderInstanceConfig,
 ).check(
@@ -206,3 +199,8 @@ export const ProviderInstanceConfigs = Schema.Record(
     return true;
   }),
 );
+export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
+
+/** Driver-kind ids keep stored selections routable without migration. */
+export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
+  ProviderInstanceId.make(driver);

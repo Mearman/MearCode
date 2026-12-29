@@ -60,7 +60,7 @@ import {
 } from "./preview.ts";
 import {
   ProviderInstanceConfig,
-  ProviderInstanceConfigs,
+  ProviderInstanceConfigMap,
   ProviderInstanceId,
   ProviderDriverKind,
 } from "./providerInstance.ts";
@@ -1801,7 +1801,7 @@ export const ServerSettings = Schema.Struct({
   ),
 
   // Schema.Unknown preserves unknown-driver configs across versions; see providerInstance.ts.
-  providerInstances: ProviderInstanceConfigs.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  providerInstances: ProviderInstanceConfigMap.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   sourceControlHosts: Schema.Record(Schema.String, SourceControlHostSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -2540,7 +2540,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sourceControlHosts: Schema.optionalKey(Schema.Record(Schema.String, SourceControlHostSettings)),
   offeredSourceControlProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   // Replace whole maps to avoid half-merged driver configs.
-  providerInstances: Schema.optionalKey(ProviderInstanceConfigs),
+  providerInstances: Schema.optionalKey(ProviderInstanceConfigMap),
   // Merge per source to avoid racing other edits; null removes an entry.
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),

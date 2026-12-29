@@ -19,9 +19,10 @@ const SPEED_COMPATIBLE_SINCE_VERSION = 4;
  * replace it, dropping saved usage for deleted transcripts. Separate files keep
  * the newer one; older files are removed once it is saved.
  */
-export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v23.json";
+export const SCAN_CACHE_FILE_NAME = `usage-scan-cache-v${USAGE_SCAN_CACHE_VERSION}.json`;
 /** Older versions that saved a `.changes` file next to their snapshot. */
 export const LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES = [
+  "usage-scan-cache-v23.json",
   "usage-scan-cache-v22.json",
   "usage-scan-cache-v21.json",
   "usage-scan-cache-v20.json",
@@ -91,6 +92,7 @@ export function shareClaudeRecords(
       saved !== undefined &&
       saved.timestampMs === record.timestampMs &&
       saved.model === record.model &&
+      saved.repo === record.repo &&
       saved.speed === record.speed &&
       saved.rateModel === record.rateModel &&
       saved.modelCalls === record.modelCalls &&
@@ -520,7 +522,7 @@ export function decodeScanCache(
               ? `${dedupeKey.slice(0, -model.length)}${timestampMs}:${model}`
               : dedupeKey,
       };
-      if (typeof row[15] === "string") record.repo = row[15];
+      if (typeof row[15] === "string" && row[15].trim().length > 0) record.repo = row[15];
       if (rateModel !== undefined) record.rateModel = rateModel;
       if (cacheCreation1h > 0) record.cacheCreation1hTokens = cacheCreation1h;
       if (calls > 1) record.modelCalls = calls;
