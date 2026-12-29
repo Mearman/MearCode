@@ -5,8 +5,9 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 /**
- * Writes the in-repository Homebrew tap (Formula/, Casks/) and Scoop bucket (bucket/) for one
- * published fork release, from the release's SHA256SUMS.
+ * Writes the in-repository Homebrew tap (Formula/, Casks/) and Scoop bucket (bucket/) from the
+ * fork's published releases. Each platform names the newest release that has its files, because a
+ * release's macOS files are added after it is published.
  */
 
 const UNOFFICIAL =
@@ -18,46 +19,85 @@ export const FORMULA_PATH = "Formula/mearcode.rb";
 export const CASK_PATH = "Casks/mearcode-app.rb";
 export const SCOOP_PATH = "bucket/mearcode.json";
 
-export interface ReleaseInput {
+/** A release as GitHub's REST API lists it. */
+export interface ListedRelease {
+  readonly tag_name: string;
+  readonly draft: boolean;
+  readonly assets: ReadonlyArray<{
+    readonly name: string;
+    readonly state: string;
+    /** `sha256:<hex>`, which GitHub computes from the uploaded bytes. */
+    readonly digest: string | null;
+  }>;
+}
+
+export interface ManifestInput {
   /** `owner/name` of the repository whose releases hold the assets. */
   readonly repository: string;
-  /** Release tag, `v` followed by the version. */
-  readonly tag: string;
-  /** The release's `SHA256SUMS`: `<hex>  <asset name>` lines. */
-  readonly checksums: string;
+  readonly releases: ReadonlyArray<ListedRelease>;
   /** Where `<tag>/<asset>` is downloaded from; defaults to the repository's GitHub releases. */
   readonly downloadBaseUrl?: string | undefined;
 }
 
-/** The manifests of a release, keyed by repository path. Throws if an asset has no checksum. */
-export function renderPackageManifests(input: ReleaseInput): ReadonlyMap<string, string> {
-  const version = input.tag.replace(/^v/, "");
-  if (input.tag !== `v${version}` || version === "") {
-    throw new Error(`Release tag ${input.tag} is not v<version>.`);
-  }
-  const digests = new Map(
-    input.checksums
-      .split("\n")
-      .map((line) => /^([0-9a-f]{64}) [ *](.+)$/.exec(line))
-      .filter((match) => match !== null)
-      .map((match) => [match[2], match[1]] as const),
-  );
-  const sha = (asset: string): string => {
-    const digest = digests.get(asset);
-    if (digest === undefined) throw new Error(`SHA256SUMS of ${input.tag} has no ${asset}.`);
-    return digest;
+const cli = (version: string, target: string, extension = "tar.gz") =>
+  `t3-${version}-${target}.${extension}`;
+
+/** The manifests, keyed by repository path. Throws if no release has the files a platform needs. */
+export function renderPackageManifests(input: ManifestInput): ReadonlyMap<string, string> {
+  const newestFirst = input.releases
+    .filter(({ draft, tag_name }) => !draft && /^v\d+\.\d+\.\d+$/.test(tag_name))
+    .map(({ tag_name, assets }) => ({
+      version: tag_name.slice(1),
+      digests: new Map(
+        assets.flatMap(({ name, state, digest }) => {
+          const hex = /^sha256:([0-9a-f]{64})$/.exec(digest ?? "")?.[1];
+          return state === "uploaded" && hex !== undefined ? [[name, hex] as const] : [];
+        }),
+      ),
+    }))
+    .toSorted((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }));
+
+  /** The newest release holding every file `names` gives for its version. */
+  const newestWith = (...names: ReadonlyArray<(version: string) => string>) => {
+    const release = newestFirst.find(({ version, digests }) =>
+      names.every((name) => digests.has(name(version))),
+    );
+    if (release === undefined) {
+      throw new Error(
+        `No published release has ${names.map((name) => name("<version>")).join(" and ")}.`,
+      );
+    }
+    const { version, digests } = release;
+    return { version, sha: (name: (version: string) => string) => digests.get(name(version)) };
   };
+
+  const darwinCli = (version: string) => cli(version, "darwin-arm64");
+  const linuxArmCli = (version: string) => cli(version, "linux-arm64");
+  const linuxIntelCli = (version: string) => cli(version, "linux-x64");
+  const windowsArmCli = (version: string) => cli(version, "win32-arm64", "zip");
+  const windowsIntelCli = (version: string) => cli(version, "win32-x64", "zip");
+  const armDmg = (version: string) => `MearCode-${version}-arm64.dmg`;
+  const intelDmg = (version: string) => `MearCode-${version}-x64.dmg`;
+  // Linux names its AppImage without the version so the app can replace it in place.
+  const armAppImage = () => "MearCode-arm64.AppImage";
+  const intelAppImage = () => "MearCode-x86_64.AppImage";
+
+  const macCli = newestWith(darwinCli);
+  const linuxCli = newestWith(linuxArmCli, linuxIntelCli);
+  const windowsCli = newestWith(windowsArmCli, windowsIntelCli);
+  const armMacApp = newestWith(armDmg);
+  const intelMacApp = newestWith(intelDmg);
+  const linuxApp = newestWith(armAppImage, intelAppImage);
+
   const homepage = `https://github.com/${input.repository}`;
   const base = input.downloadBaseUrl ?? `${homepage}/releases/download`;
-  const cli = (target: string, extension = "tar.gz") => `t3-${version}-${target}.${extension}`;
-  const cliUrl = (target: string, extension?: string) =>
-    `${base}/${input.tag}/${cli(target, extension)}`;
+  const url = (version: string, name: (version: string) => string) =>
+    `${base}/v${version}/${name(version)}`;
 
   const formula = `# Written by scripts/mearcode-package-manifests.ts; do not edit by hand.
 class Mearcode < Formula
   desc "${SUMMARY}"
   homepage "${homepage}"
-  version "${version}"
   license "MIT"
 
   on_macos do
@@ -65,23 +105,27 @@ class Mearcode < Formula
     depends_on arch: :arm64
 
     on_arm do
-      url "${cliUrl("darwin-arm64")}"
-      sha256 "${sha(cli("darwin-arm64"))}"
+      version "${macCli.version}"
+      url "${url(macCli.version, darwinCli)}"
+      sha256 "${macCli.sha(darwinCli)}"
     end
     on_intel do
-      url "${cliUrl("darwin-arm64")}"
-      sha256 "${sha(cli("darwin-arm64"))}"
+      version "${macCli.version}"
+      url "${url(macCli.version, darwinCli)}"
+      sha256 "${macCli.sha(darwinCli)}"
     end
   end
 
   on_linux do
     on_arm do
-      url "${cliUrl("linux-arm64")}"
-      sha256 "${sha(cli("linux-arm64"))}"
+      version "${linuxCli.version}"
+      url "${url(linuxCli.version, linuxArmCli)}"
+      sha256 "${linuxCli.sha(linuxArmCli)}"
     end
     on_intel do
-      url "${cliUrl("linux-x64")}"
-      sha256 "${sha(cli("linux-x64"))}"
+      version "${linuxCli.version}"
+      url "${url(linuxCli.version, linuxIntelCli)}"
+      sha256 "${linuxCli.sha(linuxIntelCli)}"
     end
   end
 
@@ -108,17 +152,19 @@ class Mearcode < Formula
 end
 `;
 
-  // Linux names its AppImage without the version so the app can replace it in place.
   const cask = `# Written by scripts/mearcode-package-manifests.ts; do not edit by hand.
 cask "mearcode-app" do
-  version "${version}"
-  sha256 arm:          "${sha(`MearCode-${version}-arm64.dmg`)}",
-         intel:        "${sha(`MearCode-${version}-x64.dmg`)}",
-         arm64_linux:  "${sha("MearCode-arm64.AppImage")}",
-         x86_64_linux: "${sha("MearCode-x86_64.AppImage")}"
-
   on_macos do
     arch arm: "arm64", intel: "x64"
+
+    on_arm do
+      version "${armMacApp.version}"
+      sha256 "${armMacApp.sha(armDmg)}"
+    end
+    on_intel do
+      version "${intelMacApp.version}"
+      sha256 "${intelMacApp.sha(intelDmg)}"
+    end
 
     url "${base}/v#{version}/MearCode-#{version}-#{arch}.dmg"
 
@@ -128,6 +174,10 @@ cask "mearcode-app" do
   end
   on_linux do
     arch arm: "arm64", intel: "x86_64"
+
+    version "${linuxApp.version}"
+    sha256 arm64_linux:  "${linuxApp.sha(armAppImage)}",
+           x86_64_linux: "${linuxApp.sha(intelAppImage)}"
 
     url "${base}/v#{version}/MearCode-#{arch}.AppImage"
 
@@ -152,7 +202,7 @@ end
 
   const scoop = {
     "##": "Written by scripts/mearcode-package-manifests.ts; do not edit by hand.",
-    version,
+    version: windowsCli.version,
     description: SUMMARY,
     homepage,
     license: "MIT",
@@ -162,14 +212,14 @@ end
     ],
     architecture: {
       "64bit": {
-        url: cliUrl("win32-x64", "zip"),
-        hash: sha(cli("win32-x64", "zip")),
-        extract_dir: `t3-${version}-win32-x64`,
+        url: url(windowsCli.version, windowsIntelCli),
+        hash: windowsCli.sha(windowsIntelCli),
+        extract_dir: `t3-${windowsCli.version}-win32-x64`,
       },
       arm64: {
-        url: cliUrl("win32-arm64", "zip"),
-        hash: sha(cli("win32-arm64", "zip")),
-        extract_dir: `t3-${version}-win32-arm64`,
+        url: url(windowsCli.version, windowsArmCli),
+        hash: windowsCli.sha(windowsArmCli),
+        extract_dir: `t3-${windowsCli.version}-win32-arm64`,
       },
     },
     bin: [["t3.exe", "mearcode"]],
@@ -186,20 +236,22 @@ if (import.meta.main) {
   const { values } = NodeUtil.parseArgs({
     options: {
       repository: { type: "string" },
-      tag: { type: "string" },
-      checksums: { type: "string" },
+      // One release per line, as `gh api --paginate --jq '.[]'` prints them.
+      releases: { type: "string" },
       "download-base-url": { type: "string" },
       root: { type: "string", default: NodePath.resolve(import.meta.dirname, "..") },
     },
   });
-  const { repository, tag, checksums, root } = values;
-  if (repository === undefined || tag === undefined || checksums === undefined) {
-    throw new Error("--repository, --tag and --checksums are required.");
+  const { repository, releases, root } = values;
+  if (repository === undefined || releases === undefined) {
+    throw new Error("--repository and --releases are required.");
   }
   const manifests = renderPackageManifests({
     repository,
-    tag,
-    checksums: NodeFS.readFileSync(checksums, "utf8"),
+    releases: NodeFS.readFileSync(releases, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as ListedRelease), // GitHub's documented response shape.
     downloadBaseUrl: values["download-base-url"],
   });
   for (const [path, content] of manifests) {

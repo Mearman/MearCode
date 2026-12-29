@@ -16,7 +16,9 @@ export const BACKGROUND_WORK_REFUSALS = {
   freshSession:
     "The current session is still running background agents or commands, and a fresh session would end them. Wait for them to finish, or press Stop, then send the message again.",
   providerSwitch:
-    "The previous provider is still running background agents or commands, and switching would end them. Wait for them to finish, or press Stop, then send the message again.",
+    "The previous provider is still running background agents or commands, so the switch has to wait. Wait for them to finish, or press Stop, then send the message again.",
+  providerChange:
+    "The previous provider is still running background agents or commands, so the switch has to wait. Wait for them to finish, or press Stop, then try again.",
 } as const;
 
 const backgroundWorkRefusals: ReadonlySet<string> = new Set(

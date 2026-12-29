@@ -39,13 +39,13 @@ A stock server lists no message, so against one only the title and state show.
 
 ## Saving threads ahead of opening
 
-Unread and recent threads on every machine are saved ahead, not only those seen to stop working. This includes threads already idle when the app starts, threads that finished while it was closed, running threads on machines the person has not opened, and those left over when many stop at once. Settled and snoozed ones come last.
+When the person turns it on, unread and recent threads on every machine are saved ahead, not only those seen to stop working. This includes threads already idle when the app starts, threads that finished while it was closed, running threads on machines the person has not opened, and those left over when many stop at once. Settled and snoozed ones come last.
 
 - Fetching is a single bounded read. It is never a subscription, because a server treats a subscriber as someone watching and keeps the provider session loaded for them.
 - A copy of a running thread is a point in time with its position. It is marked as such, and opening it continues from there.
-- Fetching ahead has a byte budget for each link and gives way to everything above it.
+- Fetching ahead has a byte budget for each link and gives way to everything above it. A spent budget holds up neither a thread that waits for the person nor one that just finished, which is saved without this as well. Both count, and once a page was fetched in vain, broken off or whole, it is asked for again only within the budget. Failed answers for the same state of a thread that take less than 16 KiB together, such as errors, still pass a spent budget.
 - Copies have a size limit on the device. The least useful go first: old, read, settled. The open thread, threads waiting for the person and threads with unsent messages are not removed.
-- It can be turned off. The app then saves only what it saved before.
+- It is off until a person turns it on, on each device. Off, the app saves only what it saved before and removes nothing.
 
 ## Answering before history
 

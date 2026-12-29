@@ -125,6 +125,14 @@ active connections stay manageable without extending the credential's lifetime.
   the next open, and a reader saves it without a sequence check when it leaves, so a page the
   store refused could be written over a newer copy. The store replaces only an absent or older
   copy, or one with another `eventLogId`, checked at the write, because another tab can save in between.
+- [The page saver](../../packages/client-runtime/src/state/threadPageSaver.ts) decides which pages
+  to load ahead, and which copies to remove when they take too much room, by one order. Keep it
+  one: with two, a copy that is removed is the next to be fetched, and the budget goes on it for
+  ever. Whether a copy is current is read from a note beside it and never from the copy, so a store
+  must write both. A row that names a new run or request makes its copy old; streaming does not, or
+  a thread at work would be fetched with every change.
+- The transfer budget counts decompressed bytes, because a browser does not say what the link
+  carried. That is never less than what it did.
 - Attachment bytes travel on their own HTTP request, so a running upload must outlive a lost socket:
   on a link that drops often, an upload that starts over each time never finishes. Only its start
   needs the connection.

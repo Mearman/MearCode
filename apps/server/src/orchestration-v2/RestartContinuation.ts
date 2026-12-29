@@ -24,6 +24,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { neverStarted } from "@t3tools/shared/threadConversation";
 import {
   type BackgroundWorkLossCause,
   awaitingProviderThreadId,
@@ -36,7 +37,6 @@ import {
   isAwaitedWork,
   isRestartContinuationSource,
   isRestartNoteSource,
-  neverStarted,
   newerRunRan,
   restartCancelledBackgroundWorkNote,
   restartContinuationBlockReason,

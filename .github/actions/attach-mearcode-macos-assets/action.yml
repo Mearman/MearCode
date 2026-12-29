@@ -1,0 +1,65 @@
+name: Attach MearCode macOS assets
+description: Add one architecture's macOS files to a published MearCode release and its package manifests.
+inputs:
+  arch:
+    description: arm64 or x64
+    required: true
+  version:
+    description: The release's version, without the v
+    required: true
+  ref:
+    description: The commit the files were built from
+    required: true
+  dry-run:
+    description: Set to "true" to check the files and publish nothing
+    required: true
+  token:
+    description: A token that can write releases and main
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      uses: ./.github/actions/setup-ci-deps
+      with:
+        install: "false"
+
+    - name: Download the desktop files
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: desktop-mac-${{ inputs.arch }}
+        path: ${{ runner.temp }}/macos-assets
+
+    # There is no Intel CLI archive.
+    - name: Download the CLI archive
+      if: inputs.arch == 'arm64'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: cli-mac-arm64
+        path: ${{ runner.temp }}/macos-assets
+
+    # Running it again finishes what is left, so one retry covers a failed request.
+    - name: Add the files and their checksums
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        GH_TOKEN: ${{ inputs.token }}
+        REF: ${{ inputs.ref }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        assets() {
+          node scripts/mearcode-macos-assets.ts "$1" \
+            --version "$VERSION" --arch "$ARCH" --ref "$REF" --directory "$RUNNER_TEMP/macos-assets"
+        }
+        assets check
+        if [[ "$DRY_RUN" != "true" ]]; then
+          assets attach || { sleep 15; assets attach; }
+        fi
+
+    - name: Update the Homebrew tap
+      if: inputs.dry-run != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: bash scripts/mearcode-push-package-manifests.sh

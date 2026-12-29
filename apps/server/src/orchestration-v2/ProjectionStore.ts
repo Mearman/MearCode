@@ -1023,7 +1023,7 @@ export interface ProjectionStoreV2Shape {
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
-  /** The app-owned child threads that Stop can skip: no work of their own and no subagents. */
+  /** The app-owned child threads whose records leave Stop nothing to do: no work of their own and no subagents. */
   readonly listIdleAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
@@ -2025,6 +2025,17 @@ type PayloadRow = {
 
 type ThreadPayloadRow = PayloadRow & {
   readonly updated_at: string;
+};
+
+type ShellProviderSession = Pick<
+  OrchestrationV2ThreadProjection["providerSessions"][number],
+  "id" | "status"
+>;
+
+type ShellProviderThreadRow = PayloadRow & {
+  readonly thread_id: string;
+  /** Null when no session of this thread runs the provider thread. */
+  readonly session_status: ShellProviderSession["status"] | null;
 };
 
 type ShellPendingTurnItemRow = PayloadRow & {
@@ -3038,6 +3049,7 @@ export function threadShellFromProjection(
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
     providerThreads: projection.providerThreads,
+    bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
     turnItems: projection.turnItems,
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
@@ -11171,7 +11183,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.map((rows) => [...new Set(rows.map((row) => ThreadId.make(row.child_thread_id)))]),
         Effect.mapError(controlReadError(threadId)),
       );
-    // Stricter than Stop's own check, which still decides for every child this leaves out. A child
+    // Stricter than what Stop's own check reads from the records, which still decides for every child
+    // this leaves out. Stop asks the live sessions of the children listed here itself. A child
     // with a missing or unreadable thread row is left out too.
     const listIdleAppOwnedChildThreadIds: ProjectionStoreV2Shape["listIdleAppOwnedChildThreadIds"] =
       (threadId) =>
@@ -15137,17 +15150,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `;
 
     const selectShellProviderThreadRows = (threadIds?: ReadonlyArray<ThreadId>) =>
-      threadIds === undefined
-        ? sql<PayloadRow & { readonly thread_id: string }>`
-            SELECT thread_id, payload_json
-            FROM orchestration_v2_projection_provider_threads
-            WHERE thread_id IS NOT NULL
-          `
-        : sql<PayloadRow & { readonly thread_id: string }>`
-            SELECT thread_id, payload_json
-            FROM orchestration_v2_projection_provider_threads
-            WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
-          `;
+      sql<ShellProviderThreadRow>`
+        SELECT p.thread_id, p.payload_json, s.status AS session_status
+        FROM orchestration_v2_projection_provider_threads p
+        LEFT JOIN orchestration_v2_projection_provider_session_bindings b
+          ON b.provider_session_id = p.provider_session_id AND b.thread_id = p.thread_id
+        LEFT JOIN orchestration_v2_projection_provider_sessions s
+          ON s.provider_session_id = b.provider_session_id
+        WHERE ${threadIds === undefined ? sql`p.thread_id IS NOT NULL` : sql`p.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
+      `;
 
     const selectShellPendingTurnItemRows = (
       threadIds?: ReadonlyArray<ThreadId>,
@@ -15213,13 +15224,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const pendingBackgroundDataByThreadId = Effect.fn(
       "ProjectionStore.pendingBackgroundDataByThreadId",
     )(function* (input: {
-      readonly providerThreadRows: ReadonlyArray<PayloadRow & { readonly thread_id: string }>;
+      readonly providerThreadRows: ReadonlyArray<ShellProviderThreadRow>;
       readonly pendingTurnItemRows: ReadonlyArray<ShellPendingTurnItemRow>;
     }) {
       const providerThreadsByThreadId = new Map<
         ThreadId,
         Array<OrchestrationV2ThreadProjection["providerThreads"][number]>
       >();
+      const providerSessionsByThreadId = new Map<ThreadId, Array<ShellProviderSession>>();
       for (const row of input.providerThreadRows) {
         const providerThread = yield* decodeProviderThreadPayload(row.payload_json);
         const threadId =
@@ -15230,6 +15242,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const existing = providerThreadsByThreadId.get(threadId) ?? [];
         existing.push(providerThread);
         providerThreadsByThreadId.set(threadId, existing);
+        if (row.session_status !== null && providerThread.providerSessionId !== null) {
+          const sessions = providerSessionsByThreadId.get(threadId) ?? [];
+          sessions.push({ id: providerThread.providerSessionId, status: row.session_status });
+          providerSessionsByThreadId.set(threadId, sessions);
+        }
       }
 
       const pendingTurnItemsByThreadId = new Map<ThreadId, Array<ShellPendingTurnItem>>();
@@ -15249,7 +15266,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         pendingTurnItemsByThreadId.set(threadId, existing);
       }
 
-      return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
+      return { providerThreadsByThreadId, providerSessionsByThreadId, pendingTurnItemsByThreadId };
     });
 
     // Settlement and PR sweeps hold all matching rows. Drop unused fields before the
@@ -15398,11 +15415,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
             if (rows.length === 0) return [];
             const threadIds = rows.map((row) => ThreadId.make(row.thread_id));
-            const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
-              yield* pendingBackgroundDataByThreadId({
-                providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
-                pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds),
-              });
+            const {
+              providerThreadsByThreadId,
+              providerSessionsByThreadId,
+              pendingTurnItemsByThreadId,
+            } = yield* pendingBackgroundDataByThreadId({
+              providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
+              pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds),
+            });
             const candidates = yield* Effect.forEach(rows, (row) =>
               Effect.gen(function* () {
                 const swept = yield* readSweepThread(row);
@@ -15437,6 +15457,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                           ? null
                           : { id: latestRunId, ordinal: 0, status },
                       providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
+                      bound: {
+                        threadId: thread.id,
+                        providerSessions: providerSessionsByThreadId.get(thread.id) ?? [],
+                      },
                       turnItems: pendingTurnItemsByThreadId.get(thread.id) ?? [],
                       activeProviderThreadId: thread.activeProviderThreadId,
                       hasActiveRun: false,
@@ -15600,12 +15624,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ThreadId,
           ReadonlyArray<OrchestrationV2ThreadProjection["providerThreads"][number]>
         >;
+        readonly providerSessionsByThreadId: ReadonlyMap<
+          ThreadId,
+          ReadonlyArray<ShellProviderSession>
+        >;
         readonly pendingTurnItemsByThreadId: ReadonlyMap<
           ThreadId,
           ReadonlyArray<ShellPendingTurnItem>
         >;
       }) {
-        const { row, itemCount, providerThreadsByThreadId, pendingTurnItemsByThreadId } = input;
+        const {
+          row,
+          itemCount,
+          providerThreadsByThreadId,
+          providerSessionsByThreadId,
+          pendingTurnItemsByThreadId,
+        } = input;
         const thread = yield* decodeThreadRow(sql, ThreadId.make(row.thread_id), row);
         const latestUserAuthoredMessageAt = storedTime(row.latest_user_authored_message_at);
         const latestMessage =
@@ -15719,6 +15753,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ...derivePendingBackgroundWork({
             latestRun: latestRunForBackground,
             providerThreads,
+            bound: {
+              threadId: thread.id,
+              providerSessions: providerSessionsByThreadId.get(thread.id) ?? [],
+            },
             turnItems: pendingTurnItems,
             activeProviderThreadId: thread.activeProviderThreadId,
             hasActiveRun: row.active_run_id !== null,
@@ -16211,14 +16249,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             return { threadRows, providerThreadRows, pendingTurnItemRows };
           }),
         );
-        const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
-          yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
+        const {
+          providerThreadsByThreadId,
+          providerSessionsByThreadId,
+          pendingTurnItemsByThreadId,
+        } = yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
         const threads = yield* Effect.forEach(threadRows, (row) =>
           shellThreadStateFromRow({
             row,
             // Awareness never consumes timeline counts or inherited fork history.
             itemCount: 0,
             providerThreadsByThreadId,
+            providerSessionsByThreadId,
             pendingTurnItemsByThreadId,
           }).pipe(
             Effect.map((state): AgentAwarenessThread => ({

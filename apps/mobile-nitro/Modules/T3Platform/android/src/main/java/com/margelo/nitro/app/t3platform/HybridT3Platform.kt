@@ -294,6 +294,9 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     AndroidDeviceSignals.networkPathListener = listener
   }
 
+  override fun readRequestBlock(address: String, localNetwork: Boolean): Promise<String?> =
+    Promise.async { T3RequestBlock.read(address) }
+
   override fun openURL(url: String): Promise<Boolean> =
     Promise.async {
       try {

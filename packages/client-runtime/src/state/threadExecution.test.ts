@@ -399,7 +399,11 @@ describe("thread execution presentation", () => {
     const { requests, runId, held, unreadableFields, expected } = input;
     expect(
       canResumeThread(
-        { thread: { ...v2Projection.thread, unreadableFields }, runtimeRequests: requests },
+        {
+          ...v2Projection,
+          thread: { ...v2Projection.thread, unreadableFields },
+          runtimeRequests: requests,
+        },
         runId === null ? null : RunId.make(runId),
         held,
       ),

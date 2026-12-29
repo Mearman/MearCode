@@ -29,6 +29,13 @@ export interface ClientCacheSummaryRow {
   readonly payloadBytes: number;
 }
 
+/** A saved thread's row, without its payload, and the note beside it when there is one. */
+export interface ThreadCacheRow {
+  readonly cacheKey: string;
+  readonly payloadBytes: number;
+  readonly note: string | null;
+}
+
 export interface StoredPreferencesJson {
   readonly payload: string;
   readonly updatedAt: number;
@@ -50,6 +57,7 @@ const MobileDatabaseOperation = Schema.Literals([
   "migrate",
   "load-cache",
   "list-cache",
+  "list-thread-cache",
   "save-cache",
   "remove-cache",
   "clear-cache-kind",
@@ -87,6 +95,10 @@ export class MobileDatabase extends Context.Service<
     readonly listCache: (
       kind: ClientCacheKind,
     ) => Effect.Effect<ReadonlyArray<string>, MobileDatabaseError>;
+    /** Reads no payload but the notes. */
+    readonly listThreadCache: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<ReadonlyArray<ThreadCacheRow>, MobileDatabaseError>;
     readonly saveCache: (
       environmentId: EnvironmentId,
       kind: ClientCacheKind,
@@ -242,6 +254,27 @@ const makeLazy = Effect.gen(function* () {
             kind,
           ),
         ).pipe(Effect.map((rows) => rows.map((row) => row.payload))),
+      ),
+      listThreadCache: Effect.fn("MobileDatabase.listThreadCache")((environmentId) =>
+        withDatabase("list-thread-cache", (database) =>
+          database.getAllAsync<ThreadCacheRow>(
+            // Without a cast, SQLite takes the length of a packed copy from its header.
+            `SELECT
+               copy.cache_key AS cacheKey,
+               LENGTH(copy.payload) AS payloadBytes,
+               note.payload AS note
+             FROM client_cache AS copy
+             LEFT JOIN client_cache AS note
+               ON note.environment_id = copy.environment_id
+               AND note.kind = 'thread'
+               AND note.cache_key = copy.cache_key || ':note'
+             WHERE copy.environment_id = ?
+               AND copy.kind = 'thread'
+               AND copy.cache_key NOT LIKE '%:stamp'
+               AND copy.cache_key NOT LIKE '%:note'`,
+            environmentId,
+          ),
+        ),
       ),
       saveCache: Effect.fn("MobileDatabase.saveCache")(
         (environmentId, kind, cacheKey, schemaVersion, payload) =>

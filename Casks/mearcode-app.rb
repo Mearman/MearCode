@@ -1,10 +1,10 @@
 # Written by scripts/mearcode-package-manifests.ts; do not edit by hand.
 cask "mearcode-app" do
-  version "0.29.0"
-  sha256 arm:          "d0fc8f964377875bd2587ff402a56530c5bf6617a9ab90acecd3f989211d9385",
-         intel:        "1ae886e65b51d93f4f7552a708af497450058647e39b353cb1c5be78b11b1886",
-         arm64_linux:  "07a756af19b257698ecc6ff6611c844f20e58c215c4364080fe9d19d57b2d63d",
-         x86_64_linux: "f7ae9a7b8237aaac621a829858f50c4a1539046f188a4023c80d064814edcada"
+  version "0.31.0"
+  sha256 arm:          "11bddb86bd73b1c7083c6b972d6eb0f27adb187154a1ab7030d0d5d989244774",
+         intel:        "2f293b859f9fbae40ab5ec11054627359c720e96526bdcd714c9c647ba1df9b8",
+         arm64_linux:  "a6181b4b8008a9fe37fb3a5a560139fd6a001692f0f3f724086f0a5932d5ddd2",
+         x86_64_linux: "c2679ca824b4018eb87073ded5a13989b772c58f824f7868ba1b1d4cd5179490"
 
   on_macos do
     arch arm: "arm64", intel: "x64"

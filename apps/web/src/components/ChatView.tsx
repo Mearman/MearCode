@@ -451,6 +451,9 @@ import {
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
+import type { HeldProviderSettings } from "@t3tools/client-runtime/state/queue-hold";
+import { QueueHoldLine } from "./chat/QueueHoldLine";
+import { useHeldRunsBanner } from "./chat/useHeldRunsBanner";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
@@ -3269,6 +3272,12 @@ export default function ChatView(props: ChatViewProps) {
     providerStatuses,
     canOperateThread,
   );
+  const heldRunsBanner = useHeldRunsBanner({
+    environmentId,
+    threadId: isServerThread ? (activeThread?.id ?? null) : null,
+    providers: providerStatuses,
+    enabled: canOperateThread && !activeEnvironmentUnavailable,
+  });
   const composerBannerItems = (() => {
     const handoffItems = [threadHandoffBannerItem, unreadableThreadBannerItem].filter(
       (item) => item !== null,
@@ -4042,12 +4051,27 @@ export default function ChatView(props: ChatViewProps) {
       .join(" · ") || null;
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
+  const showsQueueHold = hasQueuedTurns || hasHeldQueuedRuns;
+  const openHeldProviderSettings = ({ projectId, instanceId }: HeldProviderSettings) => {
+    void navigate({
+      to: "/settings/providers",
+      search: {
+        // Naming both leaves no scope over from an earlier visit to Settings.
+        machine: environmentId,
+        project:
+          projectId === null || activeProject === null
+            ? undefined
+            : deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings),
+        instanceId,
+      },
+    });
+  };
   const timelineFooter =
     !mergeBackPending &&
     !hasThreadNow &&
     threadStatusLine === null &&
     pendingGuestMessageCount === 0 &&
-    !hasQueuedTurns &&
+    !showsQueueHold &&
     missingWorkspace === null ? (
       pendingHandoff
     ) : (
@@ -4065,6 +4089,19 @@ export default function ChatView(props: ChatViewProps) {
             threadRef={scopeThreadRef(activeThread.environmentId, activeThread.id)}
             onImageExpand={onExpandTimelineImageStable}
             onFileOpen={openFileAttachmentStable}
+          />
+        ) : null}
+        {showsQueueHold && isServerThread && activeThread ? (
+          <QueueHoldLine
+            key={`queue-hold:${routeThreadKey}`}
+            environmentId={activeThread.environmentId}
+            threadId={activeThread.id}
+            serverConfig={serverConfig && { ...serverConfig, providers: providerStatuses }}
+            canOperateThread={canOperateThread}
+            disabled={isSendBusy || isResuming || activeEnvironmentUnavailable}
+            workspaceMissing={missingWorkspace !== null}
+            onContinueThread={onComposerResumeStable}
+            onOpenProviderSettings={openHeldProviderSettings}
           />
         ) : null}
         {hasQueuedTurns ? queuedRunsControl : null}
@@ -4687,6 +4724,7 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}
+                                heldRunsBanner={heldRunsBanner}
                                 bannerItems={
                                   isDraftHeroState || composerBannerItems.length === 0
                                     ? EMPTY_COMPOSER_BANNER_ITEMS

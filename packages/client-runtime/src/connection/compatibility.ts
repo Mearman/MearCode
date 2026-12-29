@@ -25,12 +25,14 @@ export function orchestrationProtocolCompatibilityError(
         ...translatableDetail(
           msg`This client is not supported by this server. Update your app or use a compatible release to connect to ${{ host: descriptor.label }}.`,
         ),
+        failureCause: "app_outdated",
       })
     : new ConnectionBlockedError({
         reason: "unsupported",
         ...translatableDetail(
           msg`This client requires a newer server. Update T3 Code on ${{ host: descriptor.label }} to connect.`,
         ),
+        failureCause: "host_outdated",
         ...(canSelfUpdate(descriptor) ? { serverUpdateRequired: true } : {}),
       });
 }

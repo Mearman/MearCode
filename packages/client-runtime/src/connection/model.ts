@@ -4,6 +4,7 @@ import { RelayEnvironmentEndpointFailure } from "@t3tools/contracts/relay";
 import * as Schema from "effect/Schema";
 
 import { MarkedText } from "../errors/translatable.ts";
+import { RequestBlockCause } from "../rpc/requestBlock.ts";
 
 const ConnectionTargetBase = {
   environmentId: EnvironmentId,
@@ -98,6 +99,9 @@ export const ConnectionFailureCause = Schema.Literals([
   "tunnel_not_enabled",
   "approval_pending",
   "sign_in_missing",
+  "app_outdated",
+  "host_outdated",
+  ...RequestBlockCause.literals,
 ]);
 export type ConnectionFailureCause = typeof ConnectionFailureCause.Type;
 

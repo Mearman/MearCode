@@ -84,12 +84,24 @@ export const layer: Layer.Layer<
         threadId: ThreadId,
         options?: ThreadSnapshotLoader.ThreadSnapshotLoadOptions,
       ) {
+        const { onResponse, onBytes } = options ?? {};
+        const countedClient =
+          onResponse === undefined && onBytes === undefined
+            ? httpClient
+            : HttpClient.transformResponse(
+                httpClient,
+                Effect.tap((response) => {
+                  onResponse?.();
+                  return Effect.map(response.arrayBuffer, (body) => onBytes?.(body.byteLength));
+                }),
+              );
         return fetchEnvironmentBoundedThreadSnapshot({
           prepared,
           threadId,
           signer,
           remoteAuthorization,
           ...(options?.deferTurns === undefined ? {} : { deferTurns: options.deferTurns }),
+          ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
           ...(options?.historyGap === undefined ? {} : { historyGap: options.historyGap }),
         }).pipe(
           Effect.map((bounded): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({
@@ -109,7 +121,7 @@ export const layer: Layer.Layer<
                 : { historyGapCursor: bounded.historyGapCursor }),
             },
           })),
-          Effect.provideService(HttpClient.HttpClient, httpClient),
+          Effect.provideService(HttpClient.HttpClient, countedClient),
           Effect.catchTags({
             EnvironmentResourceNotFoundError: () =>
               Effect.logDebug(

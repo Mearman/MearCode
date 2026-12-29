@@ -81,6 +81,15 @@ export function cliArchivePlatformKey(
   return CLI_ARCHIVE_PLATFORM_KEYS.find((candidate) => candidate === key);
 }
 
+/** The archive a server installs, from the platform its environment descriptor reports. */
+export function serverArchivePlatformKey(platform: {
+  readonly os: "darwin" | "linux" | "windows" | "unknown";
+  readonly arch: string;
+}): CliArchivePlatformKey | undefined {
+  if (platform.os === "unknown") return undefined;
+  return cliArchivePlatformKey(platform.os === "windows" ? "win32" : platform.os, platform.arch);
+}
+
 /** Use System32 bsdtar on Windows; Git-for-Windows GNU tar cannot open zip archives. */
 export function cliArchiveTarCommand(
   platform: NodeJS.Platform,
@@ -142,6 +151,21 @@ export function parseChecksums(text: string): ReadonlyMap<string, string> {
     }
   }
   return checksums;
+}
+
+/** Where `repository`'s release `version` lists the checksum of every file it can serve. */
+export function cliReleaseChecksumsUrl(version: string, repository: string): string {
+  const base = `${cliReleasesPageUrl(repository)}/download`;
+  return cliReleaseAssetUrl(version, CLI_RELEASE_CHECKSUMS_FILE, base);
+}
+
+/** Whether a release's `SHA256SUMS` lists the archive `platformKey` installs. */
+export function checksumsListArchive(
+  checksums: string,
+  version: string,
+  platformKey: CliArchivePlatformKey,
+): boolean {
+  return parseChecksums(checksums).has(cliArchiveFileName(version, platformKey));
 }
 
 export type CliReleaseChannel = "stable" | "nightly" | "preview";
@@ -217,20 +241,31 @@ export function cliReleaseIndexPageUrl(
   return `https://api.github.com/repos/${repository}/releases?per_page=${pageSize}&page=${page}`;
 }
 
-/** Draft assets are not publicly downloadable; include them only when authenticated. */
+/**
+ * Draft assets are not publicly downloadable; include them only when authenticated. `archive` skips
+ * a release listed without that machine's archive: macOS archives can arrive after their release.
+ */
 export function newestCliReleaseVersion(
   releases: ReadonlyArray<{
     readonly tag_name: string;
     readonly draft?: boolean | undefined;
+    readonly assets?: ReadonlyArray<{ readonly name: string }> | undefined;
   }>,
   channel: CliReleaseChannel,
-  options?: { readonly includeDrafts?: boolean },
+  options?: {
+    readonly includeDrafts?: boolean;
+    readonly archive?: CliArchivePlatformKey | undefined;
+  },
 ): string | undefined {
   for (const release of releases) {
     if (release.draft && options?.includeDrafts !== true) continue;
     const version = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(release.tag_name)?.[1];
-    if (version === undefined) continue;
-    if (cliReleaseChannelOf(version) === channel) return version;
+    if (version === undefined || cliReleaseChannelOf(version) !== channel) continue;
+    if (options?.archive !== undefined && release.assets !== undefined) {
+      const fileName = cliArchiveFileName(version, options.archive);
+      if (!release.assets.some(({ name }) => name === fileName)) continue;
+    }
+    return version;
   }
   return undefined;
 }

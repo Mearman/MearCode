@@ -142,6 +142,7 @@ import { useSubmitAfterNativeImages } from "./useSubmitAfterNativeImages";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
 import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
+import { HeldSendNotice } from "./QueueHoldCard";
 import { watchShownPage } from "./threadForkNavigation";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
@@ -356,6 +357,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftAttachments.length > 0 ||
     queuedEditAttachments.length > 0;
   const showStopAction = !hasContent && props.canStopThread && queuedEdit === null;
+  // A steer, and a redirect of an open approval, leave the held queue alone.
+  const steersTurn =
+    props.redirectsApproval ||
+    (props.activeThreadBusy && props.canSteerActiveTurn && props.followUpBehavior === "steer");
   const onResumeQueue = props.onResumeQueue;
   const [resumingQueue, setResumingQueue] = useState(false);
   const showResumeAction =
@@ -1084,6 +1089,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             label={gt`Model unavailable. Open model settings.`}
             tone="text"
             onPress={openSettings}
+          />
+        ) : null}
+
+        {hasContent && !props.isDraft && queuedEdit === null && !steersTurn ? (
+          <HeldSendNotice
+            target={{ environmentId: props.environmentId, threadId: props.selectedThread.id }}
           />
         ) : null}
 

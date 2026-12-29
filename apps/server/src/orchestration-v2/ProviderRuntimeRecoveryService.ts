@@ -49,13 +49,13 @@ import {
   endOrphanedNativeSubagent,
   endRunlessRootTurns,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { neverStarted } from "@t3tools/shared/threadConversation";
 import {
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   mergeRestartCancelledBackgroundWork,
   latestStartedRun,
-  neverStarted,
   continuationRefusedItem,
   continuationRefusedNotice,
   restartContinuationBlockReason,

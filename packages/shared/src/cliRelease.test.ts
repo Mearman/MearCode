@@ -6,6 +6,7 @@ import {
   cliInstallScriptUrl,
   desktopDownloadPage,
   newestCliReleaseVersion,
+  serverArchivePlatformKey,
   parseChecksums,
   projectNoreplyEmail,
 } from "./cliRelease.ts";
@@ -80,5 +81,20 @@ describe("projectNoreplyEmail", () => {
     expect(projectNoreplyEmail(false, "My  Fork!")).toBe("noreply@my-fork.invalid");
     expect(projectNoreplyEmail(false, "!!!")).toBe("noreply@fork.invalid");
     expect(projectNoreplyEmail(false, "MearCode")).not.toContain("users.noreply.github.com");
+  });
+
+  it("passes over a release that is still waiting for this machine's archive", () => {
+    const releases = [
+      { tag_name: "v1.3.0", assets: [{ name: "t3-1.3.0-linux-x64.tar.gz" }] },
+      { tag_name: "v1.2.3", assets: [{ name: "t3-1.2.3-darwin-arm64.tar.gz" }] },
+    ];
+    const newest = (os: "darwin" | "linux", arch: string) =>
+      newestCliReleaseVersion(releases, "stable", {
+        archive: serverArchivePlatformKey({ os, arch }),
+      });
+    expect(newest("darwin", "arm64")).toBe("1.2.3");
+    expect(newest("linux", "x64")).toBe("1.3.0");
+    // Intel Macs have no archive in any release, so none is missing one.
+    expect(newest("darwin", "x64")).toBe("1.3.0");
   });
 });

@@ -45,6 +45,7 @@ import {
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import { pendingWorktreeSetupRun } from "@t3tools/shared/queueHold";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -512,15 +513,23 @@ function runProviderSession(
 }
 
 /**
- * Whether Resume can start: the run's continuation, else the held queue. The server refuses that
- * continuation while any request is pending, so the queue must not be released in its place. It
- * refuses both while a setting cannot be read, but the continuation saves the thread's modes first.
+ * Whether Resume can start: the run's continuation, else the held queue. The server refuses the
+ * continuation while a request is pending or its worktree setup has to be retried, and the queue
+ * during any such setup. It refuses both while a setting cannot be read, but the continuation saves
+ * the thread's modes first. The queue must not be released in place of a refused continuation.
  */
 export function canResumeThread(
-  projection: Pick<ThreadStructure, "thread" | "runtimeRequests">,
+  projection: Pick<ThreadStructure, "thread" | "runs" | "runtimeRequests">,
   resumableRunId: RunId | null,
   queueHeld: boolean,
 ): boolean {
+  const pendingSetup = pendingWorktreeSetupRun(projection);
+  if (
+    pendingSetup !== undefined &&
+    (resumableRunId === null || resumableRunId === pendingSetup.id)
+  ) {
+    return false;
+  }
   const unreadable = blockingUnreadableFields(projection.thread);
   if (resumableRunId === null) return queueHeld && unreadable.length === 0;
   if (unreadable.some((field) => field !== "runtimeMode" && field !== "interactionMode"))
@@ -558,6 +567,7 @@ export function deriveThreadStructureRuntime(
     derivePendingBackgroundWork({
       latestRun: latestRunProjection,
       providerThreads: projection.providerThreads,
+      bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
       turnItems: projection.turnItems,
       activeProviderThreadId: projection.thread.activeProviderThreadId,
       runs: projection.runs,
@@ -1008,6 +1018,7 @@ export function deriveThreadPendingBackgroundTasks(
         (task) => !foregroundTaskIds.has(task.taskId),
       ),
     })),
+    bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
     turnItems: projection.turnItems.filter(
       (item) => item.runId === null || !liveRunIds.has(item.runId),
     ),

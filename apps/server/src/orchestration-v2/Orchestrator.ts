@@ -131,12 +131,18 @@ import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
+  cancelledBeforeStart,
   contextBoundaryOrdinal,
-  isScheduledFreshRun,
-  providerThreadsRetiredByCompaction,
+  conversationProviderThread,
+  providerThreadPredatesBoundary,
   scheduledRunTaskId,
+  startedByScheduledFreshRun,
+} from "@t3tools/shared/threadConversation";
+import {
+  providerThreadsRetiredByCompaction,
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
+import { makeSessionBackgroundWork } from "./sessionBackgroundWork.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import {
   combinePullRequestWatchWakes,
@@ -162,6 +168,7 @@ import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
   derivePendingBackgroundWork,
+  isLiveProviderSession,
   hasPendingBackgroundSubagent,
   isPullRequestWatchTask,
   pendingBackgroundTurnItems,
@@ -224,7 +231,6 @@ import {
 } from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "@t3tools/provider-core/server/notification";
 import {
-  cancelledBeforeStart,
   carriesAwaitedWorkOf,
   continuationFailedBeforePrompt,
   continuationStartRetryDelayMs,
@@ -309,12 +315,13 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
-import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
+import { type ProviderSwitchPlanV2, ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import {
   isAutomaticCompletionRun,
   isBufferedProviderNotification,
   queuedRunsInDeliveryOrder,
 } from "@t3tools/shared/queuedRunOrder";
+import { heldRunsReleasedBySend, pendingWorktreeSetupRun } from "@t3tools/shared/queueHold";
 import {
   clearQueueContinuing,
   clearQueueRewinding,
@@ -1672,24 +1679,6 @@ function delegatedTaskTerminalStatus(
   }
 }
 
-/**
- * Failed worktree setup keeps the queue held so queued messages cannot start in the project checkout.
- * A run that started had its worktree, so ending it later is not a failed setup.
- */
-function worktreeSetupPending(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
-): boolean {
-  return (
-    projection.thread.worktreePath === null &&
-    projection.runs.some(
-      (run) =>
-        (run.status === "failed" || run.status === "interrupted") &&
-        run.startedAt === null &&
-        run.workspacePreparation?.type === "worktree",
-    )
-  );
-}
-
 function nextQueuedRun(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
 ): OrchestrationV2Run | undefined {
@@ -2065,64 +2054,6 @@ function appendContextHandoffId(
   return handoffId === null ? handoffIds : Array.from(new Set([...handoffIds, handoffId]));
 }
 
-/** The private session of a fresh-session schedule run, which never saw the thread's conversation. */
-function startedByScheduledFreshRun(
-  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
-  providerThread: OrchestrationV2ProviderThread,
-): boolean {
-  const { runs, turnItems } = projection;
-  return runs.some(
-    (run) =>
-      run.ordinal === providerThread.firstRunOrdinal &&
-      (isScheduledFreshRun(run, turnItems) ||
-        // A fresh-session schedule that launched the thread sent its first run without freshContext;
-        // once another run continued that session, it is the thread's conversation.
-        (run.ordinal === 1 &&
-          providerThread.lastRunOrdinal === run.ordinal &&
-          runs.some(
-            (other) =>
-              other.status !== "queued" &&
-              !cancelledBeforeStart(other) &&
-              isScheduledFreshRun(other, turnItems) &&
-              scheduledRunTaskId(other, turnItems) === scheduledRunTaskId(run, turnItems),
-          ))),
-  );
-}
-
-/** The provider thread a message continues: the active one, unless a fresh-session schedule run started it or it predates the latest fresh start. */
-function conversationProviderThread(
-  projection: Pick<
-    OrchestrationV2ThreadProjection,
-    "thread" | "providerThreads" | "runs" | "turnItems"
-  >,
-): OrchestrationV2ProviderThread | undefined {
-  const active = projection.providerThreads.find(
-    (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-  );
-  if (active === undefined) return active;
-  const boundary = contextBoundaryOrdinal(projection);
-  // A pre-clear session that is still alive (background work) can become active again on its updates.
-  if (
-    !startedByScheduledFreshRun(projection, active) &&
-    !providerThreadPredatesBoundary(active, boundary)
-  ) {
-    return active;
-  }
-  return (
-    projection.providerThreads
-      .filter(
-        (candidate) =>
-          candidate.appThreadId === projection.thread.id &&
-          candidate.ownerNodeId === null &&
-          candidate.lastRunOrdinal !== null &&
-          !providerThreadPredatesBoundary(candidate, boundary) &&
-          !startedByScheduledFreshRun(projection, candidate),
-      )
-      .toSorted((left, right) => (right.lastRunOrdinal ?? 0) - (left.lastRunOrdinal ?? 0))[0] ??
-    active
-  );
-}
-
 /** The session that asked a question, when a fresh scheduled run started it: only it knows what the answer is about. */
 function askingScheduledSession(
   projection: Pick<OrchestrationV2ThreadProjection, "providerThreads" | "runs" | "turnItems">,
@@ -2180,17 +2111,6 @@ function dispatchProviderThread(
     : conversationProviderThread(projection);
 }
 
-/** Threads with no started run (imported, or reserved by another queued run) never cross it. */
-function providerThreadPredatesBoundary(
-  providerThread: Pick<OrchestrationV2ProviderThread, "firstRunOrdinal">,
-  boundary: number,
-): boolean {
-  return (
-    boundary > 0 &&
-    (providerThread.firstRunOrdinal === null || providerThread.firstRunOrdinal < boundary)
-  );
-}
-
 /** A provider that hosts one native thread per session keeps the old conversation alive otherwise. */
 function sessionsReleasedByFreshContext(
   projection: Pick<OrchestrationV2ThreadProjection, "providerSessions">,
@@ -2204,6 +2124,22 @@ function sessionsReleasedByFreshContext(
       session.status !== "error" &&
       !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession,
   );
+}
+
+/**
+ * The live session that runs the native thread a restart resumes. It can be another than the one
+ * the restart replaces, and two sessions must not work on one native thread.
+ */
+function sessionResumedByRestart(
+  sessions: ReadonlyArray<OrchestrationV2ProviderSession>,
+  transition: ProviderSwitchPlanV2["transition"] | undefined,
+  resumed: OrchestrationV2ProviderThread | undefined,
+): ReadonlyArray<OrchestrationV2ProviderSession> {
+  return transition?.type === "restart_and_resume"
+    ? sessions.filter(
+        (session) => session.id === resumed?.providerSessionId && isLiveProviderSession(session),
+      )
+    : [];
 }
 
 const FRESH_CONTEXT_DETACH_REASON = "Started a fresh session.";
@@ -2499,38 +2435,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return withId;
       });
 
-  // Detaching kills background work running inside the provider process.
-  // Probe even with an empty roster: Claude's native subagents never reach
-  // pendingBackgroundTasks. Sessions shared across threads probe per thread.
-  const sessionHasBackgroundWork = Effect.fn("Orchestrator.sessionHasBackgroundWork")(function* (
-    detaching: OrchestrationV2ThreadProjection["providerSessions"][number],
-    providerThreads: OrchestrationV2ThreadProjection["providerThreads"],
-    options?: { readonly includeDetachedCommands?: boolean },
-  ) {
-    const session = yield* providerSessions
-      .get(detaching.id)
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    if (Option.isNone(session)) return false;
-    const runtime = session.value;
-    const probes =
-      !detaching.capabilities.sessions.supportsMultipleProviderThreadsPerSession &&
-      runtime.hasPendingBackgroundWork !== undefined
-        ? [runtime.hasPendingBackgroundWork]
-        : providerThreads.flatMap((providerThread) =>
-            providerThread.providerSessionId === detaching.id &&
-            runtime.hasPendingBackgroundWorkForThread !== undefined
-              ? [runtime.hasPendingBackgroundWorkForThread(providerThread)]
-              : [],
-          );
-    if (options?.includeDetachedCommands && runtime.hasRunningDetachedCommand !== undefined) {
-      probes.push(runtime.hasRunningDetachedCommand);
-    }
-    for (const probe of probes) {
-      // A failed probe cannot confirm that the work ended.
-      if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
-    }
-    return false;
-  });
+  const { sessionHasBackgroundWork, busyProviderThreads } =
+    makeSessionBackgroundWork(providerSessions);
 
   // A delegate can deliver its result while a silent command still runs in the provider.
   // Allow one idle interval after the provider drops the wait. A command blocked on
@@ -4006,7 +3912,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // take turns outside the new conversation, so it ends; its release reports that work.
       const endsBusySessions = freshContext && queuedMessage.scheduledTaskId === undefined;
       const busySessionIds = new Set<ProviderSessionId>();
-      for (const session of endsBusySessions ? [] : releasableSessions) {
+      const checkedSessions = endsBusySessions
+        ? []
+        : uniqueSessions([
+            ...releasableSessions,
+            ...(freshContext
+              ? []
+              : sessionResumedByRestart(
+                  projection.providerSessions,
+                  switchPlan?.transition,
+                  activeProviderThread,
+                )),
+          ]);
+      for (const session of checkedSessions) {
         if (yield* sessionHasBackgroundWork(session, projection.providerThreads)) {
           busySessionIds.add(session.id);
         }
@@ -4983,7 +4901,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? latest !== null && ranAfter(latest)
         : latest?.id !== completedRunId) ||
       projection.turnItems.length > 0 ||
-      worktreeSetupPending({ ...projection, runs })
+      pendingWorktreeSetupRun({ ...projection, runs }) !== undefined
     )
       return;
     const { messages } = projection;
@@ -6581,7 +6499,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.settle") {
       const projection = yield* loadProjectionForCommand(
         command,
-        ["runs", "runtimeRequests", "providerThreads", "turnItems"],
+        ["runs", "runtimeRequests", "providerThreads", "providerSessions", "turnItems"],
         {
           // Background work ignores rolled-back runs, so it has to see them.
           runStatuses: ["preparing", "starting", "running", "waiting", "queued", "rolled_back"],
@@ -6657,6 +6575,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           derivePendingBackgroundWork({
             latestRun: latestStartedRun,
             providerThreads: projection.providerThreads,
+            bound: {
+              threadId: projection.thread.id,
+              providerSessions: projection.providerSessions,
+            },
             turnItems: projection.turnItems.filter(
               (item) => item.type !== "subagent" || item.origin !== "app_owned",
             ),
@@ -6902,12 +6824,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           omitSettledSubagentRecords: true,
         })
         .pipe(mapDispatchError(command));
-      for (const session of liveSessions) {
+      let resumedThread: OrchestrationV2ProviderThread | undefined;
+      if (providerSwitchPlan?.transition.type === "restart_and_resume") {
+        const { runs } = yield* loadProjectionForCommand(command, ["runs"]);
+        const { turnItems } = yield* loadProjectionForCommand(command, ["turnItems"], {
+          turnItemTypes: ["user_message"],
+          turnItemRunIds: runs
+            .filter((run) => run.ordinal === 1 || run.freshContext === true)
+            .map((run) => run.id),
+        });
+        resumedThread = conversationProviderThread({ thread, providerThreads, runs, turnItems });
+      }
+      const checkedSessions = uniqueSessions([
+        ...liveSessions,
+        ...sessionResumedByRestart(
+          providerContext?.providerSessions ?? [],
+          providerSwitchPlan?.transition,
+          resumedThread,
+        ),
+      ]);
+      for (const session of checkedSessions) {
         if (yield* sessionHasBackgroundWork(session, providerThreads)) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
-            cause: BACKGROUND_WORK_REFUSALS.sessionChange,
+            cause:
+              providerSwitchPlan === null
+                ? BACKGROUND_WORK_REFUSALS.sessionChange
+                : BACKGROUND_WORK_REFUSALS.providerChange,
           });
         }
       }
@@ -10772,13 +10716,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
     // A client send resumes a held queue. Answering a question leaves it paused.
     // Provider failure or usage limits re-hold the queue.
-    const worktreeSetupUnresolved = worktreeSetupPending(projection);
+    const worktreeSetupUnresolved = pendingWorktreeSetupRun(projection) !== undefined;
     const heldRunsToRelease =
-      sentByUserFromClient &&
-      !options?.preserveQueueHold &&
-      startsOrQueuesRun &&
-      !worktreeSetupUnresolved
-        ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
+      sentByUserFromClient && !options?.preserveQueueHold && startsOrQueuesRun
+        ? heldRunsReleasedBySend(projection)
         : [];
     const releasedAt = yield* DateTime.now;
     for (const held of heldRunsToRelease) {
@@ -11359,6 +11300,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       ...(freshContext ? sessionsReleasedByFreshContext(projection, activeProviderThread) : []),
     ]);
+    // A fresh run resumes no native thread, so only the sessions it ends can refuse it.
+    const keptSessions = freshContext
+      ? []
+      : sessionResumedByRestart(
+          projection.providerSessions,
+          providerSwitchPlan?.transition,
+          activeProviderThread,
+        ).filter((session) => !releasableSessions.includes(session));
+    for (const session of keptSessions) {
+      if (yield* sessionHasBackgroundWork(session, projection.providerThreads)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: BACKGROUND_WORK_REFUSALS.providerSwitch,
+        });
+      }
+    }
     const sessionsToDetach: Array<OrchestrationV2ProviderSession> = [];
     for (const detaching of releasableSessions) {
       if (yield* sessionHasBackgroundWork(detaching, projection.providerThreads)) {
@@ -17814,7 +17772,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const records = yield* loadProjectionForCommand(
       command,
-      ["runs", "providerThreads", "attempts", "subagents", "runtimeRequests"],
+      ["runs", "providerThreads", "providerSessions", "attempts", "subagents", "runtimeRequests"],
       {
         // Still-open work can belong to an earlier run than the one Stop targets.
         stopRunIds: [
@@ -17854,15 +17812,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .map((attempt) => attempt.id),
       ],
     });
+    const busyThreads = yield* busyProviderThreads(projection);
     const hasBackgroundWork =
       run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
-      derivePendingBackgroundWork({
-        latestRun: run,
-        providerThreads: projection.providerThreads,
-        turnItems: projection.turnItems,
-        activeProviderThreadId: projection.thread.activeProviderThreadId,
-        runs: projection.runs,
-      }).length > 0;
+      ((!isActiveRun(run) && busyThreads.length > 0) ||
+        derivePendingBackgroundWork({
+          latestRun: run,
+          providerThreads: projection.providerThreads,
+          turnItems: projection.turnItems,
+          activeProviderThreadId: projection.thread.activeProviderThreadId,
+          runs: projection.runs,
+        }).length > 0);
     // A failed start has no provider turn. Background work still belongs
     // to the provider thread, so Stop reaches its latest accepted turn.
     const providerTurn =
@@ -17960,12 +17920,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       );
       // Interrupt each provider thread at its latest pending turn so settlement covers all its work.
-      const otherTurns = latestBackgroundTurns({
-        items: backgroundItems,
-        turns: backgroundTurns,
-        runs: projection.runs,
-        exceptProviderThreadId: providerThread.id,
-      });
+      const otherTurns = [
+        ...latestBackgroundTurns({
+          items: backgroundItems,
+          turns: backgroundTurns,
+          runs: projection.runs,
+          exceptProviderThreadId: providerThread.id,
+        }),
+      ];
+      // A session can work without an open item, on a scheduled wakeup for one.
+      for (const busy of busyThreads) {
+        if (
+          busy.id === providerThread.id ||
+          otherTurns.some((turn) => turn.providerThreadId === busy.id)
+        ) {
+          continue;
+        }
+        const {
+          providerTurns: [turn],
+        } = yield* loadProjectionForCommand(command, ["providerTurns"], {
+          providerTurnThreadIds: [busy.id],
+          latestProviderTurnOnly: true,
+        });
+        if (turn !== undefined) otherTurns.push(turn);
+      }
       for (const turn of otherTurns) {
         const owner = projection.providerThreads.find(
           (candidate) => candidate.id === turn.providerThreadId,
@@ -18178,6 +18156,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         run.status !== "queued"
       ) {
         return;
+      }
+      // The run has settled without a provider turn, but another session of the thread still works.
+      const [interrupted] = otherProviderInterrupts.flatMap(({ request }) =>
+        request.type === "provider-turn.interrupt" ? [request] : [],
+      );
+      if (!isActiveRun(run) && run.status !== "queued" && interrupted !== undefined) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: run.id,
+          nodeId: rootNode.id,
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...interruptRequestItem,
+            // A request that names no turn reads as a Stop that interrupted nothing.
+            providerThreadId: interrupted.providerThreadId,
+            providerTurnId: interrupted.providerTurnId,
+          },
+        });
+        yield* stopRemainingWork();
+        yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
+        return undefined;
       }
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -18553,7 +18554,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const records = yield* loadProjectionForCommand(
       command,
-      ["runs", "providerThreads", "subagents"],
+      ["runs", "providerThreads", "providerSessions", "subagents"],
       {
         stopRunIds: [
           ...(command.type === "run.interrupt" ? [command.runId] : []),
@@ -18644,7 +18645,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turnItems: projection.turnItems,
         activeProviderThreadId: projection.thread.activeProviderThreadId,
         runs: projection.runs,
-      }).length > 0
+      }).length > 0 || (yield* busyProviderThreads(projection)).length > 0
         ? latestRun
         : undefined);
     if (target !== undefined) {
@@ -18672,12 +18673,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const enqueued = yield* Ref.get(interruptEffects);
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
-        if (named !== undefined && named.id !== target.id && named.status !== "queued") {
+        // The target can be a removed message, newer than the last run that executed. Without a
+        // request on that run, its next update would release the messages that Stop holds.
+        for (const run of [named, latestExecutedRun(projection.runs)]) {
+          if (run == null || run.id === target.id || run.status === "queued" || isLiveRun(run)) {
+            continue;
+          }
           yield* markStoppedRun({
             command,
             events,
             thread: projection.thread,
-            run: named,
+            run,
             now: yield* DateTime.now,
           });
         }
@@ -21146,11 +21152,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // A later run can finish while an older worktree setup still blocks the queue.
         if (
           thread.worktreePath === null &&
-          worktreeSetupPending(
+          pendingWorktreeSetupRun(
             yield* loadProjectionForCommand(command, ["runs"], {
               runStatuses: ["failed", "interrupted"],
             }),
-          )
+          ) !== undefined
         ) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,

@@ -6,6 +6,7 @@ import {
   resolveQueuedEditExit,
   withoutRemovedScreenshots,
 } from "@t3tools/client-runtime/queued-run-edit";
+import type { RetryWorkspacePreparationInput } from "@t3tools/client-runtime/operations";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
@@ -222,6 +223,23 @@ export async function resumeQueue(ref: ThreadRef) {
   });
   if (result._tag === "Success") armLiveActivityForThread(ref);
   return result;
+}
+
+/** What the button of a queue hold runs. */
+export function queueHoldCommands(ref: ThreadRef) {
+  return {
+    resumeQueue: () => resumeQueue(ref),
+    retryWorkspacePreparation: (request: {
+      readonly environmentId: EnvironmentId;
+      readonly input: RetryWorkspacePreparationInput;
+    }) => runAtomCommand(appAtomRegistry, threadEnvironment.retryWorkspacePreparation, request),
+    // As the composer's Resume: with the model picked there.
+    resumeThread: async () =>
+      (await resumeThreadRun(
+        ref,
+        appAtomRegistry.get(composerSettingsAtom(ref)).modelSelection ?? null,
+      )) ?? undefined,
+  };
 }
 
 /** The queue sheet's Send now: starts the run when the thread is idle, else steers it in. */

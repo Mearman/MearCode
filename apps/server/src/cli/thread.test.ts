@@ -480,6 +480,7 @@ it.effect("a script can choose the send mode, and list, read and change queued m
     });
     const calls: Array<{ readonly tool: string; readonly args: Record<string, unknown> }> = [];
     let details: Record<string, unknown> = {};
+    let hold: Record<string, unknown> | undefined;
     const moved = {
       environmentId: "environment-2",
       label: "Other machine",
@@ -523,6 +524,7 @@ it.effect("a script can choose the send mode, and list, read and change queued m
                       // An older server's entry has none of the wait fields.
                       items: [entry("run-a")],
                       nextCursor: "1:run-a",
+                      ...(hold === undefined ? {} : { hold }),
                     }
                   : {
                       items: [
@@ -564,6 +566,42 @@ it.effect("a script can choose the send mode, and list, read and change queued m
     assert.deepStrictEqual(listed[1]?.sender, { kind: "agent", threadId: "thread-2" });
     yield* run("queue", "list", threadId);
     assert.match(String((yield* TestConsole.logLines).at(-1)), /^2 {2}run-b {2}held \(stopped\)/);
+    const unheld = (yield* TestConsole.errorLines).length;
+    yield* run("queue", "list", threadId);
+    assert.lengthOf(yield* TestConsole.errorLines, unheld);
+    // A script reads the messages from stdout, so what a person must do goes beside them.
+    hold = { reason: "held", cause: "stopped", messageCount: 2, personMust: "resume" };
+    for (const flags of [[], ["--json"]]) {
+      yield* run("queue", "list", threadId, ...flags);
+      assert.strictEqual(
+        (yield* TestConsole.errorLines).at(-1),
+        "Queue held after Stop, 2 messages waiting. A person must resume the queue in the app.",
+      );
+    }
+    for (const [next, line] of [
+      [
+        { reason: "usage_limit", messageCount: 1, personMust: "continue_limited_run" },
+        "Queue waiting for the usage limit, 1 message waiting. A person must continue the thread in the app.",
+      ],
+      [
+        {
+          reason: "held",
+          cause: "background_work",
+          messageCount: 0,
+          personMust: "end_background_work",
+        },
+        "Queue held because background work was running. A person must stop the background work or wait for it to finish, then resume the queue in the app.",
+      ],
+      // A newer server can name what this build does not know.
+      [
+        { reason: "held", cause: "new_cause", messageCount: 1, personMust: "new_step" },
+        'Queue held for a reason this version does not know ("new_cause"), 1 message waiting. A person must take a step this version does not know ("new_step") in the app.',
+      ],
+    ] as const) {
+      hold = next;
+      yield* run("queue", "list", threadId);
+      assert.strictEqual((yield* TestConsole.errorLines).at(-1), line);
+    }
 
     yield* run("queue", "read", threadId, "run-a");
     assert.deepStrictEqual(calls.at(-1)?.args, { threadId, queuedRunId: "run-a", action: "read" });
