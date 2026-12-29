@@ -56,6 +56,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { linkHasFullAccessHere } from "../policy/linkAccess.ts";
+import { boundLookups, catchStalled, dieStalled } from "../process/boundedFiles.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -456,7 +457,9 @@ const normalizeBaseBranch = (baseBranch: string | undefined): string | undefined
 const isGitCommandError = Schema.is(GitCommandError);
 
 const make = Effect.gen(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
+  const unboundedFileSystem = yield* FileSystem.FileSystem;
+  // A stall is a defect: the fallbacks below would otherwise read it as a free or missing folder.
+  const fileSystem = boundLookups(unboundedFileSystem, dieStalled);
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
   const config = yield* ServerConfig.ServerConfig;
@@ -504,7 +507,8 @@ const make = Effect.gen(function* () {
       Effect.mapError(
         (cause) => new TaskFolderError({ operation: "read", detail: cause.detail, cause }),
       ),
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      // It bounds its own lookups.
+      Effect.provideService(FileSystem.FileSystem, unboundedFileSystem),
       Effect.provideService(Path.Path, path),
     );
   // The repository that pins a submodule owns its checkout: Git, a hook or a setup script puts it
@@ -2232,18 +2236,30 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** `run`, with a folder that did not answer reported as this service's own error. */
+  const reported =
+    <Args extends ReadonlyArray<unknown>, A, E>(
+      operation: TaskFolderError["operation"],
+      run: (...args: Args) => Effect.Effect<A, E>,
+    ) =>
+    (...args: Args) =>
+      run(...args).pipe(
+        catchStalled(
+          (stalled) => new TaskFolderError({ operation, detail: stalled.message, cause: stalled }),
+        ),
+      );
   return TaskFolders.of({
-    plan,
-    create,
-    createForProjectFolder,
-    addRepository,
+    plan: reported("plan", plan),
+    create: reported("create", create),
+    createForProjectFolder: reported("create", createForProjectFolder),
+    addRepository: reported("add-repository", addRepository),
     find: store.findContaining,
-    remove,
-    removeWorktree,
-    worktreeThreadIds,
-    renameBranch,
-    restore,
-    layoutCommands,
+    remove: reported("remove", remove),
+    removeWorktree: reported("remove", removeWorktree),
+    worktreeThreadIds: reported("read", worktreeThreadIds),
+    renameBranch: reported("create", renameBranch),
+    restore: reported("create", restore),
+    layoutCommands: reported("read", layoutCommands),
   });
 });
 

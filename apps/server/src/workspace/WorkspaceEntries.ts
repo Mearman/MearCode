@@ -1,5 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- listing needs Dirents from readdir and Promise-based stat/realpath inside async scans
-import * as NodeFSP from "node:fs/promises";
+// oxlint-disable effecttsgo/node-builtin-import -- only the constants of an access check
+import * as NodeFS from "node:fs";
 
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -28,6 +28,7 @@ import { isExplicitRelativePath, isNetworkPath, isWindowsAbsolutePath } from "@t
 import { PATH_QUERY_PREFIX_PATTERN } from "@t3tools/shared/searchRanking";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { boundHostFiles } from "../process/boundedFiles.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
@@ -175,14 +176,19 @@ export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceSearchIndexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
   let pendingSymlinkTargetStats = 0;
-  const statSymlinkTarget = (candidate: { readonly name: string; readonly fullPath: string }) => {
+  type Host = Effect.Success<ReturnType<typeof boundHostFiles>>;
+  const statSymlinkTarget = (
+    host: Host,
+    candidate: { readonly name: string; readonly fullPath: string },
+  ) => {
     if (pendingSymlinkTargetStats >= MAX_PENDING_SYMLINK_TARGET_STATS) {
       return Promise.resolve(null);
     }
     pendingSymlinkTargetStats++;
-    return NodeFSP.stat(candidate.fullPath)
+    return host
+      .stat(candidate.fullPath)
       .then(
-        (stats) => (stats.isDirectory() ? candidate : null),
+        (stats) => (stats.kind === "directory" ? candidate : null),
         () => null,
       )
       .finally(() => {
@@ -195,22 +201,22 @@ export const make = Effect.gen(function* () {
   // itself plus registrations under `.git/worktrees`, so with neither that nor a `commondir`
   // redirect there is no nested worktree. Anything unusual falls back to asking Git, whose
   // call has a timeout; so nothing here follows a symlink, which may lead to a hung mount.
-  const isPlainMainCheckout = async (cwd: string) => {
+  const isPlainMainCheckout = async (host: Host, cwd: string) => {
     const gitDir = path.join(cwd, ".git");
     const isMissing = (name: string) =>
-      NodeFSP.lstat(path.join(gitDir, name)).then(
+      host.lstat(path.join(gitDir, name)).then(
         () => false,
         (error: NodeJS.ErrnoException) => error.code === "ENOENT",
       );
     const isSearchableDirectory = async (name: string) => {
       const directory = path.join(gitDir, name);
-      if (!(await NodeFSP.lstat(directory)).isDirectory()) return false;
-      await NodeFSP.access(directory, NodeFSP.constants.X_OK);
+      if ((await host.lstat(directory)).kind !== "directory") return false;
+      await host.access(directory, NodeFS.constants.X_OK);
       return true;
     };
     try {
       if (
-        !(await NodeFSP.lstat(gitDir)).isDirectory() ||
+        (await host.lstat(gitDir)).kind !== "directory" ||
         !(await isMissing("worktrees")) ||
         !(await isMissing("commondir")) ||
         !(await isSearchableDirectory("objects")) ||
@@ -220,20 +226,13 @@ export const make = Effect.gen(function* () {
       }
       // Windows has no O_NOFOLLOW or O_NONBLOCK, so lstat first keeps open off a symlink.
       const headPath = path.join(gitDir, "HEAD");
-      if (!(await NodeFSP.lstat(headPath)).isFile()) return false;
-      const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = NodeFSP.constants;
-      const head = await NodeFSP.open(headPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-      try {
-        if (!(await head.stat()).isFile()) return false;
-        const buffer = Buffer.alloc(HEAD_READ_LIMIT);
-        const { bytesRead } = await head.read(buffer, 0, HEAD_READ_LIMIT, 0);
-        return (
-          bytesRead < HEAD_READ_LIMIT &&
-          /^ref: refs\/heads\/[^\0\n]+\n?$/.test(buffer.toString("utf8", 0, bytesRead))
-        );
-      } finally {
-        await head.close();
-      }
+      if ((await host.lstat(headPath)).kind !== "file") return false;
+      const { kind, bytes } = await host.readStart(headPath, HEAD_READ_LIMIT, { noFollow: true });
+      return (
+        kind === "file" &&
+        bytes.length < HEAD_READ_LIMIT &&
+        /^ref: refs\/heads\/[^\0\n]+\n?$/.test(bytes.toString("utf8"))
+      );
     } catch {
       return false;
     }
@@ -313,8 +312,9 @@ export const make = Effect.gen(function* () {
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
       const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
 
+      const host = yield* boundHostFiles();
       const dirents = yield* Effect.tryPromise({
-        try: () => NodeFSP.readdir(parentPath, { withFileTypes: true }),
+        try: () => host.readdir(parentPath),
         catch: (cause) =>
           new WorkspaceEntriesReadDirectoryError({
             cwd: input.cwd,
@@ -337,7 +337,7 @@ export const make = Effect.gen(function* () {
       const entries: Array<{ readonly name: string; readonly fullPath: string }> = [];
       const symlinkCandidates: Array<{ readonly name: string; readonly fullPath: string }> = [];
       for (const dirent of dirents) {
-        if (!dirent.isDirectory() && !dirent.isSymbolicLink()) continue;
+        if (dirent.kind !== "directory" && dirent.kind !== "symlink") continue;
         // Project workspace roots are trimmed on decode, so a trailing-space folder would add a different path.
         if (
           !dirent.name.toLowerCase().startsWith(lowerPrefix) ||
@@ -347,9 +347,9 @@ export const make = Effect.gen(function* () {
           continue;
         }
         const fullPath = path.join(parentPath, dirent.name);
-        if (dirent.isDirectory()) {
+        if (dirent.kind === "directory") {
           entries.push({ name: dirent.name, fullPath });
-        } else if (dirent.isSymbolicLink()) {
+        } else {
           symlinkCandidates.push({ name: dirent.name, fullPath });
         }
       }
@@ -357,7 +357,7 @@ export const make = Effect.gen(function* () {
         const resolvedSymlinks = yield* Effect.forEach(
           symlinkCandidates,
           (candidate) =>
-            Effect.promise(() => statSymlinkTarget(candidate)).pipe(
+            Effect.promise(() => statSymlinkTarget(host, candidate)).pipe(
               Effect.timeoutOption(SYMLINK_TARGET_STAT_TIMEOUT),
               Effect.map(Option.getOrNull),
             ),
@@ -426,7 +426,8 @@ export const make = Effect.gen(function* () {
     ) {
       return [];
     }
-    if (yield* Effect.promise(() => isPlainMainCheckout(cwd))) return [];
+    const host = yield* boundHostFiles();
+    if (yield* Effect.promise(() => isPlainMainCheckout(host, cwd))) return [];
     const listWorktrees = (args: ReadonlyArray<string>) =>
       vcsProcess
         .run({
@@ -449,7 +450,7 @@ export const make = Effect.gen(function* () {
           ? plain.stdout.replaceAll("\n", "\0")
           : undefined;
     if (listed === undefined) return [];
-    const realCwd = yield* Effect.promise(() => NodeFSP.realpath(cwd).catch(() => cwd));
+    const realCwd = yield* Effect.promise(() => host.realpath(cwd).catch(() => cwd));
     const worktreeRoots = listed.split("\0\0").flatMap((record) => {
       const fields = record.split("\0");
       const worktree = fields.find((field) => field.startsWith("worktree "));
@@ -466,8 +467,8 @@ export const make = Effect.gen(function* () {
     });
     const isFile = (candidate: string) =>
       Effect.promise(async () => {
-        const stat = await NodeFSP.stat(path.join(realCwd, candidate)).catch(() => null);
-        return stat?.isFile() ? candidate : null;
+        const stat = await host.stat(path.join(realCwd, candidate)).catch(() => null);
+        return stat?.kind === "file" ? candidate : null;
       });
     // A pasted workspace-relative path may already name the worktree. A checkout can also
     // hold a directory of its own name, so a miss still searches inside each worktree.
@@ -520,9 +521,10 @@ export const make = Effect.gen(function* () {
                   relativePath: directoryPath,
                 })
                 .pipe(Effect.mapError(toError));
+        const host = yield* boundHostFiles();
         const { entries, throughSymlink, nestedGitRoots } = yield* Effect.tryPromise({
           try: async () => {
-            const root = await NodeFSP.realpath(normalizedCwd);
+            const root = await host.realpath(normalizedCwd);
             const isSameOrInside = (parent: string, child: string) => {
               const relativeChild = path.relative(parent, child);
               return (
@@ -537,12 +539,12 @@ export const make = Effect.gen(function* () {
               isSameOrInside(root, resolved)
                 ? !path.relative(root, resolved).split(path.sep).includes(".git")
                 : !isNetworkPath(resolved) && !resolved.split(path.sep).includes(".git");
-            const directory = await NodeFSP.realpath(target.absolutePath);
+            const directory = await host.realpath(target.absolutePath);
             const relative = path.relative(root, directory);
             if (!isListable(directory) || target.relativePath.split("/").includes(".git")) {
               throw new Error("Directory must not be a network share or inside .git.");
             }
-            const children = await NodeFSP.readdir(directory, { withFileTypes: true });
+            const children = await host.readdir(directory);
             // Reject canonical ancestors so "Expand all folders" cannot follow a cycle.
             let visitedFolders: Promise<ReadonlyArray<string>> | undefined;
             const loadVisitedFolders = () =>
@@ -551,20 +553,20 @@ export const make = Effect.gen(function* () {
                 let current = normalizedCwd;
                 for (const segment of target.relativePath.split("/").filter(Boolean)) {
                   current = path.join(current, segment);
-                  folders.push(await NodeFSP.realpath(current));
+                  folders.push(await host.realpath(current));
                 }
                 return folders;
               })());
             const resolveSymlinkKind = async (
               name: string,
             ): Promise<ProjectEntry["kind"] | undefined> => {
-              const resolved = await NodeFSP.realpath(path.join(directory, name)).catch(
-                () => undefined,
-              );
+              const resolved = await host
+                .realpath(path.join(directory, name))
+                .catch(() => undefined);
               if (resolved === undefined || !isListable(resolved)) return undefined;
-              const stat = await NodeFSP.stat(resolved).catch(() => undefined);
-              if (stat?.isFile()) return "file";
-              if (!stat?.isDirectory()) return undefined;
+              const stat = await host.stat(resolved).catch(() => undefined);
+              if (stat?.kind === "file") return "file";
+              if (stat?.kind !== "directory") return undefined;
               const folders = await loadVisitedFolders();
               return folders.some((folder) => isSameOrInside(resolved, folder))
                 ? undefined
@@ -580,9 +582,8 @@ export const make = Effect.gen(function* () {
                     .slice(offset, offset + SYMLINK_RESOLVE_BATCH_SIZE)
                     .map(async (child): Promise<ProjectEntry["kind"] | undefined> => {
                       if (child.name === ".git") return undefined;
-                      if (child.isDirectory()) return "directory";
-                      if (child.isFile()) return "file";
-                      return child.isSymbolicLink() ? resolveSymlinkKind(child.name) : undefined;
+                      if (child.kind === "directory" || child.kind === "file") return child.kind;
+                      return child.kind === "symlink" ? resolveSymlinkKind(child.name) : undefined;
                     }),
                 )),
               );
@@ -591,9 +592,9 @@ export const make = Effect.gen(function* () {
             const segments = target.relativePath.split("/").filter(Boolean);
             for (let index = 1; index <= segments.length; index += 1) {
               const candidate = segments.slice(0, index).join("/");
-              const dotGit = await NodeFSP.lstat(path.join(normalizedCwd, candidate, ".git")).catch(
-                () => null,
-              );
+              const dotGit = await host
+                .lstat(path.join(normalizedCwd, candidate, ".git"))
+                .catch(() => null);
               if (dotGit) nestedGitRoots.push(candidate);
             }
             return {
@@ -849,18 +850,15 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => undefined));
     if (!result || result.exitCode !== 0) return { files: [], truncated: false };
     keepSmallest();
-    const files = yield* Effect.forEach(
-      paths,
-      (relativePath) =>
-        Effect.promise(async () => {
-          // lstat: following a link could stall on a slow or remote target.
-          const stat = await NodeFSP.lstat(path.join(normalizedCwd, relativePath)).catch(
-            () => null,
-          );
-          return stat?.isFile() ? { path: relativePath, byteLength: stat.size } : null;
-        }),
-      { concurrency: "unbounded" },
+    const host = yield* boundHostFiles();
+    // lstat: following a link could stall on a slow or remote target.
+    const stats = yield* Effect.promise(() =>
+      host.statEntries(normalizedCwd, paths, false).catch(() => []),
     );
+    const files = paths.map((relativePath, index) => {
+      const stat = stats[index];
+      return stat?.kind === "file" ? { path: relativePath, byteLength: stat.size } : null;
+    });
     return {
       files: files.filter((file) => file !== null),
       truncated,

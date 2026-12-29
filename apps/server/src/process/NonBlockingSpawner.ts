@@ -15,7 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as CommandLine from "effect/process/CommandLine";
 
 import { afterCall, type BlockedListing, BlockedPaths, stateOfCode } from "./blockedPaths.ts";
-import { ProbeDeadline, ProbeSlots, recheckInSlot } from "./probeSlots.ts";
+import { ProbeDeadline, ProbeSlots, probeWithDeadline, recheckInSlot } from "./probeSlots.ts";
 
 // libuv's _PATH_DEFPATH, searched when the child environment has no PATH.
 const DEFAULT_PATH = "/usr/bin:/bin";
@@ -440,10 +440,56 @@ const hasEnvNul = (env: ChildProcess.CommandOptions["env"]) =>
     ([key, value]) => value !== undefined && (key.includes("\0") || hasNul(value)),
   );
 
+/**
+ * A native launch checks its cwd and enters it without a limit, and on Unix the server's own thread
+ * waits for the child to do so. So a folder that does not answer has to fail the launch before it
+ * starts: unlike a child behind `env`, there is nothing to kill afterwards.
+ */
+const withBoundedCwd = (native: ChildProcessSpawner.ChildProcessSpawner["Service"]) => {
+  const checkCwd = (
+    command: ChildProcess.Command,
+  ): Effect.Effect<void, PlatformError.PlatformError> => {
+    if (command._tag !== "StandardCommand") {
+      return Effect.andThen(checkCwd(command.left), checkCwd(command.right));
+    }
+    const { cwd } = command.options;
+    // Node refuses a NUL byte itself.
+    if (cwd === undefined || cwd.includes("\0")) return Effect.void;
+    // Only that there is an answer matters: the launch reports what is wrong with the folder.
+    const answered = (access: (path: string, mode: number) => Promise<void>) =>
+      Effect.promise(() => access(cwd, NodeFS.constants.F_OK).catch(() => {}));
+    return Effect.flatMap(AccessProbe, (access) =>
+      probeWithDeadline(
+        "spawn",
+        answered(access),
+        Effect.failSync(() =>
+          cwdFailure(
+            cwd,
+            Object.assign(new Error(`access '${cwd}' timed out`), {
+              code: "ETIMEDOUT",
+              syscall: "access",
+            }),
+          ),
+        ),
+        cwd,
+        { isolated: ({ host }) => answered(host.access) },
+      ),
+    );
+  };
+  return ChildProcessSpawner.make(
+    Effect.fn("NonBlockingSpawner.spawn")(function* (command) {
+      const checked = checkCwd(command);
+      yield* (yield* InterruptiblePathChecks) ? Effect.interruptible(checked) : checked;
+      return yield* native.spawn(command);
+    }),
+  );
+};
+
 const make = Effect.gen(function* () {
   const native = yield* ChildProcessSpawner.ChildProcessSpawner;
-  if ((yield* HostProcess.Platform) !== "linux") return native;
-  if (!(yield* Effect.promise(supportsEnvChdir))) return native;
+  if ((yield* HostProcess.Platform) !== "linux" || !(yield* Effect.promise(supportsEnvChdir))) {
+    return withBoundedCwd(native);
+  }
   const path = yield* Path.Path;
 
   // Runs inside the NonBlockingSpawner.spawn span.
@@ -500,6 +546,6 @@ const make = Effect.gen(function* () {
 
 /**
  * On Linux with GNU `env`, replaces the provided `ChildProcessSpawner` with one that never
- * hands libuv a cwd or a PATH search; elsewhere it passes the provided one through.
+ * hands libuv a cwd or a PATH search; elsewhere the provided one launches once the cwd has answered.
  */
 export const layer = Layer.effect(ChildProcessSpawner.ChildProcessSpawner, make);

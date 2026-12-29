@@ -1,6 +1,5 @@
-// oxlint-disable effecttsgo/node-builtin-import -- readdir with file types avoids an lstat per child
+// oxlint-disable effecttsgo/node-builtin-import -- a synchronous lstat measures many files, and the native search library is loaded with require
 import * as NodeFS from "node:fs";
-import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 
 import type {
@@ -39,6 +38,10 @@ import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { PROJECT_FAVICON_EXTENSIONS, isProjectFaviconPath } from "@t3tools/shared/projectFavicon";
 import { scoreSubsequenceMatch } from "@t3tools/shared/searchRanking";
 
+import { boundHostFiles, boundLookups, isStalledLookup } from "../process/boundedFiles.ts";
+import { type HostFiles, hostFiles, type HostStats } from "../process/hostFiles.ts";
+import type { Lookups } from "../process/isolatedFiles.ts";
+import { probeWithDeadline } from "../process/probeSlots.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import {
   type IgnoreDecision,
@@ -84,7 +87,10 @@ const GIT_GREP_STAT_SLICE_MS = 4;
 // fff's lineContent cap; matches past it are reported without ranges.
 const CONTENT_LINE_MAX_LENGTH = 512;
 const SYMLINK_SCAN_CONCURRENCY = 16;
-const SYMLINK_STAMP_SLICE_MS = 4;
+// How many folders one bounded call covers. Each call has a deadline and takes a slot that other
+// lookups wait for, and a call for each folder would cost more than the folder.
+const SYMLINK_SCAN_BATCH = 16;
+const SYMLINK_STAMP_BATCH = 256;
 // Coarse file times can hide a change made in the same tick as a read, so a folder changed
 // this recently is read again by the next scan.
 const SYMLINK_STAMP_SETTLE_MS = 2_000;
@@ -729,56 +735,34 @@ const readRawLinesForMatches = Effect.fn("WorkspaceSearchIndex.readRawLinesForMa
   items: ReadonlyArray<GrepMatch>,
   byteLimit = FFF_LINE_PREVIEW_BYTES,
 ) {
+  const { readLineWindows } = yield* boundHostFiles();
   return yield* Effect.promise(async (signal) => {
     const rawLines = new Map<GrepMatch, Buffer>();
-    const buffer = Buffer.allocUnsafe(byteLimit);
     for (const [relativePath, fileMatches] of Map.groupBy(items, (match) => match.relativePath)) {
       if (signal.aborted) break;
       try {
-        const handle = await NodeFSP.open(path.join(cwd, relativePath), "r");
-        try {
-          let windowStart = 0;
-          let windowSize = 0;
-          for (const match of fileMatches) {
-            const offset = match.byteOffset - windowStart;
-            const cached =
-              offset >= 0 && offset < windowSize ? buffer.subarray(offset, windowSize) : undefined;
-            // A partial trailing line still needs its own full preview.
-            const reused = cached?.includes(0x0a) ? cached : undefined;
-            let read = reused ? buffer.length : 0;
-            while (read < buffer.length && !signal.aborted) {
-              const { bytesRead } = await handle.read(
-                buffer,
-                read,
-                buffer.length - read,
-                match.byteOffset + read,
-              );
-              if (bytesRead === 0) break;
-              read += bytesRead;
-            }
-            if (signal.aborted) break;
-            if (!reused) {
-              windowStart = match.byteOffset;
-              windowSize = read;
-            }
-            const slice = reused ?? buffer.subarray(0, read);
-            const lf = slice.indexOf(0x0a);
-            const atLineEnd = lf !== -1 || read < buffer.length;
-            let raw = lf === -1 ? slice : slice.subarray(0, lf);
-            if (atLineEnd) while (raw.at(-1) === 0x0d) raw = raw.subarray(0, -1);
-            const decoded = raw.toString("utf8");
-            const mayBeTruncated = !atLineEnd || byteLimit > FFF_LINE_PREVIEW_BYTES;
-            if (
-              (mayBeTruncated
-                ? decoded.startsWith(match.lineContent)
-                : decoded === match.lineContent) &&
-              match.matchRanges.every(([, end]) => end <= raw.length)
-            ) {
-              rawLines.set(match, Buffer.from(raw));
-            }
+        const windows = await readLineWindows(
+          path.join(cwd, relativePath),
+          fileMatches.map((match) => match.byteOffset),
+          byteLimit,
+        );
+        for (const [index, match] of fileMatches.entries()) {
+          const window = windows[index]!;
+          const slice = window.bytes.subarray(match.byteOffset - window.start);
+          const lf = slice.indexOf(0x0a);
+          const atLineEnd = lf !== -1 || window.bytes.length < byteLimit;
+          let raw = lf === -1 ? slice : slice.subarray(0, lf);
+          if (atLineEnd) while (raw.at(-1) === 0x0d) raw = raw.subarray(0, -1);
+          const decoded = raw.toString("utf8");
+          const mayBeTruncated = !atLineEnd || byteLimit > FFF_LINE_PREVIEW_BYTES;
+          if (
+            (mayBeTruncated
+              ? decoded.startsWith(match.lineContent)
+              : decoded === match.lineContent) &&
+            match.matchRanges.every(([, end]) => end <= raw.length)
+          ) {
+            rawLines.set(match, Buffer.from(raw));
           }
-        } finally {
-          await handle.close();
         }
       } catch {
         // Missing or unreadable files fall back to Buffer.from(match.lineContent).
@@ -909,16 +893,9 @@ interface ScannedDirectory {
  * by which paths watch events name. Adding, removing or replacing an entry changes its folder's
  * times, and a folder moved in over another has a different inode.
  */
-function readDirectoryStamp(absolutePath: string, settledBefore: number): string | undefined {
-  try {
-    const info = NodeFS.statSync(absolutePath, { throwIfNoEntry: false });
-    if (info === undefined || Math.max(info.mtimeMs, info.ctimeMs) >= settledBefore) {
-      return undefined;
-    }
-    return `${info.dev}:${info.ino}:${info.mtimeMs}:${info.ctimeMs}`;
-  } catch {
-    return undefined;
-  }
+function directoryStamp(info: HostStats | undefined, settledBefore: number): string | undefined {
+  if (info === undefined || Math.max(info.mtimeMs, info.ctimeMs) >= settledBefore) return undefined;
+  return `${info.dev}:${info.ino}:${info.mtimeMs}:${info.ctimeMs}`;
 }
 
 const joinEntryPath = (directory: string, name: string) =>
@@ -932,17 +909,17 @@ const joinEntryPath = (directory: string, name: string) =>
  * Untraced: it runs once per indexed folder, under `WorkspaceSearchIndex.scanSymlinkEntries`' span.
  */
 const scanDirectory = Effect.fnUntraced(function* (
-  fileSystem: FileSystem.FileSystem,
+  fileSystem: Lookups,
   path: Path.Path,
   cwd: string,
   root: string,
   directory: string,
   stamp: string | undefined,
 ) {
-  // Effect's readDirectory returns bare names; one lstat per child would cost far more.
-  const children = yield* Effect.promise(() =>
-    NodeFSP.readdir(path.join(cwd, directory), { withFileTypes: true }).catch(() => undefined),
-  );
+  // `readDirectory` returns bare names; one lstat per child would cost far more.
+  const children = yield* fileSystem
+    .readDirectoryEntries(path.join(cwd, directory))
+    .pipe(Effect.orElseSucceed(() => undefined));
   let readable = children !== undefined;
   const links: ProjectEntry[] = [];
   const linkPaths: string[] = [];
@@ -950,13 +927,13 @@ const scanDirectory = Effect.fnUntraced(function* (
   let ignoreFile: string | undefined;
   for (const child of children ?? []) {
     if (child.name === ".git") isRepository = true;
-    if (child.name === ".ignore" && child.isFile()) {
+    if (child.name === ".ignore" && child.type === "File") {
       ignoreFile = yield* fileSystem
         .readFileString(path.join(cwd, directory, child.name))
         .pipe(Effect.orElseSucceed(() => undefined));
       if (ignoreFile === undefined) readable = false;
     }
-    if (!child.isSymbolicLink()) continue;
+    if (child.type !== "SymbolicLink") continue;
     const entryPath = joinEntryPath(directory, child.name);
     linkPaths.push(entryPath);
     const absolutePath = path.join(cwd, entryPath);
@@ -1725,8 +1702,23 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   variant: WorkspaceSearchIndexVariant = "paths",
 ) {
   const hostIsWindows = yield* HostProcess.isWindows;
-  const fileSystem = yield* FileSystem.FileSystem;
+  const unboundedFileSystem = yield* FileSystem.FileSystem;
+  const fileSystem = boundLookups(unboundedFileSystem);
   const path = yield* Path.Path;
+  // Creating a finder is synchronous, so a folder that hangs would stop the whole server.
+  yield* fileSystem.stat(cwd).pipe(
+    Effect.catch((cause) =>
+      isStalledLookup(cause)
+        ? Effect.fail(
+            new WorkspaceSearchIndexCreateFailed({
+              cwd,
+              reason: "The file system did not answer.",
+              cause,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
   const finder = yield* Effect.acquireRelease(createFinder(cwd, variant), (finder) =>
     Effect.try({
       try: () => finder.destroy(),
@@ -1886,12 +1878,15 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
 
     // Synchronous lstat is several times faster than queueing each call on the thread pool, and
     // every warmup search pays for this scan; it runs in short slices so other work still gets in.
+    // A call that hangs would stop the whole server, so each slice starts only once the folder has
+    // answered through the bounded lookups.
     const excludes: Array<string> = [];
     let length = 0;
-    let sliceEnd = performance.now() + GIT_GREP_STAT_SLICE_MS;
+    let sliceEnd = 0;
     for (const relativePath of relativePaths) {
       if (performance.now() > sliceEnd) {
-        yield* Effect.yieldNow;
+        const answered = yield* fileSystem.stat(cwd).pipe(Effect.option);
+        if (Option.isNone(answered)) return Option.none<ReadonlyArray<string>>();
         sliceEnd = performance.now() + GIT_GREP_STAT_SLICE_MS;
       }
       if (!isOversizedForGitGrep(path.join(cwd, relativePath))) continue;
@@ -2306,6 +2301,38 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       });
   });
 
+  // Calls on indexed folders that got no answer and have not ended. These can lie on a nested mount,
+  // so they name no path: the workspace around a dead mount still works.
+  const hanging = new Set<symbol>();
+  type FolderFiles = { readonly files: Lookups; readonly host: HostFiles };
+  const askFolders = <A>(call: (from: FolderFiles) => Effect.Effect<A>) =>
+    Effect.suspend(() => {
+      const id = Symbol();
+      let running = false;
+      const run = (from: FolderFiles) =>
+        Effect.sync(() => {
+          running = true;
+        }).pipe(
+          Effect.andThen(call(from)),
+          Effect.ensuring(
+            Effect.sync(() => {
+              running = false;
+              hanging.delete(id);
+            }),
+          ),
+        );
+      return probeWithDeadline(
+        "path",
+        run({ files: unboundedFileSystem, host: hostFiles }),
+        Effect.suspend(() => {
+          if (running) hanging.add(id);
+          return Effect.fail("stalled" as const);
+        }),
+        undefined,
+        { isolated: run },
+      );
+    });
+
   /**
    * Without `previous` every folder is read and stamped just before its read, so the first scan
    * adds no upfront pass. With it, each folder is stamped and its last read is reused when the
@@ -2323,14 +2350,18 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     if (previous === undefined) {
       for (const directory of directories) stale.push({ directory, stamp: undefined });
     } else {
-      // A synchronous stat costs a fraction of one that goes through the thread pool.
-      let sliceEnd = performance.now() + SYMLINK_STAMP_SLICE_MS;
-      for (const directory of directories) {
-        if (performance.now() > sliceEnd) {
-          yield* Effect.yieldNow;
-          sliceEnd = performance.now() + SYMLINK_STAMP_SLICE_MS;
-        }
-        const stamp = readDirectoryStamp(path.join(cwd, directory), settledBefore);
+      const stats: Array<HostStats | undefined> = [];
+      for (let start = 0; start < directories.length; start += SYMLINK_STAMP_BATCH) {
+        if (hanging.size > 0) break;
+        const names = directories.slice(start, start + SYMLINK_STAMP_BATCH);
+        const read = yield* askFolders(({ host }) =>
+          Effect.promise(() => host.statEntries(cwd, names, true)),
+        ).pipe(Effect.option);
+        if (Option.isNone(read)) break;
+        stats.push(...read.value);
+      }
+      for (const [index, directory] of directories.entries()) {
+        const stamp = directoryStamp(stats[index], settledBefore);
         const cached = previous.get(directory);
         if (
           cached !== undefined &&
@@ -2348,25 +2379,51 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     // A few workers pull folders in turn, which spares a fiber per folder.
     const reread: ScannedDirectory[] = [];
     let nextStale = 0;
+    // While a folder hangs, the rest are most likely on the same dead drive: they keep what the
+    // last scan read instead of each waiting out a deadline.
+    const unread = (directory: string): ScannedDirectory =>
+      previous?.get(directory) ?? {
+        directory,
+        links: [],
+        linkPaths: [],
+        isRepository: false,
+        ignoreFile: undefined,
+        stamp: undefined,
+      };
     const readStale = Effect.gen(function* () {
       while (nextStale < stale.length) {
-        const { directory, stamp } = stale[nextStale++]!;
-        reread.push(
-          yield* scanDirectory(
-            fileSystem,
-            path,
-            cwd,
-            root,
-            directory,
-            previous === undefined
-              ? readDirectoryStamp(path.join(cwd, directory), settledBefore)
-              : stamp,
+        const batch = stale.slice(nextStale, nextStale + SYMLINK_SCAN_BATCH);
+        nextStale += batch.length;
+        const readBatch = askFolders(({ files, host }) =>
+          Effect.forEach(
+            batch,
+            Effect.fnUntraced(function* ({ directory, stamp }) {
+              const before =
+                previous === undefined
+                  ? directoryStamp(
+                      yield* Effect.promise(() =>
+                        host.stat(path.join(cwd, directory)).catch(() => undefined),
+                      ),
+                      settledBefore,
+                    )
+                  : stamp;
+              return yield* scanDirectory(files, path, cwd, root, directory, before);
+            }),
           ),
+        );
+        const read = hanging.size > 0 ? Option.none() : yield* readBatch.pipe(Effect.option);
+        reread.push(
+          ...(Option.isSome(read) ? read.value : batch.map(({ directory }) => unread(directory))),
         );
       }
     });
     yield* Effect.all(
-      Array.from({ length: Math.min(SYMLINK_SCAN_CONCURRENCY, stale.length) }, () => readStale),
+      Array.from(
+        {
+          length: Math.min(SYMLINK_SCAN_CONCURRENCY, Math.ceil(stale.length / SYMLINK_SCAN_BATCH)),
+        },
+        () => readStale,
+      ),
       { concurrency: "unbounded", discard: true },
     );
     const scannedByDirectory = new Map(reused);

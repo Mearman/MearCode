@@ -11,6 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { boundLookups, isStalledLookup } from "../process/boundedFiles.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "../worktreesDirectory.ts";
@@ -23,6 +24,9 @@ export class UnknownWorkspaceError extends Schema.TaggedError<UnknownWorkspaceEr
   },
 ) {
   override get message(): string {
+    if (isStalledLookup(this.cause)) {
+      return `Timed out reading '${this.cwd}': the file system did not answer.`;
+    }
     return `'${this.cwd}' is not a registered project, a tracked folder, a managed worktree, or a thread's worktree.`;
   }
 }
@@ -49,7 +53,7 @@ export class KnownWorkspaces extends Context.Service<
 /** @public */
 export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
-  const fileSystem = yield* FileSystem.FileSystem;
+  const fileSystem = boundLookups(yield* FileSystem.FileSystem);
   const path = yield* Path.Path;
   const settings = yield* ServerSettings.ServerSettingsService;
   const projectStore = yield* ProjectStore.ProjectStoreV2;

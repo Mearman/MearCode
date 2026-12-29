@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
+import { makeProbeSlots, ProbeDeadline, ProbeSlots } from "../process/probeSlots.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 
 const layerTest = Layer.empty.pipe(
@@ -52,3 +53,25 @@ it.layer(layerTest)("WorkspacePathsLive", (it) => {
     );
   });
 });
+
+it.effect(
+  "fails for a folder the file system never answers for, and does not call it missing",
+  () =>
+    Effect.gen(function* () {
+      const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+      const failure = yield* workspacePaths
+        .normalizeWorkspaceRoot("/stalled/project", { createIfMissing: true })
+        .pipe(Effect.flip);
+      expect(failure._tag).toBe("WorkspaceRootStatFailedError");
+    }).pipe(
+      Effect.provide(
+        WorkspacePaths.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(FileSystem.layerNoop({ stat: () => Effect.never }), Path.layer),
+          ),
+        ),
+      ),
+      Effect.provideService(ProbeSlots, makeProbeSlots()),
+      Effect.provideService(ProbeDeadline, Effect.void),
+    ),
+);

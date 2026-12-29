@@ -1,24 +1,29 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Effect's realPath keeps the requested letter case.
-import * as NodeFSP from "node:fs/promises";
-
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
+import { boundHostFiles, isStalledHostCall } from "../process/boundedFiles.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 
 /** Builds a check for the server's own state files, which client file reads do not serve. */
 export const makeIsServerInternalPath = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
-  // Native realpath returns the on-disk letter case.
-  const realPath = (value: string) =>
-    Effect.promise(() => NodeFSP.realpath(value).catch(() => path.resolve(value)));
   return Effect.fn("ServerInternalPaths.isServerInternalPath")(function* (filePath: string) {
+    const host = yield* boundHostFiles();
+    // Native realpath returns the on-disk letter case, which Effect's keeps as requested.
+    const realPath = (value: string) =>
+      Effect.promise(() =>
+        host
+          .realpath(value)
+          .catch((error: unknown) => (isStalledHostCall(error) ? undefined : path.resolve(value))),
+      );
     const [file, stateDir, secretsDir] = yield* Effect.all(
       [realPath(filePath), realPath(config.stateDir), realPath(config.secretsDir)],
       { concurrency: "unbounded" },
     );
+    // Without an answer nothing says that the path does not lead to one of them.
+    if (file === undefined || stateDir === undefined || secretsDir === undefined) return true;
     return (
       isWithinRoot(path, file, secretsDir) ||
       (path.dirname(file) === stateDir && path.basename(file).includes(".sqlite")) ||
