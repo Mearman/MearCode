@@ -43,6 +43,7 @@ import {
 import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import * as HttpClient from "effect/http/HttpClient";
+import { makeCodexSessionMove } from "../CodexSessionMove.ts";
 const DRIVER = ProviderDriverKind.make("codex");
 const INSTALLING_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
   "downloading",
@@ -348,7 +349,14 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const orchestrationAdapter = yield* makeLazyProviderAdapter({
     instanceId,
     driver: DRIVER,
-    sessionMove: "unsupported",
+    sessionMove: makeCodexSessionMove({
+      homePath: runtime.homeLayout.sharedHomePath,
+      // CodexManagedRuntime starts Codex with it.
+      modelProvider: Effect.succeed("openai_token_sharing"),
+      secrets: host.sessionSecrets,
+      fileSystem,
+      path,
+    }),
     checksVersionAtHandshake: false,
     requiresInstallationWhileRunning: true,
     viewedIdlePolicy: codexViewedIdlePolicy,

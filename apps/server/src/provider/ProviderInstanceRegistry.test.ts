@@ -384,7 +384,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(answers).toEqual({
         claudeAgent: "claude-code-transcript 1",
         acpRegistry: "unsupported",
-        codex: "unsupported",
+        codex: "codex-rollout 1",
         antigravity: "unsupported",
         githubCopilot: "unsupported",
         cursor: "unsupported",
