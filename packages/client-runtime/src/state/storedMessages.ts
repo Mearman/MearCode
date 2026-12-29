@@ -94,7 +94,10 @@ const sameTime = (a: DateTime.Utc | null, b: DateTime.Utc | null) =>
   a === null || b === null ? a === b : DateTime.toEpochMillis(a) === DateTime.toEpochMillis(b);
 
 /** Whether the run that the thread shows is the one that was shown, and not another of its id. */
-const isShownRun = (row: OrchestrationV2ThreadShell, { shown }: CommandOutboxEntry) =>
+const isShownRun = (
+  row: OrchestrationV2ThreadShell,
+  { shown }: Pick<CommandOutboxEntry, "shown">,
+) =>
   (row.activeRunId ?? row.latestRunId) === shown.latestRunId &&
   sameTime(row.latestRunRequestedAt ?? null, shown.run?.requestedAt ?? null);
 
@@ -103,7 +106,16 @@ const isShownRun = (row: OrchestrationV2ThreadShell, { shown }: CommandOutboxEnt
  * nothing itself. It names no change, so a mode that was changed and changed back cannot be seen.
  */
 export const stockObjection = (
-  entry: MessageEntry,
+  entry: {
+    readonly action: {
+      readonly type: string;
+      readonly seen?: OrchestrationV2SeenThread;
+      readonly runtimeMode?: OrchestrationV2ThreadShell["runtimeMode"];
+      readonly interactionMode?: OrchestrationV2ThreadShell["interactionMode"];
+    };
+    readonly shown: CommandOutboxEntry["shown"];
+    readonly confirmed?: true;
+  },
   row: OrchestrationV2ThreadShell,
 ): "mode-changed" | "stopped-or-held" | "run-not-known" | "run-stopped" | undefined => {
   const { action, shown } = entry;

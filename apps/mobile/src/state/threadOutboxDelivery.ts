@@ -2,6 +2,8 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { trimMessageText } from "@t3tools/shared/model";
 import { changeRequestTermKind } from "../lib/changeRequestTerm";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { outboxFailureText } from "@t3tools/client-runtime/state/outbox-notices";
+import { stockObjection } from "@t3tools/client-runtime/state/stored-messages";
 import { isBackgroundWorkRefusal } from "@t3tools/client-runtime/state/thread-execution";
 import * as Dialog from "../components/ui/Dialog";
 import {
@@ -51,6 +53,7 @@ import {
   forgetAcknowledgedThreadMessage,
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
+import { readThreadRow } from "./message-seen";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
 import {
   clearPendingThreadCreationOutcome,
@@ -822,6 +825,9 @@ export function createThreadOutboxDelivery(): {
   // Messages that could not go as they were pressed. A run that is active by now may never have
   // been on screen, so they no longer ask the server to steer or restart one.
   const waited = new Set<MessageId>();
+  const known = new Set<MessageId>();
+  // Sent once by this run of the app, which may have set the modes ahead of a lost reply.
+  const attempted = new Set<MessageId>();
   let readyEnvironmentIds = new Set<EnvironmentId>();
   // Existing-thread turns the server accepted but whose outbox removal has
   // not landed; the next pass retries only the removal, never the send.
@@ -931,7 +937,35 @@ export function createThreadOutboxDelivery(): {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
     }
 
-    if (settings.runtimeMode !== thread.runtimeMode) {
+    const { seen, shown } = queuedMessage;
+    const compared = waited.has(queuedMessage.messageId) ? seen : undefined;
+    const serverCompares = serverConfig.environment.capabilities.storedCommands === true;
+    if (compared !== undefined && !serverCompares && !attempted.has(queuedMessage.messageId)) {
+      const row = readThreadRow(queuedMessage);
+      if (row === undefined || shown === undefined) return yield* retryDelivery;
+      const objection = stockObjection(
+        {
+          action: {
+            type: "message",
+            seen: compared,
+            runtimeMode: settings.runtimeMode,
+            interactionMode: settings.interactionMode,
+          },
+          shown,
+        },
+        row,
+      );
+      if (objection !== undefined) {
+        return yield* restoreQueuedMessage(
+          queuedMessage,
+          initialMessages(outboxFailureText({ reason: objection })),
+        );
+      }
+    }
+    // Then the modes go with the message, or not at all.
+    const modesGoAhead = compared === undefined || !serverCompares;
+
+    if (modesGoAhead && settings.runtimeMode !== thread.runtimeMode) {
       if (!hasAccess()) return;
       const runtimeResult = yield* deliveryCommand(threadEnvironment.setRuntimeMode, {
         environmentId: queuedMessage.environmentId,
@@ -957,7 +991,7 @@ export function createThreadOutboxDelivery(): {
       }
     }
 
-    if (settings.interactionMode !== thread.interactionMode) {
+    if (modesGoAhead && settings.interactionMode !== thread.interactionMode) {
       if (!hasAccess()) return;
       const interactionResult = yield* deliveryCommand(threadEnvironment.setInteractionMode, {
         environmentId: queuedMessage.environmentId,
@@ -1026,7 +1060,11 @@ export function createThreadOutboxDelivery(): {
       settings,
       currentConfig.providers,
     );
-    if (queuedMessage.compactBeforeSend === true) {
+    const latestRow = compared === undefined ? undefined : readThreadRow(queuedMessage);
+    const sameRun =
+      latestRow === undefined ||
+      (latestRow.activeRunId ?? latestRow.latestRunId) === compared?.latestRunId;
+    if (queuedMessage.compactBeforeSend === true && sameRun) {
       if (!hasAccess()) return;
       // Queued, since steering a running turn with a compaction is rejected.
       const compactionResult = yield* deliveryCommand(threadEnvironment.startTurn, {
@@ -1068,6 +1106,7 @@ export function createThreadOutboxDelivery(): {
       if (!isQueuedMessagePayloadCurrent(persistedMessage, deliveryRevision)) return;
     }
     if (!hasAccess()) return;
+    attempted.add(queuedMessage.messageId);
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
       input: {
@@ -1099,6 +1138,7 @@ export function createThreadOutboxDelivery(): {
           (waited.has(queuedMessage.messageId) ? waitedThreadMessage(queuedMessage) : queuedMessage)
             .dispatchMode ?? "start",
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        ...(compared !== undefined && serverCompares ? { seen: compared } : {}),
         resendAfterSocketLoss: false,
       },
     });
@@ -1650,8 +1690,14 @@ export function createThreadOutboxDelivery(): {
     for (const messageId of acknowledgedExistingThreadMessageIds) {
       if (!queuedMessageIds.has(messageId)) acknowledgedExistingThreadMessageIds.delete(messageId);
     }
-    for (const messageId of waited) {
-      if (!queuedMessageIds.has(messageId)) waited.delete(messageId);
+    for (const messageId of queuedMessageIds) {
+      if (known.has(messageId)) continue;
+      known.add(messageId);
+      // Read back from storage, not pressed in this run of the app.
+      if (threadOutboxRevision(messageId) === 0) waited.add(messageId);
+    }
+    for (const ids of [waited, known, attempted]) {
+      for (const messageId of ids) if (!queuedMessageIds.has(messageId)) ids.delete(messageId);
     }
     for (const messageId of launchedCreations.keys()) {
       if (!queuedMessageIds.has(messageId)) launchedCreations.delete(messageId);

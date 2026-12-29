@@ -87,6 +87,7 @@ import {
 } from "./acknowledged-thread-messages";
 import { selectPendingAcknowledgedMessages } from "../features/threads/pending-thread-feed";
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";
+import { seenForMessage } from "./message-seen";
 import { appAtomRegistry } from "./atom-registry";
 import type { SideChatMessage } from "../features/threads/useStartSideChat";
 import {
@@ -992,6 +993,10 @@ export function useThreadComposerState(input: {
     const enqueuePromise = enqueueThreadOutboxMessage({
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
+      ...seenForMessage({
+        environmentId: selectedThreadShell.environmentId,
+        threadId: selectedThreadShell.id,
+      }),
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text,
@@ -1101,6 +1106,7 @@ export function useThreadComposerState(input: {
     await enqueueThreadOutboxMessage({
       environmentId: thread.environmentId,
       threadId: thread.id,
+      ...seenForMessage({ environmentId: thread.environmentId, threadId: thread.id }),
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text,

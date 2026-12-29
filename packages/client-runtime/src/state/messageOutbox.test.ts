@@ -380,7 +380,8 @@ describe.each([
       const h = yield* makeHarness({
         stock,
         row: working,
-        replies: { late: [{ refuse: "run-ended" }] },
+        // A stock server is never asked: there the device compares the run itself.
+        replies: stock ? {} : { late: [{ refuse: "run-ended" }] },
       });
       yield* h.send("steer", { dispatchMode: "steer" });
       yield* h.show(working);
@@ -514,7 +515,7 @@ describe("what a message was written against", () => {
         replies: { "thread.runtime-mode.set": ["lose"] },
       });
       yield* h.send("one", { runtimeMode: "full-access" });
-      yield* h.show({}, "live", { settle: false });
+      yield* h.show({});
       const { entries } = yield* h.store.update((all) => all);
       yield* h.outbox.sendAnyway(entries[0]!.commandId);
       yield* h.settle;
@@ -603,7 +604,7 @@ describe("what a message was written against", () => {
       const sending = yield* Effect.forkChild(before.send("work"));
       yield* Fiber.join(sending);
       const after = yield* makeHarness({
-        disk: before.disk,
+        disk: new Map(before.disk),
         outcome: { outcome: "unknown-history" },
       });
       yield* TestClock.adjust("5 minutes");

@@ -13,7 +13,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import {
   decodeQueuedThreadMessage,
   threadOutboxRetryDelayMs,
@@ -64,10 +64,12 @@ const state = vi.hoisted(() => ({
     interactionMode: "default",
     session: null,
   },
+  /** The thread as the server describes it, for what the device compares itself. */
+  row: {} as object,
   config: {
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
-    environment: { capabilities: {} },
+    environment: { capabilities: {} as { storedCommands?: boolean } },
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -126,6 +128,7 @@ vi.mock("./threads", async () => {
     environmentThreadDetails: { stateAtom: () => Atom.make(null) },
   };
 });
+vi.mock("./message-seen", () => ({ readThreadRow: () => state.row }));
 vi.mock("./git", async () => ({
   gitEnvironment: {
     preparePullRequestThread: state.command(await import("effect/Effect"), state.checkout),
@@ -624,6 +627,63 @@ it("two quick sends on a live link both go with the mode they were pressed with"
     "auto",
     "steer",
   ]);
+});
+
+describe("a message that waited, against what was on screen", () => {
+  const seen = {
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    latestRunId: null,
+    holdCauses: [],
+    ownCommandIds: [],
+  } as const;
+  const shown = {
+    thread: null,
+    latestRunId: null,
+    run: { requestedAt: null, stopRequested: false },
+  };
+  const row = {
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    latestRunId: null,
+    activeRunId: null,
+  };
+  const wait = async (more: Partial<QueuedThreadMessage> = {}) => {
+    startDelivery();
+    await state.manager.enqueue(message({ seen, shown, ...more }));
+    setOperateGrant("secondary", true);
+    await vi.waitFor(() => expect(remaining()).toEqual([]));
+  };
+
+  it("lets a MearCode server take the modes with the message, or refuse both", async () => {
+    state.config.environment.capabilities = { storedCommands: true };
+    onTestFinished(() => {
+      state.config.environment.capabilities = {};
+    });
+    await wait({ runtimeMode: "approval-required" });
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(state.start.mock.calls.map(([call]) => call.input)).toEqual([
+      expect.objectContaining({ seen, runtimeMode: "approval-required" }),
+    ]);
+  });
+
+  it.each([
+    ["the mode was lowered", { ...row, runtimeMode: "approval-required" }, "full-access"],
+    ["someone stopped the thread", { ...row, latestRunStopRequested: true }, "approval-required"],
+  ] as const)("gives the text back on stock when %s", async (_name, now, runtimeMode) => {
+    state.row = now;
+    await wait({ seen: { ...seen, runtimeMode }, runtimeMode });
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.draftText).toContain("Keep this queued");
+  });
+
+  it("goes on stock when nothing changed", async () => {
+    state.row = row;
+    await wait({ runtimeMode: "approval-required" });
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input).not.toHaveProperty("seen");
+  });
 });
 
 describe("compaction before a queued send", () => {

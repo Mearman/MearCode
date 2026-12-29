@@ -96,6 +96,7 @@ vi.mock("./server", async () => {
 });
 
 vi.mock("./git", () => ({ gitEnvironment: {} }));
+vi.mock("./message-seen", () => ({ readThreadRow: () => undefined }));
 
 vi.mock("./orchestration", async () => {
   const { AsyncResult, Atom } = await import("effect/reactivity");
