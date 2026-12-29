@@ -580,6 +580,31 @@ describe("messages stored by an earlier version", () => {
   });
 });
 
+describe("a message that could not go as it was pressed", () => {
+  it("goes at once with its mode, and after a wait as an ordinary message", async () => {
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(message({ dispatchMode: "auto" }));
+    await runDrain();
+    setOperateGrant("secondary", false);
+    await state.manager.enqueue(message({ dispatchMode: "auto" }));
+    await state.manager.enqueue(
+      message({
+        dispatchMode: "steer",
+        messageId: MessageId.make("steer"),
+        commandId: CommandId.make("steer"),
+        createdAt: "2026-09-05T00:00:01.000Z",
+      }),
+    );
+    setOperateGrant("secondary", true);
+    await vi.waitFor(() => expect(remaining()).toEqual([]));
+    expect(state.start.mock.calls.map(([call]) => call.input.dispatchMode)).toEqual([
+      "auto",
+      "start",
+      "queue",
+    ]);
+  });
+});
+
 describe("compaction before a queued send", () => {
   const compactTurn = {
     commandId: "command:compact",

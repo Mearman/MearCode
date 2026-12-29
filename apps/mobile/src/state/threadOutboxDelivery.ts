@@ -78,6 +78,7 @@ import {
   resolveQueuedThreadSettings,
   shouldRetryThreadOutboxDelivery,
   threadOutboxRetryDelayMs,
+  waitedThreadMessage,
   type QueuedThreadCreation,
   type QueuedThreadMessage,
   type ThreadOutboxCommandStage,
@@ -818,6 +819,9 @@ export function createThreadOutboxDelivery(): {
 } {
   let disposed = false;
   const retries = new Map<MessageId, ThreadOutboxRetry>();
+  // Messages that could not go as they were pressed. A run that is active by now may never have
+  // been on screen, so they no longer ask the server to steer or restart one.
+  const waited = new Set<MessageId>();
   let readyEnvironmentIds = new Set<EnvironmentId>();
   // Existing-thread turns the server accepted but whose outbox removal has
   // not landed; the next pass retries only the removal, never the send.
@@ -1091,7 +1095,9 @@ export function createThreadOutboxDelivery(): {
         runtimeMode: sendSettings.runtimeMode,
         interactionMode: sendSettings.interactionMode,
         createdAt: queuedMessage.createdAt,
-        dispatchMode: queuedMessage.dispatchMode ?? "start",
+        dispatchMode:
+          (waited.has(queuedMessage.messageId) ? waitedThreadMessage(queuedMessage) : queuedMessage)
+            .dispatchMode ?? "start",
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
         resendAfterSocketLoss: false,
       },
@@ -1564,7 +1570,11 @@ export function createThreadOutboxDelivery(): {
       Effect.gen(function* () {
         yield* wake.close;
         const inputs = appAtomRegistry.get(deliveryInputsAtom);
-        const step = nextStep(threadKey, inputs.queuedMessagesByThreadKey[threadKey] ?? [], inputs);
+        const queue = inputs.queuedMessagesByThreadKey[threadKey] ?? [];
+        const step = nextStep(threadKey, queue, inputs);
+        for (const { messageId } of queue) {
+          if (step._tag !== "Dispatch" || step.messageId !== messageId) waited.add(messageId);
+        }
         if (step._tag === "Backoff") {
           scheduleRetry(step.messageId);
           return;
@@ -1600,7 +1610,10 @@ export function createThreadOutboxDelivery(): {
           Effect.uninterruptible,
         );
         if (sent) clearRetry(step.messageId);
-        else scheduleRetry(step.messageId);
+        else {
+          waited.add(step.messageId);
+          scheduleRetry(step.messageId);
+        }
       }),
     );
 
@@ -1635,6 +1648,9 @@ export function createThreadOutboxDelivery(): {
     const queuedMessageIds = new Set(queued.map((message) => message.messageId));
     for (const messageId of acknowledgedExistingThreadMessageIds) {
       if (!queuedMessageIds.has(messageId)) acknowledgedExistingThreadMessageIds.delete(messageId);
+    }
+    for (const messageId of waited) {
+      if (!queuedMessageIds.has(messageId)) waited.delete(messageId);
     }
     for (const messageId of launchedCreations.keys()) {
       if (!queuedMessageIds.has(messageId)) launchedCreations.delete(messageId);
