@@ -254,11 +254,7 @@ export function createOptimisticThreadLifecycle<R, E>(
    * Sends a message, or keeps it on the device until it can go. A first message, and one whose files
    * are not uploaded, go straight to the server.
    */
-  const sendMessage = <
-    Input extends StartThreadTurnInput,
-    A extends { readonly sequence: number },
-    CE,
-  >(
+  const sendMessage = <Input extends StartThreadTurnInput, A, CE>(
     command: AtomCommand<Target<Input>, A, CE>,
   ) =>
     through(command, (queue, target, send) => {

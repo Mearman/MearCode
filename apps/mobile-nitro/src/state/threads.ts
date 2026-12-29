@@ -425,7 +425,7 @@ export function sendMessage(
     pick && !modelSelectionsEqual(pick, thread.modelSelection) ? pick : undefined;
   const running =
     detail?.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status)) ??
-    row?.activeRunId != null;
+    BUSY_THREAD_STATUSES.has(row?.runtime?.status ?? "");
   // Queued, since steering a running turn with a compaction is rejected.
   const dispatchMode = input.compactFirst
     ? ("queue" as const)

@@ -50,6 +50,7 @@ import {
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import { threadKey } from "./entities.ts";
 import {
   EMPTY_SHELL_STATE,
   type EnvironmentShells,
@@ -959,13 +960,15 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
    * The id for a command of this device, a new one unless `given`. What it changes in the thread
    * counts as seen by whatever is written after it.
    */
-  const ownCommandId = (thread: ScopedThreadRef, given?: CommandId) =>
-    Effect.gen(function* () {
-      const commandId = given ?? CommandId.make(yield* random.uuidV4());
-      const key = JSON.stringify([thread.environmentId, thread.threadId]);
-      ownCommands.set(key, [...(ownCommands.get(key) ?? []), commandId].slice(-OWN_COMMANDS));
-      return commandId;
-    });
+  const ownCommandId = Effect.fn("CommandOutbox.ownCommandId")(function* (
+    thread: ScopedThreadRef,
+    given?: CommandId,
+  ) {
+    const commandId = given ?? CommandId.make(yield* random.uuidV4());
+    const key = threadKey(thread);
+    ownCommands.set(key, [...(ownCommands.get(key) ?? []), commandId].slice(-OWN_COMMANDS));
+    return commandId;
+  });
 
   /**
    * Stores a message and sends it. With a synchronized link and nothing waiting ahead of it, `send`
@@ -973,11 +976,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
    * lost before the reply, the message has waited: it is then delivered as its stored action says.
    * Fails as `send` does when the server refused it, and keeps nothing.
    */
-  const sendMessage = Effect.fn("CommandOutbox.sendMessage")(function* <
-    A extends { readonly sequence: number },
-    E,
-    R,
-  >(
+  const sendMessage = Effect.fn("CommandOutbox.sendMessage")(function* <A, E, R>(
     thread: ScopedThreadRef,
     {
       toAction,
@@ -1016,7 +1015,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
       );
     }
     const reached = reachedCursor(environmentId, shell);
-    const key = JSON.stringify([environmentId, threadId]);
+    const key = threadKey(thread);
     let goesNow = false;
     sending.add(commandId);
     const isStored = yield* update((stored) => {

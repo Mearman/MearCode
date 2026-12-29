@@ -185,14 +185,14 @@ it.effect("keeps a message when its machine leaves, and gives it back only to it
     yield* store.clearEnvironment(ENVIRONMENT, { machine: "Laptop" });
     yield* store.update((stored) => [...stored, message("signed out")]);
     yield* store.clearEnvironment(ENVIRONMENT, { machine: "Laptop", account: "a" });
-    const states = read(start()).pipe(
+    const states = Effect.suspend(() => read(start())).pipe(
       Effect.map(({ entries }) => entries.map(({ commandId, state }) => [commandId, state])),
     );
     expect(yield* states).toEqual([
       ["removed", "failed"],
       ["signed out", "failed"],
     ]);
-    const notices = read(start()).pipe(Effect.map(outboxNotices));
+    const notices = Effect.suspend(() => read(start())).pipe(Effect.map(outboxNotices));
     // The text that nobody was asked about is told of, and another account's is not.
     expect((yield* notices).map(({ description }) => description)).toEqual(["removed"]);
 

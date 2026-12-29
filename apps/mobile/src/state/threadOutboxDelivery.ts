@@ -1572,8 +1572,10 @@ export function createThreadOutboxDelivery(): {
         const inputs = appAtomRegistry.get(deliveryInputsAtom);
         const queue = inputs.queuedMessagesByThreadKey[threadKey] ?? [];
         const step = nextStep(threadKey, queue, inputs);
-        // One that only follows another out goes as it was pressed, as before.
-        if (step._tag !== "Dispatch") for (const { messageId } of queue) waited.add(messageId);
+        // One that only follows a message on its way goes as it was pressed, as before.
+        if (step._tag !== "Dispatch" || waited.has(step.messageId)) {
+          for (const { messageId } of queue) waited.add(messageId);
+        }
         if (step._tag === "Backoff") {
           scheduleRetry(step.messageId);
           return;

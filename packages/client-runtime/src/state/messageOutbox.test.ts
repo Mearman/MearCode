@@ -16,6 +16,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 
 import * as Effect from "effect/Effect";
@@ -30,11 +31,7 @@ import { BearerConnectionTarget } from "../connection/model.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { dispatchInSession } from "../operations/commands.ts";
-import {
-  CommandOutboxStore,
-  fileCommandOutboxStorage,
-  makeCommandOutboxStore,
-} from "../platform/commandOutboxStore.ts";
+import { CommandOutboxStore, makeCommandOutboxStore } from "../platform/commandOutboxStore.ts";
 import { currentSession, EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { makeCommandOutbox } from "./commandOutbox.ts";
@@ -93,6 +90,8 @@ const refusal = (command: OrchestrationV2Command, reason?: string) =>
 type Reply = "accept" | "lose" | { readonly refuse: string };
 /** What is left on the device; a harness made anew on it is the app after a restart. */
 const makeDisk = () => new Map<string, string>();
+
+let randomCalls = 0;
 
 const makeHarness = Effect.fn("TestMessageOutbox.makeHarness")(function* (options: {
   readonly disk?: Map<string, string>;
@@ -164,29 +163,34 @@ const makeHarness = Effect.fn("TestMessageOutbox.makeHarness")(function* (option
   } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
   const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_environmentId, effect) =>
     Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
-  const store = makeCommandOutboxStore(
-    fileCommandOutboxStorage(
-      {
-        read: async (name) => disk.get(name) ?? null,
-        write: async (name, text) => void disk.set(name, text),
-        remove: async (name) => void disk.delete(name),
-      },
-      "kept",
-    ),
-  );
+  const store = makeCommandOutboxStore({
+    modify: (next) =>
+      Effect.sync(() => {
+        const { entries, cursors } = next({
+          entries: disk.get("entries") ?? null,
+          cursors: disk.get("cursors") ?? null,
+        });
+        if (entries !== undefined) disk.set("entries", entries);
+        if (cursors !== undefined) disk.set("cursors", cursors);
+      }),
+    keeping: Stream.make("kept"),
+  });
   const outbox = yield* makeCommandOutbox({
     shells: { changes: () => SubscriptionRef.changes(shell) },
     registry: { run },
     runInLane: (_thread, effect) => effect,
     show: (_thread, _update, effect) => effect,
-  }).pipe(Effect.provideService(CommandOutboxStore, store));
+  }).pipe(
+    Effect.provideService(CommandOutboxStore, store),
+    // Distinct per call, so that a resend under a new id shows.
+    Effect.provideService(
+      SecureRandom.SecureRandom,
+      SecureRandom.make((size) => new Uint8Array(size).fill(++randomCalls % 256)),
+    ),
+  );
   yield* Stream.runDrain(outbox.queued(ENVIRONMENT)).pipe(Effect.forkScoped);
 
-  const send = (
-    text: string,
-    more: Partial<Parameters<typeof messageActionOf>[0]> = {},
-    live: OrchestrationV2Command | undefined = undefined,
-  ) => {
+  const send = (text: string, more: Partial<Parameters<typeof messageActionOf>[0]> = {}) => {
     const toAction = messageActionOf({
       threadId: THREAD,
       message: {
@@ -208,21 +212,18 @@ const makeHarness = Effect.fn("TestMessageOutbox.makeHarness")(function* (option
           ENVIRONMENT,
           currentSession().pipe(
             Effect.flatMap((current) =>
-              dispatchInSession(
-                current,
-                live ?? {
-                  type: "message.dispatch",
-                  commandId,
-                  threadId: THREAD,
-                  messageId: MessageId.make(`message-${text}`),
-                  text,
-                  attachments: [],
-                  createdBy: "user",
-                  creationSource: "web",
-                  deliveryIntent: "auto",
-                  dispatchMode: { type: "start_immediately" },
-                },
-              ),
+              dispatchInSession(current, {
+                type: "message.dispatch",
+                commandId,
+                threadId: THREAD,
+                messageId: MessageId.make(`message-${text}`),
+                text,
+                attachments: [],
+                createdBy: "user",
+                creationSource: "web",
+                deliveryIntent: "auto",
+                dispatchMode: { type: "start_immediately" },
+              }),
             ),
           ),
         ),
@@ -242,8 +243,6 @@ const makeHarness = Effect.fn("TestMessageOutbox.makeHarness")(function* (option
   /** Lets everything that can happen without the passing of time happen, and then retries. */
   const settle = Effect.gen(function* () {
     for (let step = 0; step < 6; step++) {
-      yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
-      yield* Effect.yieldNow;
       yield* TestClock.adjust("20 seconds");
     }
   });
@@ -266,7 +265,7 @@ const makeHarness = Effect.fn("TestMessageOutbox.makeHarness")(function* (option
         if (status === "cached") yield* SubscriptionRef.set(session, Option.none());
         yield* SubscriptionRef.set(shell, shellOf(row, status));
         if (settles) yield* settle;
-        else yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
+        else yield* TestClock.adjust(0);
       }),
     sent: Queue.clear(sent),
   };
@@ -276,162 +275,163 @@ const idOf = (commands: ReadonlyArray<OrchestrationV2Command>) =>
 const texts = (commands: ReadonlyArray<OrchestrationV2Command>) =>
   commands.map((command) => (command.type === "message.dispatch" ? command.text : command.type));
 
-for (const stock of [false, true]) {
-  describe(`messages that wait on the device, against ${stock ? "stock" : "MearCode"}`, () => {
-    it.effect("sends at once on a live link with the command it is given, and keeps nothing", () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({ stock, live: true });
-        expect(yield* h.send("now")).toEqual({ sequence: 10 });
-        expect(yield* h.sent).toMatchObject([
-          { text: "now", deliveryIntent: "auto", dispatchMode: { type: "start_immediately" } },
-        ]);
-        yield* h.settle;
-        expect(yield* h.stored).toEqual([]);
-        expect(yield* h.sent).toEqual([]);
-      }),
-    );
+describe.each([
+  ["MearCode", false],
+  ["stock", true],
+] as const)("messages that wait on the device, against %s", (_name, stock) => {
+  it.effect("sends at once on a live link with the command it is given, and keeps nothing", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ stock, live: true });
+      expect(yield* h.send("now")).toEqual({ sequence: 10 });
+      expect(yield* h.sent).toMatchObject([
+        { text: "now", deliveryIntent: "auto", dispatchMode: { type: "start_immediately" } },
+      ]);
+      yield* h.settle;
+      expect(yield* h.stored).toEqual([]);
+      expect(yield* h.sent).toEqual([]);
+    }),
+  );
 
-    it.effect("keeps messages over a restart, and sends each once and in order", () =>
-      Effect.gen(function* () {
-        const before = yield* makeHarness({ stock });
-        expect(yield* before.send("one")).toMatchObject({ waits: true });
-        yield* before.send("two", { dispatchMode: "queue" });
-        const after = yield* makeHarness({ stock, disk: before.disk });
-        expect(yield* after.stored).toEqual([
-          ["one", "waiting", undefined],
-          ["two", "waiting", undefined],
-        ]);
-        // Somebody else's run is active on arrival. Neither message says to join it.
-        yield* after.show({ ...working });
-        const sent = yield* after.sent;
-        expect(sent).toMatchObject([
-          { text: "one", dispatchMode: { type: "start_immediately" } },
-          { text: "two", dispatchMode: { type: "queue_after_active" } },
-        ]);
-        for (const command of sent) expect(command).not.toHaveProperty("deliveryIntent");
-        expect(yield* after.stored).toEqual([]);
-      }),
-    );
+  it.effect("keeps messages over a restart, and sends each once and in order", () =>
+    Effect.gen(function* () {
+      const before = yield* makeHarness({ stock });
+      expect(yield* before.send("one")).toMatchObject({ waits: true });
+      yield* before.send("two", { dispatchMode: "queue" });
+      const after = yield* makeHarness({ stock, disk: before.disk });
+      expect(yield* after.stored).toEqual([
+        ["one", "waiting", undefined],
+        ["two", "waiting", undefined],
+      ]);
+      // Somebody else's run is active on arrival. Neither message says to join it.
+      yield* after.show({ ...working });
+      const sent = yield* after.sent;
+      expect(sent).toMatchObject([
+        { text: "one", dispatchMode: { type: "start_immediately" } },
+        { text: "two", dispatchMode: { type: "queue_after_active" } },
+      ]);
+      for (const command of sent) expect(command).not.toHaveProperty("deliveryIntent");
+      expect(yield* after.stored).toEqual([]);
+    }),
+  );
 
-    it.effect("repeats a message whose reply was lost under the same id, as an ordinary one", () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({ stock, live: true, replies: { hello: ["lose"] } });
-        expect(yield* h.send("hello")).toMatchObject({ waits: true });
-        yield* h.settle;
-        const sent = yield* h.sent;
-        expect(sent).toHaveLength(2);
-        expect(new Set(idOf(sent)).size).toBe(1);
-        expect(sent[1]).not.toHaveProperty("deliveryIntent");
-        expect(yield* h.stored).toEqual([]);
-      }),
-    );
+  it.effect("repeats a message whose reply was lost under the same id, as an ordinary one", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ stock, live: true, replies: { hello: ["lose"] } });
+      expect(yield* h.send("hello")).toMatchObject({ waits: true });
+      yield* h.settle;
+      const sent = yield* h.sent;
+      expect(sent).toHaveLength(2);
+      expect(new Set(idOf(sent)).size).toBe(1);
+      expect(sent[1]).not.toHaveProperty("deliveryIntent");
+      expect(yield* h.stored).toEqual([]);
+    }),
+  );
 
-    it.effect("returns a refusal on a live link to the sender, who has the text", () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({
-          stock,
-          live: true,
-          replies: { no: [{ refuse: "not-allowed" }] },
-        });
-        const error = yield* Effect.flip(h.send("no"));
-        expect(error).toMatchObject({ _tag: "OrchestrationV2DispatchCommandError" });
-        expect(yield* h.stored).toEqual([]);
-      }),
-    );
+  it.effect("returns a refusal on a live link to the sender, who has the text", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        stock,
+        live: true,
+        replies: { no: [{ refuse: "not-allowed" }] },
+      });
+      const error = yield* Effect.flip(h.send("no"));
+      expect(error).toMatchObject({ _tag: "OrchestrationV2DispatchCommandError" });
+      expect(yield* h.stored).toEqual([]);
+    }),
+  );
 
-    it.effect("a refused message holds back the later ones until the person lets them go", () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({ stock, replies: { one: [{ refuse: "not-allowed" }] } });
-        yield* h.send("one");
-        yield* h.send("two");
-        yield* h.show({});
-        expect(texts(yield* h.sent)).toEqual(["one"]);
-        expect(yield* h.stored).toEqual([
-          ["one", "failed", "not-allowed"],
-          ["two", "waiting", undefined],
-        ]);
-        const { entries } = yield* h.store.update((all) => all);
-        yield* h.outbox.sendTheRest(entries[0]!.commandId);
-        yield* h.settle;
-        expect(texts(yield* h.sent)).toEqual(["two"]);
-        // The refused text stays until it is taken back.
-        const back = yield* h.outbox.takeBack(entries[0]!.commandId);
-        expect(back?.action).toMatchObject({ text: "one" });
-        expect(yield* h.stored).toEqual([]);
-      }),
-    );
+  it.effect("a refused message holds back the later ones until the person lets them go", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ stock, replies: { one: [{ refuse: "not-allowed" }] } });
+      yield* h.send("one");
+      yield* h.send("two");
+      yield* h.show({});
+      expect(texts(yield* h.sent)).toEqual(["one"]);
+      expect(yield* h.stored).toEqual([
+        ["one", "failed", "not-allowed"],
+        ["two", "waiting", undefined],
+      ]);
+      const { entries } = yield* h.store.update((all) => all);
+      yield* h.outbox.sendTheRest(entries[0]!.commandId);
+      yield* h.settle;
+      expect(texts(yield* h.sent)).toEqual(["two"]);
+      // The refused text stays until it is taken back.
+      const back = yield* h.outbox.takeBack(entries[0]!.commandId);
+      expect(back?.action).toMatchObject({ text: "one" });
+      expect(yield* h.stored).toEqual([]);
+    }),
+  );
 
-    it.effect("takes back a message that was never attempted", () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({ stock });
-        yield* h.send("typo");
-        const { entries } = yield* h.store.update((all) => all);
-        expect((yield* h.outbox.takeBack(entries[0]!.commandId))?.action).toMatchObject({
-          text: "typo",
-        });
-        yield* h.show({});
-        expect(yield* h.sent).toEqual([]);
-      }),
-    );
+  it.effect("takes back a message that was never attempted", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ stock });
+      yield* h.send("typo");
+      const { entries } = yield* h.store.update((all) => all);
+      expect((yield* h.outbox.takeBack(entries[0]!.commandId))?.action).toMatchObject({
+        text: "typo",
+      });
+      yield* h.show({});
+      expect(yield* h.sent).toEqual([]);
+    }),
+  );
 
-    it.effect("a steer goes to the run on screen, and is a queued message once that is over", () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({
-          stock,
-          row: working,
-          replies: { late: [{ refuse: "run-ended" }] },
-        });
-        yield* h.send("steer", { dispatchMode: "steer" });
-        yield* h.show(working);
-        expect(yield* h.sent).toMatchObject([
-          { dispatchMode: { type: "steer_active", targetRunId: RUN } },
-        ]);
+  it.effect("a steer goes to the run on screen, and is a queued message once that is over", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        stock,
+        row: working,
+        replies: { late: [{ refuse: "run-ended" }] },
+      });
+      yield* h.send("steer", { dispatchMode: "steer" });
+      yield* h.show(working);
+      expect(yield* h.sent).toMatchObject([
+        { dispatchMode: { type: "steer_active", targetRunId: RUN } },
+      ]);
 
-        yield* h.show(working, "cached");
-        yield* h.send("late", { dispatchMode: "steer" });
-        yield* h.show({
-          latestRunId: RunId.make("run-2"),
-          activeRunId: RunId.make("run-2"),
-          latestRunRequestedAt: LATER,
-        });
-        const sent = yield* h.sent;
-        expect(sent.at(-1)).toMatchObject({
-          text: "late",
-          dispatchMode: { type: "queue_after_active" },
-        });
-        expect(new Set(idOf(sent)).size).toBe(sent.length);
-        expect(yield* h.stored).toEqual([]);
-      }),
-    );
+      yield* h.show(working, "cached");
+      yield* h.send("late", { dispatchMode: "steer" });
+      yield* h.show({
+        latestRunId: RunId.make("run-2"),
+        activeRunId: RunId.make("run-2"),
+        latestRunRequestedAt: LATER,
+      });
+      const sent = yield* h.sent;
+      expect(sent.at(-1)).toMatchObject({
+        text: "late",
+        dispatchMode: { type: "queue_after_active" },
+      });
+      expect(new Set(idOf(sent)).size).toBe(sent.length);
+      expect(yield* h.stored).toEqual([]);
+    }),
+  );
 
-    it.effect("refuses to settle a thread while a message for it waits", () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({ stock });
-        yield* h.send("first");
-        const error = yield* Effect.flip(
-          h.outbox.queueWhenOffline(thread, { type: "settle" }, () =>
-            Effect.succeed({ sequence: 1 }),
-          ),
-        );
-        expect(error).toMatchObject({ _tag: "MessagesWaitError" });
-      }),
-    );
+  it.effect("refuses to settle a thread while a message for it waits", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ stock });
+      yield* h.send("first");
+      const error = yield* Effect.flip(
+        h.outbox.queueWhenOffline(thread, { type: "settle" }, () =>
+          Effect.succeed({ sequence: 1 }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "MessagesWaitError" });
+    }),
+  );
 
-    it.effect("a message takes back a settle that has not gone out", () =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness({ stock });
-        yield* h.outbox.queueWhenOffline(thread, { type: "settle" }, () =>
-          Effect.fail(
-            new EnvironmentRpcUnavailableError({ environmentId: ENVIRONMENT, message: "Offline." }),
-          ),
-        );
-        expect(yield* h.stored).toEqual([["settle", "waiting", undefined]]);
-        yield* h.send("go on");
-        expect(yield* h.stored).toEqual([["go on", "waiting", undefined]]);
-      }),
-    );
-  });
-}
+  it.effect("a message takes back a settle that has not gone out", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ stock });
+      yield* h.outbox.queueWhenOffline(thread, { type: "settle" }, () =>
+        Effect.fail(
+          new EnvironmentRpcUnavailableError({ environmentId: ENVIRONMENT, message: "Offline." }),
+        ),
+      );
+      expect(yield* h.stored).toEqual([["settle", "waiting", undefined]]);
+      yield* h.send("go on");
+      expect(yield* h.stored).toEqual([["go on", "waiting", undefined]]);
+    }),
+  );
+});
 
 it.effect("leaves a message alone that another tab is still sending", () =>
   Effect.gen(function* () {
