@@ -388,7 +388,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         antigravity: "unsupported",
         githubCopilot: "unsupported",
         cursor: "unsupported",
-        opencode: "unsupported",
+        opencode: "by installed version",
         fx: "unsupported",
         pi: "unsupported",
         kiro: "unsupported",

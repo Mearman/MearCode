@@ -6031,8 +6031,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   rollbackInput.providerThreadTurns,
                   rollbackInput.target.providerTurn.id,
                 );
-              } else if (rollbackInput.providerThread.forkedFrom !== null) {
-                // A native fork starts with inherited messages, before its first local turn.
+              } else if (
+                rollbackInput.providerThread.forkedFrom !== null ||
+                // The server names a thread from another machine so.
+                rollbackInput.providerThread.appThreadId?.startsWith("thread:import:") === true
+              ) {
+                // A native fork or a moved session starts with earlier messages, before its first local turn.
                 // Dropped prompts never reached OpenCode, so they cannot mark that point.
                 const localTurns = rollbackInput.providerThreadTurns;
                 const [first] = localTurns

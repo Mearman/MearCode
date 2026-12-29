@@ -363,6 +363,8 @@ export class OpenCodeRuntime extends Context.Service<
       readonly args: ReadonlyArray<string>;
       readonly environment?: NodeJS.ProcessEnv;
       readonly cwd?: string;
+      /** Output past this is dropped. */
+      readonly maxStdoutBytes?: number;
     }) => Effect.Effect<OpenCodeCommandResult, OpenCodeRuntimeError>;
     readonly createOpenCodeSdkClient: (input: {
       readonly baseUrl: string;
@@ -567,7 +569,11 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             });
       yield* Effect.addFinalizer(() => terminateCommandGroup.pipe(Effect.ignore));
       const [stdout, stderr, code] = yield* Effect.all(
-        [collectStreamAsString(child.stdout), collectStreamAsString(child.stderr), child.exitCode],
+        [
+          collectStreamAsString(child.stdout, { maxBytes: input.maxStdoutBytes }),
+          collectStreamAsString(child.stderr),
+          child.exitCode,
+        ],
         { concurrency: "unbounded" },
       );
       const exitCode = Number(code);
