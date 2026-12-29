@@ -160,6 +160,15 @@ it.effect(
     }),
 );
 
+it.effect("imports an entry once, also when one import has it twice", () =>
+  Effect.gen(function* () {
+    const store = device().start();
+    const odd = { commandId: "odd" };
+    yield* store.importEntries([odd, odd, "cut off", "cut off"]);
+    expect((yield* read(store)).unreadable).toHaveLength(2);
+  }),
+);
+
 it.effect("reads the files once, and a failed write is reported and changes nothing", () =>
   Effect.gen(function* () {
     const { files, failing, reads, start } = device();
