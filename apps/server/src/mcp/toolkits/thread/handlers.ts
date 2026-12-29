@@ -6,15 +6,18 @@ import {
   type RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2Command,
-  ThreadRelayedQuestion,
+import {
+  missingWorkspacePath,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2Command,
+  type ThreadRelayedQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
@@ -46,8 +49,12 @@ import type * as ThreadManagement from "../../../orchestration-v2/ThreadManageme
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import { providersShareNativeThread } from "@t3tools/shared/model";
+import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { describeQueueHold, type QueueHold } from "@t3tools/shared/queueHold";
 import type { QueueEntry } from "@t3tools/shared/queueWait";
 import * as DateTime from "effect/DateTime";
+import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
@@ -72,6 +79,27 @@ export function queueEntryDetails({ position, wait, sender, run, ahead }: QueueE
     sender,
     queuedAt: DateTime.formatIso(run.requestedAt),
     ...(ahead.length === 0 ? {} : { noticesAhead: ahead }),
+  };
+}
+
+/** Whether the folder that the thread's last run did not find is still the thread's, and still gone. */
+const workspaceFolderMissing = Effect.fn("t3_queue.workspaceFolderMissing")(function* (
+  shell: Pick<OrchestrationV2ThreadShell, "id" | "lastError"> | null,
+) {
+  const missing = missingWorkspacePath(shell?.lastError);
+  if (shell === null || missing === undefined) return false;
+  if ((yield* threadWorkspaceRoot(shell.id)) !== missing) return false;
+  const fs = yield* FileSystem.FileSystem;
+  // A folder that cannot be checked must not hide the resume.
+  return !(yield* fs.exists(missing).pipe(Effect.orElseSucceed(() => true)));
+});
+
+function queueHoldDetails({ reason, cause, messageCount, step }: QueueHold) {
+  return {
+    reason,
+    ...(cause === null ? {} : { cause }),
+    messageCount,
+    personMust: step.kind,
   };
 }
 
@@ -537,12 +565,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const { threads, projection: stored } = yield* readThread(
           input.threadId,
-          QUEUE_RECORDS,
+          [...QUEUE_RECORDS, "providerThreads"],
           QUEUE_RECORD_FILTER,
         );
-        const { entries, messages } = yield* describeThreadQueue(threads, stored).pipe(
-          Effect.mapError(unavailable),
-        );
+        const { entries, messages, isProviderDisabled } = yield* describeThreadQueue(
+          threads,
+          stored,
+        ).pipe(Effect.mapError(unavailable));
         const projection = { ...stored, messages };
         const detailed = (entry: QueueEntry, limit: number) => {
           const base = queueEntry(projection, entry.run.id, limit);
@@ -551,7 +580,21 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         if (input.action === "list") {
           const cursor = offsetOf(input.cursor);
           const end = cursor + (input.limit ?? 20);
+          const shell = yield* threads
+            .getThreadShell(projection.thread.id)
+            .pipe(Effect.mapError(unavailable));
+          const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+          const hold = describeQueueHold(projection, {
+            now: yield* DateTime.now,
+            isProviderDisabled,
+            sharesNativeThread: (from, to) => providersShareNativeThread(providers, from, to),
+            workspaceMissing: yield* workspaceFolderMissing(shell),
+            // A watched pull request keeps no provider session busy, so it does not hold the queue.
+            hasBackgroundWork: () =>
+              (shell?.pendingBackgroundTasks ?? []).some((task) => !isPullRequestWatchTask(task)),
+          });
           return {
+            ...(hold === null ? {} : { hold: queueHoldDetails(hold) }),
             items: entries.slice(cursor, end).flatMap((entry) => detailed(entry, 1000)),
             nextCursor: end < entries.length ? end : null,
           };
@@ -647,7 +690,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const byOwnAgent = caller?.id === projection.thread.id;
       if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
         return yield* threads
-          .closeThread({ ...common, action: input.action, byOwnAgent })
+          .closeThread({
+            ...common,
+            action: input.action,
+            byOwnAgent,
+            ...(input.ifBusy === undefined ? {} : { ifBusy: input.ifBusy }),
+          })
           .pipe(Effect.mapError(dispatchFailure));
       }
       let command: OrchestrationV2Command;

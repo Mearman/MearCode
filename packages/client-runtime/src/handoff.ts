@@ -10,6 +10,7 @@ import {
   DEFAULT_VARIANT_CHOICE_ID,
   getModelSelectionStringOptionValue,
   getProviderOptionCurrentValue,
+  providersShareNativeThread,
 } from "@t3tools/shared/model";
 
 import { isReasoningSelect } from "./modelTraits.ts";
@@ -59,14 +60,9 @@ export function resolvePendingHandoff(
       (run.startedAt !== null || (run.status === "starting" && run.contextHandoffId !== null)),
   )?.modelSelection;
   if (from === undefined || selection == null) return null;
-  const source = providers.find((provider) => provider.instanceId === from.instanceId);
-  const target = providers.find((provider) => provider.instanceId === selection.instanceId);
-  const needsHandoff =
-    from.instanceId !== selection.instanceId &&
-    (source?.continuation?.groupKey === undefined ||
-      source.driver !== target?.driver ||
-      source.continuation.groupKey !== target.continuation?.groupKey);
-  return needsHandoff ? { from: [from], to: selection } : null;
+  return providersShareNativeThread(providers, from.instanceId, selection.instanceId)
+    ? null
+    : { from: [from], to: selection };
 }
 
 export function resolveHandoffEndpoints(

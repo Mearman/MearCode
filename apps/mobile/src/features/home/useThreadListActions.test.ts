@@ -1,7 +1,14 @@
 import { makeThreadShellFixture } from "../../test-fixtures";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ThreadTitleRegenerationOutcome } from "@t3tools/contracts/threadTitle";
 import * as Cause from "effect/Cause";
@@ -16,6 +23,7 @@ const state = vi.hoisted(() => ({
   /** Rows a replay keeps held after the latest rows show. */
   heldReplay: false,
   failedAction: null as string | null,
+  failure: null as Error | null,
   failedMessage: "Server rejected action",
   titleOutcome: null as ThreadTitleRegenerationOutcome | null,
   archivedRefreshes: [] as string[],
@@ -109,6 +117,7 @@ vi.mock("../../state/atom-registry", async () => {
                             threadPinning: true,
                             threadPinReorder: true,
                             threadTitleRegeneration: true,
+                            threadSettleWhenFinished: true,
                           },
                         },
                       },
@@ -164,6 +173,7 @@ vi.mock("../../state/threads", () => ({
         "unarchive",
         "delete",
         "settle",
+        "setSettleWhenFinished",
         "unsettle",
         "snooze",
         "unsnooze",
@@ -187,7 +197,7 @@ vi.mock("../../state/threads", () => ({
             return AsyncResult.failure(Cause.fail(new Error("Thread operation denied")));
           }
           if (action === state.failedAction)
-            return AsyncResult.failure(Cause.fail(new Error(state.failedMessage)));
+            return AsyncResult.failure(Cause.fail(state.failure ?? new Error(state.failedMessage)));
           state.afterRequest?.();
           return AsyncResult.success(
             action === "regenerateTitle"
@@ -235,6 +245,7 @@ const mutationCases = [
 beforeEach(() => {
   state.connectedEnvironmentIds = [primaryEnvironmentId, otherEnvironmentId];
   state.failedAction = null;
+  state.failure = null;
   state.failedMessage = "Server rejected action";
   state.titleOutcome = null;
   state.archivedRefreshes = [];
@@ -444,6 +455,30 @@ describe("thread action undo", () => {
       }
     },
   );
+
+  it("offers once to settle every busy thread of a selection when it finishes", async () => {
+    state.failedAction = "settle";
+    state.failure = new OrchestrationV2DispatchCommandError({
+      commandId: CommandId.make("settle"),
+      commandType: "thread.settle",
+      message: "This thread is still running. Stop it before settling.",
+    });
+    const threads = ["first", "second"].map((id) => makeThread({ id: ThreadId.make(id) }));
+    state.shells = threads;
+    expect(await useThreadListActions().settleThreads(threads)).toBe(0);
+    expect(state.alerts).toHaveLength(1);
+    state.alerts[0]!.buttons!.find(({ text }) => text === "Settle when finished")!.onPress!();
+    await vi.waitFor(() =>
+      expect(
+        state.requests
+          .filter(({ action }) => action === "setSettleWhenFinished")
+          .map(({ input }) => input),
+      ).toEqual([
+        { threadId: "first", enabled: true, stop: false },
+        { threadId: "second", enabled: true, stop: false },
+      ]),
+    );
+  });
 
   // regression: #21401 restore archive and thread action undo
   it("does not offer undo for a failed action", async () => {

@@ -31,6 +31,8 @@ import {
 } from "../../state/entities";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
+import { ContextFailureCard } from "./ContextFailureCard";
+import { QueueHoldCard } from "./QueueHoldCard";
 import { RunLivenessCard } from "./RunLivenessCard";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
@@ -759,6 +761,9 @@ function ThreadDetailBody(
   });
   const unsnoozeThread = useAtomCommand(threadEnvironment.unsnooze, { reportFailure: false });
   const unsettleThread = useAtomCommand(threadEnvironment.unsettle, { reportFailure: false });
+  const setSettleWhenFinished = useAtomCommand(threadEnvironment.setSettleWhenFinished, {
+    reportFailure: false,
+  });
   const canTriageThread = !useEnvironmentScopeDenied(
     props.environmentId,
     AuthOrchestrationOperateScope,
@@ -856,7 +861,10 @@ function ThreadDetailBody(
     lastVisitedAt: props.selectedThread.lastVisitedAt,
     latestRunCompletedAt: props.selectedThread.latestRun?.completedAt ?? null,
   });
-  const runStatusAction = async (action: "stop" | "wake" | "unsettle" | "dismiss") => {
+  const settlesWhenFinished = props.selectedThread.settleWhenFinished != null;
+  const runStatusAction = async (
+    action: "stop" | "wake" | "unsettle" | "cancel-settle" | "dismiss",
+  ) => {
     const permitted =
       action === "wake" || action === "unsettle" ? canTriageThread : props.canOperateThread;
     if (statusPending || !permitted) return;
@@ -880,10 +888,15 @@ function ThreadDetailBody(
           ? await unsnoozeThread({ ...target, input: { ...target.input, reason: "user" } })
           : action === "unsettle"
             ? await unsettleThread({ ...target, input: { ...target.input, reason: "user" } })
-            : await visitThread({
-                ...target,
-                input: { ...target.input, visitedAt: wokeAt ?? lifecycleNow },
-              });
+            : action === "cancel-settle"
+              ? await setSettleWhenFinished({
+                  ...target,
+                  input: { ...target.input, enabled: false },
+                })
+              : await visitThread({
+                  ...target,
+                  input: { ...target.input, visitedAt: wokeAt ?? lifecycleNow },
+                });
     props.setStatusRequests((current) =>
       current[request.threadKey] !== request
         ? current
@@ -968,7 +981,21 @@ function ThreadDetailBody(
   const backgroundLine = props.onCloseBackground ? workLine("background", background, true) : null;
   const userActionLine = workLine("user-action", userAction, backgroundLine === null);
   const lifecycleLine = ((): ThreadStatusLineModel | null => {
-    if (contentPresentationKind !== "ready" || !(lifecycleSnoozed || settled || woke)) return null;
+    if (contentPresentationKind !== "ready") return null;
+    if (settlesWhenFinished && !lifecycleSnoozed && !settled) {
+      return {
+        key: "lifecycle",
+        icon: "checkmark.circle",
+        label: gt`Settles when finished`,
+        action: {
+          label: gt({ context: "verb, button" })`Cancel`,
+          accessibilityLabel: gt`Cancel settling when finished`,
+          disabled: !props.canOperateThread || statusPending,
+          onPress: () => void runStatusAction("cancel-settle"),
+        },
+      };
+    }
+    if (!(lifecycleSnoozed || settled || woke)) return null;
     const actionLabel = lifecycleSnoozed
       ? gt`Wake now`
       : settled
@@ -2145,8 +2172,18 @@ function ThreadDetailBody(
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
                     />
+                    <ContextFailureCard
+                      thread={props.selectedThread}
+                      draftKey={selectedThreadKey}
+                    />
                     {props.selectedThreadDetailRef ? (
-                      <WaitingRequestCards threadRef={props.selectedThreadDetailRef} />
+                      <>
+                        <QueueHoldCard
+                          key={props.selectedThreadDetailRef.threadId}
+                          target={props.selectedThreadDetailRef}
+                        />
+                        <WaitingRequestCards threadRef={props.selectedThreadDetailRef} />
+                      </>
                     ) : null}
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}

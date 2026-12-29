@@ -2,10 +2,8 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
@@ -16,19 +14,10 @@ import * as Socket from "effect/socket/Socket";
 
 import type { Link } from "../../../../apps/server/testkit/topology/Link.ts";
 import type { LinkCounts } from "../../../../apps/server/testkit/topology/WireCounter.ts";
-import {
-  BearerConnectionCredential,
-  BearerConnectionProfile,
-} from "../../src/connection/catalog.ts";
-import * as ConnectionLayer from "../../src/connection/layer.ts";
-import { BearerConnectionTarget } from "../../src/connection/model.ts";
 import * as ClientCapabilities from "../../src/platform/capabilities.ts";
 import { makeBackgroundActivity } from "../../src/rpc/backgroundActivity.ts";
-import * as RpcHttp from "../../src/rpc/http.ts";
 import { createProjectFaviconUrlAtomFamily } from "../../src/state/assets.ts";
 import { createAuthEnvironmentAtoms } from "../../src/state/auth.ts";
-import * as BoundedThreadSnapshotHttp from "../../src/state/boundedThreadSnapshotHttp.ts";
-import * as ClientState from "../../src/state/clientState.ts";
 import { createEnvironmentCatalogAtoms } from "../../src/state/connections.ts";
 import { createLowDataModeAtom, startLowDataMode } from "../../src/state/lowData.ts";
 import { createOlderSettledThreadAtoms } from "../../src/state/olderSettledThreads.ts";
@@ -42,25 +31,21 @@ import { createEnvironmentPresentationAtoms } from "../../src/state/presentation
 import { createPreviewEnvironmentAtoms } from "../../src/state/preview.ts";
 import { createProjectEnvironmentAtoms } from "../../src/state/projectCommands.ts";
 import { createEnvironmentProjectAtoms } from "../../src/state/projectEntities.ts";
-import * as PullRequestDiffLoader from "../../src/state/pullRequestDiffHttp.ts";
 import { createServerEnvironmentAtoms } from "../../src/state/server.ts";
 import { createEnvironmentSessionAtoms } from "../../src/state/session.ts";
 import { createEnvironmentShellAtoms } from "../../src/state/shell.ts";
-import * as ShellSnapshotLoader from "../../src/state/shellSnapshotHttp.ts";
 import { createSourceControlEnvironmentAtoms } from "../../src/state/sourceControl.ts";
 import { createTerminalEnvironmentAtoms } from "../../src/state/terminal.ts";
 import { createThreadEnvironmentAtoms } from "../../src/state/threadCommands.ts";
 import { createEnvironmentThreadDetailAtoms } from "../../src/state/threadDetail.ts";
 import { createThreadFamilyAtoms } from "../../src/state/threadFamilies.ts";
-import * as ThreadHistoryController from "../../src/state/threadHistoryController.ts";
 import { createEnvironmentThreadStateAtoms } from "../../src/state/threads.ts";
 import { createThreadPageSaverAtom } from "../../src/state/threadPageSaver.ts";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "../../src/state/threadState.ts";
 import { createEnvironmentThreadShellAtoms } from "../../src/state/threadShell.ts";
 import { createVcsEnvironmentAtoms } from "../../src/state/vcs.ts";
 import { createVcsStatusRevalidationAtomFamily } from "../../src/state/vcsStatusRevalidation.ts";
-import { makeFakePlatform, makeInMemoryStorage } from "../../testkit/FakePlatform.ts";
-import { makeFakeDpopSigner, makeFakeRelay, TEST_RELAY_URL } from "../../testkit/FakeRelay.ts";
+import { layerClientRuntime, makeLinkedPlatform } from "../../testkit/LinkedClient.ts";
 import type { FirstScreen } from "./firstScreens.ts";
 import { makeRequestLog, type LoggedRequest } from "./requestLog.ts";
 
@@ -97,37 +82,10 @@ const makeRuntime = Effect.fn("DirectConnection.makeRuntime")(function* (input: 
     slowAnswer,
     withoutThreadPaging,
   });
-  const storage = makeInMemoryStorage();
-  for (const { name: label, environmentId, link, token } of environments) {
-    const connectionId = `bearer:${environmentId}`;
-    storage.targetsByEnv.set(environmentId, [
-      new BearerConnectionTarget({ environmentId, label, connectionId }),
-    ]);
-    storage.profiles.set(
-      connectionId,
-      new BearerConnectionProfile({
-        connectionId,
-        environmentId,
-        label,
-        httpBaseUrl: link.url,
-        wsBaseUrl: link.url.replace("http:", "ws:"),
-      }),
-    );
-    storage.credentials.set(connectionId, new BearerConnectionCredential({ token }));
-  }
-  const platform = yield* makeFakePlatform({ storage });
-  const relay = yield* makeFakeRelay(TEST_RELAY_URL);
-  const activity = makeBackgroundActivity({
-    clientKind: "mobile",
-    clientId: Effect.succeed("measured-client"),
-    appState: platform.appState,
-  });
-  const layerHttp = RpcHttp.layerRemoteHttpClient(log.fetch);
-  const layerPlatform = Layer.mergeAll(
-    platform.makeLayer(),
-    layerHttp,
-    Layer.succeed(FetchHttpClient.Fetch, log.fetch),
-    Layer.succeed(
+  const { platform, layer: layerDevice } = yield* makeLinkedPlatform({
+    servers: environments.map(({ link, ...saved }) => ({ ...saved, url: link.url })),
+    fetch: log.fetch,
+    layerSocket: Layer.succeed(
       Socket.WebSocketConstructor,
       (url, options) =>
         // `ws` has the methods and events the client uses, and not the rest of the DOM type.
@@ -136,27 +94,21 @@ const makeRuntime = Effect.fn("DirectConnection.makeRuntime")(function* (input: 
           typeof options === "object" && "headers" in options ? options.headers : undefined,
         ) as unknown as globalThis.WebSocket,
     ),
-    relay.layerClient.pipe(
-      Layer.provideMerge(makeFakeDpopSigner("measured").layer),
-      Layer.provide(layerHttp),
-    ),
+  });
+  const activity = makeBackgroundActivity({
+    clientKind: "mobile",
+    clientId: Effect.succeed("measured-client"),
+    appState: platform.appState,
+  });
+  const layerPlatform = Layer.mergeAll(
+    layerDevice,
     activity.layerObserver,
     Layer.succeed(ClientCapabilities.TimelineHistoryGaps, screen.historyGaps),
     Layer.succeed(Clock.Clock, yield* Clock.Clock),
     Layer.succeed(Scheduler.Scheduler, yield* Scheduler.Scheduler),
   );
   const layer = activity.layerReporter.pipe(
-    Layer.provideMerge(ClientState.layer()),
-    Layer.provideMerge(
-      Layer.mergeAll(
-        ShellSnapshotLoader.layer,
-        BoundedThreadSnapshotHttp.layer,
-        ThreadHistoryController.layer,
-        PullRequestDiffLoader.layer,
-        SecureRandom.layerWebCrypto,
-      ),
-    ),
-    Layer.provideMerge(ConnectionLayer.layerWithOptions(screen.connection)),
+    Layer.provideMerge(layerClientRuntime(screen.connection)),
     Layer.provideMerge(layerPlatform),
   );
   return { log, runtime: Atom.runtime(layer) };

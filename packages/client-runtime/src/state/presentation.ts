@@ -141,7 +141,14 @@ export function createEnvironmentPresentationAtoms<E>(input: {
       // The supervisor never publishes this placeholder; an enabled one starts out connecting.
       const connection: EnvironmentConnectionPresentation =
         entry.unsupportedReason !== undefined
-          ? { phase: "unsupported", error: entry.unsupportedReason, traceId: null }
+          ? {
+              phase: "unsupported",
+              error: entry.unsupportedReason,
+              ...(entry.unsupportedFailure?.i18nMessage === undefined
+                ? {}
+                : { i18nError: entry.unsupportedFailure.i18nMessage }),
+              traceId: null,
+            }
           : state === AVAILABLE_CONNECTION_STATE && entry.enabled
             ? { phase: "connecting", error: null, traceId: null }
             : presentConnectionState(state);

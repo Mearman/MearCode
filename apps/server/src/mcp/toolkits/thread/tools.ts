@@ -37,6 +37,7 @@ import {
   OrchestrationSearchThreadsInput,
   OrchestrationThreadSearchMatch,
 } from "@t3tools/contracts/threadSearch";
+import * as FileSystem from "effect/FileSystem";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -45,6 +46,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -53,7 +55,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. This thread settles or archives at turn end; a failed turn or queued message cancels it.",
+    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread, `snoozedUntil` to never wake. This thread settles or archives at turn end; a failed turn or queued message cancels it. To settle another thread that is busy, set `ifBusy`: `finish` settles it once its work ends, `stop` stops the work first; `unsettle` cancels.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -69,6 +71,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
       "mark_unread",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
+    ifBusy: Schema.optional(Schema.Literals(["finish", "stop"])),
   }),
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,
@@ -139,6 +142,15 @@ const queueEntry = Schema.Struct({
     Schema.Array(Schema.Struct({ kind: Schema.String, summary: Schema.NullOr(Schema.String) })),
   ),
 });
+// An agent can see a hold but not end it: what a person queued waits for that person.
+const queueHold = Schema.Struct({
+  reason: Schema.String,
+  /** Why it is held, when a cause was recorded. */
+  cause: Schema.optionalKey(Schema.String),
+  messageCount: NonNegativeInt,
+  /** What a person has to do in the app before the queue goes on. */
+  personMust: Schema.String,
+});
 const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
@@ -166,13 +178,21 @@ const QueueTool = Tool.make("t3_queue", {
       items: Schema.Array(
         queueEntry.mapFields(Struct.mapPick(["text", "truncated"], Schema.optional)),
       ),
+      /** Set while nothing runs and the queue waits for a person. */
+      hold: Schema.optionalKey(queueHold),
       nextCursor: Schema.NullOr(OrchestratorMcpRowCursor),
     }),
     Schema.Struct({ ...queueEntry.fields, moved: OrchestratorMcpThreadMoved }),
     OrchestrationV2DispatchCommandResult,
     Schema.Struct({ delivery: Schema.Literal("steered") }),
   ]),
-  dependencies: [...commandTool.dependencies, ServerSettings.ServerSettingsService],
+  dependencies: [
+    ...commandTool.dependencies,
+    FileSystem.FileSystem,
+    ProjectService.ProjectService,
+    ProviderRegistry.ProviderRegistry,
+    ServerSettings.ServerSettingsService,
+  ],
 }).annotate(Tool.Destructive, true);
 
 const question = Schema.Struct({

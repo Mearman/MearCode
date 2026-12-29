@@ -173,7 +173,10 @@ const run = Effect.fn("Story.run")(function* (
           settings: {
             ...settings,
             providerInstances: Object.fromEntries(
-              adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
+              adapters.map(({ instanceId, driver }, index) => [
+                instanceId,
+                { driver, enabled: providers[index]?.[1].enabled ?? true },
+              ]),
             ),
           },
         },
@@ -327,6 +330,16 @@ const run = Effect.fn("Story.run")(function* (
       yield* quiescence.awaitIdle;
       if (workerFailure === undefined && (yield* quiet)) return;
     }
+  });
+
+  const interruptCalls = Effect.gen(function* () {
+    const unchecked = calls.pending().filter((pending) => !pending.checked);
+    if (unchecked.length > 0) {
+      return yield* new StepFailed({
+        message: `check in-flight calls before aborting them: ${unchecked.map(Calls.describeCall).join(", ")}`,
+      });
+    }
+    yield* FiberSet.clear(workers);
   });
 
   let lastOutcome: StepOutcome | undefined;
@@ -709,20 +722,16 @@ const run = Effect.fn("Story.run")(function* (
         yield* TestClock.adjust(step.by);
         return yield* settle;
       }
+      case "InterruptCalls": {
+        yield* interruptCalls;
+        return yield* settle;
+      }
       case "Reconcile": {
-        if (step.abortInFlightCalls) {
-          const unchecked = calls.pending().filter((pending) => !pending.checked);
-          if (unchecked.length > 0) {
-            return yield* new StepFailed({
-              message: `check in-flight calls before aborting them: ${unchecked.map(Calls.describeCall).join(", ")}`,
-            });
-          }
-          yield* FiberSet.clear(workers);
-        }
+        if (step.abortInFlightCalls) yield* interruptCalls;
         yield* recovery
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
-        if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
+        if (step.trigger === "startup") yield* orchestrator.recoverThreadWork;
         yield* dispatchAll(step.beforeEffects, index);
         return yield* settle;
       }

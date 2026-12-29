@@ -54,7 +54,9 @@ import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   claudeSignedOutMessage,
   hasClaudeManagedMcpConfig,
+  hasExplicitClaudeEnvKey,
   makeClaudeEnvironment,
+  resolveClaudeHomePath,
 } from "./Drivers/ClaudeHome.ts";
 import {
   claudeLaunchArgParseOptions,
@@ -79,6 +81,7 @@ import {
   type ClaudeEffortLevel,
   type ClaudeModelCatalog,
   claudeReportedModels,
+  defaultClaudeCatalogModels,
   formatClaudeVersionUpgradeMessage,
   resolveClaudeModelsForVersion,
   resolveClaudeUpdateRequiredModels,
@@ -355,6 +358,8 @@ export type ClaudeCapabilitiesProbe = {
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
   /** `ANTHROPIC_BASE_URL` in Claude Code's merged settings (or the launch --settings one when unavailable), so launch and managed settings rank as the CLI ranks them. */
   readonly settingsBaseUrl?: string;
+  /** `baseUrl` recorded in Claude Code's `cache/gateway-models.json` when gateway discovery is enabled. */
+  readonly gatewayModelsCacheBaseUrl?: string;
 };
 
 function claudeEffectiveBaseUrl(settings: { readonly effective?: unknown } | undefined) {
@@ -504,15 +509,52 @@ function waitForAbortSignal(signal: AbortSignal): Promise<void> {
   });
 }
 
+export function isClaudeGatewayModelDiscoveryEnabled(
+  environment: Readonly<Record<string, unknown>>,
+): boolean {
+  const enabled = String(environment.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY ?? "")
+    .trim()
+    .toLowerCase();
+  return Boolean(enabled) && enabled !== "0" && enabled !== "false";
+}
+
+export function normalizeClaudeGatewayBaseUrl(url: string | undefined): string | undefined {
+  const trimmed = url?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.replace(/\/+$/, "");
+}
+
+const ClaudeGatewayModelsCache = Schema.Struct({
+  baseUrl: Schema.String,
+  models: Schema.Array(Schema.Unknown),
+});
+const decodeClaudeGatewayModelsCache = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ClaudeGatewayModelsCache),
+);
+
+export const readClaudeGatewayModelsCacheBaseUrl = Effect.fn("readClaudeGatewayModelsCacheBaseUrl")(
+  function* (
+    configDir: string,
+  ): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const cachePath = path.join(configDir, "cache", "gateway-models.json");
+    return yield* fileSystem.readFileString(cachePath).pipe(
+      Effect.flatMap(decodeClaudeGatewayModelsCache),
+      Effect.map((cache) => cache.baseUrl),
+      Effect.orElseSucceed(() => undefined),
+    );
+  },
+);
+
 /**
  * With gateway model discovery on, Claude Code refreshes its model cache in the background after
  * initialization, so the probe subprocess outlives init by Claude Code's discovery timeout.
  */
-function claudeGatewayDiscoveryGraceMs(environment: Readonly<Record<string, unknown>>): number {
-  const enabled = String(environment.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY ?? "")
-    .trim()
-    .toLowerCase();
-  if (!enabled || enabled === "0" || enabled === "false") return 0;
+export function claudeGatewayDiscoveryGraceMs(
+  environment: Readonly<Record<string, unknown>>,
+): number {
+  if (!isClaudeGatewayModelDiscoveryEnabled(environment)) return 0;
   if (!String(environment.ANTHROPIC_BASE_URL ?? "").trim()) return 0;
   const configured = Number(environment.CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS);
   return Number.isFinite(configured) && configured > 0 ? configured : 3_000;
@@ -527,10 +569,12 @@ class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilit
   }
 }
 
-const CLAUDE_LAUNCH_ARG_AUTH_ENV = [
+const CLAUDE_LAUNCH_ARG_PROBE_ENV = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_BASE_URL",
+  "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+  "CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS",
 ] as const;
 
 // Claude Code drops the whole --settings layer, disableAllHooks included, over any value these
@@ -544,47 +588,54 @@ const decodeProbeSkillOverrides = Schema.decodeUnknownOption(SkillOverrides);
 
 /**
  * What the probe takes from --settings, which chat applies: plugin switches, skill overrides, and
- * the API key, token, and endpoint of an inline, absolute, or `~/` value (a project-relative file's
- * auth is not machine-wide). Nothing else: hooks, helpers, and PATH-like env could run code or
- * change what the probe launches.
+ * the API key, token, endpoint, and gateway discovery flags of an inline, absolute, or `~/` value
+ * (a project-relative file's auth is not machine-wide). Nothing else: hooks, helpers, and
+ * PATH-like env could run code or change what the probe launches.
  */
-const readClaudeLaunchArgProbeSettings = Effect.fn("readClaudeLaunchArgProbeSettings")(function* (
-  claudeSettings: ClaudeSettings,
-  cwd: string | undefined,
-): Effect.fn.Return<
-  {
-    readonly authEnv: Record<string, string>;
-    readonly enabledPlugins: typeof ProbeEnabledPlugins.Type | undefined;
-    readonly skillOverrides: typeof SkillOverrides.Type | undefined;
+export const readClaudeLaunchArgProbeSettings = Effect.fn("readClaudeLaunchArgProbeSettings")(
+  function* (
+    claudeSettings: ClaudeSettings,
+    cwd: string | undefined,
+  ): Effect.fn.Return<
+    {
+      readonly probeEnv: Record<string, string>;
+      readonly enabledPlugins: typeof ProbeEnabledPlugins.Type | undefined;
+      readonly skillOverrides: typeof SkillOverrides.Type | undefined;
+    },
+    never,
+    FileSystem.FileSystem | Path.Path
+  > {
+    const path = yield* Path.Path;
+    const value =
+      parseCliArgs(claudeSettings.launchArgs, claudeLaunchArgParseOptions).flags.settings?.trim() ??
+      "";
+    const machineWide =
+      value.startsWith("{") ||
+      (value.length > 0 &&
+        path.isAbsolute(expandHomePath(value, yield* HostProcess.HomeDirectory)));
+    const settings = yield* readClaudeLaunchArgSettings({
+      settings: claudeSettings,
+      cwd: cwd ?? null,
+      fileSystem: yield* FileSystem.FileSystem,
+      path,
+    }).pipe(Effect.orElseSucceed(() => undefined));
+    const env: Partial<Record<string, unknown>> = (machineWide ? settings?.env : undefined) ?? {};
+    return {
+      probeEnv: Object.fromEntries(
+        CLAUDE_LAUNCH_ARG_PROBE_ENV.flatMap((name) => {
+          const entry = env[name];
+          return typeof entry === "string" ||
+            typeof entry === "number" ||
+            typeof entry === "boolean"
+            ? [[name, String(entry)]]
+            : [];
+        }),
+      ),
+      enabledPlugins: Option.getOrUndefined(decodeProbeEnabledPlugins(settings?.enabledPlugins)),
+      skillOverrides: Option.getOrUndefined(decodeProbeSkillOverrides(settings?.skillOverrides)),
+    };
   },
-  never,
-  FileSystem.FileSystem | Path.Path
-> {
-  const path = yield* Path.Path;
-  const value =
-    parseCliArgs(claudeSettings.launchArgs, claudeLaunchArgParseOptions).flags.settings?.trim() ??
-    "";
-  const machineWide =
-    value.startsWith("{") ||
-    (value.length > 0 && path.isAbsolute(expandHomePath(value, yield* HostProcess.HomeDirectory)));
-  const settings = yield* readClaudeLaunchArgSettings({
-    settings: claudeSettings,
-    cwd: cwd ?? null,
-    fileSystem: yield* FileSystem.FileSystem,
-    path,
-  }).pipe(Effect.orElseSucceed(() => undefined));
-  const env: Partial<Record<string, unknown>> = (machineWide ? settings?.env : undefined) ?? {};
-  return {
-    authEnv: Object.fromEntries(
-      CLAUDE_LAUNCH_ARG_AUTH_ENV.flatMap((name) => {
-        const entry = env[name];
-        return typeof entry === "string" ? [[name, entry]] : [];
-      }),
-    ),
-    enabledPlugins: Option.getOrUndefined(decodeProbeEnabledPlugins(settings?.enabledPlugins)),
-    skillOverrides: Option.getOrUndefined(decodeProbeSkillOverrides(settings?.skillOverrides)),
-  };
-});
+);
 
 const encodeClaudeProbeSettingsFile = Schema.encodeEffect(
   Schema.fromJsonString(
@@ -611,29 +662,54 @@ const probeClaudeCapabilities = (
     if (!abort.signal.aborted) abort.abort();
   });
   return Effect.gen(function* () {
+    const platform = yield* HostProcess.Platform;
     const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
     const {
-      authEnv: launchAuthEnv,
+      probeEnv: launchProbeEnv,
       enabledPlugins,
       skillOverrides,
     } = yield* readClaudeLaunchArgProbeSettings(claudeSettings, cwd);
-    const hasLaunchAuth = Object.keys(launchAuthEnv).length > 0;
+    const hasLaunchProbeEnv = Object.keys(launchProbeEnv).length > 0;
     const executablePath = yield* resolveClaudeSdkExecutablePath(
       claudeSettings.binaryPath,
       claudeEnvironment,
     );
     const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+    const settingsEnv = yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment);
+    const probeBaseUrl =
+      launchProbeEnv.ANTHROPIC_BASE_URL ??
+      settingsEnv.ANTHROPIC_BASE_URL ??
+      claudeEnvironment.ANTHROPIC_BASE_URL;
+    const defaultGatewayDiscovery =
+      customClaudeApiEndpointHost(probeBaseUrl) !== undefined &&
+      !hasExplicitClaudeEnvKey(
+        claudeEnvironment,
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+        platform,
+      ) &&
+      settingsEnv.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY === undefined &&
+      launchProbeEnv.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY === undefined;
+    const probeEnvironment = defaultGatewayDiscovery
+      ? { ...claudeEnvironment, CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1" }
+      : claudeEnvironment;
+    const discoveryEnv = {
+      ...probeEnvironment,
+      ...settingsEnv,
+      ...launchProbeEnv,
+    };
     // Workspace and usage-only probes discard models; the machine probe refreshes the shared cache.
-    const graceMs = includeSettings
-      ? claudeGatewayDiscoveryGraceMs({
-          ...claudeEnvironment,
-          ...(yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment)),
-          ...launchAuthEnv,
-        })
-      : 0;
+    const graceMs = includeSettings ? claudeGatewayDiscoveryGraceMs(discoveryEnv) : 0;
+    const gatewayModelsCacheBaseUrl =
+      includeSettings &&
+      isClaudeGatewayModelDiscoveryEnabled(discoveryEnv) &&
+      customClaudeApiEndpointHost(probeBaseUrl) !== undefined
+        ? yield* readClaudeGatewayModelsCacheBaseUrl(
+            yield* resolveClaudeHomePath(claudeSettings, probeEnvironment),
+          )
+        : undefined;
     // A private file keeps launch credentials off argv and at --settings precedence, as in chat.
     let settingsFile: string | undefined;
-    if (hasLaunchAuth || enabledPlugins !== undefined || skillOverrides !== undefined) {
+    if (hasLaunchProbeEnv || enabledPlugins !== undefined || skillOverrides !== undefined) {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       settingsFile = path.join(
@@ -644,14 +720,13 @@ const probeClaudeCapabilities = (
         settingsFile,
         yield* encodeClaudeProbeSettingsFile({
           ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
-          ...(hasLaunchAuth ? { env: launchAuthEnv } : {}),
+          ...(hasLaunchProbeEnv ? { env: launchProbeEnv } : {}),
           ...(enabledPlugins === undefined ? {} : { enabledPlugins }),
           ...(skillOverrides === undefined ? {} : { skillOverrides }),
         }),
         { mode: 0o600 },
       );
     }
-    const platform = yield* HostProcess.Platform;
     const spawnVia =
       platform === "win32"
         ? "launcher-thread"
@@ -671,7 +746,7 @@ const probeClaudeCapabilities = (
           options: buildClaudeCapabilitiesProbeQueryOptions({
             executablePath,
             abortController: abort,
-            environment: claudeEnvironment,
+            environment: probeEnvironment,
             cwd,
             managedMcpConfig,
             spawnVia,
@@ -679,7 +754,13 @@ const probeClaudeCapabilities = (
           }),
         });
         const init = await q.initializationResult();
-        return { q, init, graceMs, launchBaseUrl: launchAuthEnv.ANTHROPIC_BASE_URL };
+        return {
+          q,
+          init,
+          graceMs,
+          launchBaseUrl: launchProbeEnv.ANTHROPIC_BASE_URL,
+          gatewayModelsCacheBaseUrl,
+        };
       },
       catch: (cause) => new ClaudeCapabilitiesProbeSdkError({ operation: "initialize", cause }),
     });
@@ -687,7 +768,7 @@ const probeClaudeCapabilities = (
     Effect.timeout(
       resolveProviderProbeTimeoutMs("claude", CAPABILITIES_PROBE_TIMEOUT_MS, environment),
     ),
-    Effect.flatMap(({ q, init, graceMs, launchBaseUrl }) =>
+    Effect.flatMap(({ q, init, graceMs, launchBaseUrl, gatewayModelsCacheBaseUrl }) =>
       Effect.gen(function* () {
         // Usage has its own deadline so a slow optional request cannot discard initialization.
         // Only the rate limits are read, so skip the local transcript scan that fills
@@ -749,6 +830,7 @@ const probeClaudeCapabilities = (
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
           ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
+          ...(gatewayModelsCacheBaseUrl === undefined ? {} : { gatewayModelsCacheBaseUrl }),
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(
         Effect.tap(() =>
@@ -843,7 +925,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const resolvedEnvironment = environment ?? process.env;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const allModels = claudeProviderModels(
-    modelCatalog.models.map((entry) => entry.model),
+    defaultClaudeCatalogModels(modelCatalog),
     claudeSettings.customModels,
   );
 
@@ -971,15 +1053,18 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     probeResult && Result.isSuccess(probeResult) ? probeResult.success : undefined;
   const probeFailure =
     probeResult && Result.isFailure(probeResult) ? probeResult.failure : undefined;
-  const { models: reportedModels, hasNonCatalogModels } = claudeReportedModels(
-    modelCatalog,
-    claudeSettings.customModels,
-    capabilities?.models,
-  );
+  const {
+    models: reportedModels,
+    hasNonCatalogModels,
+    hasReportedGatedModels,
+  } = claudeReportedModels(modelCatalog, claudeSettings.customModels, capabilities?.models);
   const models = capClaudeCatalogEffort(
     modelCatalog,
     claudeProviderModels(
-      [...resolveClaudeModelsForVersion(modelCatalog, parsedVersion), ...reportedModels],
+      [
+        ...resolveClaudeModelsForVersion(modelCatalog, parsedVersion, capabilities?.models),
+        ...reportedModels,
+      ],
       claudeSettings.customModels,
     ),
     capabilities?.effortCapSources ?? [],
@@ -1102,7 +1187,15 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // Claude Code lists gateway models only while its one gateway cache holds this base URL, and
   // then all of them, including those already configured as custom models. First-party
   // Anthropic has no gateway cache, so its list is complete.
-  return customApiEndpoint && !hasNonCatalogModels
+  const gatewayCacheMatched =
+    customApiEndpoint &&
+    capabilities.gatewayModelsCacheBaseUrl !== undefined &&
+    normalizeClaudeGatewayBaseUrl(capabilities.gatewayModelsCacheBaseUrl) ===
+      normalizeClaudeGatewayBaseUrl(baseUrl);
+  return customApiEndpoint &&
+    !hasNonCatalogModels &&
+    !hasReportedGatedModels &&
+    !gatewayCacheMatched
     ? { ...provider, modelsIncomplete: true }
     : provider;
 }, Effect.scoped);
@@ -1116,7 +1209,7 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
   ): Effect.fn.Return<ServerProviderDraft> {
     const checkedAt = yield* nowIso;
     const models = claudeProviderModels(
-      modelCatalog.models.map((entry) => entry.model),
+      defaultClaudeCatalogModels(modelCatalog),
       claudeSettings.customModels,
     );
 

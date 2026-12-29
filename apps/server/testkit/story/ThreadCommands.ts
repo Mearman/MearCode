@@ -13,6 +13,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Command,
+  OrchestrationV2IdleCompaction,
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
   OrchestrationV2RemoteTaskChild,
@@ -142,6 +143,7 @@ interface SendOptions {
   readonly notification?: OrchestrationV2Notification;
   readonly explicitQueue?: true;
   readonly outputSchema?: OrchestrationV2Run["outputSchema"];
+  readonly idleCompaction?: OrchestrationV2IdleCompaction;
 }
 
 const dispatchMessage = (
@@ -170,6 +172,7 @@ const dispatchMessage = (
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
   ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
+  ...(options.idleCompaction === undefined ? {} : { idleCompaction: options.idleCompaction }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",
   creationSource: options.creationSource ?? "web",
@@ -194,6 +197,8 @@ export const Thread = {
         OrchestrationV2Command,
         { type: "thread.create" }
       >["importedNativeThread"];
+      /** The thread's first message, which waits for a new worktree. */
+      readonly worktreeMessage?: string;
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -214,6 +219,16 @@ export const Thread = {
         ...(options.importedNativeThread === undefined
           ? {}
           : { importedNativeThread: options.importedNativeThread }),
+        ...(options.worktreeMessage === undefined
+          ? {}
+          : {
+              initialMessage: {
+                messageId: ctx.nextMessageId("worktree"),
+                text: options.worktreeMessage,
+                attachments: [],
+                workspaceStrategy: { type: "worktree" as const, baseRef: "main" },
+              },
+            }),
         createdBy: "user",
         creationSource: "web",
       }),
@@ -542,6 +557,59 @@ export const Thread = {
         queuedRunId: queued,
         targetRunId,
         ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
+      };
+    }),
+  }),
+
+  /** Retries the workspace setup of the thread's first run. */
+  retryPreparation: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "prepared-run.retry",
+    threadId,
+    build: Effect.fn("Story.Thread.retryPreparation")(function* (ctx, tid) {
+      const run = yield* orFail(
+        (yield* projectionOf(ctx.orchestrator, tid)).runs[0],
+        `Thread.retryPreparation: ${tid} has no run`,
+      );
+      return {
+        type: "prepared-run.retry" as const,
+        commandId: ctx.nextCommandId("retry-preparation"),
+        threadId: tid,
+        runId: run.id,
+      };
+    }),
+  }),
+
+  /** The follow-up that the effect worker sends for the newest steer once its run no longer takes it. */
+  steerFollowUp: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "message.dispatch (steer follow-up)",
+    threadId,
+    build: Effect.fn("Story.Thread.steerFollowUp")(function* (ctx, tid) {
+      const { messages, runs } = yield* projectionOf(ctx.orchestrator, tid);
+      const steer = yield* orFail(
+        messages.findLast(
+          (message) =>
+            message.role === "user" &&
+            runs.some((run) => run.id === message.runId && run.userMessageId !== message.id),
+        ),
+        `Thread.steerFollowUp: ${tid} has no steer`,
+      );
+      const runId = yield* orFail(
+        steer.runId ?? undefined,
+        `Thread.steerFollowUp: the steer on ${tid} names no run`,
+      );
+      return {
+        ...dispatchMessage(
+          ctx,
+          tid,
+          "steer-follow-up",
+          steer.text,
+          { type: "queue_after_active" },
+          {},
+        ),
+        messageId: steer.id,
+        steerFollowUpOfRunId: runId,
       };
     }),
   }),

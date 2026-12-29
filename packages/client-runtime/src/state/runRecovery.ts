@@ -210,6 +210,33 @@ export function makeRunRecovery(options: RunRecoveryOptions) {
 
   return {
     stop,
+    /** Sends `/compact` as a message, which a provider that offers the command runs itself. */
+    compact: async (ref: ThreadRef): Promise<RunRecoveryResult> => {
+      const projection = read(ref);
+      if (projection === null) {
+        return { status: "failed", error: null };
+      }
+      const { runtimeMode, interactionMode } = projection.thread;
+      const sent = await options.startTurn({
+        environmentId: ref.environmentId,
+        input: {
+          creationSource: options.creationSource,
+          threadId: ref.threadId,
+          message: {
+            messageId: options.newMessageId(),
+            role: "user",
+            text: "/compact",
+            attachments: [],
+          },
+          runtimeMode,
+          interactionMode,
+          dispatchMode: "start",
+        },
+      });
+      return sent._tag === "Failure"
+        ? { status: "failed", error: squashAtomCommandFailure(sent) }
+        : { status: "done" };
+    },
     /**
      * Continues the run, on `modelSelection` if given, stopping it first while it is active. What
      * was queued behind it goes on after it.

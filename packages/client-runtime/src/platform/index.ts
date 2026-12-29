@@ -13,4 +13,5 @@ export * from "./threadCacheEncoding.ts";
 export * as PlatformConnectionSource from "./source.ts";
 export * from "./storageDocument.ts";
 export * from "./storedAction.ts";
+export * from "./unsentMessage.ts";
 export * from "./syncStamp.ts";

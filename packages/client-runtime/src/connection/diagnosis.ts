@@ -13,7 +13,9 @@ import type {
   ConnectionHop,
   SupervisorConnectionState,
 } from "./model.ts";
-import { presentConnectionState } from "./presentation.ts";
+import { AVAILABLE_CONNECTION_STATE } from "./model.ts";
+import { type EnvironmentPresentation, presentConnectionState } from "./presentation.ts";
+import { requestBlockHeadline, requestBlockSteps } from "./requestBlockText.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -55,19 +57,26 @@ export interface ConnectionDiagnosisInput {
 interface Located {
   readonly hop: ConnectionHop;
   readonly cause:
-    | ConnectionFailureCause
+    | Exclude<ConnectionFailureCause, "host_outdated">
     | "offline"
     | "outdated"
     | "released"
     | "session_pending"
     | null;
-  /** The failure named no hop, so the hops before this one were never probed. */
+  /** The failure does not say for certain where it happened, so the hops before this one are not cleared. */
   readonly guessed?: true;
 }
 
 const NOT_ANSWERING: ReadonlySet<ConnectionFailureCause> = new Set([
   "origin_unreachable",
   "invalid_response",
+]);
+
+/** Either the host did not answer or this device stopped the request, so this device is not cleared. */
+const POSSIBLE_BLOCKS: ReadonlySet<ConnectionFailureCause> = new Set([
+  "certificate_possible",
+  "local_network_macos",
+  "local_network_browser",
 ]);
 
 function locate(input: ConnectionDiagnosisInput): Located | null {
@@ -78,11 +87,16 @@ function locate(input: ConnectionDiagnosisInput): Located | null {
   if (failure?._tag === "ConnectionBlockedError" && failure.serverUpdateRequired) {
     return { hop: "server", cause: "outdated" };
   }
+  if (failure?.failureCause === "host_outdated") return { hop: "server", cause: "outdated" };
+  if (failure?.failureCause === "app_outdated") return { hop: "device", cause: "app_outdated" };
   if (failure?.reason === "session-pending" && failure.failureCause === undefined) {
     return { hop: "device", cause: "session_pending" };
   }
   if (failure?.hop !== undefined) {
-    return { hop: failure.hop, cause: failure.failureCause ?? null };
+    const cause = failure.failureCause ?? null;
+    return cause !== null && POSSIBLE_BLOCKS.has(cause)
+      ? { hop: failure.hop, cause, guessed: true }
+      : { hop: failure.hop, cause };
   }
   if (failure !== null) {
     const unreachable =
@@ -107,6 +121,7 @@ function headline(
   host: string,
   located: Located,
   failure: ConnectionAttemptError | null,
+  relayPath: boolean,
   resolve: M,
 ): string {
   switch (located.cause) {
@@ -120,6 +135,14 @@ function headline(
       return resolve(msg`${{ host }} is waiting for someone to approve this device`);
     case "outdated":
       return resolve(msg`${{ host }} runs an older T3 Code`);
+    case "app_outdated":
+      return resolve(msg`This device runs an older T3 Code than ${{ host }}`);
+    case "certificate_untrusted":
+    case "certificate_possible":
+    case "local_network_macos":
+    case "local_network_ios":
+    case "local_network_browser":
+      return requestBlockHeadline(located.cause, host, relayPath, resolve);
     case "clock_skew":
       return resolve(msg("This device's clock is off"));
     case "session_expired":
@@ -226,6 +249,14 @@ function steps(
     }
     case "outdated":
       return [resolve(msg`Update T3 Code on ${{ host }}.`)];
+    case "app_outdated":
+      return [resolve(msg("Update T3 Code on this device."))];
+    case "certificate_untrusted":
+    case "certificate_possible":
+    case "local_network_macos":
+    case "local_network_ios":
+    case "local_network_browser":
+      return requestBlockSteps(located.cause, host, relayPath, resolve);
     case "clock_skew":
       return [
         resolve(
@@ -374,10 +405,17 @@ function steps(
 function helpSection(
   located: Located,
   failure: ConnectionAttemptError | null,
-): T3ConnectTroubleshootingSection {
+): T3ConnectTroubleshootingSection | null {
   switch (located.cause) {
     case "offline":
+    case "certificate_untrusted":
+    case "certificate_possible":
+    case "local_network_macos":
+    case "local_network_ios":
+    case "local_network_browser":
       return "this-device-cant-reach-t3-connect";
+    case "app_outdated":
+      return null;
     case "outdated":
       return "the-host-runs-an-older-t3-code";
     case "clock_skew":
@@ -453,6 +491,24 @@ function hopLabel(hop: ConnectionHop, host: string, resolve: M): string {
 }
 
 /**
+ * The state to diagnose for a saved environment, or null while it is off, connected, or refused for
+ * a reason that names no side to update. A refused version leaves the supervisor's own state, so it
+ * is taken from the saved entry.
+ */
+export function diagnosableState(
+  environment: Pick<EnvironmentPresentation, "entry" | "connection">,
+  state: SupervisorConnectionState,
+): SupervisorConnectionState | null {
+  const { entry, connection } = environment;
+  if (!entry.enabled || connection.phase === "connected") return null;
+  if (connection.phase !== "unsupported") return state;
+  const refusal = entry.unsupportedFailure;
+  return refusal?.failureCause === undefined
+    ? null
+    : { ...AVAILABLE_CONNECTION_STATE, phase: "blocked", lastFailure: refusal };
+}
+
+/**
  * Turns a connection state into what failed, in order, and what to try. Returns
  * null when nothing has failed. Web and mobile render this same model.
  */
@@ -481,6 +537,11 @@ export function presentConnectionDiagnosis(
           ? "ok"
           : "unchecked",
   }));
+
+  const help =
+    relayPath || located.cause === "session_pending" || located.cause === "sign_in_missing"
+      ? helpSection(located, failure)
+      : null;
 
   // The relay health check only explains the state when no attempt has failed yet.
   const httpStatus = failure !== null ? failure.httpStatus : input.relayStatus?.endpointStatus;
@@ -517,16 +578,13 @@ export function presentConnectionDiagnosis(
   add(resolve(msg("Trace ID")), failure?.traceId);
 
   return {
-    headline: headline(host, located, failure, resolve),
+    headline: headline(host, located, failure, relayPath, resolve),
     retryAttempt:
       presentConnectionState(input.state).phase === "reconnecting" ? input.state.attempt : null,
     hops,
     steps: steps(host, located, failure, relayPath, resolve),
     facts,
-    moreInfoUrl:
-      relayPath || located.cause === "session_pending" || located.cause === "sign_in_missing"
-        ? t3ConnectTroubleshootingUrl(helpSection(located, failure))
-        : null,
+    moreInfoUrl: help === null ? null : t3ConnectTroubleshootingUrl(help),
   };
 }
 

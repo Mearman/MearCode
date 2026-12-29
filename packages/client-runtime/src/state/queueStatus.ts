@@ -14,7 +14,7 @@ import type { M } from "gt-i18n";
 
 import { threadPullRequestKeysEqual, threadPullRequestsOf } from "../threadPullRequests.ts";
 
-const HELD_BY: Record<QueueHoldCause, string> = {
+export const HELD_BY: Record<QueueHoldCause, string> = {
   stopped: msg("Held after Stop"),
   provider_failed: msg("Held after the provider failed"),
   provider_disabled: msg("Held because the provider is disabled"),

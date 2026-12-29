@@ -19,6 +19,8 @@
     "./authScopeOptions": "./src/authScopeOptions.ts",
     "./orchestrationV2ThreadError": "./src/orchestrationV2ThreadError.ts",
     "./queuedRunOrder": "./src/queuedRunOrder.ts",
+    "./queueHold": "./src/queueHold.ts",
+    "./threadConversation": "./src/threadConversation.ts",
     "./queueWait": "./src/queueWait.ts",
     "./pullRequestWatchWake": "./src/pullRequestWatchWake.ts",
     "./delimitedPreview": "./src/delimitedPreview.ts",

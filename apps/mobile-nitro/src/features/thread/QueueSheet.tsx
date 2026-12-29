@@ -59,6 +59,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { useMentionedModels } from "./mentionLinks.ts";
+import { QueueHoldCard } from "./QueueHoldCard.tsx";
 import { MessageAgentSender } from "./MessageAgentSender.tsx";
 import { useMissingWorkspace } from "./useThreadWorkspace.ts";
 
@@ -203,7 +204,9 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
 
   return (
     <ScrollPage paddingHorizontal={20} paddingTop={8} paddingBottom={24} background={theme.sheet}>
-      {workflow?.isHeld && queuedRuns.length > 0 ? (
+      <QueueHoldCard target={target} onLeave={() => uikit().dismissSheet()} />
+      {/* The card is for a thread with nothing running; a hold behind a running turn stays here. */}
+      {workflow?.isHeld && workflow.activeRun !== null && queuedRuns.length > 0 ? (
         <View key="held" layout={{ gap: 8, paddingTop: 12, paddingBottom: 12 }}>
           <Text fontSize={14} color={theme.muted}>
             {m(msg("Queue paused"))}

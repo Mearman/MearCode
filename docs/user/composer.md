@@ -66,6 +66,14 @@ Nothing is stopped, retried or moved for you, because a long build is quiet too.
 
 Only the actions that can work are shown.
 
+## When a conversation gets too large
+
+A model can only take in so much of a conversation. If a turn fails because the thread is too large, or because compacting it failed, the notice above the composer says which and offers what can help:
+
+- **Compact context**: has the provider shorten the earlier messages. Shown if the provider can do this on request.
+- **Fresh session**: your next message starts without the earlier messages, which stay visible. This is the same as `/clear`.
+- **New thread**: starts another thread in the same project.
+
 ## Queue messages offline on mobile
 
 Mobile keeps local copies of draft attachments so you can preview them and queue messages offline. Uploads resume on reconnect, and drafts/queued messages survive app restarts and T3 Connect sign-out (restored when signing back into the same account).
@@ -181,7 +189,14 @@ Queued messages appear at the end of the thread (web/desktop) or above the compo
 
 Each queued message shows its place in line, why it has not started yet, and any automatic notices ahead of it.
 
-If you stop the agent or the server restarts, queued messages pause in order. Click **Resume** in an empty composer (or send a new message) to continue. When the provider supports native continuation, **Resume** continues without sending a new prompt.
+If you stop the agent, a turn fails, its provider is disabled or the server restarts, queued messages pause in order. The thread then says why, how many messages wait, and what to do:
+
+- **Resume queue** runs them in order.
+- Where something has to come first, it says so and offers that step, such as retrying the worktree setup, continuing the thread after a usage limit or enabling the provider.
+
+A new message also runs the paused messages. The composer says how many before you send, and **Cancel held messages** removes them instead.
+
+You can also click **Resume** in an empty composer to continue. When the provider supports native continuation, **Resume** continues without sending a new prompt.
 
 ## Commands and skills
 

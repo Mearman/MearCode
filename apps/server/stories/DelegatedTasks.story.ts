@@ -625,6 +625,72 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     },
   );
 
+  it.effect(
+    "a child's completion wakes its parent after the parent's idle compaction failed",
+    () => {
+      const parent = Thread.ref("idle-compact-parent");
+      const child = Thread.ref("idle-compact-child");
+      return noContinueStory(
+        Story.runningTurn(parent, "Delegate the audit"),
+        Story.when(Thread.delegate(parent, "Audit", { as: child, completionWake: "always" })),
+        Story.turnStarts(child),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.when(
+          Thread.send(parent, "/compact", {
+            createdBy: "agent",
+            creationSource: "server",
+            idleCompaction: "onReturn",
+          }),
+        ),
+        Story.call(Provider.compactThread, { threadId: parent, text: "/compact" }),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(parent)),
+        Story.emit(Provider.assistantMessage(child, "AUDIT_DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "A PreCompact hook blocked it.",
+            runEndsAs: "completed",
+          }),
+        ),
+        Story.turnStarts(parent, /AUDIT_DONE/),
+        Story.runs(parent, ["completed", "completed", "running"]),
+        Story.emit(Provider.turnCompleted(parent)),
+      );
+    },
+  );
+
+  it.effect(
+    "does not call a thread failed for its idle compaction, except at a usage limit",
+    () => {
+      const failed = Thread.ref("idle-compact-failed");
+      const limited = Thread.ref("idle-compact-limited");
+      const compacting = (
+        thread: typeof failed,
+        failure: Parameters<typeof Provider.turnFailed>[1],
+      ) => [
+        Story.runningTurn(thread, "hello"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "/compact", { idleCompaction: "onReturn" })),
+        Story.call(Provider.compactThread, { threadId: thread, text: "/compact" }),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnFailed(thread, failure)),
+      ];
+      return noContinueStory(
+        ...compacting(failed, { message: "The model gave no summary.", runEndsAs: "completed" }),
+        Story.shell(failed, (shell) => {
+          assert.equal(shell.status, "completed");
+          assert.isNull(shell.lastError ?? null);
+        }),
+        ...compacting(limited, { message: "Usage limit reached", class: "usage_limit" }),
+        Story.shell(limited, (shell) => assert.equal(shell.status, "failed")),
+      );
+    },
+  );
+
   it.effect("a child's usage limit reaches the parent as a failure, not as its answer", () => {
     const parent = Thread.ref("limited-parent");
     const child = Thread.ref("limited-child");
@@ -860,7 +926,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           codex: {
             driver: "codex",
             capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-            hasPendingBackgroundWork: Effect.sync(() => working),
+            hasPendingBackgroundWork: () => Effect.sync(() => working),
           },
         },
       });
@@ -977,6 +1043,48 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     },
   );
 
+  it.effect("Stop on a parent ends work that only a finished delegate's session reports", () => {
+    const working = new Set<string>();
+    const probed = Story.make({
+      name: "delegated-probed-work",
+      providers: {
+        codex: {
+          hasPendingBackgroundWorkForThread: ({ appThreadId }) =>
+            Effect.sync(() => appThreadId !== null && working.has(appThreadId)),
+        },
+      },
+    });
+    const parent = Thread.ref("probed-parent");
+    const [busy, idle] = [Thread.ref("probed-busy"), Thread.ref("probed-idle")];
+    return probed(
+      Story.runningTurn(parent, "delegate two reviews"),
+      ...[busy, idle].flatMap((child) => [
+        Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+        ...Story.turnStarts(child),
+      ]),
+      Story.emit(Provider.turnCompleted(parent)),
+      ...[busy, idle].flatMap((child) => [
+        Story.emit(Provider.assistantMessage(child, "REVIEWED")),
+        Story.emit(Provider.turnCompleted(child)),
+        ...Story.turnStarts(parent, /REVIEWED/),
+        Story.emit(Provider.turnCompleted(parent)),
+      ]),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          p.subagents.map((task) => task.status),
+          ["completed", "completed"],
+        );
+        const busyId = p.subagents[0]?.childThreadId;
+        assert(busyId != null);
+        working.add(busyId);
+      }),
+      Story.when(Thread.stop(parent)),
+      // An interrupt of the parent or of the idle one would be left pending and fail the story.
+      Story.call(Provider.interruptTurn, { threadId: busy }),
+      Story.succeed(Provider.interruptTurn),
+    );
+  });
+
   it.effect("keeps a finished delegate's session until its detached command ends", () => {
     let commandRunning = true;
     const detachedCommandStory = Story.make({
@@ -986,7 +1094,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
           backgroundTasksEndWithProcess: true,
           idleTimeoutMs: 30 * 60_000,
-          hasPendingBackgroundWork: Effect.succeed(false),
+          hasPendingBackgroundWork: () => Effect.succeed(false),
           hasRunningDetachedCommand: Effect.sync(() => commandRunning),
         },
       },

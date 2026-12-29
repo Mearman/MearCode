@@ -96,6 +96,7 @@ export type Step =
       readonly expected: boolean;
     }
   | { readonly _tag: "ResumeQueuedRuns" }
+  | { readonly _tag: "InterruptCalls" }
   | { readonly _tag: "UpdateSettings"; readonly patch: ServerSettingsPatch }
   | {
       readonly _tag: "FailWrites";
@@ -234,6 +235,9 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
   threadId,
   expected,
 });
+
+/** Interrupts the work that waits for in-flight provider calls, without a Stop or a restart. */
+export const interruptCalls = (): Step => ({ _tag: "InterruptCalls" });
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 

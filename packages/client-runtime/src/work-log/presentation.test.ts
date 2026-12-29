@@ -9,6 +9,7 @@ import { mSource, type M } from "gt-i18n";
 import {
   contextCompactionTokenCounts,
   liveThoughtLine,
+  providerErrorPresentation,
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
   toolItemForDisplay,
@@ -26,6 +27,39 @@ describe("contextCompactionTokenCounts", () => {
         "de",
       ),
     ).toEqual({ before: "45,6K", after: "12,5K" });
+  });
+});
+
+describe("providerErrorPresentation", () => {
+  it("names what failed about the context, also after retries", () => {
+    const at = DateTime.makeUnsafe("2026-07-24T10:00:00.000Z");
+    const label = (kind: string, retried: boolean) =>
+      providerErrorPresentation({
+        id: TurnItemId.make("error"),
+        threadId: ThreadId.make("thread"),
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "failed",
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+        type: "error",
+        failure: { class: "provider_error", kind, message: "No.", code: null, retryable: null },
+        ...(retried ? { retry: { attempt: 2, maxAttempts: 5, retryDelayMs: null } } : {}),
+      }).label;
+    for (const retried of [false, true]) {
+      expect(label("context_too_large", retried)).toBe("Context too large");
+      expect(label("request_too_large", retried)).toBe("Context too large");
+      expect(label("compaction_failed", retried)).toBe("Context compaction failed");
+      expect(label("nothing_to_compact", retried)).toBe("Nothing to compact");
+    }
+    expect(label("something_new", true)).toBe("Provider error after 2/5 retries");
   });
 });
 
