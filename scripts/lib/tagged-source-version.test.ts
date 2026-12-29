@@ -83,5 +83,11 @@ it("names each source of a build apart, and the same source alike", () => {
   expect(new Set([committed, changed, changedAgain]).size).toBe(3);
 
   repo.writeManifest("package.json", "0.1.5");
+  repo.writeManifest("new.json", "1");
+  const added = resolveSourceRevision(repo.root);
+  repo.writeManifest("new.json", "2");
+  expect(new Set([committed, added, resolveSourceRevision(repo.root)]).size).toBe(3);
+
+  NodeFS.rmSync(NodePath.join(repo.root, "new.json"));
   expect(resolveSourceRevision(repo.root)).toBe(committed);
 });
