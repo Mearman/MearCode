@@ -3539,8 +3539,8 @@ const checkQueueAndStopReads = (type: "thread.stop" | "run.interrupt") =>
         "Request 2",
         "Request 3",
         "/compact",
-        "Request cancelled",
         "Request queued, edited",
+        "Request cancelled",
       ],
     );
     assert.deepEqual(
