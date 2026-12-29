@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as MachineIdentity from "../environment/MachineIdentity.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -46,6 +47,7 @@ const peerLinksLayer = (disabledByOrg?: string) => {
   const config = ServerConfig.layerTest(process.cwd(), { prefix: "t3-workflow-agent-links-" });
   const secrets = ServerSecretStore.layer.pipe(Layer.provide(config), Layer.provide(node));
   const environment = ServerEnvironment.layer.pipe(
+    Layer.provide(MachineIdentity.layerAbsent),
     Layer.provide(secrets),
     Layer.provide(settings),
     Layer.provide(config),

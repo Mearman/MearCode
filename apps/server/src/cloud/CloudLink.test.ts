@@ -2,7 +2,12 @@
 import * as NodeCrypto from "node:crypto";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
-import { RELAY_MINT_REQUEST_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
+import {
+  decodeRelayJwt,
+  RELAY_HEALTH_REQUEST_TYP,
+  RELAY_MINT_REQUEST_TYP,
+  signRelayJwt,
+} from "@t3tools/shared/relayJwt";
 import { assert, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -58,7 +63,8 @@ const layerTestServerEnvironment = Layer.succeed(
       label: "test-host",
       platform: { os: "linux", arch: "x64" },
       serverVersion: "0.0.0",
-      capabilities: { repositoryIdentity: false },
+      identityKey: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+      capabilities: { repositoryIdentity: false, machineIdentity: true },
     }),
   }),
 );
@@ -305,6 +311,41 @@ it.effect("keeps both settings unchanged when the relay refuses the hold change"
         .pipe(Effect.flip);
       assert.equal(yield* readSecretText(secrets, PUBLISH_AGENT_ACTIVITY_SECRET), "false");
       assert.equal(yield* readSecretText(secrets, HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET), "false");
+    }),
+  ),
+);
+
+// The capability without the key would say that this machine cannot read its key.
+it.effect("tells T3 Connect nothing of the machine's identity key in a health answer", () =>
+  withService({}, ({ link }) =>
+    Effect.gen(function* () {
+      const proof = yield* signRelayJwt({
+        privateKey: cloudMintKeys.privateKey,
+        typ: RELAY_HEALTH_REQUEST_TYP,
+        payload: {
+          iss: "https://relay.test",
+          aud: "t3-env:environment-1",
+          sub: "cloud-user-1",
+          jti: "health-jti-1",
+          iat: 0,
+          exp: 60,
+          environmentId: "environment-1",
+          nonce: "health-nonce-1",
+          scope: ["environment:status"],
+        },
+      }).pipe(Effect.provide(NodePlatformCrypto.layerSignature));
+
+      const answer = yield* link.answerHealthRequest({ proof });
+
+      const expected = {
+        environmentId: "environment-1",
+        label: "test-host",
+        platform: { os: "linux", arch: "x64" },
+        serverVersion: "0.0.0",
+        capabilities: { repositoryIdentity: false },
+      };
+      assert.deepEqual<unknown>(answer.descriptor, expected);
+      assert.deepEqual<unknown>((yield* decodeRelayJwt(answer.proof)).descriptor, expected);
     }),
   ),
 );

@@ -1,3 +1,5 @@
+import * as NodeUtil from "node:util";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
@@ -8,10 +10,12 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { meshIdentityFingerprint } from "@t3tools/shared/mesh/fingerprint";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
@@ -32,10 +36,14 @@ import {
 import * as ServerConfig from "../config.ts";
 import * as BlockedPaths from "../process/blockedPaths.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as MachineIdentity from "./MachineIdentity.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
+/** As the server composes it, with the layer that creates the identity key. */
+const layerEnvironment = ServerEnvironment.layer.pipe(Layer.provide(MachineIdentity.layer));
+
 const layerServerEnvironment = (baseDir: string) =>
-  ServerEnvironment.layer.pipe(
+  layerEnvironment.pipe(
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(ServerSettings.layerTest()),
     Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
@@ -51,6 +59,20 @@ const layerEmptySecretStore = Layer.succeed(
     remove: () => Effect.void,
   }),
 );
+
+const IDENTITY_KEY_FILE = "machine-identity-ed25519-private-key.bin";
+// The published key pair of RFC 8032 section 7.1, test 1.
+const RFC_8032_PRIVATE_KEY = Uint8Array.from(
+  Buffer.from("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "hex"),
+);
+const RFC_8032_PUBLIC_KEY = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+
+/** The description that a server started on `baseDir` gives, and then the server is stopped. */
+const describeOnce = (baseDir: string) =>
+  ServerEnvironment.ServerEnvironment.pipe(
+    Effect.flatMap((environment) => environment.getDescriptor),
+    Effect.provide(Layer.fresh(layerServerEnvironment(baseDir))),
+  );
 
 const makeServerConfig = Effect.fn(function* (baseDir: string) {
   const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
@@ -112,7 +134,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           return yield* environment.getDescriptor;
         }).pipe(
           Effect.provide(
-            ServerEnvironment.layer.pipe(
+            layerEnvironment.pipe(
               Layer.provide(layerEmptySecretStore),
               Layer.provide(ServerSettings.layerTest()),
               Layer.provide(ServerConfig.layer({ ...config, mode })),
@@ -154,7 +176,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           return yield* environment.getDescriptor;
         }).pipe(
           Effect.provide(
-            ServerEnvironment.layer.pipe(
+            layerEnvironment.pipe(
               Layer.provide(layerEmptySecretStore),
               Layer.provide(ServerSettings.layerTest()),
               Layer.provide(
@@ -314,7 +336,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         ]);
       }).pipe(
         Effect.provide(
-          ServerEnvironment.layer.pipe(
+          layerEnvironment.pipe(
             Layer.provide(layerEmptySecretStore),
             Layer.provide(ServerSettings.layerTest()),
             Layer.provide(ServerConfig.layer({ ...config, mode })),
@@ -350,7 +372,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "t3-server-environment-held-test-",
       });
-      const layerHeld = ServerEnvironment.layer.pipe(
+      const layerHeld = layerEnvironment.pipe(
         Layer.provide(
           Layer.succeed(
             ServerSecretStore.ServerSecretStore,
@@ -382,9 +404,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         for (let turn = 0; turn < 10; turn++) yield* Effect.yieldNow;
 
         const exit = request.pollUnsafe();
-        expect(exit !== undefined && Exit.isSuccess(exit) ? exit.value.label : exit).toBe(
-          "held-host",
-        );
+        const descriptor = exit !== undefined && Exit.isSuccess(exit) ? exit.value : undefined;
+        expect(descriptor?.label).toBe("held-host");
+        // A read that has not ended yet is no fault, which the capability without a key would say.
+        expect(descriptor?.capabilities).not.toHaveProperty("machineIdentity");
       }).pipe(Effect.provide(layerHeld));
     }),
   );
@@ -397,7 +420,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         prefix: "t3-server-environment-refresh-test-",
       });
       const stored = new Map<string, Uint8Array>();
-      const layerRefreshed = ServerEnvironment.layer.pipe(
+      const layerRefreshed = layerEnvironment.pipe(
         Layer.provide(
           Layer.succeed(
             ServerSecretStore.ServerSecretStore,
@@ -466,6 +489,217 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
     }),
   );
 
+  // The file's name and content as a release wrote them, so an update that reads another name or
+  // format fails here instead of giving every machine a new identity.
+  it.effect("keeps the identity key it was started with before", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-identity-kept-" });
+      const { secretsDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+      yield* fileSystem.writeFile(`${secretsDir}/${IDENTITY_KEY_FILE}`, RFC_8032_PRIVATE_KEY);
+
+      const descriptor = yield* describeOnce(baseDir);
+
+      expect(descriptor.identityKey).toBe(RFC_8032_PUBLIC_KEY);
+      expect(descriptor.capabilities.machineIdentity).toBe(true);
+    }),
+  );
+
+  it.effect("creates one identity key and gives a copy without the secrets another", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-identity-" });
+      const copyDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-identity-copy-" });
+
+      const first = yield* describeOnce(baseDir);
+      const restarted = yield* describeOnce(baseDir);
+
+      const source = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      const copy = yield* ServerConfig.deriveServerPaths(copyDir, undefined);
+      yield* fileSystem.copy(source.stateDir, copy.stateDir);
+      yield* fileSystem.remove(copy.secretsDir, { recursive: true });
+      const copied = yield* describeOnce(copyDir);
+
+      expect(first.identityKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(restarted.identityKey).toBe(first.identityKey);
+      expect(copied.environmentId).toBe(first.environmentId);
+      expect(copied.identityKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(copied.identityKey).not.toBe(first.identityKey);
+    }),
+  );
+
+  it.effect.each([
+    { damage: "empty", content: new Uint8Array() },
+    { damage: "short", content: new Uint8Array(31) },
+  ])("leaves an identity key file that is $damage as it is and shows no key", ({ content }) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-identity-bad-" });
+      const { secretsDir } = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+      yield* fileSystem.makeDirectory(secretsDir, { recursive: true });
+      yield* fileSystem.writeFile(`${secretsDir}/${IDENTITY_KEY_FILE}`, content);
+
+      const descriptor = yield* describeOnce(baseDir);
+
+      expect(descriptor).not.toHaveProperty("identityKey");
+      expect(descriptor.capabilities.machineIdentity).toBe(true);
+      const kept = yield* fileSystem.readFile(`${secretsDir}/${IDENTITY_KEY_FILE}`);
+      expect(Uint8Array.from(kept)).toEqual(content);
+    }),
+  );
+
+  // A store that goes away can first fail and then look empty, before it is back.
+  it.effect(
+    "reports an unreadable identity key, creates no other, and shows it once readable",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-identity-blocked-",
+        });
+        const secret = IDENTITY_KEY_FILE.replace(/\.bin$/, "");
+        const created: Array<string> = [];
+        const logged: Array<string> = [];
+        let identityKeyRead: Effect.Effect<
+          Option.Option<Uint8Array>,
+          ServerSecretStore.SecretStoreError
+        > = Effect.fail(
+          new ServerSecretStore.SecretStoreReadTimeoutError({ resource: `secret ${secret}` }),
+        );
+        const encode = (value: string) => new TextEncoder().encode(value);
+        const readable = new Map([
+          [PUBLISH_AGENT_ACTIVITY_SECRET, encode("true")],
+          [RELAY_URL_SECRET, encode("https://relay.example")],
+          [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, encode("credential")],
+        ]);
+        const layerBlocked = layerEnvironment.pipe(
+          Layer.provide(
+            Layer.succeed(
+              ServerSecretStore.ServerSecretStore,
+              ServerSecretStore.ServerSecretStore.of({
+                get: (name) =>
+                  name === secret
+                    ? Effect.suspend(() => identityKeyRead)
+                    : Effect.sync(() => Option.fromNullishOr(readable.get(name))),
+                set: () => Effect.void,
+                create: (name) => Effect.sync(() => void created.push(name)),
+                getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
+                remove: () => Effect.void,
+              }),
+            ),
+          ),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+          Layer.provide(
+            Logger.layer([Logger.make(({ message }) => void logged.push(String(message)))]),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          const publicDescriptor = yield* ServerEnvironment.ServerEnvironmentPublicDescriptor;
+
+          const blocked = yield* serverEnvironment.getDescriptor;
+          expect(blocked).not.toHaveProperty("identityKey");
+          expect(blocked.capabilities).toMatchObject({
+            machineIdentity: true,
+            agentActivityPublishing: true,
+          });
+          expect(
+            logged.filter((line) => line.includes("identity key could not be read")),
+          ).toHaveLength(1);
+
+          identityKeyRead = Effect.succeedNone;
+          yield* TestClock.adjust("1 minute");
+          expect(yield* publicDescriptor.get).not.toHaveProperty("identityKey");
+          expect(created).toEqual([]);
+
+          identityKeyRead = Effect.succeedSome(RFC_8032_PRIVATE_KEY);
+          yield* TestClock.adjust("1 minute");
+          expect((yield* publicDescriptor.get).identityKey).toBe(RFC_8032_PUBLIC_KEY);
+          expect((yield* serverEnvironment.getDescriptor).identityKey).toBe(RFC_8032_PUBLIC_KEY);
+        }).pipe(Effect.provide(layerBlocked));
+      }),
+  );
+
+  it.effect(
+    "logs each new identity key once, with its fingerprint, and a failed creation as one",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-identity-log-" });
+        const logged: Array<string> = [];
+        const layerLog = Logger.layer([
+          Logger.make(({ message }) => void logged.push(NodeUtil.inspect(message, { depth: 4 }))),
+        ]);
+        const aboutKey = () => logged.splice(0).filter((line) => line.includes("identity key"));
+
+        const { identityKey } = yield* describeOnce(baseDir).pipe(Effect.provide(layerLog));
+        const creation = aboutKey();
+        expect(creation).toHaveLength(1);
+        expect(creation[0]).toContain("Created the machine identity key");
+        expect(creation[0]).toContain(meshIdentityFingerprint(identityKey ?? ""));
+
+        yield* describeOnce(baseDir).pipe(Effect.provide(layerLog));
+        expect(aboutKey()).toEqual([]);
+
+        const describeWithStore = (
+          store: Pick<ServerSecretStore.ServerSecretStore["Service"], "get" | "create">,
+        ) =>
+          ServerEnvironment.ServerEnvironment.pipe(
+            Effect.flatMap((environment) => environment.getDescriptor),
+            Effect.provide(
+              Layer.fresh(layerEnvironment).pipe(
+                Layer.provide(
+                  Layer.succeed(
+                    ServerSecretStore.ServerSecretStore,
+                    ServerSecretStore.ServerSecretStore.of({
+                      ...store,
+                      set: () => Effect.void,
+                      getOrCreateRandom: () => Effect.succeed(new Uint8Array()),
+                      remove: () => Effect.void,
+                    }),
+                  ),
+                ),
+                Layer.provide(ServerSettings.layerTest()),
+                Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+                Layer.provide(layerLog),
+              ),
+            ),
+          );
+        const failed = yield* describeWithStore({
+          get: () => Effect.succeedNone,
+          create: (name) =>
+            Effect.fail(
+              new ServerSecretStore.SecretStorePersistError({ resource: name, cause: "disk full" }),
+            ),
+        });
+        expect(failed).not.toHaveProperty("identityKey");
+        expect(failed.capabilities.machineIdentity).toBe(true);
+        const failure = aboutKey();
+        expect(failure).toHaveLength(1);
+        expect(failure[0]).toContain("could not be created");
+
+        let stored: Uint8Array | undefined;
+        const unread = yield* describeWithStore({
+          get: (name) =>
+            stored !== undefined && `${name}.bin` === IDENTITY_KEY_FILE
+              ? Effect.fail(new ServerSecretStore.SecretStoreReadTimeoutError({ resource: name }))
+              : Effect.succeedNone,
+          create: (_name, value) => Effect.sync(() => void (stored = value)),
+        });
+        expect(unread).not.toHaveProperty("identityKey");
+        const [created, unreadable, ...rest] = aboutKey();
+        expect(created).toContain("Created the machine identity key");
+        expect(unreadable).toContain("could not be read");
+        // The loop after a fault only reads, so a machine that never had a key gets none from it.
+        expect(unreadable).toContain("Restore the file");
+        expect(unreadable).toContain("restart the server");
+        expect(rest).toEqual([]);
+      }),
+  );
+
   it.effect("names itself from settings and falls back to the machine name", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -486,7 +720,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         expect((yield* serverEnvironment.getDescriptor).label).toBe(machineName);
       }).pipe(
         Effect.provide(
-          ServerEnvironment.layer.pipe(
+          layerEnvironment.pipe(
             Layer.provideMerge(ServerSettings.layerTest()),
             Layer.provide(ServerSecretStore.layer),
             Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
@@ -503,7 +737,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         prefix: "t3-server-environment-publish-test-",
       });
       const layerTest = Layer.mergeAll(
-        ServerEnvironment.layer.pipe(
+        layerEnvironment.pipe(
           Layer.provide(ServerSecretStore.layer),
           Layer.provide(ServerSettings.layerTest()),
         ),

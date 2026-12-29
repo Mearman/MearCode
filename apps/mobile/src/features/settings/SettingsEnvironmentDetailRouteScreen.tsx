@@ -1,4 +1,11 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  MACHINE_FINGERPRINT_HELP,
+  MACHINE_FINGERPRINT_TITLE,
+  machineFingerprint,
+  machineFingerprintLines,
+  machineFingerprintText,
+} from "@t3tools/client-runtime/machine-fingerprint";
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
   refusedUpdateReason,
@@ -20,6 +27,7 @@ import * as Exit from "effect/Exit";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useRef, useState } from "react";
 import { View } from "react-native";
+import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -50,6 +58,8 @@ import {
   environmentReleaseSource,
   releaseCheckValue,
 } from "./environmentUpdateCheck";
+
+const COPY_FEEDBACK_MS = 1200;
 
 export function SettingsEnvironmentDetailRouteScreen({
   route,
@@ -84,6 +94,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
   const [connectionExpanded, setConnectionExpanded] = useState(false);
+  const [fingerprintCopied, setFingerprintCopied] = useState(false);
+  const fingerprintCopiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
   const [updatingProviders, setUpdatingProviders] = useState<
@@ -113,6 +125,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const busy = providerUpdateBlocked || providerBusy || updatingProviders.size > 0;
   const disabled = !allowed || busy;
   const version = config?.environment.serverVersion;
+  const fingerprint = config ? machineFingerprint(config.environment) : null;
   const checkedRelease = release?.fromVersion === version ? release : null;
   const capabilities = config?.environment.capabilities;
   const managedPolicy = config?.managedPolicy;
@@ -317,6 +330,59 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
             {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
             {config && !outdated ? (
               <>
+                {fingerprint ? (
+                  <SettingsSection title={messages(MACHINE_FINGERPRINT_TITLE)}>
+                    <View className="gap-1 p-4">
+                      {fingerprint.kind === "known" ? (
+                        <View
+                          accessible
+                          accessibilityLabel={fingerprint.fingerprint}
+                          className="self-start"
+                          // A right-to-left layout would show the groups in reverse.
+                          style={{ direction: "ltr" }}
+                        >
+                          {machineFingerprintLines(fingerprint.fingerprint).map((groups) => (
+                            <View key={groups.join("")} className="flex-row flex-wrap">
+                              {groups.map((group) => (
+                                <Text key={group} className="text-base text-foreground">
+                                  {group}
+                                </Text>
+                              ))}
+                            </View>
+                          ))}
+                        </View>
+                      ) : (
+                        <Text selectable className="text-base text-foreground">
+                          {machineFingerprintText(fingerprint, messages)}
+                        </Text>
+                      )}
+                      {fingerprint.kind === "known" ? (
+                        <Text className="text-sm text-foreground-muted">
+                          {messages(MACHINE_FINGERPRINT_HELP)}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {fingerprint.kind === "known" ? (
+                      <SettingsActionRow
+                        icon={fingerprintCopied ? "checkmark" : "doc.on.doc"}
+                        label={fingerprintCopied ? gt`Copied` : gt`Copy`}
+                        onPress={() => {
+                          void tryCopyTextWithHaptic(fingerprint.fingerprint, {
+                            target: "machine fingerprint",
+                          }).then((done) => {
+                            if (!done) return;
+                            clearTimeout(fingerprintCopiedTimer.current);
+                            setFingerprintCopied(true);
+                            fingerprintCopiedTimer.current = setTimeout(
+                              () => setFingerprintCopied(false),
+                              COPY_FEEDBACK_MS,
+                            );
+                          });
+                        }}
+                      />
+                    ) : null}
+                  </SettingsSection>
+                ) : null}
                 <SettingsSection title="T3 Code">
                   <View className="gap-1 p-4">
                     <Text className="text-base text-foreground">

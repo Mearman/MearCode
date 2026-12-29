@@ -63,6 +63,7 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { speechHttpApiLayer } from "./http.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
+import * as MachineIdentity from "../environment/MachineIdentity.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
 const decodeSessionId = Schema.decodeUnknownSync(AuthSessionId);
@@ -172,6 +173,7 @@ const baseDependencies = Layer.mergeAll(
   serverSettingsLayer,
   MathSpeech.layer,
   ServerEnvironment.layer.pipe(
+    Layer.provide(MachineIdentity.layerAbsent),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(serverSettingsLayer),
     Layer.provide(serverConfigLayer),
