@@ -13441,5 +13441,15 @@
   "e2bf4a2fefae6574": "Conserve sur cet appareil les fils récents, non lus et en attente, pour qu’ils s’ouvrent aussitôt et restent lisibles sans connexion. Consomme plus de données.",
   "ac2f19c5b8c88927": "Rétablir la valeur par défaut pour enregistrer les fils avant de les ouvrir",
   "4e4c0f3d211a6a77": "hors ligne cache préchargement arrière-plan données bande passante",
-  "755a9fb6e4a22de6": ["Impossible de lister les fils enregistrés : ", ["cause"]]
+  "755a9fb6e4a22de6": ["Impossible de lister les fils enregistrés : ", ["cause"]],
+  "b866285175236a69": "Contexte trop volumineux",
+  "f542987c889853a5": "La conversation est trop volumineuse pour le modèle",
+  "33aa53d690e25a7c": "Compactez-la ou continuez sans les messages précédents. Un nouvel envoi échouera de la même façon.",
+  "dacc66d5f22c69d9": "Impossible de compacter la conversation",
+  "cb60075ded00ee7e": "Réessayez ou continuez sans les messages précédents. Rien n’a été supprimé.",
+  "a68d5d74846411f7": "Compacter le contexte",
+  "b04e043fafe2f780": "Nouvelle session",
+  "feb1fd5956ae6e9b": "Continuez sans les messages précédents. Un nouvel envoi échouera de la même façon.",
+  "112cff004a42bdbd": "Continuez sans les messages précédents. Rien n’a été supprimé.",
+  "2bb749f34a7bcb45": "Rien à compacter"
 }

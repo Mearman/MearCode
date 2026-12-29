@@ -31,6 +31,7 @@ import {
 } from "../../state/entities";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
+import { ContextFailureCard } from "./ContextFailureCard";
 import { QueueHoldCard } from "./QueueHoldCard";
 import { RunLivenessCard } from "./RunLivenessCard";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
@@ -2170,6 +2171,10 @@ function ThreadDetailBody(
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
+                    />
+                    <ContextFailureCard
+                      thread={props.selectedThread}
+                      draftKey={selectedThreadKey}
                     />
                     {props.selectedThreadDetailRef ? (
                       <>

@@ -1920,7 +1920,7 @@ it.effect("a delegated result found during startup recovery leaves the parent a 
 
       // Startup as the server runs it: recover, settle delegated tasks, then activate.
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverThreadWork;
       yield* Deferred.succeed(activated, undefined);
       yield* Deferred.await(woken);
 
@@ -2015,7 +2015,7 @@ it.effect("a parent resumes its cut turn before it gets a delegated result after
 
     // Startup as the server runs it: recover, settle delegated tasks, then activate.
     yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-    yield* orchestrator.recoverDelegatedTasks;
+    yield* orchestrator.recoverThreadWork;
     yield* Deferred.succeed(activated, undefined);
     yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).runOnce();
     yield* orchestrator.streamDomainEventsFrom(0).pipe(
@@ -2188,7 +2188,7 @@ it.effect.each([
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
       const held = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
       assert.deepEqual([held.status, held.queueHeld], ["queued", true]);
-      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverThreadWork;
 
       const { runs } = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(
@@ -2251,7 +2251,7 @@ it.effect.each([
       }
       assert.include(yield* storeResults(), continuation(threadId, unstarted).id);
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverThreadWork;
       const { runs } = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(
         runs.flatMap((run) => (run.ordinal === 2 ? [[run.status, run.queueHeld === true]] : [])),
@@ -2327,7 +2327,7 @@ it.effect.each([
       });
 
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverThreadWork;
       assert.deepEqual(yield* state, { stopOffered: false, queued: "starting", unsettled: false });
     }).pipe(
       Effect.provide(
@@ -2378,7 +2378,7 @@ it.effect.each([
         yield* orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId });
       yield* TestClock.adjust("1 second");
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverThreadWork;
 
       const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(
@@ -2448,7 +2448,7 @@ it.effect.each([
         .pipe(Effect.map(({ runs }) => runs.find((run) => run.ordinal === 2)?.status));
 
       yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-      yield* orchestrator.recoverDelegatedTasks;
+      yield* orchestrator.recoverThreadWork;
       assert.equal(yield* queued, "queued");
 
       assert.deepEqual(yield* storeResults(), [continuation(threadId, older).id]);
@@ -2485,7 +2485,7 @@ it.effect.each([
     // What holds the queue after that is something else.
     if (settled) yield* outbox.markRestartContinuationSettled(continuation(threadId, completed).id);
     yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
-    yield* orchestrator.recoverDelegatedTasks;
+    yield* orchestrator.recoverThreadWork;
     assert.equal((yield* queued).status, settled ? "queued" : "starting");
   }).pipe(Effect.provide(cutTurnLayer(Deferred.makeUnsafe<void>()))),
 );
@@ -2583,7 +2583,7 @@ it.effect.each([
     });
     yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).recover;
     // Clears the settled run's mark, and that update is what its reaction answers.
-    yield* orchestrator.recoverDelegatedTasks;
+    yield* orchestrator.recoverThreadWork;
     const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
       (run) => run.ordinal === 2,
     )!;

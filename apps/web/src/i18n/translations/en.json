@@ -12840,5 +12840,15 @@
   "e2bf4a2fefae6574": "Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data.",
   "ac2f19c5b8c88927": "Reset save threads before you open them to default",
   "4e4c0f3d211a6a77": "offline cache preload background data bandwidth",
-  "755a9fb6e4a22de6": ["Could not list the saved threads: ", ["cause"]]
+  "755a9fb6e4a22de6": ["Could not list the saved threads: ", ["cause"]],
+  "b866285175236a69": "Context too large",
+  "f542987c889853a5": "The conversation is too large for the model",
+  "33aa53d690e25a7c": "Compact it, or go on without the earlier messages. Sending again fails the same way.",
+  "dacc66d5f22c69d9": "The conversation could not be compacted",
+  "cb60075ded00ee7e": "Try again, or go on without the earlier messages. Nothing was removed.",
+  "a68d5d74846411f7": "Compact context",
+  "b04e043fafe2f780": "Fresh session",
+  "feb1fd5956ae6e9b": "Go on without the earlier messages. Sending again fails the same way.",
+  "112cff004a42bdbd": "Go on without the earlier messages. Nothing was removed.",
+  "2bb749f34a7bcb45": "Nothing to compact"
 }

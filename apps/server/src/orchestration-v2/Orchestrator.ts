@@ -360,6 +360,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 import { openRelayedQuestions } from "./relayedQuestions.ts";
+import * as SelfSentCompaction from "./SelfSentCompaction.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -682,7 +683,7 @@ export interface OrchestratorV2DispatchResult {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
-  readonly recoverDelegatedTasks: Effect.Effect<void>;
+  readonly recoverThreadWork: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
     options?: { readonly sourceRunId?: RunId; readonly completedRunId?: RunId },
@@ -2943,11 +2944,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       code: handoffUnsupported ? "context_handoff_unsupported" : "queued_start_failed",
       class: handoffUnsupported ? "validation_error" : "unknown",
     });
+    const status = (yield* SelfSentCompaction.endsAsDone(projectionStore, queuedRun, {
+      failureClass: failure.class,
+    }))
+      ? ("completed" as const)
+      : ("failed" as const);
     yield* writeSystemEvents([
       ...retainedUserItems.map((item) => {
-        const failedItem = {
+        const endedItem = {
           ...item,
-          status: "failed" as const,
+          status,
           completedAt: now,
           updatedAt: now,
         };
@@ -2963,8 +2969,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload:
             retainedMessage?.notification !== undefined
-              ? notificationTurnItem(failedItem, retainedMessage, [])
-              : failedItem,
+              ? notificationTurnItem(endedItem, retainedMessage, [])
+              : endedItem,
         };
       }),
       ...(attempt !== undefined && rootNode !== undefined
@@ -2976,7 +2982,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               nodeId: rootNode.id,
               providerInstanceId: queuedRun.providerInstanceId,
               occurredAt: now,
-              payload: { ...attempt, status: "failed" as const, completedAt: now },
+              payload: { ...attempt, status, completedAt: now },
             },
           ]
         : []),
@@ -2990,7 +2996,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               nodeId: rootNode.id,
               providerInstanceId: queuedRun.providerInstanceId,
               occurredAt: now,
-              payload: { ...rootNode, status: "failed" as const, completedAt: now },
+              payload: { ...rootNode, status, completedAt: now },
             },
           ]),
       ...(rootNode === undefined || providerThread === undefined
@@ -3033,7 +3039,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, status: "failed", queuePosition: null, completedAt: now },
+        payload: { ...queuedRun, status, queuePosition: null, completedAt: now },
       },
     ]);
   });
@@ -4582,12 +4588,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const releaseUnattendedHolds = Effect.fn("Orchestrator.releaseUnattendedHolds")(function* (
     threadId: ThreadId,
     completedRunId: RunId,
+    // Otherwise something else ended the wait, such as a continuation that was given up.
+    options?: { readonly asItsRunEnds: true },
   ) {
     const held = yield* projectionStore.getHeldQueuedRuns(threadId);
     if (held.length === 0) return;
     const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
     const completedRun = runs.find((run) => run.id === completedRunId);
     if (completedRun === undefined) return;
+    if (
+      options?.asItsRunEnds === true &&
+      (yield* SelfSentCompaction.endedWithoutCompacting(projectionStore, completedRun))
+    )
+      return;
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
       ["messages", "turnItems"],
@@ -9522,13 +9535,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           continuationFailedBeforePrompt(source, projection.providerTurns)
         ) ||
         projection.thread.providerInstanceId !== source.providerInstanceId ||
-        projection.runs.some(
-          (run) =>
-            run.id !== source.id &&
-            run.status !== "queued" &&
-            !cancelledBeforeStart(run) &&
-            runRanAfter(run, source),
-        ) ||
+        newerRunRan(projection.runs, source) ||
         restartContinuationBlockReason(
           {
             ...projection,
@@ -21961,7 +21968,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     });
 
-  // The committed child state is the recovery record (recoverDelegatedTasks).
+  // The committed child state is the recovery record (recoverThreadWork).
   // Waiting on a busy parent must not block the child's next reaction or steer.
   const parentUpdates = yield* KeyedLock.makeRunner<ThreadId>();
   const parentTaskSyncRetries = yield* FiberSet.make();
@@ -22147,7 +22154,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .withLock(
             threadId,
             (run.status === "completed"
-              ? releaseUnattendedHolds(threadId, run.id)
+              ? releaseUnattendedHolds(threadId, run.id, { asItsRunEnds: true })
               : Effect.void
             ).pipe(
               Effect.andThen(
@@ -22410,7 +22417,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.forkScoped,
   );
 
-  const recoverDelegatedTasks = Effect.gen(function* () {
+  const recoverThreadWork = Effect.gen(function* () {
     // Settle unread steers first. Stop can discard one without another run update to notify the parent.
     yield* projectionStore.getRecoveryThreadIds("unread-steers").pipe(
       Effect.flatMap((threadIds) =>
@@ -22556,6 +22563,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catchCause((cause) =>
         Effect.logWarning("Failed to inspect restart continuations during recovery", { cause }),
+      ),
+    );
+    // Recovery holds every queue but the one behind a compaction it ended as done.
+    yield* resumeQueuedRuns.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to resume queued runs during recovery", { cause }),
       ),
     );
   });
@@ -22886,7 +22899,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
-    recoverDelegatedTasks,
+    recoverThreadWork,
     recoverDelegatedTask,
     noteContinuationRefused,
     settleRestartContinuation,

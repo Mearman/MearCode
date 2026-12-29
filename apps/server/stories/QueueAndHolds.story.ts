@@ -5,10 +5,12 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   QueueHoldCause,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   describeQueueHold,
   type QueueHoldFacts,
@@ -712,6 +714,459 @@ describe("Spec: Queue and Holds", () => {
           held(t1),
         );
       },
+    );
+  });
+
+  it.effect(
+    "sends a message whose own compaction failed first, unless the user asked for it",
+    () => {
+      const story = Story.make({ name: "queue-behind-failed-compaction" });
+      const chip = Thread.ref("compact-before-send");
+      const asked = Thread.ref("compact-by-hand");
+      const compacting = (
+        thread: typeof chip,
+        options: Parameters<typeof Thread.send>[2],
+        ends: { readonly runEndsAs?: "completed" },
+      ) => [
+        Story.runningTurn(thread, "hello"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "/compact", options)),
+        Story.call(Provider.compactThread, { threadId: thread, text: "/compact" }),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.when(Thread.queue(thread, "go on")),
+        Story.emit(
+          Provider.turnFailed(thread, { message: "Error during compaction: network", ...ends }),
+        ),
+      ];
+      const named = (thread: typeof chip) =>
+        Story.projection(thread, (p) => {
+          const error = p.turnItems.find((item) => item.type === "error");
+          assert.equal(
+            error?.type === "error" ? error.failure.kind : undefined,
+            "compaction_failed",
+          );
+        });
+      return story(
+        ...compacting(chip, { idleCompaction: "onReturn" }, { runEndsAs: "completed" }),
+        Story.turnStarts(chip, "go on"),
+        Story.runs(chip, ["completed", "completed", "running"]),
+        named(chip),
+        Story.emit(Provider.turnCompleted(chip)),
+
+        ...compacting(asked, {}, {}),
+        Story.runs(asked, ["completed", "failed", "queued:held"]),
+        named(asked),
+      );
+    },
+  );
+
+  // However it ends, the conversation is as it was, so the message it was sent for goes on.
+  describe.each([true, false])(
+    "a compaction sent for a message, continuing lost turns: %s",
+    (on) => {
+      const story = Story.make({
+        name: `lost-idle-compaction-${on ? "on" : "off"}`,
+        continueThreadsAfterServerUpdate: on,
+      });
+      const sent = (thread: ReturnType<typeof Thread.ref>) => [
+        Story.runningTurn(thread, "hello"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.when(Thread.send(thread, "/compact", { idleCompaction: "onReturn" })),
+        Story.call(Provider.compactThread, { threadId: thread, text: "/compact" }),
+      ];
+      const compacting = (thread: ReturnType<typeof Thread.ref>) => [
+        ...sent(thread),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.when(Thread.queue(thread, "go on")),
+      ];
+      const noTurnLeft = (p: OrchestrationV2ThreadProjection) =>
+        assert.isFalse(
+          p.providerTurns.some((turn) => turn.status === "running" || turn.status === "pending"),
+        );
+      const goesOn = (thread: ReturnType<typeof Thread.ref>) => [
+        Story.turnStarts(thread, "go on"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed", "completed", "completed"]),
+        Story.projection(thread, (p) => {
+          assert.lengthOf(
+            p.turnItems.filter((item) => item.type === "error"),
+            1,
+          );
+          noTurnLeft(p);
+        }),
+      ];
+
+      it.effect("a lost provider that its adapter reports holds nothing back", () => {
+        const t1 = Thread.ref("compaction-runtime-lost");
+        return story(
+          ...compacting(t1),
+          Story.emit(
+            Provider.turnFailed(t1, {
+              message: "The agent process exited.",
+              class: "transport_error",
+              runtimeLost: true,
+            }),
+          ),
+          ...goesOn(t1),
+        );
+      });
+
+      it.effect("a lost provider that ends its stream holds nothing back", () => {
+        const t1 = Thread.ref("compaction-stream-failed");
+        return story(
+          ...compacting(t1),
+          Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+          ...goesOn(t1),
+        );
+      });
+
+      it.effect("one that does not start holds nothing back", () => {
+        const t1 = Thread.ref("compaction-not-started");
+        return story(
+          ...sent(t1),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.fail(Provider.compactThread, Provider.startError("session busy")),
+          ...goesOn(t1),
+        );
+      });
+
+      it.effect("the message waits for the reset of a limit that refused the start", () => {
+        const t1 = Thread.ref("compaction-start-limited");
+        return story(
+          ...sent(t1),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.fail(
+            Provider.compactThread,
+            Provider.startError("limit reached", {
+              usageLimit: { resetAt: "2099-01-01T00:00:00.000Z" },
+            }),
+          ),
+          Story.resumeQueuedRuns(),
+          Story.runs(t1, ["completed", "failed", "queued"]),
+          Story.projection(t1, (p) => {
+            const error = p.turnItems.find((item) => item.type === "error");
+            assert.equal(error?.type === "error" ? error.failure.class : undefined, "usage_limit");
+          }),
+        );
+      });
+
+      const refusing = Story.make({
+        name: `refused-idle-compaction-${on ? "on" : "off"}`,
+        continueThreadsAfterServerUpdate: on,
+        providers: { codex: { refusesCompactionEarly: true } },
+      });
+
+      it.effect("a refused start that is interrupted leaves its run to the lost provider", () => {
+        const t1 = Thread.ref("compaction-refused-then-interrupted");
+        return refusing(
+          ...sent(t1),
+          Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+          Story.runs(t1, ["completed", "running"]),
+          Story.interruptCalls(),
+          Story.runs(t1, ["completed", "completed"]),
+          Story.projection(t1, (p) => {
+            const error = p.turnItems.find((item) => item.type === "error");
+            assert.equal(error?.type === "error" ? error.failure.class : undefined, "unknown");
+          }),
+        );
+      });
+
+      it.effect("a limit that refused the start counts, though the provider dies after it", () => {
+        const t1 = Thread.ref("compaction-refused-then-lost");
+        return refusing(
+          ...sent(t1),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+          Story.runs(t1, ["completed", "running", "queued"]),
+          Story.fail(
+            Provider.compactThread,
+            Provider.startError("limit reached", {
+              usageLimit: { resetAt: "2099-01-01T00:00:00.000Z" },
+            }),
+          ),
+          // The provider's own end is the thread's latest error, so a person releases the message.
+          Story.runs(t1, ["completed", "failed", "queued:held"]),
+          Story.projection(t1, (p) => {
+            const error = p.turnItems.find((item) => item.type === "error");
+            assert.equal(error?.type === "error" ? error.failure.class : undefined, "usage_limit");
+          }),
+        );
+      });
+
+      it.effect("the message waits until a turn left by a refused start was stopped", () => {
+        const t1 = Thread.ref("compaction-refused-while-running");
+        return story(
+          ...sent(t1),
+          Story.emit(Provider.turnRunning(t1)),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.fail(Provider.compactThread, Provider.startError("connection lost")),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.notCalled(Provider.startTurn),
+          Story.succeed(Provider.interruptTurn),
+          ...goesOn(t1),
+        );
+      });
+
+      it.effect("one whose provider session does not open holds nothing back", () => {
+        const opening = Story.make({
+          name: `unopened-idle-compaction-${on ? "on" : "off"}`,
+          continueThreadsAfterServerUpdate: on,
+          providers: { codex: { scriptOpenSession: true } },
+        });
+        const t1 = Thread.ref("compaction-session-not-opened");
+        const opens = [
+          Story.call(Provider.openSession, { threadId: t1 }),
+          Story.succeed(Provider.openSession),
+        ];
+        return opening(
+          Story.when(Thread.create(t1)),
+          Story.when(Thread.send(t1, "hello")),
+          ...opens,
+          Story.turnStarts(t1, "hello"),
+          Story.emit(Provider.turnCompleted(t1)),
+          // The process exits between the turns, so the compaction has to open a session.
+          Story.emit(Provider.streamEnded(t1)),
+          Story.when(Thread.send(t1, "/compact", { idleCompaction: "onReturn" })),
+          Story.call(Provider.openSession, { threadId: t1 }),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.fail(
+            Provider.openSession,
+            ({ driver, providerSessionId }) =>
+              new ProviderAdapter.ProviderAdapterOpenSessionError({
+                driver,
+                providerSessionId,
+                requiresSignIn: true,
+                cause: new Error("Signed out"),
+              }),
+          ),
+          ...opens,
+          ...goesOn(t1),
+        );
+      });
+
+      // Recovery notes the restart in the thread, so it leaves no error row.
+      const goesOnAfterRestart = (thread: ReturnType<typeof Thread.ref>) => [
+        Story.turnStarts(thread, "go on"),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed", "completed", "completed"]),
+        Story.projection(thread, (p) => {
+          assert.deepEqual(
+            p.turnItems.flatMap((item) => (item.type === "system_notice" ? [item.title] : [])),
+            ["Server restarted"],
+          );
+          noTurnLeft(p);
+        }),
+      ];
+
+      it.effect("a server that crashes under it holds nothing back", () => {
+        const t1 = Thread.ref("compaction-crash");
+        return story(...compacting(t1), Story.reconcile("startup"), ...goesOnAfterRestart(t1));
+      });
+
+      it.effect("a server that shuts down and starts again holds nothing back", () => {
+        const t1 = Thread.ref("compaction-shutdown");
+        return story(
+          ...compacting(t1),
+          Story.reconcile("shutdown"),
+          Story.advance("1 second"),
+          Story.reconcile("startup"),
+          ...goesOnAfterRestart(t1),
+        );
+      });
+
+      it.effect("a server that restarts before it was accepted holds nothing back", () => {
+        const t1 = Thread.ref("compaction-crash-unaccepted");
+        return story(
+          ...sent(t1),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.reconcile("startup", { abortInFlightCalls: true }),
+          ...goesOnAfterRestart(t1),
+        );
+      });
+
+      it.effect("a server that restarts just after it ended holds nothing back", () => {
+        const t1 = Thread.ref("compaction-ended-crash");
+        return story(
+          ...compacting(t1),
+          // The message starts once the effects of the ended run have run.
+          Story.emitBeforeEffects(Provider.turnCompleted(t1)),
+          Story.runs(t1, ["completed", "completed", "queued"]),
+          Story.reconcile("startup"),
+          Story.turnStarts(t1, "go on"),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.runs(t1, ["completed", "completed", "completed"]),
+        );
+      });
+
+      it.effect("a Stop still holds the message when the server then restarts", () => {
+        const t1 = Thread.ref("compaction-stopped-crash");
+        return story(
+          ...compacting(t1),
+          Story.when(Thread.stop(t1)),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.reconcile("startup", { abortInFlightCalls: true }),
+          Story.runs(t1, ["completed", "cancelled", "queued:held"]),
+        );
+      });
+
+      it.effect.each(["transport_error", "permission_error"] as const)(
+        "a %s holds nothing back",
+        (failureClass) => {
+          const t1 = Thread.ref(`compaction-${failureClass}`);
+          return story(
+            ...compacting(t1),
+            Story.emit(
+              Provider.turnFailed(t1, {
+                message: "Could not reach the provider.",
+                class: failureClass,
+                runEndsAs: "completed",
+              }),
+            ),
+            ...goesOn(t1),
+          );
+        },
+      );
+
+      it.effect("a Stop still holds the message when the provider then goes away", () => {
+        const t1 = Thread.ref("compaction-stopped");
+        return story(
+          ...compacting(t1),
+          Story.when(Thread.stop(t1)),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.succeed(Provider.interruptTurn),
+          Story.emit(
+            Provider.turnFailed(t1, {
+              message: "The agent process exited.",
+              class: "transport_error",
+              runtimeLost: true,
+            }),
+          ),
+          Story.runs(t1, ["completed", "failed", "queued:held"]),
+        );
+      });
+    },
+  );
+
+  it.effect("a restart under an unaccepted compaction still continues lost background work", () => {
+    const story = Story.make({
+      name: "idle-compaction-background-work",
+      continueThreadsAfterServerUpdate: true,
+      providers: { claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true } },
+    });
+    const t1 = Thread.ref("compaction-background-work");
+    return story(
+      Story.runningTurn(t1, "work"),
+      Story.emit(
+        Provider.backgroundTasks(t1, [
+          { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+        ]),
+      ),
+      Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+      Story.when(Thread.send(t1, "/compact", { idleCompaction: "onReturn" })),
+      Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
+      Story.when(Thread.queue(t1, "go on")),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.turnStarts(t1, /b8sleep180/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "go on"),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
+
+  it.effect(
+    "a refused continuation releases its agent message over a compaction cut before",
+    () => {
+      const story = Story.make({
+        name: "idle-compaction-refused-continuation",
+        continueThreadsAfterServerUpdate: true,
+        providers: { claudeAgent: { driver: "claudeAgent", backgroundTasksEndWithProcess: true } },
+      });
+      const t1 = Thread.ref("compaction-refused-continuation");
+      const cutAgain = [
+        Story.advance("1 second"),
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+      ];
+      return story(
+        Story.runningTurn(t1, "work"),
+        Story.emit(
+          Provider.backgroundTasks(t1, [
+            { taskId: "b8sleep180", kind: "command", description: "sleep 180", awaited: true },
+          ]),
+        ),
+        Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+        Story.when(Thread.send(t1, "/compact", { idleCompaction: "onReturn" })),
+        Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
+
+        // The first restart ends the compaction as done and continues the lost work.
+        Story.reconcile("startup", { abortInFlightCalls: true }),
+        Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
+        Story.when(Thread.queue(t1, "report back", { createdBy: "agent", creationSource: "mcp" })),
+
+        // Each later one cuts the continuation before it starts, until too many were lost.
+        ...cutAgain,
+        Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
+        ...cutAgain,
+        Story.call(Provider.startTurn, { threadId: t1, text: /b8sleep180/ }),
+        ...cutAgain,
+        Story.turnStarts(t1, /report back/),
+        Story.emit(Provider.turnCompleted(t1)),
+      );
+    },
+  );
+
+  it.effect("a self-sent compaction that a restart cut releases no message held before it", () => {
+    const story = Story.make({ name: "queue-held-before-cut-compaction" });
+    const t1 = Thread.ref("held-before-cut-compaction");
+    const agent = { createdBy: "agent", creationSource: "server" } as const;
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "agent-issue", agent)),
+      Story.emit(Provider.turnFailed(t1, { message: "transient 502" })),
+      Story.when(Thread.send(t1, "/compact", { ...agent, idleCompaction: "onReturn" })),
+      Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
+      Story.succeed(Provider.compactThread),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.reconcile("startup"),
+      Story.resumeQueuedRuns(),
+      Story.runs(t1, ["failed", "queued:held", "completed"]),
+    );
+  });
+
+  it.effect("a self-sent compaction that failed releases no message held before it", () => {
+    const story = Story.make({ name: "queue-held-before-idle-compaction" });
+    const t1 = Thread.ref("held-before-compaction");
+    const agent = { createdBy: "agent", creationSource: "server" } as const;
+    const compact = [
+      Story.when(Thread.send(t1, "/compact", { ...agent, idleCompaction: "onReturn" })),
+      Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
+    ];
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "agent-issue", agent)),
+      Story.emit(Provider.turnFailed(t1, { message: "transient 502" })),
+      Story.runs(t1, ["failed", "queued:held"]),
+
+      ...compact,
+      Story.fail(Provider.compactThread, Provider.startError("session busy")),
+      Story.runs(t1, ["failed", "queued:held", "completed"]),
+
+      ...compact,
+      Story.succeed(Provider.compactThread),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.emit(Provider.turnFailed(t1, { message: "network", runEndsAs: "completed" })),
+      Story.runs(t1, ["failed", "queued:held", "completed", "completed"]),
+
+      // One that worked shows that the provider does again.
+      ...compact,
+      Story.succeed(Provider.compactThread),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "agent-issue"),
+      Story.emit(Provider.turnCompleted(t1)),
     );
   });
 

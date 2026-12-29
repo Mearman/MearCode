@@ -8513,5 +8513,15 @@
   "6aa6f5c0366f2336": [["label"], ", mostrando todos los hilos"],
   "33312173e5d08a50": [["label"], ", mostrando hilos en curso"],
   "c04f288910b851ca": "Guardar los hilos antes de abrirlos",
-  "e2bf4a2fefae6574": "Conserva en este dispositivo los hilos recientes, sin leer y en espera, para que se abran al instante y puedan leerse sin conexión. Usa más datos."
+  "e2bf4a2fefae6574": "Conserva en este dispositivo los hilos recientes, sin leer y en espera, para que se abran al instante y puedan leerse sin conexión. Usa más datos.",
+  "b866285175236a69": "Contexto demasiado grande",
+  "f542987c889853a5": "La conversación es demasiado grande para el modelo",
+  "33aa53d690e25a7c": "Compáctala o continúa sin los mensajes anteriores. Si la envías de nuevo, fallará igual.",
+  "dacc66d5f22c69d9": "No se pudo compactar la conversación",
+  "cb60075ded00ee7e": "Vuelve a intentarlo o continúa sin los mensajes anteriores. No se eliminó nada.",
+  "a68d5d74846411f7": "Compactar contexto",
+  "b04e043fafe2f780": "Sesión nueva",
+  "feb1fd5956ae6e9b": "Continúa sin los mensajes anteriores. Si la envías de nuevo, fallará igual.",
+  "112cff004a42bdbd": "Continúa sin los mensajes anteriores. No se eliminó nada.",
+  "2bb749f34a7bcb45": "No hay nada que compactar"
 }

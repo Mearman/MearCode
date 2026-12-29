@@ -8269,5 +8269,15 @@
   "6aa6f5c0366f2336": [["label"], ", visar alla trådar"],
   "33312173e5d08a50": [["label"], ", visar arbetande trådar"],
   "c04f288910b851ca": "Spara trådar innan du öppnar dem",
-  "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data."
+  "e2bf4a2fefae6574": "Behåller nya, olästa och väntande trådar på den här enheten, så att de öppnas direkt och kan läsas utan anslutning. Använder mer data.",
+  "b866285175236a69": "Kontexten är för stor",
+  "f542987c889853a5": "Konversationen är för stor för modellen",
+  "33aa53d690e25a7c": "Komprimera den eller fortsätt utan de tidigare meddelandena. Att skicka igen misslyckas på samma sätt.",
+  "dacc66d5f22c69d9": "Det gick inte att komprimera konversationen",
+  "cb60075ded00ee7e": "Försök igen eller fortsätt utan de tidigare meddelandena. Inget har tagits bort.",
+  "a68d5d74846411f7": "Komprimera kontexten",
+  "b04e043fafe2f780": "Ny session",
+  "feb1fd5956ae6e9b": "Fortsätt utan de tidigare meddelandena. Att skicka igen misslyckas på samma sätt.",
+  "112cff004a42bdbd": "Fortsätt utan de tidigare meddelandena. Inget har tagits bort.",
+  "2bb749f34a7bcb45": "Inget att komprimera"
 }

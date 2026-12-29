@@ -8672,5 +8672,15 @@
   "6aa6f5c0366f2336": [["label"], ", zeigt alle Threads"],
   "33312173e5d08a50": [["label"], ", zeigt arbeitende Threads"],
   "c04f288910b851ca": "Threads vor dem Öffnen speichern",
-  "e2bf4a2fefae6574": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Verbraucht mehr Daten."
+  "e2bf4a2fefae6574": "Behält aktuelle, ungelesene und wartende Threads auf diesem Gerät, damit sie sich sofort öffnen und ohne Verbindung gelesen werden können. Verbraucht mehr Daten.",
+  "b866285175236a69": "Kontext zu groß",
+  "f542987c889853a5": "Die Unterhaltung ist zu groß für das Modell",
+  "33aa53d690e25a7c": "Komprimiere sie oder mach ohne die früheren Nachrichten weiter. Erneutes Senden schlägt genauso fehl.",
+  "dacc66d5f22c69d9": "Die Unterhaltung konnte nicht komprimiert werden",
+  "cb60075ded00ee7e": "Versuche es erneut oder mach ohne die früheren Nachrichten weiter. Es wurde nichts entfernt.",
+  "a68d5d74846411f7": "Kontext komprimieren",
+  "b04e043fafe2f780": "Neue Sitzung",
+  "feb1fd5956ae6e9b": "Mach ohne die früheren Nachrichten weiter. Erneutes Senden schlägt genauso fehl.",
+  "112cff004a42bdbd": "Mach ohne die früheren Nachrichten weiter. Es wurde nichts entfernt.",
+  "2bb749f34a7bcb45": "Nichts zu komprimieren"
 }

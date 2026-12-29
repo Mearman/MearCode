@@ -15,6 +15,7 @@ import {
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2ProviderFailureClass,
   type OrchestrationV2ProviderRetry,
+  type ProviderFailureKind,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
@@ -23,7 +24,10 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 
 import * as IdAllocator from "./IdAllocator.ts";
-import type { ProviderAdapterFailureReason } from "./ProviderAdapter.ts";
+import type {
+  ProviderAdapterFailureReason,
+  ProviderAdapterTurnStartError,
+} from "./ProviderAdapter.ts";
 import * as Schema from "effect/Schema";
 
 export class ContextHandoffBudgetError extends Schema.TaggedError<ContextHandoffBudgetError>()(
@@ -54,6 +58,32 @@ const REQUEST_TOO_LARGE_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)
 const REQUEST_TOO_LARGE_REASON = /\b(?:Request Entity|Payload|Content) Too Large\b/u;
 const REQUEST_TOO_LARGE_MESSAGE =
   "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.";
+
+// Codex's and Copilot's error kinds, OpenCode's error name and OpenAI's error code.
+const CONTEXT_TOO_LARGE_CODES: ReadonlySet<string> = new Set([
+  "contextWindowExceeded",
+  "context_limit",
+  "ContextOverflowError",
+  "context_length_exceeded",
+]);
+// Most agents pass on only the model API's sentence: Anthropic's, OpenAI's, Gemini's and Codex's.
+const CONTEXT_TOO_LARGE_MESSAGE =
+  /\bprompt is too long\b|\bmaximum context length\b|\bcontext_length_exceeded\b|\bexceeds? (?:(?:the|this|your) )?(?:model's )?context (?:window|limit|length)\b|\binput token count\b[^\n]{0,40}\bexceeds\b|\bout of room in the model's context window\b/iu;
+
+/** Whether a provider's words say that the conversation does not fit the model. */
+export const isContextTooLargeMessage = (message: string) =>
+  CONTEXT_TOO_LARGE_MESSAGE.test(message);
+
+// Copilot's, Claude's and Pi's answers to compacting a thread that has too little to compact.
+const NOTHING_TO_COMPACT_MESSAGE =
+  /\bnothing to compact\b|\bnot enough messages to compact\b|^already compacted\b/iu;
+
+export const isNothingToCompactMessage = (message: string) =>
+  NOTHING_TO_COMPACT_MESSAGE.test(message);
+
+// For an agent whose own text is not shown.
+const CONTEXT_TOO_LARGE_EXPLANATION =
+  "The conversation exceeds the model's context window. Compact it, start a fresh session with /clear, or continue in a new thread.";
 
 const PROVIDER_FAILURE_CATEGORIES: Partial<
   Record<string, { readonly summary: string; readonly guidance: string }>
@@ -130,6 +160,7 @@ function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
   readonly code?: string;
+  readonly usageLimit?: ProviderAdapterTurnStartError["usageLimit"];
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -150,6 +181,18 @@ function curatedCauseMessages(cause: unknown): {
       if (typeof cause !== "object") break;
       const tag = (cause as Record<string, unknown>)._tag;
       switch (tag) {
+        case "ProviderAdapterTurnStartError": {
+          const { usageLimit } = cause as ProviderAdapterTurnStartError;
+          if (usageLimit === undefined) break;
+          return {
+            known:
+              usageLimit.message ??
+              "The provider's usage limit is reached, so it did not start this turn.",
+            category: categoryMessage(),
+            ...(usageLimit.code === undefined ? {} : { code: usageLimit.code }),
+            usageLimit,
+          };
+        }
         case "ContextHandoffBudgetError":
           return { known: new ContextHandoffBudgetError().message, category: categoryMessage() };
         case "ContextHandoffBackgroundWorkError":
@@ -242,6 +285,14 @@ function curatedCauseMessages(cause: unknown): {
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
         case "AcpRequestError": {
           const request = cause as Record<string, unknown>;
+          const answered = [request.errorMessage, stringField(request.data, "details")];
+          if (
+            answered.some(
+              (text) => typeof text === "string" && CONTEXT_TOO_LARGE_MESSAGE.test(text),
+            )
+          ) {
+            return { known: CONTEXT_TOO_LARGE_EXPLANATION, category: categoryMessage() };
+          }
           if (
             request.code === -32603 &&
             (request.method === "session/new" ||
@@ -380,6 +431,37 @@ function boundedText(value: string, maxLength: number): string {
 
 const decodeVerificationUrl = Schema.decodeUnknownOption(GoogleAccountVerificationUrl);
 
+const failsByContent = (failureClass: OrchestrationV2ProviderFailureClass) =>
+  failureClass === "provider_error" ||
+  failureClass === "validation_error" ||
+  failureClass === "unknown";
+
+/** What compacting cannot change, or did not try to. */
+const NOT_A_FAILED_COMPACTION: ReadonlySet<string | undefined> = new Set<ProviderFailureKind>([
+  "request_too_large",
+  "nothing_to_compact",
+]);
+
+/** A failure that ended a compaction, or that came because one had failed before it. */
+export const asCompactionFailure = (
+  failure: OrchestrationV2ProviderFailure,
+): OrchestrationV2ProviderFailure =>
+  failsByContent(failure.class) && !NOT_A_FAILED_COMPACTION.has(failure.kind)
+    ? { ...failure, kind: "compaction_failed" satisfies ProviderFailureKind }
+    : failure;
+
+const FAILURE_TITLES: Partial<Record<string, string>> = {
+  context_too_large: "Context too large",
+  request_too_large: "Context too large",
+  compaction_failed: "Context compaction failed",
+  nothing_to_compact: "Nothing to compact",
+} satisfies Record<ProviderFailureKind, string>;
+
+function failureTitle(failure: OrchestrationV2ProviderFailure): string {
+  if (failure.class === "usage_limit") return "Usage limit reached";
+  return FAILURE_TITLES[failure.kind ?? ""] ?? "Provider error";
+}
+
 export function makeProviderFailure(input: {
   readonly cause?: unknown;
   readonly message?: string | undefined;
@@ -387,6 +469,8 @@ export function makeProviderFailure(input: {
   readonly quotedFrom?: string | undefined;
   readonly code?: string | null | undefined;
   readonly class?: OrchestrationV2ProviderFailureClass;
+  /** For a provider that says so in its own way; its codes and usual sentences are recognised. */
+  readonly kind?: ProviderFailureKind | undefined;
   readonly retryable?: boolean | null;
   readonly resetAt?: string | null;
   readonly verificationUrl?: unknown;
@@ -407,16 +491,28 @@ export function makeProviderFailure(input: {
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));
+  const failureClass =
+    curated.usageLimit === undefined ? (input.class ?? "unknown") : "usage_limit";
+  const resetAt = input.resetAt ?? curated.usageLimit?.resetAt;
+  const kind =
+    // An adapter can pass on this message after having it worded here.
+    rawMessage === REQUEST_TOO_LARGE_MESSAGE
+      ? "request_too_large"
+      : (input.kind ??
+        (isNothingToCompactMessage(message)
+          ? "nothing_to_compact"
+          : CONTEXT_TOO_LARGE_CODES.has(code ?? "") || isContextTooLargeMessage(message)
+            ? "context_too_large"
+            : undefined));
 
   return {
-    class: input.class ?? "unknown",
+    class: failureClass,
+    ...(kind !== undefined && failsByContent(failureClass) ? { kind } : {}),
     message: message || DEFAULT_PROVIDER_FAILURE_MESSAGE,
     code,
     retryable: requestTooLarge ? false : (input.retryable ?? null),
-    ...(input.class === "usage_limit" &&
-    input.resetAt != null &&
-    Number.isFinite(Date.parse(input.resetAt))
-      ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(input.resetAt)) }
+    ...(failureClass === "usage_limit" && resetAt != null && Number.isFinite(Date.parse(resetAt))
+      ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(resetAt)) }
       : {}),
     ...(verificationUrl === undefined ? {} : { verificationUrl }),
   };
@@ -464,7 +560,7 @@ export function makeProviderFailureTurnItem(input: {
     parentItemId: null,
     ordinal: input.itemOrdinal,
     status: "failed",
-    title: input.failure.class === "usage_limit" ? "Usage limit reached" : "Provider error",
+    title: failureTitle(input.failure),
     startedAt: input.retryStartedAt ?? input.occurredAt,
     completedAt: input.occurredAt,
     updatedAt: input.occurredAt,
@@ -505,7 +601,7 @@ export function makeProviderRetryTurnItem(input: {
   if (input.status === "completed") {
     title = "Provider recovered";
   } else if (input.status === "failed") {
-    title = input.failure.class === "usage_limit" ? "Usage limit reached" : "Provider error";
+    title = failureTitle(input.failure);
   } else if (input.status === "interrupted" || input.status === "cancelled") {
     title = "Provider retry stopped";
   }
