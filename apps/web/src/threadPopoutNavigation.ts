@@ -1,8 +1,8 @@
 import type { AnyRouter, ParsedLocation } from "@tanstack/react-router";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { getMessages } from "gt-react";
 
 import { openThreadLinkPrompt } from "./components/promptLinks/linkedPrompt";
-import { getMessages } from "./i18n/runtime";
 import { getClientSettings } from "./hooks/useSettings";
 import { assistantCitationFromLocation } from "./lib/assistantCitationNavigation";
 import { randomUUID } from "./lib/utils";
