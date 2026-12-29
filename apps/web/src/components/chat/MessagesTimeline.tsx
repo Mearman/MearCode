@@ -842,9 +842,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
     revealedMessageId,
   });
   const rows = useStableRows(rawRows, listIdentityKey);
+  // An open card moves from above the composer to below the message, so the list stays at its end.
+  const cardOpen = useAtomValue(
+    citationThreadRef ? environmentThreadDetails.cardOpenAtom(citationThreadRef) : NO_CARD_ATOM,
+  );
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
+    !cardOpen &&
     rememberedPosition?.atEnd !== false &&
     lastUserMessageRowIndex(rows) >= 0;
   const opensAwayFromEnd = rememberedPosition?.atEnd === false || anchorLastUserMessage;
@@ -987,10 +992,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   ) {
     setHeldOpeningTarget(null);
   }
-  // An open card moves from above the composer to below the message, so the list stays at its end.
-  const cardOpen = useAtomValue(
-    citationThreadRef ? environmentThreadDetails.cardOpenAtom(citationThreadRef) : NO_CARD_ATOM,
-  );
   const provisionalHold = useProvisionalRowHold({
     listRef,
     viewport: attachedViewport,
