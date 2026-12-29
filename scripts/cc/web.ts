@@ -40,7 +40,7 @@ if (desktop) {
 } else page = await client();
 /** A browser with nothing saved: a connected client may already have read a thread as its turns ended. */
 const anew = async () => { if (!desktop) page = await client(); };
-const open = async (target: Page, id: string, server = A, query = "") => { if (desktop) { await target.locator("li[data-thread-item]", { hasText: titles.get(id)! }).locator("[data-sidebar-row]").first().dispatchEvent("click"); } else await target.goto(`${base(A)}/${server.environmentId}/${id}${query}`); await sleep(2000); };
+const open = async (target: Page, id: string, server = A, query = "") => { if (desktop) { const row = target.locator("li[data-thread-item]", { hasText: titles.get(id)! }); if (!(await until(async () => (await row.count()) > 0, 8000))) { await target.getByRole("button", { name: /^Working/ }).first().click(); await sleep(1500); } await row.locator("[data-sidebar-row]").first().dispatchEvent("click"); } else await target.goto(`${base(A)}/${server.environmentId}/${id}${query}`); await sleep(2000); };
 const titles = new Map<string, string>();
 const launch = async (title: string, text: string, more = {}, server = A) => { const id = await server.launch(title, text, more); titles.set(id, title); return id; };
 const btn = (name: string | RegExp, target = page) => target.getByRole("button", { name, exact: typeof name === "string" });
@@ -48,7 +48,7 @@ const text = (target = page) => target.locator("body").innerText();
 const sees = (match: RegExp, ms = 30_000, target = page) => until(async () => match.test(await text(target)), ms);
 const boxOf = async (mark: string) => { const all = page.getByText(mark).filter({ visible: true }); const count = await all.count(); const box = count ? await all.last().boundingBox() : null; return { count, bottom: box && Math.round(box.y + box.height) }; };
 const main = () => page.locator("[data-message-role]");
-const LOADING = /Loading messages/; const RETRY = /Couldn't load work\. Click to retry\./;
+const LOADING = /(Loading|Syncing) messages/; const RETRY = /Couldn't load work\. Click to retry\./;
 const pendingOf = async (id: string, server = A) => (await server.view(id)).runtimeRequests.filter((entry: any) => entry.status === "pending");
 const asked = (id: string, server = A, count = 1) => until(async () => { const view = await server.view(id); return view.runtimeRequests.filter((r: any) => r.status === "pending").length + view.turnItems.filter((item: any) => /^(secret|link)_request$/.test(item.type) && item.status === "waiting").length >= count; }, 60_000);
 const outcome = async (id: string) => { await until(async () => /RESULT /.test((await A.view(id)).messages.at(-1)?.text ?? ""), 30_000); return (await A.view(id)).messages.at(-1)?.text.slice(0, 200) as string; };
@@ -58,6 +58,7 @@ if (desktop) await section("339 desktop", async () => {
   await page.evaluate(() => { location.hash = "#/settings/connections"; }); await sleep(2500); await cap(page, "desktop-settings"); await addMachine(page, A, "");
 });
 await section(`339 waiting requests ${KIND}`, async () => {
+  if (desktop) on("hold-thread");
   const question = await launch("A question waits", "Go. [[chk:question]]", { wait: false }); const approval = await launch("An approval waits", "Go. [[chk:approval-long]]", { wait: false, mode: "approval-required" }); const secret = await launch("A secret waits", "Go. [[chk:secret]]", { wait: false }); const link = await launch("A link waits", "Go. [[chk:link]]", { wait: false });
   for (const id of [question, approval, secret, link]) await asked(id); on("hold-thread"); await anew();
   if (process.env.SHOTS_ONLY || desktop) {
