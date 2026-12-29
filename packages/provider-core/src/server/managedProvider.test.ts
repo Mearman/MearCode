@@ -119,6 +119,12 @@ function layerProviderHost(input: {
       ...(input.awaitServerReady ? { awaitServerReady: input.awaitServerReady } : {}),
       resolveAttachmentPath: () => null,
       credentials: () => Effect.die("unused"),
+      sessionSecrets: {
+        withheld: "",
+        toolInput: () => undefined,
+        toolOutput: () => () => undefined,
+        text: () => "",
+      },
     }),
   );
 }

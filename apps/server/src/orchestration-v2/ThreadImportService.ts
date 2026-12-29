@@ -21,7 +21,10 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
-import { ProviderSessionMoveError } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  ProviderSessionMoveError,
+  resolveSessionMove,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -182,7 +185,9 @@ const make = Effect.gen(function* () {
     const { threadId, instanceId, session } = input;
     const file = yield* input.sessions.file(session.attachmentId);
     return yield* Effect.gen(function* () {
-      const { driver, sessionMove } = yield* adapters.get(instanceId);
+      const adapter = yield* adapters.get(instanceId);
+      const { driver } = adapter;
+      const sessionMove = yield* resolveSessionMove(adapter);
       if (driver !== session.driver || sessionMove === undefined || sessionMove === "unsupported") {
         return yield* new ProviderSessionMoveError({
           reason: "The agent on this machine cannot read it.",
@@ -193,7 +198,7 @@ const make = Effect.gen(function* () {
           reason: "The two machines run versions that store it differently.",
         });
       }
-      const { nativeThreadId, undo } = yield* sessionMove.importSession({
+      const imported = yield* sessionMove.importSession({
         threadId,
         path: file.path,
         sha256: session.sha256,
@@ -201,6 +206,8 @@ const make = Effect.gen(function* () {
         cwd: input.cwd,
         maxBytes: input.sessions.maxBytes,
       });
+      const { nativeThreadId, undo } = imported;
+      const headId = imported.headId ?? session.headId;
       const now = yield* DateTime.now;
       const nativeRef = (nativeId: string) => ({ driver, nativeId, strength: "strong" as const });
       const providerThread: OrchestrationV2ProviderThread = {
@@ -215,7 +222,7 @@ const make = Effect.gen(function* () {
         appThreadId: threadId,
         ownerNodeId: null,
         nativeThreadRef: nativeRef(nativeThreadId),
-        nativeConversationHeadRef: session.headId === undefined ? null : nativeRef(session.headId),
+        nativeConversationHeadRef: headId === undefined ? null : nativeRef(headId),
         status: "idle",
         firstRunOrdinal: null,
         lastRunOrdinal: null,

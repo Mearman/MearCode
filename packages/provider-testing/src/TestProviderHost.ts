@@ -62,6 +62,13 @@ export const layer = (
           changes: Stream.empty,
           subscribe: Effect.succeed(Stream.empty),
         },
+        // The server's own rules are tested with each session move there.
+        sessionSecrets: {
+          withheld: "[withheld]",
+          toolInput: (_toolName, input) => input,
+          toolOutput: () => (output) => output,
+          text: (text) => text,
+        },
         shouldRunBackgroundWork: Effect.fn("ProviderHost.shouldRunBackgroundWork")(function () {
           return Effect.succeed(options.runBackgroundWork ?? true);
         }),

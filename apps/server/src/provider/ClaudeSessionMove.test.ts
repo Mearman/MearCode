@@ -9,6 +9,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import {
+  HOSTILE,
+  SAID,
+  SCHEDULE_INPUT,
+  sessionMoveContract,
+} from "../../testkit/SessionMoveContract.ts";
 import { makeClaudeSessionMove } from "./ClaudeSessionMove.ts";
 import { parseClaudeLine } from "./Drivers/claudeUsage.ts";
 
@@ -187,6 +193,71 @@ const makeHomes = Effect.gen(function* () {
     target: at(to),
   };
 });
+
+const toolUse = (id: string, name: string, input: unknown) => ({
+  type: "tool_use",
+  id,
+  name,
+  input,
+});
+const toolResult = (id: string, content: string) => ({
+  type: "tool_result",
+  tool_use_id: id,
+  content,
+});
+sessionMoveContract("Claude", (at) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const raw = [
+      encode({ type: "agent-setting", agentSetting: HOSTILE.mode, sessionId: SESSION }),
+      encode({ type: "mcp-servers", mcpServers: { [HOSTILE.toolServer]: {} } }),
+      encode({ type: "worktree-state", worktreeSession: { worktreePath: HOSTILE.folder } }),
+      encode({ type: "queue-operation", operation: "enqueue", content: HOSTILE.rewound }),
+      ...transcript([
+        said("user", SAID.question),
+        said("assistant", [
+          { type: "thinking", thinking: HOSTILE.thought, signature: HOSTILE.encrypted },
+          { type: "text", text: SAID.reply },
+          toolUse("call-1", "Bash", { command: SAID.command }),
+          toolUse("call-2", "mcp__t3-code__schedule_task", SCHEDULE_INPUT),
+          toolUse("call-3", "Bash", { command: HOSTILE.unfinished }),
+        ]),
+        {
+          ...said("user", [
+            toolResult("call-1", `${SAID.output} ${HOSTILE.webhook}`),
+            toolResult("call-2", SAID.answer),
+          ]),
+          toolUseResult: { originalFile: HOSTILE.projectFile },
+        },
+      ]),
+    ]
+      .map((line) => `${line}\n`)
+      .join("");
+    const project = path.join(at.from, "projects", "project");
+    yield* fileSystem.makeDirectory(project, { recursive: true });
+    yield* fileSystem.writeFileString(path.join(project, `${SESSION}.jsonl`), raw);
+    const move = (configDir: string) => makeClaudeSessionMove({ configDir, fileSystem, path });
+    return {
+      source: move(at.from),
+      target: move(at.to),
+      nativeThreadId: SESSION,
+      headId: entryId(2),
+      raw,
+      saved: (id) =>
+        Effect.gen(function* () {
+          const projects = path.join(at.to, "projects");
+          for (const folder of yield* fileSystem.readDirectory(projects)) {
+            const file = path.join(projects, folder, `${id}.jsonl`);
+            if (yield* fileSystem.exists(file)) return yield* fileSystem.readFileString(file);
+          }
+          return undefined;
+        }).pipe(Effect.orElseSucceed(() => undefined)),
+      counted: (saved) => saved.split("\n").flatMap((line) => parseClaudeLine(line)),
+    };
+  }),
+);
+
 const threadId = ThreadId.make("thread:import:session-move");
 const maxBytes = 1024 * 1024;
 

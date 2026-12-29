@@ -370,15 +370,30 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           ]),
         ),
       });
+      const answers: Record<string, string> = {};
       for (const { driverKind } of BUILT_IN_DRIVERS) {
         const instance = yield* registry.getInstance(ProviderInstanceId.make(driverKind));
-        const answer = instance?.orchestrationAdapter.sessionMove;
-        if (driverKind === ClaudeDriver.driverKind) {
-          expect(answer).toMatchObject({ format: "claude-code-transcript", version: 1 });
-        } else {
-          expect(answer, driverKind).toBe("unsupported");
-        }
+        const answer = instance?.orchestrationAdapter.sessionMove ?? "no answer";
+        answers[driverKind] =
+          typeof answer === "string"
+            ? answer
+            : Effect.isEffect(answer)
+              ? "by installed version"
+              : `${answer.format} ${answer.version}`;
       }
+      expect(answers).toEqual({
+        claudeAgent: "claude-code-transcript 1",
+        acpRegistry: "unsupported",
+        codex: "unsupported",
+        antigravity: "unsupported",
+        githubCopilot: "unsupported",
+        cursor: "unsupported",
+        opencode: "unsupported",
+        fx: "unsupported",
+        pi: "unsupported",
+        kiro: "unsupported",
+        muse: "unsupported",
+      });
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

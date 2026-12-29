@@ -17,6 +17,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DocumentText from "./DocumentText.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
+import { sessionSecrets } from "./sessionSecrets.ts";
 
 export const layer = Layer.effect(
   ProviderHost.ProviderHost,
@@ -56,6 +57,7 @@ export const layer = Layer.effect(
         changes: serverSettings.streamChanges,
         subscribe: serverSettings.subscribeChanges,
       },
+      sessionSecrets,
       shouldRunBackgroundWork: backgroundPolicy.shouldRunScopeWork,
       isBaseDirShared: Effect.sync(() => isOtherServerOnBaseDir(config.baseDir, config.stateDir)),
       ...Option.match(lifecycleEvents, {
