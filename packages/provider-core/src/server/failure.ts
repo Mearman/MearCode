@@ -185,8 +185,11 @@ function curatedCauseMessages(cause: unknown): {
           const { usageLimit } = cause as ProviderAdapterTurnStartError;
           if (usageLimit === undefined) break;
           return {
-            known: "The provider's usage limit is reached, so it did not start this turn.",
+            known:
+              usageLimit.message ??
+              "The provider's usage limit is reached, so it did not start this turn.",
             category: categoryMessage(),
+            ...(usageLimit.code === undefined ? {} : { code: usageLimit.code }),
             usageLimit,
           };
         }

@@ -498,7 +498,14 @@ export class ProviderAdapterTurnStartError extends Schema.TaggedError<ProviderAd
     /** The agent received no part of the turn, so context staged for it is still unsent. */
     refusedBeforePrompt: Schema.optional(Schema.Boolean),
     /** The provider refused the start because its usage limit is reached. */
-    usageLimit: Schema.optional(Schema.Struct({ resetAt: Schema.NullOr(Schema.String) })),
+    usageLimit: Schema.optional(
+      Schema.Struct({
+        resetAt: Schema.NullOr(Schema.String),
+        /** Shown as they are, for a limit the adapter knows by name. */
+        code: Schema.optionalKey(Schema.String),
+        message: Schema.optionalKey(Schema.String),
+      }),
+    ),
   },
 ) {
   override get message(): string {

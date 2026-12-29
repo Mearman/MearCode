@@ -1516,21 +1516,13 @@ function codexUsageLimitError(
 const decodeCodexRefusal = Schema.decodeUnknownOption(CodexSchema.V2TurnError);
 
 /** The limit that made Codex refuse a request, which it names in the error's data as in a turn's. */
-function codexRefusedByUsageLimit(
-  error: unknown,
-  snapshot: CodexRateLimitSnapshot | undefined,
-  now: DateTime.Utc,
-  zone: DateTime.TimeZone,
-): ProviderAdapter.ProviderAdapterTurnStartError["usageLimit"] {
+function codexRefusalLimit(error: unknown) {
   if (!isCodexAppServerRequestError(error)) return undefined;
-  if (classifyCodexManagedError(error.data)?.usageLimit === true) return { resetAt: null };
+  const managed = classifyCodexManagedError(error.data);
+  const sharing = managed?.usageLimit === true ? managed : undefined;
   const errorInfo = Option.getOrUndefined(decodeCodexRefusal(error.data))?.codexErrorInfo;
-  return codexUsageLimitError(codexErrorInfoCode(errorInfo), errorInfo)
-    ? {
-        resetAt:
-          activeCodexUsageLimit(snapshot, now)?.resetAt ??
-          codexMessageResetAt(error.errorMessage, now, zone),
-      }
+  return sharing !== undefined || codexUsageLimitError(codexErrorInfoCode(errorInfo), errorInfo)
+    ? { sharing, text: error.errorMessage }
     : undefined;
 }
 
@@ -6510,24 +6502,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
-        const refuseTurnStart = (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
-          Effect.fnUntraced(function* (cause: unknown) {
-            const usageLimit = codexRefusedByUsageLimit(
-              cause,
-              yield* Ref.get(rateLimitSnapshot),
-              yield* DateTime.now,
-              codexZone,
-            );
-            return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
-              driver: CODEX_PROVIDER,
-              threadId: turnInput.threadId,
-              providerThreadId: turnInput.providerThread.id,
-              runId: turnInput.runId,
-              cause,
-              ...(usageLimit === undefined ? {} : { usageLimit }),
-            });
-          });
-
         // A run's first request can 429 before Codex pushes a codex snapshot.
         const readUsageLimitReset = Effect.gen(function* () {
           const sent = yield* Ref.get(rateLimitSnapshot);
@@ -6547,6 +6521,35 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               Effect.logWarning("orchestration-v2.codex-usage-limit-reset-read-failed", { cause }),
           ),
         );
+
+        const refusedStartLimit = Effect.fnUntraced(function* (cause: unknown) {
+          const limit = codexRefusalLimit(cause);
+          if (limit === undefined) return undefined;
+          // The account only knows the ordinary allowance, never a sharing cap's reset.
+          if (limit.sharing !== undefined)
+            return { resetAt: null, code: limit.sharing.code, message: limit.sharing.message };
+          const now = yield* DateTime.now;
+          const known = Ref.get(rateLimitSnapshot).pipe(
+            Effect.map((snapshot) => activeCodexUsageLimit(snapshot, now)?.resetAt ?? null),
+          );
+          const resetAt = (yield* known) ?? codexMessageResetAt(limit.text, now, codexZone);
+          if (resetAt !== null) return { resetAt };
+          yield* readUsageLimitReset;
+          return { resetAt: yield* known };
+        });
+
+        const refuseTurnStart = (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
+          Effect.fnUntraced(function* (cause: unknown) {
+            const usageLimit = yield* refusedStartLimit(cause);
+            return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver: CODEX_PROVIDER,
+              threadId: turnInput.threadId,
+              providerThreadId: turnInput.providerThread.id,
+              runId: turnInput.runId,
+              cause,
+              ...(usageLimit === undefined ? {} : { usageLimit }),
+            });
+          });
 
         yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
           Effect.gen(function* () {
