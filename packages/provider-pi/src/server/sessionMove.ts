@@ -182,12 +182,14 @@ export const makePiSessionMove = ({
   }) {
     const lines = files.lines(input.source, input.size);
     const parents = new Map<string, string | null>();
+    const messages = new Set<string>();
     let leafId: string | undefined;
     yield* forEachLine(lines, (line) => {
       const entry = parseObject(line);
       if (entry === undefined || entry.type === "session" || typeof entry.id !== "string") return;
       parents.set(entry.id, typeof entry.parentId === "string" ? entry.parentId : null);
       leafId = entry.id;
+      if (entry.type === "message") messages.add(entry.id);
     });
     const branchTo = (tip: string | undefined) => {
       const found = new Set<string>();
@@ -200,13 +202,20 @@ export const makePiSessionMove = ({
     };
     let branch = branchTo(input.headId ?? leafId);
     // A stopped turn can end before T3 Code learns where Pi is, and then the head is the one before.
-    if (
-      input.headId !== undefined &&
-      input.lastTurnId !== undefined &&
-      !branch.has(input.lastTurnId)
-    ) {
+    if (input.lastTurnId !== undefined && !branch.has(input.lastTurnId)) {
       const newest = branchTo(leafId);
-      if (newest.has(input.headId)) branch = newest;
+      if (parents.has(input.lastTurnId)) {
+        // A turn that is on neither branch would be left behind without a word.
+        if (!newest.has(input.lastTurnId) || !newest.has(input.headId ?? "")) {
+          return yield* incompleteSession();
+        }
+        branch = newest;
+      } else if (/^[0-9a-f]{8}$|^[0-9a-f-]{36}$/.test(input.lastTurnId)) {
+        return yield* incompleteSession();
+      } else if ([...newest].some((id) => !branch.has(id) && messages.has(id))) {
+        // T3 Code's own name for the turn does not say whether what came after is it, or was left.
+        return yield* incompleteSession();
+      }
     }
     // Where each entry is on the branch, counted from its end.
     const fromEnd = new Map([...branch].map((id, index) => [id, index]));
@@ -228,6 +237,18 @@ export const makePiSessionMove = ({
     });
 
     const kept: Array<string> = [];
+    // Those of `kept` that are further from the end than all before them, in their order.
+    const furthest: Array<{ readonly id: string; readonly fromEnd: number }> = [];
+    /** The first kept entry that is no further from the end than `start`, found by halving. */
+    const firstFrom = (start: number) => {
+      let [low, high] = [0, furthest.length];
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (furthest[middle]!.fromEnd <= start) high = middle;
+        else low = middle + 1;
+      }
+      return furthest[low]?.id;
+    };
     const portableEntry = (entry: Json & { readonly id: string }): Json | undefined => {
       switch (entry.type) {
         case "message": {
@@ -249,9 +270,7 @@ export const makePiSessionMove = ({
             ...pick(entry, ["type", "summary", "tokensBefore"]),
             // Its own id stands for nothing kept from before the summary.
             firstKeptEntryId:
-              start === undefined
-                ? entry.id
-                : (kept.find((id) => (fromEnd.get(id) ?? 0) <= start) ?? entry.id),
+              start === undefined ? entry.id : (firstFrom(start) ?? entry.id),
           };
         }
         case "branch_summary":
@@ -293,6 +312,10 @@ export const makePiSessionMove = ({
         if (entry === undefined || portable === undefined) return undefined;
         const parentId = kept.at(-1) ?? null;
         kept.push(entry.id);
+        const place = fromEnd.get(entry.id)!;
+        if (place < (furthest.at(-1)?.fromEnd ?? Infinity)) {
+          furthest.push({ id: entry.id, fromEnd: place });
+        }
         conversation ||= portable.type === "message";
         return {
           line: secrets.text(

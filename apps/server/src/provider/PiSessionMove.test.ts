@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import {
+  CODE_INPUT,
   HOSTILE,
   SAID,
   SCHEDULE_INPUT,
@@ -88,6 +89,7 @@ const hostile = file([
         call("call-1|fc_1", "bash", { command: SAID.command }),
         call("call-2", "bash", { command: HOSTILE.unfinished }),
         call("call-3", "mcp__t3-code__schedule_task", SCHEDULE_INPUT),
+        call("call-4", "exec", CODE_INPUT),
       ],
       "toolUse",
     ),
@@ -95,6 +97,7 @@ const hostile = file([
   ),
   message("r1", result("call-1|fc_1", `${SAID.output} ${HOSTILE.webhook}`)),
   message("r3", result("call-3", SAID.answer)),
+  message("r4", result("call-4", HOSTILE.codeAnswer)),
   { id: "x1", type: "custom", customType: "servers", data: HOSTILE.toolServer },
   message("a2", assistant([{ type: "text", text: "Done." }])),
   { id: "t1", type: "thinking_level_change", thinkingLevel: "high" },
@@ -205,24 +208,31 @@ it.live("a Pi session holds a turn that was stopped, and not what a thread went 
     yield* fileSystem.writeFileString(
       nativeThreadId,
       file([
-        message("u1", user("First.")),
-        message("a1", assistant([{ type: "text", text: "Reply." }])),
-        message("u2", user("Second.")),
+        message("aaaaaaa1", user("First.")),
+        message("aaaaaaa2", assistant([{ type: "text", text: "Reply." }])),
+        message("aaaaaaa3", user("Second.")),
       ]),
     );
-    for (const [lastNativeTurnId, endsAt] of [
-      // T3 Code's own name for a turn whose prompt it could not look up.
-      ["attempt:2", "u2"],
-      ["u1", "a1"],
-    ] as const) {
-      const sent = yield* source.exportSession({
-        nativeThreadId,
-        headId: "a1",
-        lastNativeTurnId,
-        directory: yield* fileSystem.makeTempDirectoryScoped(),
-        maxBytes: 10_000,
+    const exported = (headId: string, lastNativeTurnId: string) =>
+      Effect.gen(function* () {
+        return yield* source.exportSession({
+          nativeThreadId,
+          headId,
+          lastNativeTurnId,
+          directory: yield* fileSystem.makeTempDirectoryScoped(),
+          maxBytes: 10_000,
+        });
       });
-      assert.equal(sent.headId, endsAt);
+    assert.equal((yield* exported("aaaaaaa2", "aaaaaaa3")).headId, "aaaaaaa3");
+    assert.equal((yield* exported("aaaaaaa2", "aaaaaaa1")).headId, "aaaaaaa2");
+    // T3 Code's own name for a turn whose prompt it could not look up.
+    assert.equal((yield* exported("aaaaaaa3", "attempt:2")).headId, "aaaaaaa3");
+    for (const [headId, lastNativeTurnId] of [
+      ["aaaaaaa2", "attempt:2"],
+      ["aaaaaaa2", "bbbbbbb9"],
+    ] as const) {
+      const refused = yield* exported(headId, lastNativeTurnId).pipe(Effect.flip);
+      assert.include(refused.message, "whole conversation");
     }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
