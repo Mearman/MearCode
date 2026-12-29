@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # With no arguments fetch the three immutable test fixtures. Four paths reuse existing checkouts in the same order.
 set -euo pipefail
-app=$(cd "$(dirname "$0")/../.." && pwd)
+app=$(cd "$(dirname "$0")/../.." && pwd -P)
+# Go looks up overlays by working directory. Match Python's resolved paths even when the temporary directory is under a symlink such as /var on macOS.
 tmp=$(mktemp -d)
+tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "${tmp:?}"' EXIT
 proxy_pin=b2c84ac570716fd961a3c34e26c476109dd709cc
 stock_tag=d7cf8b619c3f817540e4b9ec5761bf1eec1cf7b2 # v8.1.40
@@ -27,10 +29,10 @@ if [ "$#" = 0 ]; then
   checkout "$stock_app" pingdotgg/t3code "$stock_head"
   checkout "$stock_proxy" router-for-me/CLIProxyAPI "$stock_tag"
 elif [ "$#" = 4 ]; then
-  app=$(cd "$1" && pwd)
-  proxy=$(cd "$2" && pwd)
-  stock_app=$(cd "$3" && pwd)
-  stock_proxy=$(cd "$4" && pwd)
+  app=$(cd "$1" && pwd -P)
+  proxy=$(cd "$2" && pwd -P)
+  stock_app=$(cd "$3" && pwd -P)
+  stock_proxy=$(cd "$4" && pwd -P)
 else
   echo "Usage: $0 [application proxy upstream-application upstream-proxy]" >&2
   exit 2
