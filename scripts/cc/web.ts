@@ -38,6 +38,8 @@ if (desktop) {
   const over = await chromium.connectOverCDP(address); await until(() => over.contexts()[0]!.pages().some((entry) => /^(t3|http|app)/.test(entry.url())), 120_000);
   page = over.contexts()[0]!.pages().find((entry) => /^(t3|http|app)/.test(entry.url()))!; await sleep(15_000); console.log("DESKTOP", page.url().replace(/\/\/[^/]+/, "//")); await cap(page, "desktop-first");
 } else page = await client();
+/** A browser with nothing saved: a connected client may already have read a thread as its turns ended. */
+const anew = async () => { if (!desktop) page = await client(); };
 const open = async (target: Page, id: string, server = A, query = "") => { if (desktop) { await target.locator("li[data-thread-item]", { hasText: titles.get(id)! }).locator("[data-sidebar-row]").first().dispatchEvent("click"); } else await target.goto(`${base(A)}/${server.environmentId}/${id}${query}`); await sleep(2000); };
 const titles = new Map<string, string>();
 const launch = async (title: string, text: string, more = {}, server = A) => { const id = await server.launch(title, text, more); titles.set(id, title); return id; };
@@ -57,7 +59,7 @@ if (desktop) await section("339 desktop", async () => {
 });
 await section(`339 waiting requests ${KIND}`, async () => {
   const question = await launch("A question waits", "Go. [[chk:question]]", { wait: false }); const approval = await launch("An approval waits", "Go. [[chk:approval-long]]", { wait: false, mode: "approval-required" }); const secret = await launch("A secret waits", "Go. [[chk:secret]]", { wait: false }); const link = await launch("A link waits", "Go. [[chk:link]]", { wait: false });
-  for (const id of [question, approval, secret, link]) await asked(id); on("hold-thread");
+  for (const id of [question, approval, secret, link]) await asked(id); on("hold-thread"); await anew();
   if (process.env.SHOTS_ONLY || desktop) {
     for (const [id, name, card] of [[question, "question", /Which option should I use/], [approval, "approval", /Decline/], [secret, "secret", /Check token/], [link, "link", /To run the build there/]] as const) {
       await open(page, id); const shown = await sees(card, 25_000); const now = await text(); await cap(page, `339-${name}`);
@@ -73,7 +75,7 @@ await section(`339 waiting requests ${KIND}`, async () => {
 if (!desktop && !process.env.SHOTS_ONLY) {
 await section("339 the rest", async () => {
   // An approval whose card the first read does not have yet.
-  const bare = await launch("Approval without its card", "Go. [[chk:approval-long]]", { wait: false, mode: "approval-required" }); await asked(bare); on("hold-thread", "no-cards", "hold-byid"); await open(page, bare);
+  const bare = await launch("Approval without its card", "Go. [[chk:approval-long]]", { wait: false, mode: "approval-required" }); await asked(bare); on("hold-thread", "no-cards", "hold-byid"); await anew(); await open(page, bare);
   const shown = await until(async () => (await btn("Decline").count()) > 0); await cap(page, "339-no-card"); const early = await btn("Approve").count(); off("no-cards", "hold-byid"); const filled = await until(async () => (await btn("Approve").count()) > 0, 30_000); await cap(page, "339-no-card-filled");
   check("339 web: an approval first seen without its text offers only decline or cancel, then fills in without a tap", shown && early === 0 && filled && /TAIL-OF-THE-TEXT/.test(await text()), { shown, early, filled });
   await A.interrupt(bare).catch(() => {});
@@ -81,11 +83,11 @@ await section("339 the rest", async () => {
   off("hold-thread"); const parent = await launch("The parent", "Go. [[chk:delegate]]", { wait: false, mode: "approval-required" });
   let child: any; await until(async () => { const answer = await (await fetch(`${A.origin}/api/orchestration/shell`, { headers: A.headers() })).json() as any; child = answer.threads.find((t: any) => t.title === "Build helper"); return child !== undefined && (await pendingOf(child.id)).length > 0; }, 60_000);
   if (!child) throw new Error(`No child: ${JSON.stringify((await A.view(parent)).messages.at(-1)?.text)?.slice(0, 300)}`);
-  on("fail-list"); await open(page, parent); await page.reload(); const line = await sees(RETRY, 90_000); await cap(page, "339-child-failed"); const named = /Build helper/.test(await text());
+  on("fail-list"); await anew(); await open(page, parent); await page.reload(); const line = await sees(RETRY, 90_000); await cap(page, "339-child-failed"); const named = /Build helper/.test(await text());
   check("339 web: with a child's listing made to fail the parent names the child and shows the retry line", line && named, { line, named });
   off("fail-list"); if (line) await btn(RETRY).first().click(); const loaded = await until(async () => (await btn("Approve").count()) > 0, 30_000); await cap(page, "339-child-loaded"); check("339 web: pressing it loads the child's approval and the line goes", loaded && !RETRY.test(await text()), { loaded }); await btn("Decline").first().click().catch(() => {});
   // A second request whose own read fails, beside a question that has loaded.
-  on("hold-thread"); const pair = await launch("Two of them", "Go. [[chk:both]]", { wait: false }); await asked(pair, A, 2); await open(page, pair); await sees(/Which option should I use/); on("fail-byid", "fail-list"); await sleep(8000); await cap(page, "339-question-stays"); check("339 web: a loaded question stays when a later read fails", /Which option should I use/.test(await text()), { retry: RETRY.test(await text()) }); off("fail-byid", "fail-list", "hold-thread"); await A.interrupt(pair).catch(() => {});
+  on("hold-thread"); const pair = await launch("Two of them", "Go. [[chk:both]]", { wait: false }); await asked(pair, A, 2); await anew(); await open(page, pair); await sees(/Which option should I use/); on("fail-byid", "fail-list"); await sleep(8000); await cap(page, "339-question-stays"); check("339 web: a loaded question stays when a later read fails", /Which option should I use/.test(await text()), { retry: RETRY.test(await text()) }); off("fail-byid", "fail-list", "hold-thread"); await A.interrupt(pair).catch(() => {});
 });
 await section("339 model picked before sync", async () => {
   const id = await launch("Answered on another model", "Go. [[chk:question]]", { wait: false }); await asked(id);
@@ -93,7 +95,7 @@ await section("339 model picked before sync", async () => {
   const mark = () => A.db((db) => db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%runtime_requests'").all().map((table: any) => db.prepare(`UPDATE ${table.name} SET payload_json = json_set(payload_json, '$.blocking', json('false')) WHERE thread_id = ?`).run(id).changes));
   console.log("MARKED", JSON.stringify(mark())); await A.interrupt(id).catch((error) => console.log("INTERRUPT", String(error).slice(0, 200))); await sleep(3000); const left = await pendingOf(id); console.log("STILL OPEN", left.length, JSON.stringify(await A.runs(id)));
   if (left.length === 0) return check("339 web: a model picked before the thread syncs is the one the answer runs with", false, "could not be set up: the question ended with its turn, as only Muse leaves one open");
-  on("hold-thread"); await open(page, id); await sees(/Which option should I use/); await page.locator('[data-testid*="model-picker"], button[aria-label*="model" i]').first().click(); await sleep(1000); await cap(page, "339-model-picker"); await page.getByText("Second Bot").first().click(); await sleep(800); await page.getByRole("option").first().click().catch(() => {}); await cap(page, "339-model-picked");
+  on("hold-thread"); await anew(); await open(page, id); await sees(/Which option should I use/); await page.locator('[data-testid*="model-picker"], button[aria-label*="model" i]').first().click(); await sleep(1000); await cap(page, "339-model-picker"); await page.getByText("Second Bot").first().click(); await sleep(800); await page.getByRole("option").first().click().catch(() => {}); await cap(page, "339-model-picked");
   await page.locator("button[aria-pressed]").filter({ hasText: "First" }).first().click(); await until(async () => (await A.view(id)).runs.length > 1); check("339 web: a model picked before the thread syncs is the one the answer runs with", (await A.view(id)).runs.at(-1).providerInstanceId === "evalbot_two", (await A.view(id)).runs.map((r: any) => [r.status, r.providerInstanceId]));
 });
 await section("339 stock server", async () => {
@@ -112,7 +114,7 @@ await section("339 stock server", async () => {
 if (!desktop) await section("405 provisional row", async () => {
   const make = async (title: string, mark: string, last = "[[eval:stream:200:0]]") => { const id = await launch(title, `OLDER-${mark} question [[eval:stream:200:0]]`); for (let n = 2; n < 5; n++) await A.turn(id, `Question ${n} [[eval:stream:200:0]]`); if (last) await A.turn(id, `Question 5 ${last}`); return id; };
   const place = async (name: string, id: string, mark: string) => {
-    await A.holdThread(id); await open(page, id); await sleep(3500); const held = await boxOf(mark); const loading = LOADING.test(await text()); await cap(page, `405-${name}-held`); await A.release(id); await until(async () => !LOADING.test(await text()), 30_000); await sleep(4000); const after = await boxOf(mark); await cap(page, `405-${name}-loaded`);
+    await A.holdThread(id); await anew(); await open(page, id); await sleep(3500); const held = await boxOf(mark); const loading = LOADING.test(await text()); await cap(page, `405-${name}-held`); await A.release(id); await until(async () => !LOADING.test(await text()), 30_000); await sleep(4000); const after = await boxOf(mark); await cap(page, `405-${name}-loaded`);
     if (process.env.SHOTS_ONLY) return console.log("BEFORE", name, JSON.stringify({ held, after, loading }));
     check(`405 web ${name}: the newest message shows while the thread loads, keeps its place and shows once`, held.count === 1 && after.count === 1 && Math.abs(after.bottom! - held.bottom!) <= 4, { held, after, loading });
   };
