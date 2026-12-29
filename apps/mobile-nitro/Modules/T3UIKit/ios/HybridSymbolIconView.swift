@@ -7,35 +7,10 @@ private struct SymbolKey: Hashable {
   let sizeHalfPt: Int
 }
 
-/// UIKit makes every SF Symbol an accessibility element named after the symbol. Under a control's
-/// own label that is a second stop for the same button, so the symbol drops out there.
-final class SymbolImageView: UIImageView {
-  override var isAccessibilityElement: Bool {
-    get { super.isAccessibilityElement && !isCoveredByLabel }
-    set { super.isAccessibilityElement = newValue }
-  }
-
-  private var isCoveredByLabel: Bool {
-    var below: UIView = self
-    while let parent = below.superview {
-      let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: parent)
-      let above = parent.subviews.drop { $0 !== below }.dropFirst()
-      if above.contains(where: { sibling in
-        !(sibling is SymbolImageView) && sibling.isAccessibilityElement
-          && !sibling.isHidden && sibling.frame.contains(center)
-      }) {
-        return true
-      }
-      below = parent
-    }
-    return false
-  }
-}
-
 final class HybridSymbolIconView: HybridSymbolIconViewSpec {
   typealias AllowedChildrenType = Never
 
-  let view = SymbolImageView()
+  let view = UIImageView()
   let layoutNode = LayoutNode()
   var parentReference: (any HybridViewSpec)?
   var gestureRecognizers: [any HybridGestureRecognizerSpec] = []
