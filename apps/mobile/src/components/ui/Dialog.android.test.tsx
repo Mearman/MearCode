@@ -38,8 +38,6 @@ vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () =
 vi.mock("../../features/settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({}),
 }));
-const navigation = vi.hoisted(() => ({ thread: null as string | null }));
-vi.mock("../../lib/rootNavigation", () => ({ shownThreadKey: () => navigation.thread }));
 vi.mock("../../lib/mobileTheme", () => ({ themeColorWithContrast: () => "#ffffff" }));
 
 import type { OutboxNotice } from "@t3tools/client-runtime/state/outbox-notices";
@@ -52,6 +50,7 @@ import { mSource } from "gt-react-native";
 
 import { showOutboxNoticeAlert } from "../../features/threads/outboxNoticeAlert";
 import * as Dialog from "./Dialog.android";
+import { readShownThreadWith } from "./questionThread";
 
 const roots: Root[] = [];
 
@@ -86,7 +85,8 @@ it("keeps presenting dialogs after an older root's Host unmounts", () => {
 it("closes a question unanswered once another thread is on screen", () => {
   const { container } = mountHost();
   const answers: string[] = [];
-  navigation.thread = "environment:a";
+  let shown = "environment:a";
+  readShownThreadWith(() => shown);
   act(() =>
     Dialog.confirm({
       title: "Stop agent?",
@@ -98,11 +98,11 @@ it("closes a question unanswered once another thread is on screen", () => {
   act(() => Dialog.closeQuestionOfLeftThread());
   expect(container.textContent).toContain("Stop agent?");
 
-  navigation.thread = "environment:b";
+  shown = "environment:b";
   act(() => Dialog.closeQuestionOfLeftThread());
   expect(container.textContent).not.toContain("Stop agent?");
   expect(answers).toEqual(["cancel"]);
-  navigation.thread = null;
+  readShownThreadWith(() => null);
 });
 
 // regression: one replaced dialog kept every later notice off the screen until the next start

@@ -1,8 +1,8 @@
 import { getMessages, msg } from "gt-react-native";
 import { Alert, type AlertButton } from "react-native";
 
-import { shownThreadKey } from "../../lib/rootNavigation";
 import type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
+import { askedOverShownThread } from "./questionThread";
 
 export type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
 
@@ -14,15 +14,9 @@ export function alert(...args: Parameters<typeof Alert.alert>): void {
 export const alertWhenFree = alert;
 
 /**
- * An alert cannot be closed from JS, so it can outlast the thread it asks about. An answer given
- * over another thread counts as cancelling.
+ * Android closes a question here once its thread is not on screen. An iOS alert cannot be closed
+ * from JS, so an answer given over another thread counts as cancelling instead.
  */
-function askedOverShownThread(): () => boolean {
-  const over = shownThreadKey();
-  return () => shownThreadKey() === over;
-}
-
-/** Android closes a question whose thread is gone here. */
 export function closeQuestionOfLeftThread(): void {}
 
 export async function choose(title: string, choices: readonly AlertButton[]): Promise<void> {
