@@ -28,7 +28,7 @@ vi.mock(import("../../state/orchestration"), async (importOriginal) => {
     ...actual,
     orchestrationEnvironment: {
       ...actual.orchestrationEnvironment,
-      v2: { ...actual.orchestrationEnvironment.v2, commandOutput: readCommandOutput },
+      v2: { ...actual.orchestrationEnvironment.v2, commandOutput: () => readCommandOutput() },
     },
   };
 });
