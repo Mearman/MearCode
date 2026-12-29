@@ -359,11 +359,15 @@ export function useBranches(input: {
 }
 
 export function usePaginatedBranches(
-  target: VcsRefTarget & { readonly refKind?: VcsListRefsInput["refKind"] },
+  target: VcsRefTarget & {
+    readonly refKind?: VcsListRefsInput["refKind"];
+    /** See `useBranches`. */
+    readonly unasked?: boolean;
+  },
 ) {
   const resolve = useMessages();
   const query = trimAsciiWhitespace(target.query ?? "");
-  const { refKind } = target;
+  const { refKind, unasked = false } = target;
   const targetKey =
     target.environmentId !== null && target.cwd !== null
       ? JSON.stringify([target.environmentId, target.cwd, query, refKind])
@@ -379,8 +383,8 @@ export function usePaginatedBranches(
   const pageAtoms = useMemo(
     () =>
       target.environmentId !== null && target.cwd !== null
-        ? cursors.map((cursor) =>
-            vcsEnvironment.listRefs({
+        ? cursors.map((cursor) => {
+            const page = vcsEnvironment.listRefs({
               environmentId: target.environmentId!,
               input: {
                 cwd: target.cwd!,
@@ -389,10 +393,11 @@ export function usePaginatedBranches(
                 ...(refKind === undefined ? {} : { refKind }),
                 limit: VCS_REF_LIST_LIMIT,
               },
-            }),
-          )
+            });
+            return unasked ? inBackground(target.environmentId!, page) : page;
+          })
         : [],
-    [target.environmentId, target.cwd, query, refKind, cursors],
+    [target.environmentId, target.cwd, query, refKind, cursors, unasked],
   );
   const pagesAtom = useMemo(
     () =>
