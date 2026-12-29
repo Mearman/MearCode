@@ -333,6 +333,16 @@ const run = Effect.fn("Story.run")(function* (
     }
   });
 
+  const interruptCalls = Effect.gen(function* () {
+    const unchecked = calls.pending().filter((pending) => !pending.checked);
+    if (unchecked.length > 0) {
+      return yield* new StepFailed({
+        message: `check in-flight calls before aborting them: ${unchecked.map(Calls.describeCall).join(", ")}`,
+      });
+    }
+    yield* FiberSet.clear(workers);
+  });
+
   let lastOutcome: StepOutcome | undefined;
   let unasserted: { readonly step: number; readonly error: string } | undefined;
 
@@ -734,20 +744,16 @@ const run = Effect.fn("Story.run")(function* (
         yield* TestClock.adjust(step.by);
         return yield* settle;
       }
+      case "InterruptCalls": {
+        yield* interruptCalls;
+        return yield* settle;
+      }
       case "Reconcile": {
-        if (step.abortInFlightCalls) {
-          const unchecked = calls.pending().filter((pending) => !pending.checked);
-          if (unchecked.length > 0) {
-            return yield* new StepFailed({
-              message: `check in-flight calls before aborting them: ${unchecked.map(Calls.describeCall).join(", ")}`,
-            });
-          }
-          yield* FiberSet.clear(workers);
-        }
+        if (step.abortInFlightCalls) yield* interruptCalls;
         yield* recovery
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
-        if (step.trigger === "startup") yield* orchestrator.recoverDelegatedTasks;
+        if (step.trigger === "startup") yield* orchestrator.recoverThreadWork;
         yield* dispatchAll(step.beforeEffects, index);
         return yield* settle;
       }

@@ -334,6 +334,7 @@ import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
+import * as MachineIdentity from "./environment/MachineIdentity.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
@@ -453,6 +454,7 @@ const withLateConfigDiscovery = <E, R>(
   environmentLabel: Effect.Effect<string>,
   scratchRoot: Effect.Effect<Option.Option<string>>,
   refusedUpdatesChanges: Stream.Stream<ReadonlyArray<ServerUpdateRefusal>>,
+  identityChanges: Stream.Stream<MachineIdentity.MachineIdentityState>,
   blockedPathsChanges: Stream.Stream<ReadonlyArray<ServerBlockedPath>>,
   options?: { readonly discoveryDeltas?: boolean },
 ) => {
@@ -524,12 +526,19 @@ const withLateConfigDiscovery = <E, R>(
     Stream.map((refusals) => ({ type: "refusedUpdatesChanged" as const, refusals })),
   );
 
+  const identityUpdates = identityChanges.pipe(
+    Stream.map((identity) => ({ type: "identityChanged" as const, identity })),
+  );
+
   const blockedPathsUpdates = blockedPathsChanges.pipe(
     Stream.map((blockedPaths) => ({ type: "blockedPathsChanged" as const, blockedPaths })),
   );
 
   return Stream.merge(
-    Stream.merge(labelledUpdates, Stream.merge(refusedUpdates, blockedPathsUpdates)),
+    Stream.merge(
+      labelledUpdates,
+      Stream.merge(refusedUpdates, Stream.merge(identityUpdates, blockedPathsUpdates)),
+    ),
     Stream.merge(
       lateEditorConfig,
       Stream.merge(lateRemoteOpenTargets, Stream.merge(lateDirectEndpoints, lateScratchRoot)),
@@ -608,6 +617,23 @@ const withLateConfigDiscovery = <E, R>(
                   : { version: 1, type: "snapshot", config: next },
               ],
             ];
+          }
+          case "identityChanged": {
+            const environment = MachineIdentity.describeIdentity(
+              current.environment,
+              event.identity,
+            );
+            // The stream starts with the state that the snapshot was most likely built from.
+            if (
+              environment.identityKey === current.environment.identityKey &&
+              environment.capabilities.machineIdentity ===
+                current.environment.capabilities.machineIdentity
+            ) {
+              return [current, []];
+            }
+            // Clients read the environment's description from snapshots, as for a rename.
+            const next = { ...current, environment };
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
           case "blockedPathsChanged": {
             const { blockedPaths } = event;
@@ -2407,6 +2433,7 @@ export const layerServerConfigWsRpc = (options: {
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+      const machineIdentity = yield* MachineIdentity.MachineIdentity;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
       const refusedUpdatesRef = yield* ServerSelfUpdate.RefusedUpdates;
       const eventLoopMonitor = yield* EventLoopMonitor.EventLoopMonitor;
@@ -2992,6 +3019,7 @@ export const layerServerConfigWsRpc = (options: {
                 serverConfig.environment.capabilities.serverUpdateStaging === true
                   ? SubscriptionRef.changes(refusedUpdatesRef)
                   : Stream.empty,
+                SubscriptionRef.changes(machineIdentity.state),
                 // Sent only to clients that ask, so others get no message they would ignore.
                 input.blockedPaths === true
                   ? BlockedPaths.changes(blockedPathsList).pipe(Stream.map(visibleBlockedPaths))

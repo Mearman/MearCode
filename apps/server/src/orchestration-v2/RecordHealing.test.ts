@@ -533,7 +533,7 @@ it.effect.each(DAMAGED)("lists and starts with $kind in every table", ({ payload
       yield* Effect.exit(damage(name, threadId, payload));
     }
     yield* recovery.recover;
-    yield* orchestrator.recoverDelegatedTasks;
+    yield* orchestrator.recoverThreadWork;
     const shells = yield* orchestrator.getShellSnapshot();
     assert.deepEqual(shells.threads.map((thread) => thread.id).toSorted(), threadIds.toSorted());
     for (const threadId of threadIds) {
@@ -1374,6 +1374,7 @@ const readsOfEveryThread = (projections: ProjectionReads, healthy: ThreadId, now
     listActiveThreads: projections.listActiveThreads(),
     readShellSnapshot: Effect.flatten(projections.readShellSnapshot()),
     getSettlementCandidates: projections.getSettlementCandidates(),
+    getThreadsToSettleWhenFinished: projections.getThreadsToSettleWhenFinished,
     getThreadsWithPullRequests: projections.getThreadsWithPullRequests(),
     getThreadWorktreePaths: projections.getThreadWorktreePaths(),
     getOpenRemoteDelegatedTasks: projections.getOpenRemoteDelegatedTasks,
@@ -1427,6 +1428,9 @@ it.effect.each(DAMAGE_OF_OTHERS)(
         yield* storeTurn(threadId);
         yield* Effect.exit(damage(name, threadId, payload));
       }
+      // Start-up reads this through the orchestrator, which has to heal for itself.
+      const settling = yield* Effect.exit(orchestrator.getThreadsToSettleWhenFinished);
+      assert.isTrue(Exit.isSuccess(settling), String(settling));
       const reads = readsOfEveryThread(projections, healthy, yield* DateTime.now);
       const failures: Array<string> = [];
       for (const [name, read] of Object.entries<AnyRead>(reads)) {
@@ -2410,7 +2414,7 @@ it.effect.each([
           });
           break;
         case "a start of the server settles that continuation":
-          yield* orchestrator.recoverDelegatedTasks;
+          yield* orchestrator.recoverThreadWork;
           break;
         case "a start of the server resumes the queue":
           yield* orchestrator.resumeQueuedRuns;
@@ -2513,7 +2517,7 @@ it.effect.each([
         // The list heals the thread, so that recovery finds no row of the cut turn.
         yield* orchestrator.getThreadProjection(threadId);
         assert.equal((yield* originals(threadId, "runs")).length, 1);
-        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverThreadWork;
       }
       assert.equal((yield* readQueued(threadId))?.status, stopped ? "queued" : "starting");
       const projections = yield* ProjectionStore.ProjectionStoreV2;

@@ -3,6 +3,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as Cache from "effect/Cache";
 import type * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -39,9 +40,14 @@ import { makeClaudeSessionMove } from "../ClaudeSessionMove.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
   checkClaudeProviderStatus,
+  claudeGatewayDiscoveryGraceMs,
+  isClaudeGatewayModelDiscoveryEnabled,
   makePendingClaudeProvider,
+  normalizeClaudeGatewayBaseUrl,
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
+  readClaudeGatewayModelsCacheBaseUrl,
+  readClaudeLaunchArgProbeSettings,
   type ClaudeCapabilitiesProbe,
 } from "../ClaudeProvider.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
@@ -67,12 +73,14 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import {
+  hasExplicitClaudeEnvKey,
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
+import { customClaudeApiEndpointHost, readClaudeSettingsEnv } from "./ClaudeSkills.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
@@ -198,6 +206,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       stateDir,
     );
     // Retain reports until the registry subscribes; end its listener on teardown.
+    const driverScope = yield* Effect.scope;
+    const platform = yield* HostProcess.Platform;
+    const gatewayRefreshInFlight = yield* Ref.make(false);
+    let triggerGatewayModelsRefresh: Effect.Effect<void> = Effect.void;
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
     const orchestrationAdapter = yield* makeLazyProviderAdapter({
@@ -224,7 +236,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           {
             scopedLimitNames,
             onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-            onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
+            onSessionInit: (cwd) =>
+              Queue.offer(workspaceRescans, cwd).pipe(
+                Effect.andThen(Effect.suspend(() => triggerGatewayModelsRefresh)),
+                Effect.asVoid,
+              ),
             modelCatalog,
             routeModelCatalog: modelRoutes.route,
           },
@@ -454,6 +470,64 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       ),
     );
     readCurrentSnapshot = snapshot.getSnapshot;
+    // Passive probes cannot run apiKeyHelper; after a chat turn populates cache/gateway-models.json,
+    // refresh once so the picker leaves modelsIncomplete behind without restarting the server.
+    triggerGatewayModelsRefresh = Effect.gen(function* () {
+      const current = yield* readCurrentSnapshot;
+      if (current?.modelsIncomplete !== true) return;
+      const claimed = yield* Ref.modify(gatewayRefreshInFlight, (running) =>
+        running ? [false, true] : [true, true],
+      );
+      if (!claimed) return;
+      yield* Effect.gen(function* () {
+        const settingsEnv = yield* readClaudeSettingsEnv(effectiveConfig, undefined, processEnv);
+        const { probeEnv: launchProbeEnv } = yield* readClaudeLaunchArgProbeSettings(
+          effectiveConfig,
+          undefined,
+        );
+        const baseUrl =
+          launchProbeEnv.ANTHROPIC_BASE_URL ??
+          settingsEnv.ANTHROPIC_BASE_URL ??
+          processEnv.ANTHROPIC_BASE_URL ??
+          current.auth.endpoint;
+        const expectedBaseUrl = normalizeClaudeGatewayBaseUrl(baseUrl);
+        if (!expectedBaseUrl || customClaudeApiEndpointHost(baseUrl) === undefined) return;
+        const hasExplicitDiscovery =
+          hasExplicitClaudeEnvKey(
+            processEnv,
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+            platform,
+          ) ||
+          settingsEnv.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY !== undefined ||
+          launchProbeEnv.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY !== undefined;
+        const discoveryEnv = hasExplicitDiscovery
+          ? { ...processEnv, ...settingsEnv, ...launchProbeEnv }
+          : {
+              ...processEnv,
+              ...settingsEnv,
+              ...launchProbeEnv,
+              CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
+            };
+        if (!isClaudeGatewayModelDiscoveryEnabled(discoveryEnv)) return;
+        const now = yield* Clock.currentTimeMillis;
+        const deadline = now + Math.max(claudeGatewayDiscoveryGraceMs(discoveryEnv), 500) + 1_000;
+        while ((yield* Clock.currentTimeMillis) < deadline) {
+          const cachedBaseUrl = yield* readClaudeGatewayModelsCacheBaseUrl(configDir);
+          if (normalizeClaudeGatewayBaseUrl(cachedBaseUrl) === expectedBaseUrl) {
+            yield* Cache.invalidateAll(capabilitiesProbeCache);
+            yield* snapshot.refresh;
+            return;
+          }
+          yield* Effect.sleep("250 millis");
+        }
+      }).pipe(
+        Effect.ensuring(Ref.set(gatewayRefreshInFlight, false)),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.ignore,
+        Effect.forkIn(driverScope),
+      );
+    });
 
     const auth = yield* makeClaudeAuth({
       instanceId,

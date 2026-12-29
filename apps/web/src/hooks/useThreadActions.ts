@@ -10,7 +10,17 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  settleBusyOffer,
+  type SettleBusyChoice,
+  settleQuestion,
+} from "@t3tools/client-runtime/state/thread-settle";
 import { canSnooze, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
@@ -384,6 +394,10 @@ export function useThreadActions() {
     threadEnvironment.unsettle,
     { reportFailure: false },
     threadTriagePermitted,
+  );
+  const settleWhenFinishedMutation = useOrchestrationCommand(
+    threadEnvironment.setSettleWhenFinished,
+    { reportFailure: false },
   );
   const pinThreadMutation = useOrchestrationCommand(threadEnvironment.pin, {
     reportFailure: false,
@@ -1029,7 +1043,23 @@ export function useThreadActions() {
     return result;
   };
 
-  const settleThread = async (target: ScopedThreadRef) => {
+  /** Asks before a settle ends running work; null when it ends none, so callers can act at once. */
+  const confirmSettle = (targets: ReadonlyArray<ScopedThreadRef>): Promise<boolean> | null => {
+    const question = settleQuestion(
+      targets.flatMap((target) => readThreadShell(target) ?? []),
+      m,
+    );
+    const localApi = readLocalApi();
+    return question === null || !localApi
+      ? null
+      : localApi.dialogs.confirm([question.title, question.message].join("\n"));
+  };
+
+  /** `confirmed` skips the question, for callers that asked it with `confirmSettle`. */
+  const settleThread = async (
+    target: ScopedThreadRef,
+    opts: { readonly confirmed?: boolean } = {},
+  ) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -1040,6 +1070,8 @@ export function useThreadActions() {
         ),
       );
     }
+    const asked = opts.confirmed ? null : confirmSettle([target]);
+    if (asked !== null && !(await asked)) return AsyncResult.success(undefined);
     const resolved = resolveThreadTarget(target);
     const nowIso = new Date().toISOString();
     const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
@@ -1067,6 +1099,86 @@ export function useThreadActions() {
       failureTitle: msg("Failed to undo settle"),
     });
     return result;
+  };
+
+  const setSettleWhenFinished = async (
+    target: ScopedThreadRef,
+    input: { readonly enabled: boolean; readonly stop?: boolean },
+  ) => {
+    const result = await settleWhenFinishedMutation({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, ...input },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: input.enabled
+            ? m(msg("Failed to settle thread"))
+            : m(msg("Could not cancel settling")),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+        }),
+      );
+    }
+    return result;
+  };
+
+  /** Says why a settle failed and, for a thread at work, offers to wait for it or stop it. */
+  const showSettleFailure = (
+    target: ScopedThreadRef,
+    result: AtomCommandResult<unknown, unknown>,
+  ) => {
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    const offer = settleBusyOffer(
+      error,
+      appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)?.environment
+        .capabilities,
+      m,
+    );
+    const title = m(msg("Failed to settle thread"));
+    const description = thrownErrorMessage(error, m) ?? m(msg("An error occurred."));
+    if (offer === null) {
+      toastManager.add(stackedThreadToast({ type: "error", title, description }));
+      return;
+    }
+    const choose = async (choice: SettleBusyChoice) => {
+      toastManager.close(toastId);
+      const chosen = await setSettleWhenFinished(target, {
+        enabled: true,
+        stop: choice === "stop",
+      });
+      if (chosen._tag !== "Success" || choice === "stop") return;
+      const waitingToastId = toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: m(msg("Settles when finished")),
+          description: readThreadShell(target)?.title,
+          actionProps: {
+            children: m(msg("Cancel")),
+            onClick: () => {
+              toastManager.close(waitingToastId);
+              void setSettleWhenFinished(target, { enabled: false });
+            },
+          },
+        }),
+      );
+    };
+    const toastId = toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title,
+        description: `${description} ${offer.note}`,
+        actionProps: { children: offer.labels.finish, onClick: () => void choose("finish") },
+        data: {
+          secondaryActionProps: {
+            children: offer.labels.stop,
+            onClick: () => void choose("stop"),
+          },
+        },
+      }),
+    );
   };
 
   const requestUnpinConfirmation = (message: string) => {
@@ -1299,7 +1411,10 @@ export function useThreadActions() {
     unarchiveThread,
     deleteThread,
     confirmAndDeleteThread,
+    confirmSettle,
+    setSettleWhenFinished,
     settleThread,
+    showSettleFailure,
     unsettleThread,
     snoozeThread,
     unsnoozeThread,

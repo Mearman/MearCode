@@ -54,6 +54,7 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { RunRecoveryActions, useRunLivenessBannerItem } from "./chat/RunRecoveryActions";
+import { useContextFailureBannerItem } from "./chat/ContextFailureBanner";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import {
   isThreadEnvironmentLocked,
@@ -3265,6 +3266,12 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const runLivenessBanner = useRunLivenessBannerItem(activeThreadShell, timestampFormat);
+  const contextFailureBanner = useContextFailureBannerItem({
+    thread: activeThreadShell,
+    providers: providerStatuses,
+    onStartFresh: freshSessionCommandAvailable ? armFreshSessionStable : undefined,
+    onStartThread: poppedOut ? undefined : handleNewThreadInActiveProjectStable,
+  });
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const unreadableThreadBannerItem = useUnreadableThreadBannerItem(
     serverThread,
@@ -3330,9 +3337,12 @@ export default function ChatView(props: ChatViewProps) {
             ),
           ]
         : [];
-    const limitRecoveryItems = [limitRecoveryBanner, runLivenessBanner].filter(
-      (item) => item !== null,
-    );
+    const limitRecoveryItems = [
+      limitRecoveryBanner,
+      runLivenessBanner,
+      // Once a fresh session is armed, that notice says what the next message does.
+      freshSessionPending ? null : contextFailureBanner,
+    ].filter((item) => item !== null);
     const extensionStatusBanner = extensionStatusBannerItem(
       deriveProviderExtensionStatuses(serverProjection),
     );

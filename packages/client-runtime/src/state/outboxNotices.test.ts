@@ -39,6 +39,8 @@ it("words a known reason itself, and gives the text of a server that names none"
     failed("d", { reason: "from-a-newer-server" }),
     // Went back to waiting: dismissing a notice would delete it.
     { ...failed("e", { reason: "history-lost" }), state: "waiting" as const },
+    // An unsent message, which its app lists with its text.
+    { ...failed("f", { reason: "refused" }), local: {} },
   ];
   expect(texts(outboxNotices({ entries, unreadable: [] }))).toEqual([
     ["“a” was not settled", "The thread changed in the meantime, so this was not applied."],

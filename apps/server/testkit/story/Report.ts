@@ -64,6 +64,8 @@ export const describeStep = (step: Step): string => {
       return `${step.threadId} mode=${step.runtimeMode}, unrecorded`;
     case "Damage":
       return `${step.threadId} unreadable ${step.name}`;
+    case "InterruptCalls":
+      return "in-flight provider calls";
     case "ResumeQueuedRuns":
       return "resumeQueuedRuns";
     case "Run":

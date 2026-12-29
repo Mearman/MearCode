@@ -113,4 +113,67 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         ).toBe("instance");
       }),
   );
+
+  it.effect(
+    "defaults CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY for custom endpoints unless overridden",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homePath = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-gw-" });
+
+        const custom = yield* mergeClaudeProcessEnvironment(
+          { homePath, enabled: true },
+          [{ name: "ANTHROPIC_BASE_URL", value: "http://127.0.0.1:8317", sensitive: false }],
+          {},
+        );
+        expect(custom.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY).toBe("1");
+
+        const firstParty = yield* mergeClaudeProcessEnvironment(
+          { homePath, enabled: true },
+          [{ name: "ANTHROPIC_BASE_URL", value: "https://api.anthropic.com", sensitive: false }],
+          {},
+        );
+        expect(firstParty.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY).toBeUndefined();
+
+        const disabled = yield* mergeClaudeProcessEnvironment(
+          { homePath, enabled: false },
+          [{ name: "ANTHROPIC_BASE_URL", value: "http://127.0.0.1:8317", sensitive: false }],
+          {},
+        );
+        expect(disabled.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY).toBeUndefined();
+
+        const instanceOptOut = yield* mergeClaudeProcessEnvironment(
+          { homePath, enabled: true },
+          [
+            { name: "ANTHROPIC_BASE_URL", value: "http://127.0.0.1:8317", sensitive: false },
+            {
+              name: "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+              value: "0",
+              sensitive: false,
+            },
+          ],
+          {},
+        );
+        expect(instanceOptOut.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY).toBe("0");
+
+        const hostOptOut = yield* mergeClaudeProcessEnvironment(
+          { homePath, enabled: true },
+          [{ name: "ANTHROPIC_BASE_URL", value: "http://127.0.0.1:8317", sensitive: false }],
+          { CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "false" },
+        );
+        expect(hostOptOut.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY).toBe("false");
+
+        yield* fileSystem.writeFileString(
+          path.join(homePath, "settings.json"),
+          JSON.stringify({ env: { CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "0" } }),
+        );
+        const settingsOptOut = yield* mergeClaudeProcessEnvironment(
+          { homePath, enabled: true },
+          [{ name: "ANTHROPIC_BASE_URL", value: "http://127.0.0.1:8317", sensitive: false }],
+          {},
+        );
+        expect(settingsOptOut.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY).toBeUndefined();
+      }),
+  );
 });

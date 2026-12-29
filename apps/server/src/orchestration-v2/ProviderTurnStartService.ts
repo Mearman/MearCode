@@ -138,6 +138,7 @@ import {
   stoppedDelegatedTasksNote,
   stoppedPullRequestWatchesNote,
 } from "./RestartBackgroundNote.ts";
+import * as SelfSentCompaction from "./SelfSentCompaction.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -158,8 +159,9 @@ class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScr
   }
 }
 
-/** Runs that ended without completing: their provider turn may still project as running. */
-const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+/** Runs that ended. Their provider turn may still project as running. */
+const TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+  "completed",
   "failed",
   "interrupted",
   "cancelled",
@@ -177,7 +179,7 @@ function abandonedProviderTurns(
     if (
       previous.ordinal >= run.ordinal ||
       previous.providerThreadId !== providerThreadId ||
-      !NON_COMPLETING_TERMINAL_RUN_STATUSES.has(previous.status)
+      !TERMINAL_RUN_STATUSES.has(previous.status)
     ) {
       continue;
     }
@@ -772,8 +774,18 @@ export const layer: Layer.Layer<
         readonly beforeWrite?: Effect.Effect<boolean>;
         readonly additionalEvents?: ReadonlyArray<OrchestrationV2DomainEvent>;
       }) {
-        const { run, rootNode, attempt, turnItems, now, status } = input;
+        const { run, rootNode, attempt, turnItems, now } = input;
         const runId = run.id;
+        const failureClass = input.item.type === "error" ? input.item.failure.class : undefined;
+        const status =
+          input.status === "failed" &&
+          (yield* SelfSentCompaction.endsAsDone(
+            projectionStore,
+            run,
+            failureClass === undefined ? {} : { failureClass },
+          ))
+            ? "completed"
+            : input.status;
         const started = input.startedAt === undefined ? {} : { startedAt: input.startedAt };
         const item: OrchestrationV2TurnItem = {
           id: idAllocator.derive.runSignalTurnItem({ runId, signal: input.signal }),
@@ -791,7 +803,9 @@ export const layer: Layer.Layer<
             ) + 1,
           // A notice reports the run's end; it did not fail itself.
           status:
-            status === "starting" || input.item.type === "system_notice" ? "completed" : status,
+            input.status === "starting" || input.item.type === "system_notice"
+              ? "completed"
+              : input.status,
           startedAt: now,
           completedAt: now,
           updatedAt: now,
@@ -1753,11 +1767,16 @@ export const layer: Layer.Layer<
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
       );
-      // A run that ended without completing can leave its provider turn projected as
-      // running when the agent ignored Stop or an interrupt timed out. Every attempt
-      // of such a run owns a possible abandoned turn, including attempts a steering
-      // restart superseded, and the session cannot be reused until those turns stop.
-      const abandonedTurns = abandonedProviderTurns(projection, run, providerThread.id);
+      // An ignored Stop, a timed out interrupt or a failed start can leave a turn running, in any
+      // attempt of the run. The session cannot be reused until it stops. A completed run's open
+      // turn is the provider's own continuation, unless the run was a compaction ended as done.
+      const abandonedTurns = yield* Effect.filter(
+        abandonedProviderTurns(projection, run, providerThread.id),
+        ({ run: previous }) =>
+          previous.status === "completed"
+            ? SelfSentCompaction.isSelfSentCompaction(projectionStore, previous)
+            : Effect.succeed(true),
+      );
       const abandonedTurn = abandonedTurns.at(-1)?.turn;
       let providerTurns = projection.providerTurns;
       if (abandonedTurn !== undefined) {
@@ -4023,6 +4042,9 @@ export const layer: Layer.Layer<
           setAside.providerTurns.get(providerThread.id) ?? 0,
         ),
         resume: manualResume && unsentResumeMessage === undefined,
+        ...(idleCompactionOf(providerMessage) === undefined
+          ? {}
+          : { idleCompaction: true as const }),
         nativeThreadHasTurns:
           acceptedAttempts.some(
             (source) =>

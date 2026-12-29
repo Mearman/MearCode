@@ -1,6 +1,7 @@
 // Published vectors for each primitive the clients take from `@noble`, and literals for the hashes
 // that are stored or sent between builds. No test runner or Node built-in, so the same cases run
 // under Vitest and under the Hermes engine the mobile clients ship.
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { p256 } from "@noble/curves/nist.js";
 import { md5, sha1 } from "@noble/hashes/legacy.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -8,6 +9,7 @@ import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 
 import { fileContentRevision } from "../fileContentRevision.ts";
 import { hostKeyThumbprint, hostRequestAddressDigest, hostRequestCode } from "../hostRequest.ts";
+import { meshIdentityFingerprint } from "../mesh/fingerprint.ts";
 import { hashTelemetryId } from "../telemetryId.ts";
 
 export interface CryptoVector {
@@ -70,6 +72,22 @@ export const cryptoVectors: ReadonlyArray<CryptoVector> = [
       "f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367",
       "019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083",
     ),
+  },
+  {
+    name: "RFC 8032 Ed25519 test 1 public key",
+    expected: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    actual: () =>
+      bytesToHex(
+        ed25519.getPublicKey(
+          hexToBytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"),
+        ),
+      ),
+  },
+  {
+    // Base32 of the first 20 bytes of SHA-256 over the RFC 8032 test 1 public key.
+    name: "machine fingerprint",
+    expected: "EH7D-DX5B-KSRG-CYTL-7BKA-I36S-E4NX-X3KL",
+    actual: () => String(meshIdentityFingerprint("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo")),
   },
   {
     name: "telemetry id",

@@ -62,6 +62,7 @@ import { environmentCatalog } from "~/connection/catalog";
 import { assistantCitationNavigation } from "~/lib/assistantCitationNavigation";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "~/state/server";
 import { environmentThreadDetails } from "~/state/threads";
 import {
   composerFileNeedsReattach,
@@ -93,6 +94,7 @@ import {
   holdThreadFrames,
   itemBase,
   installFakeEnvironment,
+  pushProviderCheck,
   pushThreadEvent,
   rejectPendingCommand,
   threadWithHistory,
@@ -2252,6 +2254,31 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   });
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
+});
+
+it("a provider check that finds nothing new does not render the chat screen", async () => {
+  const thread = threadWithHistory("provider-check", 1);
+  using _environment = installFakeEnvironment([thread]);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  // `act` returns once React has rendered for all that arrived.
+  const check = (checkedAt: string) =>
+    act(async () => {
+      pushProviderCheck(checkedAt);
+      await vi.waitFor(() =>
+        expect(
+          appAtomRegistry
+            .get(serverEnvironment.providersValueAtom(ENVIRONMENT_ID))
+            ?.map((provider) => provider.checkedAt),
+        ).toEqual([checkedAt]),
+      );
+    });
+  await check("2026-03-17T20:12:28.000Z");
+  const renders = vi.mocked(deriveTimelineWorking);
+  renders.mockClear();
+
+  await check("2026-03-17T21:12:28.000Z");
+  expect(renders, "ChatView rendered for a provider check").not.toHaveBeenCalled();
 });
 
 // regression: #65493

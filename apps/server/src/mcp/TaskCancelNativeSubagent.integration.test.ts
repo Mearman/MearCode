@@ -487,7 +487,7 @@ const cancelBackgroundOnlyTask = (
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
-        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverThreadWork;
         const task = (yield* orchestrator.getThreadProjection(
           stopped.scope.thread!.threadId,
         )).subagents.find((entry) => entry.id === stopped.taskId);

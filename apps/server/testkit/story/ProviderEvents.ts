@@ -598,10 +598,13 @@ export const ProviderEvents = {
     input: {
       readonly message: string;
       readonly class?: OrchestrationV2ProviderFailure["class"];
+      readonly kind?: OrchestrationV2ProviderFailure["kind"];
       readonly code?: string;
       readonly resetInMs?: number;
       readonly childTurnsContinue?: boolean;
       readonly promptDropped?: true;
+      /** The status the run settles with, where a failed turn does not fail it. */
+      readonly runEndsAs?: "completed";
       /** The provider's runtime ended under the turn, as when its process exits. */
       readonly runtimeLost?: true;
       /** The provider's last retry before giving up, which started this long ago. */
@@ -625,6 +628,7 @@ export const ProviderEvents = {
               status: "failed",
               failure: {
                 class: input.class ?? "provider_error",
+                ...(input.kind === undefined ? {} : { kind: input.kind }),
                 message: input.message,
                 code: input.code ?? null,
                 retryable: false,
@@ -655,7 +659,9 @@ export const ProviderEvents = {
             },
           ],
           // A lost runtime can settle the run as cut instead of failed.
-          ...(input.runtimeLost === true ? {} : { ingested: runIs(turn, "failed") }),
+          ...(input.runtimeLost === true
+            ? {}
+            : { ingested: runIs(turn, input.runEndsAs ?? "failed") }),
         };
       }),
     ),

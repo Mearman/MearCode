@@ -22,6 +22,7 @@ import {
   type OrchestrationV2GetSendPointInput,
   type OrchestrationV2SearchThreadResult,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2SettleWhenFinished,
   type OrchestrationV2StopWorkflowInput,
   type OrchestrationV2ForceStopThreadInput,
   type OrchestrationV2ForceStopThreadResult,
@@ -69,6 +70,7 @@ import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -669,13 +671,19 @@ export interface ThreadManagementServiceShape {
     readonly projectId: ProjectId;
     readonly threadId: ThreadId;
     readonly runId: RunId;
+    /** The request kept on the thread, whose own time counts instead of now. */
+    readonly settleWhenFinished?: OrchestrationV2SettleWhenFinished;
   }) => Effect.Effect<void, ThreadManagementFailure>;
+  /** Waits again for the settles that a restart interrupted. */
+  readonly resumeSettlesWhenFinished: Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
   /** Settles or archives a thread; from its own running agent, only once the turn ends. */
   readonly closeThread: (input: {
     readonly action: "settle" | "archive";
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
+    /** For another thread that is busy: settle it once it finishes, or stop it first. */
+    readonly ifBusy?: "finish" | "stop";
   }) => Effect.Effect<
     | { readonly sequence: number }
     | { readonly settlesWhenTurnEnds: true }
@@ -1059,6 +1067,14 @@ const make = Effect.gen(function* () {
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
     );
+    if (command.type === "thread.settle-when-finished.set") {
+      // The older wait ends first, so its cleanup cannot drop the newer request.
+      return FiberMap.remove(pendingCloses, settleWhenFinishedKey(command.threadId)).pipe(
+        Effect.andThen(result),
+        // Also after a refusal, which leaves an older request on the thread.
+        Effect.ensuring(watchSettleWhenFinished(command.threadId)),
+      );
+    }
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(
       Effect.map((response) => {
@@ -1921,10 +1937,18 @@ const make = Effect.gen(function* () {
   const closeAfterRun: ThreadManagementServiceShape["closeAfterRun"] = Effect.fn(
     "orchestrationV2.threadManagement.closeAfterRun",
   )(function* (input) {
-    const requestedAt = yield* DateTime.now;
+    const request = input.settleWhenFinished;
+    const stopped = request?.stop === true;
+    const requestedAt =
+      request === undefined ? yield* DateTime.now : DateTime.makeUnsafe(request.requestedAt);
     const requestedSequence = yield* orchestrator.getThreadEventSequence(input.threadId);
     const { run } = yield* waitForThread({ ...input, timeoutMs: AFTER_RUN_WAIT_MS });
-    if (run?.status !== "completed") return;
+    // A person who asks after the run ended has seen how, and waits only for its background work.
+    const endedBefore =
+      request !== undefined &&
+      run?.completedAt != null &&
+      DateTime.isLessThan(run.completedAt, requestedAt);
+    if (run == null || (run.status !== "completed" && !stopped && !endedBefore)) return;
     // Closing now would cancel a restart's rerun of an earlier run's work, which the wait skips.
     if (yield* orchestrator.restartContinuationPending(run))
       yield* orchestrator.awaitRestartContinuation(run);
@@ -1976,8 +2000,12 @@ const make = Effect.gen(function* () {
         return true;
       // A message removed from the queue, or moved into this turn by Send now, leaves a run that
       // never started. It did nothing, so it does not supersede the request.
+      // Stop holds the queue for good, so the settle itself drops what no person queued.
       const following = records.runs.filter(
-        (candidate) => candidate.ordinal > run.ordinal && !cancelledBeforeStart(candidate),
+        (candidate) =>
+          candidate.ordinal > run.ordinal &&
+          !cancelledBeforeStart(candidate) &&
+          !(stopped && candidate.status === "queued"),
       );
       if (following.length > 0) {
         const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
@@ -1999,19 +2027,12 @@ const make = Effect.gen(function* () {
         ) {
           return true;
         }
-        if (
-          following.some(
-            (candidate) => candidate.status !== "queued" && !isTerminalRunStatus(candidate.status),
-          )
-        )
-          return false;
+        if (following.some((candidate) => !isTerminalRunStatus(candidate.status))) return false;
         // A wake cancelled before it started (its result was already read in-turn) did nothing.
         if (
+          !stopped &&
           following.some(
-            (candidate) =>
-              candidate.status !== "queued" &&
-              candidate.status !== "completed" &&
-              !cancelledBeforeStart(candidate),
+            (candidate) => candidate.status !== "completed" && !cancelledBeforeStart(candidate),
           )
         )
           return true;
@@ -2026,6 +2047,7 @@ const make = Effect.gen(function* () {
           expectedLatestRunId: latest.id,
           requestedAt,
           requestedSequence,
+          ...(request === undefined ? {} : { settleWhenFinished: request }),
         })
         .pipe(
           Effect.as(true),
@@ -2036,22 +2058,20 @@ const make = Effect.gen(function* () {
           }),
         );
     });
-    // Work that ends by itself can still owe a follow-up turn, which archiving now would drop.
+    // Work that ends by itself can still owe a follow-up turn, which closing now would drop.
     // Stop drops those, so only after it does an ended item leave nothing to wait for.
-    let stopRequested = false;
+    let stopRequested = stopped;
     yield* Stream.fromEffect(tryAction).pipe(
       Stream.concat(
         Stream.mergeAll(
-          // Background work can end without another run, and nothing else archives the thread later.
-          (input.action === "archive"
-            ? (["run.updated", "provider-thread.updated", "turn-item.updated"] as const)
-            : (["run.updated"] as const)
-          ).map((eventType) =>
-            orchestrator.streamStoredEventsFrom({
-              threadId: input.threadId,
-              afterSequence,
-              eventType,
-            }),
+          // Background work can end without another run, and nothing else closes the thread later.
+          (["run.updated", "provider-thread.updated", "turn-item.updated"] as const).map(
+            (eventType) =>
+              orchestrator.streamStoredEventsFrom({
+                threadId: input.threadId,
+                afterSequence,
+                eventType,
+              }),
           ),
           { concurrency: "unbounded" },
         ).pipe(
@@ -2068,6 +2088,49 @@ const make = Effect.gen(function* () {
       Effect.timeoutOption(Duration.millis(AFTER_RUN_WAIT_MS)),
     );
   });
+
+  const settleWhenFinishedKey = (threadId: ThreadId) => `settle-when-finished:${threadId}`;
+  /** Acts on the request the thread carries. It leaves the thread however the wait ends. */
+  const settleWhenFinished = Effect.fn("orchestrationV2.threadManagement.settleWhenFinished")(
+    function* (threadId: ThreadId) {
+      const thread = yield* orchestrator.getThreadShell(threadId);
+      const request = thread?.settleWhenFinished;
+      if (thread == null || request == null) return;
+      yield* closeAfterRun({
+        action: "settle",
+        projectId: thread.projectId,
+        threadId,
+        runId: request.runId,
+        settleWhenFinished: request,
+      }).pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) => Effect.logWarning("settle when finished failed", { threadId, cause }),
+        ),
+      );
+      const after = yield* orchestrator.getThreadShell(threadId);
+      if (after?.settleWhenFinished == null) return;
+      yield* orchestrator.dispatch({
+        type: "thread.settle-when-finished.set",
+        commandId: CommandId.make(
+          `server:settle-when-finished:${threadId}:${request.requestedAt}:drop`,
+        ),
+        threadId,
+        enabled: false,
+      });
+    },
+  );
+  const watchSettleWhenFinished = (threadId: ThreadId) =>
+    settleWhenFinished(threadId).pipe(
+      Effect.ignoreCause({ log: true }),
+      FiberMap.run(pendingCloses, settleWhenFinishedKey(threadId)),
+      Effect.asVoid,
+    );
+  const resumeSettlesWhenFinished = orchestrator.getThreadsToSettleWhenFinished.pipe(
+    Effect.flatMap((threadIds) =>
+      Effect.forEach(threadIds, watchSettleWhenFinished, { discard: true }),
+    ),
+  );
 
   const closeThread: ThreadManagementServiceShape["closeThread"] = Effect.fn(
     "orchestrationV2.threadManagement.closeThread",
@@ -2086,6 +2149,19 @@ const make = Effect.gen(function* () {
       );
       return input.action === "archive"
         ? ({ archivesWhenTurnEnds: true } as const)
+        : ({ settlesWhenTurnEnds: true } as const);
+    }
+    if (input.action === "settle" && input.ifBusy !== undefined) {
+      const { sequence } = yield* dispatch({
+        type: "thread.settle-when-finished.set",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        enabled: true,
+        ...(input.ifBusy === "stop" ? { stop: true } : {}),
+      });
+      const after = yield* orchestrator.getThreadShell(input.threadId);
+      return after?.settleWhenFinished == null
+        ? { sequence }
         : ({ settlesWhenTurnEnds: true } as const);
     }
     const result = yield* dispatch({
@@ -3180,6 +3256,7 @@ const make = Effect.gen(function* () {
     hasAcceptedReceipt,
     waitForThread,
     closeAfterRun,
+    resumeSettlesWhenFinished,
     closeThread,
     interruptThread,
     stopDelegatedTasks,

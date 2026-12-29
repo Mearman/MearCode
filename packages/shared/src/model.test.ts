@@ -7,6 +7,7 @@ import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   createModelCapabilities,
   createModelSelection,
+  formatModelSlugName,
   getProviderOptionDescriptors,
   readCustomModelEntries,
   modelSelectionsEqual,
@@ -207,5 +208,14 @@ describe("withImplicitFastModeDefault", () => {
     expect(withImplicitFastModeDefault(caps, [{ id: "fastMode", value: true }])).toEqual([
       { id: "fastMode", value: true },
     ]);
+  });
+});
+
+describe("formatModelSlugName", () => {
+  it("formats Claude Mythos slugs alongside other Claude families", () => {
+    expect(formatModelSlugName("claude-mythos-5-2")).toBe("Claude Mythos 5.2");
+    expect(formatModelSlugName("claude-mythos-5-1")).toBe("Claude Mythos 5.1");
+    expect(formatModelSlugName("anthropic/claude-mythos-5-2")).toBe("anthropic/Claude Mythos 5.2");
+    expect(formatModelSlugName("claude-mythos-5-2[1m]")).toBe("Claude Mythos 5.2[1m]");
   });
 });

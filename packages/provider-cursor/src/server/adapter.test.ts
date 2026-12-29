@@ -280,6 +280,16 @@ describe("CursorAdapter", () => {
       },
     },
     {
+      reason: "a context the SDK threw as too large",
+      rejectCause: new Error("prompt is too long: 210000 tokens > 200000 maximum"),
+      failure: {
+        class: "provider_error",
+        kind: "context_too_large",
+        message:
+          "Cursor Agent SDK run.wait failed: prompt is too long: 210000 tokens > 200000 maximum",
+      },
+    },
+    {
       reason: "a transport dump sent after earlier commentary",
       updates: [
         { type: "text-delta", text: "Checking the build first." },
@@ -388,6 +398,10 @@ describe("CursorAdapter", () => {
         assert.equal(terminal.status, failure === null ? "completed" : "failed");
         assert.equal(terminal.failure?.class, failure?.class);
         assert.equal(terminal.failure?.message, failure?.message);
+        assert.equal(
+          terminal.failure?.kind,
+          failure !== null && "kind" in failure ? failure.kind : undefined,
+        );
         // Only a run Cursor reports as ended by the connection is cut, and so continued.
         assert.equal(terminal.status === "failed" ? terminal.runtimeLost : undefined, lost);
         if (answers !== undefined) {

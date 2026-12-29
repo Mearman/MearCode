@@ -1522,6 +1522,19 @@ function codexUsageLimitError(
   );
 }
 
+const decodeCodexRefusal = Schema.decodeUnknownOption(CodexSchema.V2TurnError);
+
+/** The limit that made Codex refuse a request, which it names in the error's data as in a turn's. */
+function codexRefusalLimit(error: unknown) {
+  if (!isCodexAppServerRequestError(error)) return undefined;
+  const managed = classifyCodexManagedError(error.data);
+  const sharing = managed?.usageLimit === true ? managed : undefined;
+  const errorInfo = Option.getOrUndefined(decodeCodexRefusal(error.data))?.codexErrorInfo;
+  return sharing !== undefined || codexUsageLimitError(codexErrorInfoCode(errorInfo), errorInfo)
+    ? { sharing, text: error.errorMessage }
+    : undefined;
+}
+
 function codexTerminalFailureClass(
   errorInfo: CodexErrorInfo | null | undefined,
   code: string | null,
@@ -6518,6 +6531,40 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ),
         );
 
+        const refusedStartLimit = Effect.fnUntraced(function* (
+          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+          cause: unknown,
+        ) {
+          const limit = codexRefusalLimit(cause);
+          if (limit === undefined) return undefined;
+          yield* turnInput.onStartRefused ?? Effect.void;
+          // The account only knows the ordinary allowance, never a sharing cap's reset.
+          if (limit.sharing !== undefined)
+            return { resetAt: null, code: limit.sharing.code, message: limit.sharing.message };
+          const now = yield* DateTime.now;
+          const known = Ref.get(rateLimitSnapshot).pipe(
+            Effect.map((snapshot) => activeCodexUsageLimit(snapshot, now)?.resetAt ?? null),
+          );
+          const resetAt = (yield* known) ?? codexMessageResetAt(limit.text, now, codexZone);
+          if (resetAt !== null) return { resetAt };
+          // An app-server that dies meanwhile can interrupt the read; the refusal still stands.
+          yield* Effect.exit(readUsageLimitReset);
+          return { resetAt: yield* known };
+        });
+
+        const refuseTurnStart = (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
+          Effect.fnUntraced(function* (cause: unknown) {
+            const usageLimit = yield* refusedStartLimit(turnInput, cause);
+            return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver: CODEX_PROVIDER,
+              threadId: turnInput.threadId,
+              providerThreadId: turnInput.providerThread.id,
+              runId: turnInput.runId,
+              cause,
+              ...(usageLimit === undefined ? {} : { usageLimit }),
+            });
+          });
+
         yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
           Effect.gen(function* () {
             accumulateCodexTurnTokenUsage(
@@ -9978,16 +10025,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     : releaseGoalUpdates(threadId);
                 }),
               ),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: CODEX_PROVIDER,
-                    threadId: turnInput.threadId,
-                    providerThreadId: turnInput.providerThread.id,
-                    runId: turnInput.runId,
-                    cause,
-                  }),
-              ),
+              Effect.catch(refuseTurnStart(turnInput)),
             ),
         );
 
@@ -10422,19 +10460,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ),
               );
             },
-            (effect, turnInput) =>
-              effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterTurnStartError({
-                      driver: CODEX_PROVIDER,
-                      threadId: turnInput.threadId,
-                      providerThreadId: turnInput.providerThread.id,
-                      runId: turnInput.runId,
-                      cause,
-                    }),
-                ),
-              ),
+            (effect, turnInput) => effect.pipe(Effect.catch(refuseTurnStart(turnInput))),
           ),
           injectHistory: Effect.fn("CodexAdapter.injectHistory")(
             function* (input) {
@@ -10539,16 +10565,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   if (nativeThreadId != null) restartLoads.delete(nativeThreadId);
                 }),
               ),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: CODEX_PROVIDER,
-                    threadId: turnInput.threadId,
-                    providerThreadId: turnInput.providerThread.id,
-                    runId: turnInput.runId,
-                    cause,
-                  }),
-              ),
+              Effect.catch(refuseTurnStart(turnInput)),
             );
           },
           steerTurn: Effect.fn("CodexAdapter.steerTurn")(

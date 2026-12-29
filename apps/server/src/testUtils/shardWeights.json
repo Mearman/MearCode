@@ -185,6 +185,8 @@
   "src/ws.test.ts": 13.9,
   "stories/Checkpointing.story.ts": 3.1,
   "stories/DelegatedTasks.story.ts": 10.7,
+  "stories/FailureAndRejoin.story.ts": 39,
+  "stories/MultiEnvironment.story.ts": 34,
   "stories/ProviderEventIngestor.story.ts": 14.6,
   "stories/ProviderSessions.story.ts": 2.2,
   "stories/ProviderSwitch.story.ts": 7.9,

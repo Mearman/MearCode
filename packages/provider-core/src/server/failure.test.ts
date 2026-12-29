@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 
 import {
   knownProviderFailureMessage,
+  asCompactionFailure,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
@@ -84,6 +85,56 @@ it("reports an oversized provider request as not retryable instead of the gatewa
     assert.equal(failure.message, message);
     assert.equal(failure.retryable, true);
   }
+});
+
+it("names a context that is too large, and no other failure, by what the provider reported", () => {
+  const kindOf = (input: Parameters<typeof makeProviderFailure>[0]) =>
+    makeProviderFailure({ class: "provider_error", ...input }).kind;
+  for (const input of [
+    { message: "API Error: 400 prompt is too long: 210000 tokens > 200000 maximum" },
+    { message: "input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000" },
+    { message: "This model's maximum context length is 128000 tokens." },
+    { message: "The input token count (1200000) exceeds the maximum number of tokens allowed." },
+    { message: "Codex ran out of room in the model's context window. Start a new thread." },
+    { message: "Bad request", code: "context_length_exceeded" },
+    { message: "Bad request", code: "contextWindowExceeded" },
+    { message: "Too much text", code: "ContextOverflowError" },
+    { message: "Too much text", code: "context_limit" },
+  ]) {
+    assert.equal(kindOf(input), "context_too_large", input.message);
+  }
+  for (const input of [
+    { message: "context deadline exceeded" },
+    { message: "The title is too long." },
+    { message: "prompt is too long", class: "usage_limit" as const },
+  ]) {
+    assert.isUndefined(kindOf(input), input.message);
+  }
+  assert.equal(kindOf({ message: "413 Payload Too Large" }), "request_too_large");
+  for (const message of [
+    "Nothing to compact (session too small)",
+    "Error: Not enough messages to compact.",
+    "Already compacted",
+  ]) {
+    assert.equal(kindOf({ message }), "nothing_to_compact", message);
+  }
+  const agentText = {
+    _tag: "AcpRequestError",
+    code: -32603,
+    errorMessage: "prompt is too long: x",
+  };
+  const failure = makeProviderFailure({ cause: Cause.fail(agentText), class: "provider_error" });
+  assert.equal(failure.kind, "context_too_large");
+  assert.notInclude(failure.message, agentText.errorMessage);
+});
+
+it("names a failed compaction only where compacting was possible", () => {
+  const kindOf = (message: string) =>
+    asCompactionFailure(makeProviderFailure({ message, class: "provider_error" })).kind;
+  assert.equal(kindOf("The model gave no summary."), "compaction_failed");
+  assert.equal(kindOf("prompt is too long"), "compaction_failed");
+  assert.equal(kindOf("Nothing to compact"), "nothing_to_compact");
+  assert.equal(kindOf("413 Payload Too Large"), "request_too_large");
 });
 
 it("does not expose arbitrary cause messages and preserves explicit messages", () => {
@@ -170,6 +221,30 @@ it("explains ACP sign-in and MCP startup failures without exposing agent details
   assert.isUndefined(
     knownProviderFailureMessage(sessionOpenFailure(-32603, details, "session/prompt")),
   );
+});
+
+it("classes a start that a usage limit refused by that limit, whatever its caller says", () => {
+  const resetAt = "2026-12-29T12:00:00.000Z";
+  const refused = (usageLimit: ProviderAdapter.ProviderAdapterTurnStartError["usageLimit"]) =>
+    makeProviderFailure({
+      cause: Cause.fail(
+        new ProviderAdapter.ProviderAdapterTurnStartError({
+          driver: ProviderDriverKind.make("codex"),
+          threadId: ThreadId.make("thread:start-limited"),
+          providerThreadId: ProviderThreadId.make("provider-thread:start-limited"),
+          runId: RunId.make("run:start-limited"),
+          usageLimit,
+          cause: new Error("private detail"),
+        }),
+      ),
+      class: "provider_error",
+    });
+  const failure = refused({ resetAt });
+  assert.deepInclude(failure, { class: "usage_limit", resetAt });
+  assert.notInclude(failure.message, "private detail");
+
+  const named = { code: "sharing_limit", message: "Your sharing limit is reached." };
+  assert.deepInclude(refused({ resetAt: null, ...named }), { class: "usage_limit", ...named });
 });
 
 it("surfaces Codex managed requirements rejections for simple and compound policy variants", () => {

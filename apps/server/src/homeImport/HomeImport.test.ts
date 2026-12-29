@@ -551,6 +551,7 @@ const seedSource = Effect.fn("test.seedSource")(function* (home: string) {
     "mcp-project-repo-server-env-key",
     "issue-tracker-linear-token",
     "server-signing-key",
+    "machine-identity-ed25519-private-key",
     "mcp-oauth-signing-key",
     "cloud-link-ed25519-key-pair",
     "provider-auth-hash",
@@ -662,7 +663,7 @@ describe("importHome", () => {
         attachments: 1,
         missingAttachments: 1,
         secrets: 5,
-        otherSecrets: 6,
+        otherSecrets: 7,
         detachedProjects: [{ title: "No project", from: path.join(sourceHome, "scratch") }],
       });
 

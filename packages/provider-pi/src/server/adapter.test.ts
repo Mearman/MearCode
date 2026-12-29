@@ -2817,15 +2817,17 @@ describe("PiAdapter", () => {
         name: "fails a compact Pi rejects before starting",
         compactionEnd: null,
         error: "Nothing to compact (session too small)",
+        kind: "nothing_to_compact",
       },
       {
         name: "fails a compact after compaction starts",
         compactionEnd: { aborted: false, errorMessage: "Compaction failed: model request failed" },
         error: "model request failed",
+        kind: undefined,
       },
     ],
     "$name",
-    ({ compactionEnd, error }) =>
+    ({ compactionEnd, error, kind }) =>
       Effect.gen(function* () {
         const { fake, thread } = yield* openPi();
         const turn = yield* thread.startTurn("/compact");
@@ -2835,8 +2837,12 @@ describe("PiAdapter", () => {
         yield* fake.emit({ type: "response", command: "compact", success: false, error });
         const terminal = yield* turn.awaitTerminal();
         assert.deepEqual(
-          { status: terminal.status, failure: terminal.failure?.message },
-          { status: "failed", failure: error },
+          {
+            status: terminal.status,
+            failure: terminal.failure?.message,
+            kind: terminal.failure?.kind,
+          },
+          { status: "failed", failure: error, kind },
         );
       }),
   );

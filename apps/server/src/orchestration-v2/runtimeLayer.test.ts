@@ -55,6 +55,8 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ShellSnapshot,
+  OrchestrationV2AppThread,
+  OrchestrationV2ProviderThread,
   OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
 import { describeQueueHold } from "@t3tools/shared/queueHold";
@@ -5162,6 +5164,452 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
+  it.effect.each(["archive", "settle"] as const)(
+    "applies a deferred %s when an awaited monitor finishes without another turn",
+    (action) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const management = yield* ThreadManagementService.ThreadManagementService;
+        const sink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make(`monitor-release-${action}`);
+        const thread = yield* queueTestThread(threadId);
+        yield* thread.send("watch", "user", true);
+        const { providerThreads, thread: current } =
+          yield* orchestrator.getThreadProjection(threadId);
+        const roster = (busy: boolean) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make(`${threadId}:roster:${busy}`),
+                  type: "provider-thread.updated",
+                  threadId,
+                  occurredAt: now,
+                  payload: {
+                    ...providerThreads[0]!,
+                    pendingBackgroundTasks: busy
+                      ? [{ taskId: "build", kind: "monitor", awaited: true }]
+                      : [],
+                    updatedAt: now,
+                  },
+                },
+              ],
+            });
+          });
+        yield* roster(true);
+        const held = yield* Deferred.make<void>();
+        const close = orchestrator.closeThreadIfUnchanged;
+        const observer = vi
+          .spyOn(orchestrator, "closeThreadIfUnchanged")
+          .mockImplementation((input) =>
+            close(input).pipe(Effect.tapError(() => Deferred.succeed(held, undefined))),
+          );
+        yield* Effect.addFinalizer(() => Effect.sync(() => observer.mockRestore()));
+        const waiter = yield* management
+          .closeAfterRun({
+            action,
+            threadId,
+            projectId: current.projectId,
+            runId: (yield* thread.runFor("watch")).id,
+          })
+          .pipe(Effect.delay("1 second"), Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        const step = <A, E>(effect: Effect.Effect<A, E>) =>
+          effect.pipe(
+            Effect.delay("1 second"),
+            Effect.forkChild,
+            Effect.tap(() => TestClock.adjust("1 second")),
+            Effect.flatMap(Fiber.join),
+          );
+        yield* step(thread.end("watch", "completed"));
+        yield* Deferred.await(held);
+        const before = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        assert.isNull(before.archivedAt);
+        assert.isNull(before.settledAt);
+        yield* step(roster(false));
+        assert.isEmpty((yield* orchestrator.getThreadShell(threadId))!.pendingBackgroundTasks);
+        yield* TestClock.adjust("24 hours");
+        yield* Fiber.join(waiter);
+        const after = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        assert.isNotNull(action === "archive" ? after.archivedAt : after.settledAt);
+      }),
+  );
+
+  it.effect("a deferred settle preserves a queued PR update during checkpoint capture", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("queued-wake-settle");
+      const thread = yield* queueTestThread(threadId);
+      const key = { host: "github.com", repository: "example/project", number: 7 };
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${threadId}:watch`),
+        threadId,
+        ...key,
+        watching: true,
+        link: { url: "https://github.com/example/project/pull/7", source: "agent" },
+      });
+      yield* TestClock.adjust("1 second");
+      yield* thread.send("finish", "user", true);
+      const run = yield* thread.runFor("finish");
+      const { thread: current, checkpointScopes } =
+        yield* orchestrator.getThreadProjection(threadId);
+      const watch = current.pullRequests![0]!.watch!;
+      const messageId = MessageId.make(`${threadId}:wake`);
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request-watch.sync",
+        commandId: CommandId.make(`${threadId}:wake`),
+        threadId,
+        ...key,
+        startedAt: watch.startedAt,
+        watch: { ...watch, headSha: "abc123", failedChecks: ["build"], checksPending: false },
+        wake: {
+          messageId,
+          text: "Checks failed",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "failed",
+            summary: "#7: checks failed",
+          },
+        },
+      });
+      const wake = orchestrator
+        .getThreadProjection(threadId)
+        .pipe(
+          Effect.map(({ runs }) => runs.find((candidate) => candidate.userMessageId === messageId)),
+        );
+      assert.equal((yield* wake)?.status, "queued");
+      // A held close subscribes for the next update. An applied close returns.
+      const beforeCompletion = yield* orchestrator.getThreadEventSequence(threadId);
+      const waiting = yield* Deferred.make<void>();
+      const stream = orchestrator.streamStoredEventsFrom;
+      const observer = vi
+        .spyOn(orchestrator, "streamStoredEventsFrom")
+        .mockImplementation((input) =>
+          input?.eventType === "run.updated" && (input.afterSequence ?? 0) > beforeCompletion
+            ? stream(input).pipe(Stream.onStart(Deferred.succeed(waiting, undefined)))
+            : stream(input),
+        );
+      yield* Effect.addFinalizer(() => Effect.sync(() => observer.mockRestore()));
+      const waiter = yield* management
+        .closeAfterRun({
+          action: "settle",
+          threadId,
+          projectId: current.projectId,
+          runId: run.id,
+        })
+        .pipe(Effect.forkChild);
+      const now = yield* DateTime.now;
+      yield* sink.writeWithEffects({
+        commandId: CommandId.make(`${threadId}:complete`),
+        events: [
+          {
+            id: EventId.make(`${threadId}:complete`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+        effects: [
+          {
+            id: `effect:checkpoint.capture:${run.id}`,
+            commandId: CommandId.make(`${threadId}:capture`),
+            threadId,
+            request: {
+              type: "checkpoint.capture",
+              runId: run.id,
+              scopeId: checkpointScopes[0]!.id,
+            },
+          },
+        ],
+      });
+      yield* Effect.raceFirst(Fiber.join(waiter), Deferred.await(waiting));
+      assert.equal((yield* wake)?.status, "queued");
+      assert.isTrue(yield* Deferred.isDone(waiting));
+
+      // Naming the wake as the latest run leaves only the check under the thread lock.
+      const refused = yield* orchestrator
+        .closeThreadIfUnchanged({
+          action: "settle",
+          commandId: CommandId.make(`${threadId}:settle`),
+          threadId,
+          expectedLatestRunId: (yield* wake)!.id,
+          requestedAt: now,
+          requestedSequence: beforeCompletion,
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(refused, Orchestrator.OrchestratorDispatchError);
+      assert.equal((yield* wake)?.status, "queued");
+    }),
+  );
+
+  const rosterEvent = (
+    threadId: ThreadId,
+    key: string,
+    providerThread: OrchestrationV2ProviderThread,
+    tasks: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
+  ) =>
+    Effect.map(DateTime.now, (now) => ({
+      id: EventId.make(`${threadId}:roster:${key}`),
+      type: "provider-thread.updated" as const,
+      threadId,
+      occurredAt: now,
+      payload: { ...providerThread, pendingBackgroundTasks: tasks, updatedAt: now },
+    }));
+
+  const awaitThread = (threadId: ThreadId, done: (thread: OrchestrationV2AppThread) => boolean) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      return yield* orchestrator.streamStoredEventsFrom({ threadId, afterSequence: 0 }).pipe(
+        Stream.mapEffect(() => orchestrator.getThreadProjection(threadId)),
+        Stream.map(({ thread }) => thread),
+        Stream.filter(done),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+    });
+
+  it.effect.each([
+    "the turn completes",
+    "the turn fails",
+    "the last awaited task ends",
+    "the request is cancelled",
+    "the thread is un-settled",
+    "a user message follows",
+  ] as const)("settles a busy thread when finished: %s", (ending) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make(`settle-when-finished-${ending.replaceAll(" ", "-")}`);
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("work", "user", true);
+      const { providerThreads } = yield* orchestrator.getThreadProjection(threadId);
+      const awaited = ending === "the last awaited task ends";
+      if (awaited) {
+        yield* eventSink.write({
+          events: [
+            yield* rosterEvent(threadId, "busy", providerThreads[0]!, [
+              { taskId: "build", kind: "command", awaited: true },
+            ]),
+          ],
+        });
+        // The run failed before the request, so the person asked knowing that.
+        yield* thread.end("work", "failed");
+        yield* TestClock.adjust("1 second");
+      }
+      const set = (enabled: boolean) =>
+        management.dispatch({
+          type: "thread.settle-when-finished.set",
+          commandId: CommandId.make(`${threadId}:set:${enabled}`),
+          threadId,
+          enabled,
+        });
+      yield* set(true);
+      const pending = (yield* orchestrator.getThreadShell(threadId))!;
+      assert.equal(pending.settleWhenFinished?.runId, (yield* thread.runFor("work")).id);
+      assert.notEqual(pending.settledOverride, "settled");
+
+      if (ending === "the turn completes") yield* thread.end("work", "completed");
+      if (ending === "the turn fails") yield* thread.end("work", "failed");
+      if (ending === "the request is cancelled") yield* set(false);
+      if (ending === "the thread is un-settled")
+        yield* orchestrator.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(`${threadId}:unsettle`),
+          threadId,
+          reason: "user",
+        });
+      if (ending === "a user message follows") {
+        yield* thread.send("more", "user", false);
+        yield* thread.end("work", "completed");
+      }
+      if (awaited)
+        yield* eventSink.write({
+          events: [yield* rosterEvent(threadId, "idle", providerThreads[0]!, [])],
+        });
+
+      const after = yield* awaitThread(threadId, (current) => current.settleWhenFinished === null);
+      const settles = awaited || ending === "the turn completes";
+      assert.equal(after.settledOverride === "settled", settles);
+      if (settles) return;
+      // Nothing is left waiting that a later ending could set off.
+      if (ending !== "the turn fails" && ending !== "a user message follows")
+        yield* thread.end("work", "completed");
+      yield* Effect.yieldNow;
+      assert.notEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
+    }),
+  );
+
+  it.effect("settles at once when asked to wait for a thread that has already finished", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const threadId = ThreadId.make("settle-when-finished-idle");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("work", "user", true);
+      yield* thread.end("work", "completed");
+      yield* management.dispatch({
+        type: "thread.settle-when-finished.set",
+        commandId: CommandId.make(`${threadId}:set`),
+        threadId,
+        enabled: true,
+      });
+      const { settledOverride, settleWhenFinished } =
+        (yield* orchestrator.getThreadShell(threadId))!;
+      assert.equal(settledOverride, "settled");
+      assert.isNull(settleWhenFinished);
+    }),
+  );
+
+  it.effect.each(["a turn", "background work"] as const)(
+    "stops %s and settles, dropping what the agent had queued",
+    (work) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const management = yield* ThreadManagementService.ThreadManagementService;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threadId = ThreadId.make(`settle-after-stop-${work.replaceAll(" ", "-")}`);
+        const thread = yield* queueTestThread(threadId);
+        yield* thread.send("work", "user", true);
+        const { providerThreads } = yield* orchestrator.getThreadProjection(threadId);
+        const background = work === "background work";
+        if (background) {
+          yield* eventSink.write({
+            events: [
+              yield* rosterEvent(threadId, "busy", providerThreads[0]!, [
+                { taskId: "build", kind: "command", awaited: true },
+              ]),
+            ],
+          });
+          yield* thread.end("work", "completed");
+        } else {
+          yield* thread.send("wake", "agent", false);
+        }
+        yield* management.dispatch({
+          type: "thread.settle-when-finished.set",
+          commandId: CommandId.make(`${threadId}:set`),
+          threadId,
+          enabled: true,
+          stop: true,
+        });
+        if (background)
+          yield* eventSink.write({
+            events: [yield* rosterEvent(threadId, "idle", providerThreads[0]!, [])],
+          });
+        const after = yield* awaitThread(
+          threadId,
+          (current) => current.settleWhenFinished === null,
+        );
+        assert.equal(after.settledOverride, "settled");
+        if (!background) {
+          assert.equal((yield* thread.runFor("work")).status, "interrupted");
+          assert.equal((yield* thread.runFor("wake")).status, "cancelled");
+        }
+      }),
+  );
+
+  it.effect("refuses to settle later over a message the user queued", () =>
+    Effect.gen(function* () {
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("settle-when-finished-queued");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("work", "user", true);
+      yield* thread.send("next", "user", false);
+      const refused = yield* management
+        .dispatch({
+          type: "thread.settle-when-finished.set",
+          commandId: CommandId.make(`${threadId}:set`),
+          threadId,
+          enabled: true,
+          stop: true,
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(refused, Orchestrator.OrchestratorDispatchError);
+      assert.equal((yield* thread.runFor("work")).status, "starting");
+      assert.isNotOk((yield* orchestrator.getThreadShell(threadId))!.settleWhenFinished);
+    }),
+  );
+
+  it.effect("settles a request that was waiting when the server stopped", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const threadId = ThreadId.make("settle-when-finished-restart");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("work", "user", true);
+      // Straight to the orchestrator, so nothing in this process waits for the turn.
+      yield* orchestrator.dispatch({
+        type: "thread.settle-when-finished.set",
+        commandId: CommandId.make(`${threadId}:set`),
+        threadId,
+        enabled: true,
+      });
+      yield* thread.end("work", "completed");
+      yield* management.resumeSettlesWhenFinished;
+      const after = yield* awaitThread(threadId, (current) => current.settleWhenFinished === null);
+      assert.equal(after.settledOverride, "settled");
+    }),
+  );
+
+  it.effect("settles after the turn that continues one a restart cut", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("settle-when-finished-restart-cut");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("work", "user", true);
+      yield* orchestrator.dispatch({
+        type: "thread.settle-when-finished.set",
+        commandId: CommandId.make(`${threadId}:set`),
+        threadId,
+        enabled: true,
+      });
+      const cut = yield* thread.runFor("work");
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          runEvent(`${threadId}:cut`, "run.updated", {
+            ...cut,
+            status: "cancelled",
+            completedAt: now,
+          }),
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "agent",
+        creationSource: "server",
+        commandId: CommandId.make(`${threadId}:message:continued`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:message:continued`),
+        text: "Note: the server restarted.",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+        restartContinuationOfRunId: cut.id,
+      });
+      yield* management.resumeSettlesWhenFinished;
+      assert.notEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
+      yield* thread.end("continued", "completed");
+      const after = yield* awaitThread(threadId, (current) => current.settleWhenFinished === null);
+      assert.equal(after.settledOverride, "settled");
+    }),
+  );
+
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -5682,7 +6130,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         // The server stops again before the worker sent the prompt.
         yield* TestClock.adjust("1 second");
         yield* recovery.reconcile("startup");
-        yield* orchestrator.recoverDelegatedTasks;
+        yield* orchestrator.recoverThreadWork;
         yield* expectResent;
         assert.deepInclude((yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0], {
           status: "running",

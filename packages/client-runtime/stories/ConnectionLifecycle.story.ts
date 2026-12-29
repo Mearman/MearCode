@@ -1185,9 +1185,10 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.settle(),
       Story.Network.setStatus("online"),
       Story.Client.awaitConnected(box, { minGeneration: 1 }),
-      // A route that only stayed silent says "endpoint-unavailable".
+      // Any request that fails says "network", so only the cause shows that it was kept.
       Connection.expectRouteHealth(box, {
         failures: { "bearer:lan": "network" },
+        causes: { "bearer:lan": "local_network_ios" },
         lastRouteId: "bearer:tunnel",
       }),
     );
@@ -1226,6 +1227,7 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.settle(),
       Connection.expectRouteHealth(box, {
         failures: { "bearer:lan": "network" },
+        causes: { "bearer:lan": "local_network_ios" },
         lastRouteId: "bearer:tunnel",
       }),
     );

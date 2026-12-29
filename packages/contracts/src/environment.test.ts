@@ -14,6 +14,14 @@ const descriptor = {
 } as const;
 
 describe("ExecutionEnvironmentDescriptor", () => {
+  it("keeps the rest of a description whose identity key it cannot read", () => {
+    expect(decodeDescriptor(descriptor)).not.toHaveProperty("identityKey");
+    expect(decodeDescriptor({ ...descriptor, identityKey: "a later format" })).toMatchObject({
+      environmentId: "environment-1",
+      identityKey: "a later format",
+    });
+  });
+
   it("decodes old, recognized and future manual installation descriptors", () => {
     expect(decodeDescriptor(descriptor).capabilities.serverInstallation).toBeUndefined();
     for (const installation of [

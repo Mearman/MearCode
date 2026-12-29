@@ -98,6 +98,8 @@ On web and desktop, set **Settings → General → Project order** to **Manual**
 
 ### Settlement rules and hooks
 
+- **Running commands and PR watches**: Settling ends the agent's background commands, monitors and [PR watches](./source-control.md). If any are running, the app lists them and asks first.
+- **Threads still at work**: A thread with a running turn, or with background work the agent is waiting for, does not settle. Choose **Settle when finished** to settle it once that work ends, or **Stop and settle** to stop the work now. While a thread waits to settle, it shows **Settles when finished** with **Cancel**. It stays open if the turn fails or you send another message. Both choices need an up-to-date server.
 - **Automatic settlement** runs even while your apps are closed. By default, the server settles a thread after 7 days of inactivity or when [its PR](#link-a-pull-request) merges or closes. Active work, pending questions or approvals, and background work the agent is waiting for block automatic settlement. Configure rules in **Settings → Threads** (per environment or **All environments**), including **Keep threads with a PR**. When an agent merges a PR or is woken by its merge or close, it can keep the thread open if work or a question for you is left.
 - **Per-thread override**: Click the thread's title above the chat → **Auto-settle behavior → Never** to exempt a single thread.
 - **Drag-to-settle** (web/desktop): Press and drag down/up from a thread's **Settle**, **Un-settle**, or **Wake** button to act on a contiguous range (`Esc` cancels).

@@ -14,7 +14,11 @@ import type * as Atom from "effect/reactivity/Atom";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
+import {
+  decodeQueuedThreadMessage,
+  threadOutboxRetryDelayMs,
+  type QueuedThreadMessage,
+} from "./thread-outbox-model";
 
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
@@ -134,13 +138,22 @@ vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepar
 vi.mock("./composer-attachment-uploads", () => ({ uploadComposerAttachmentShared: vi.fn() }));
 vi.mock("./thread-outbox", async () => {
   const { createThreadOutboxManager } = await import("./thread-outbox-manager");
+  const { createThreadOutboxStorage } = await import("./thread-outbox-storage");
+  const { makeCommandOutboxStore, memoryCommandOutboxStorage } =
+    await import("@t3tools/client-runtime/platform");
+  const shared = createThreadOutboxStorage(
+    makeCommandOutboxStore(memoryCommandOutboxStorage()),
+    async () => [],
+  );
   const { appAtomRegistry } = await import("./atom-registry");
   state.manager = createThreadOutboxManager({
     registry: appAtomRegistry,
     storage: {
-      load: async () => ({ messages: [], errors: [] }),
-      write: async () => {},
-      remove: state.removeStoredMessage,
+      ...shared,
+      remove: async (message) => {
+        await state.removeStoredMessage();
+        await shared.remove(message);
+      },
     },
   });
   return {
@@ -565,6 +578,26 @@ describe("queued task launches", () => {
 
     expect(state.draftText).toBe("Keep this draft separate\nEdited idea");
     expect(state.start).toHaveBeenCalledOnce();
+    expect(remaining()).toEqual([]);
+  });
+});
+
+describe("messages stored by an earlier version", () => {
+  it.each([
+    [undefined, "start"],
+    ["auto", "start"],
+    ["queue", "queue"],
+    ["steer", "queue"],
+    ["restart", "queue"],
+  ])("a stored %s waits behind the active run", async (stored, sent) => {
+    setOperateGrant("secondary", true);
+    const old = { ...message(), schemaVersion: 4, dispatchMode: stored };
+    await state.manager.enqueue(decodeQueuedThreadMessage(old));
+    await runDrain();
+    // Neither mode carries an intent, so the server cannot pick a run to steer or restart.
+    expect(state.start.mock.calls.map(([call]) => call.input)).toEqual([
+      expect.objectContaining({ commandId: "command", dispatchMode: sent }),
+    ]);
     expect(remaining()).toEqual([]);
   });
 });

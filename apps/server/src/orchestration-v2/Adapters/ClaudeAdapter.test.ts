@@ -7246,6 +7246,7 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       expected:
         "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.",
       expectedClass: "provider_error" as const,
+      expectedKind: "request_too_large",
       expectedCode: "api_error_413",
     },
     {
@@ -7267,7 +7268,19 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       expected:
         "Claude stopped: the prompt exceeds the model's context window. Run /compact or start a new thread.",
       expectedClass: "provider_error" as const,
+      expectedKind: "context_too_large",
       expectedCode: "api_error_400",
+    },
+    {
+      name: "rapid_refill_breaker",
+      isError: true,
+      result: "",
+      apiErrorStatus: undefined,
+      terminalReason: "rapid_refill_breaker" as const,
+      expected: "Claude stopped: the context refilled too quickly after compaction.",
+      expectedClass: "provider_error" as const,
+      expectedKind: "context_too_large",
+      expectedCode: "rapid_refill_breaker",
     },
     {
       name: "model version error rewritten by custom endpoint",
@@ -7328,6 +7341,7 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       assert.equal(terminal.status, "failed");
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.class, row.expectedClass);
+      assert.equal(terminal.failure.kind, "expectedKind" in row ? row.expectedKind : undefined);
       assert.equal(terminal.failure.code, row.expectedCode);
       if (row.expected !== undefined) assert.equal(terminal.failure.message, row.expected);
       else assert.isNotEmpty(terminal.failure.message);
@@ -7366,11 +7380,19 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       status: "failed" as const,
     },
     {
-      name: "completes an unlimited failed /compact",
+      name: "completes a /compact with nothing to compact",
       limited: false,
       compaction: "failed" as const,
       compact: true,
       status: "completed" as const,
+    },
+    {
+      name: "fails a /compact that Claude could not finish",
+      limited: false,
+      compaction: "failed" as const,
+      compact: true,
+      status: "failed" as const,
+      error: "Error during compaction: the model gave no summary.",
     },
     {
       name: "completes a successful limited /compact",
@@ -7386,8 +7408,9 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       compact: false,
       status: "completed" as const,
     },
-  ])("$name", ({ limited, compaction, compact, status }) =>
+  ])("$name", ({ limited, compaction, compact, status, ...row }) =>
     Effect.gen(function* () {
+      const error = "error" in row ? row.error : undefined;
       const h = yield* makeClaudeHarness();
       const resetsAt = 1791991200;
       const compactError =
@@ -7401,7 +7424,9 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         F.status(null, {
           compactResult: compaction,
           ...(compaction === "failed"
-            ? { compactError: limited ? compactError : "Not enough messages to compact." }
+            ? {
+                compactError: error ?? (limited ? compactError : "Not enough messages to compact."),
+              }
             : {}),
         }),
         F.informational("Compaction finished; turn continues."),
@@ -7443,7 +7468,11 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
           .some((e) => e.turnItem.type === "assistant_message"),
         !compact,
       );
-      if (terminal.status === "failed") {
+      if (terminal.status === "failed" && error !== undefined) {
+        assert.equal(terminal.failure.class, "provider_error");
+        assert.equal(terminal.failure.message, error);
+        assert.equal(terminal.failure.code, "compaction_failed");
+      } else if (terminal.status === "failed") {
         assert.equal(terminal.failure.class, "usage_limit");
         assert.equal(terminal.failure.message, compactError);
         assert.equal(
@@ -8589,6 +8618,10 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         assert.equal(terminal.failure.class, expectedClass);
         assert.equal(terminal.failure.code, "blocking_limit");
         assert.include(terminal.failure.message, expectedMessage);
+        assert.equal(
+          terminal.failure.kind,
+          expectedClass === "provider_error" ? "context_too_large" : undefined,
+        );
         if (expectedClass === "provider_error")
           assert.include(terminal.failure.message, "/compact");
       }).pipe(Effect.provide(layerAdapterTest)),

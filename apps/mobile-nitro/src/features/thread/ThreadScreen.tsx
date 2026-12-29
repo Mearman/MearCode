@@ -239,6 +239,7 @@ import {
   TimelineEntry,
   type TimelineRow,
 } from "./Timeline.tsx";
+import { ContextFailureCard } from "./ContextFailureCard.tsx";
 import { RunLivenessCard } from "./RunLivenessCard.tsx";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard.tsx";
 import {
@@ -1399,6 +1400,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             environmentId={environmentId}
           />
         ) : null}
+        {shell ? <ContextFailureCard thread={shell} /> : null}
         <QueueHoldCard key={`queue-hold:${threadRef.threadId}`} target={threadRef} />
         <WaitingRequestCards threadRef={threadRef} />
         <ChildThreadApprovals threadRef={threadRef} />

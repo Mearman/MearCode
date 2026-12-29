@@ -102,6 +102,7 @@ import {
   decodeQueuedThreadMessage,
   encodeQueuedThreadMessage,
   type QueuedThreadMessage,
+  waitedThreadMessage,
 } from "./thread-outbox-model";
 import { flushThreadOutbox, threadOutboxManager } from "./thread-outbox";
 import {
@@ -1577,7 +1578,7 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
       )
         .flat()
         .some((current) => current.messageId === message.messageId);
-      if (!alreadyQueued) await threadOutboxManager.enqueue(message);
+      if (!alreadyQueued) await threadOutboxManager.enqueue(waitedThreadMessage(message));
     }
     updateComposerDrafts((current) => {
       const restored = { ...current };

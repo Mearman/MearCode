@@ -497,6 +497,15 @@ export class ProviderAdapterTurnStartError extends Schema.TaggedError<ProviderAd
     cause: Schema.optional(Schema.Defect()),
     /** The agent received no part of the turn, so context staged for it is still unsent. */
     refusedBeforePrompt: Schema.optional(Schema.Boolean),
+    /** The provider refused the start because its usage limit is reached. */
+    usageLimit: Schema.optional(
+      Schema.Struct({
+        resetAt: Schema.NullOr(Schema.String),
+        /** Shown as they are, for a limit the adapter knows by name. */
+        code: Schema.optionalKey(Schema.String),
+        message: Schema.optionalKey(Schema.String),
+      }),
+    ),
   },
 ) {
   override get message(): string {
@@ -713,6 +722,12 @@ export interface ProviderAdapterTurnInput {
    * fails, fail the start without sending the prompt.
    */
   readonly onPromptOffer?: Effect.Effect<void, ProviderAdapterTurnStartError>;
+  /**
+   * Run once the provider refused the start, before any wait that delays the error. The error then
+   * settles the run, even if the event stream ends during that wait, unless the start is
+   * interrupted.
+   */
+  readonly onStartRefused?: Effect.Effect<void>;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
   readonly appContext?: ReadonlyArray<{

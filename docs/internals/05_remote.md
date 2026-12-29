@@ -78,6 +78,64 @@ through `/api/preview/tunnel` on the environment's own origin:
 - Tailscale supplies an endpoint for normal pairing; auth remains the environment's responsibility.
 - [SSH cleanup](../../packages/ssh/src/tunnel.ts) stops a remote server only if the launcher started
   it; a server discovered already running must survive client disconnect.
+- The launch script, the disconnect script and the desktop app on the host
+  ([DesktopHomeOwner.ts](../../apps/desktop/src/backend/DesktopHomeOwner.ts)) act on the same record
+  of a server and have to agree on its state. See [below](#states-of-a-server-launched-over-ssh).
 - Remote servers outlive client releases. Clients negotiate features via advertised capabilities
   rather than assuming version parity. Process replacement uses the
   [update protocol](./07_server-updates.md).
+
+## States of a server launched over SSH
+
+A launch gives its server an ID, `serve --launch-id`, and records it with the PID. A PID alone never
+says whose a server is: another process can get it, and a host wrapper can spawn the server instead of
+replacing itself, with either outliving the other. Which live processes are a record's server:
+
+1. If the record has an ID, all processes with that ID, whatever has the recorded PID. That includes a
+   server restarted by hand with the whole command, ID included.
+2. If there are none, the process with the recorded PID, but only if all of this holds:
+   - Not both have an ID. A released app writes and passes none, and a launch can be cut short before
+     it records its own.
+   - It runs the command of a launch with the record's port and this home. One started by hand usually does not.
+   - It is not in another managed record: none has its ID, and none that was written later names the
+     same PID or another process of that server. A PID has one process at a time, so the server of the
+     earlier record is gone.
+
+   Its ID then counts as the record's. If it has none, the server is that process and those below it
+   with the same command; the desktop app takes only that process.
+
+3. Otherwise the server is gone, and a disconnect signals nothing.
+
+| Record     | With its ID | At the recorded PID | Port, home and other records                                            | The record's server                                  |
+| ---------- | ----------- | ------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------- |
+| ID         | Alive       | Anything or nothing | Not looked at                                                           | The processes with its ID                            |
+| ID         | None        | Another ID          | Not looked at                                                           | None                                                 |
+| ID or none | None        | No ID               | Its port, this home, no other claim                                     | That process and those below it, from a released app |
+| None       |             | An ID               | Its port, this home, no other claim                                     | The processes with that ID                           |
+| ID or none | None        | An ID or none       | Another port or home                                                    | None                                                 |
+| ID or none | None        | An ID or none       | Claimed by another managed record: it has that ID, or was written later | None                                                 |
+| ID or none | None        | No server           | Not looked at                                                           | None                                                 |
+
+One case is not told apart. A released app's wrapper has died, so its record names no live process,
+while its server lives and has the PID in the older record of a dead server on the same port. That
+older record then claims it.
+
+The scripts in `packages/ssh` and `DesktopHomeOwner.ts` each implement this. The cases in
+`packages/ssh/src/testing.ts` run against both.
+
+The server's runtime record is what says that it has answered: it is written after the first answer
+and removed on a clean exit.
+
+| State                                                      | Disconnect                            | Launch                                                                                                            | Desktop app on the host         |
+| ---------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Starting: no runtime record                                | SIGTERM, then SIGKILL                 | Waits, then leaves it and marks it out of time; a newer app replaces it at once                                   | Leaves it                       |
+| Out of time: marked, no runtime record                     | SIGTERM, then SIGKILL                 | Waits once more, then replaces it if it has had its time; a newer app replaces it at once, an older one leaves it | SIGKILL; leaves a newer version |
+| Upgrading the database: its log says so, no runtime record | SIGTERM only, and fails while it runs | Leaves it; a newer app waits for the upgrade and then replaces it                                                 | Leaves it                       |
+| Answered, in time or late                                  | SIGTERM only, and fails while it runs | Reuses it; a newer app replaces it with SIGTERM, then SIGKILL                                                     | SIGTERM; leaves a newer version |
+| Answered, now silent                                       | SIGTERM only, and fails while it runs | Waits, then leaves it                                                                                             | SIGTERM; leaves a newer version |
+| Closing: runtime record, port refuses                      | SIGTERM only, and fails while it runs | Waits, then SIGKILL and starts another; another connection waits until the home is free                           | SIGTERM; leaves a newer version |
+
+Only a server that has never answered holds no work, so only that one may be killed without time to
+shut down. A server that another desktop launched is left alone by a disconnect and borrowed by a
+launch, which replaces it only when it is out of time. A disconnect ends this desktop's launches
+before it reads the record, since a launch that still runs could start a server afterwards.

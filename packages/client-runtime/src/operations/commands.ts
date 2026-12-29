@@ -1,5 +1,5 @@
 import { msg } from "gt-i18n";
-import { translatableMessage } from "../errors/translatable.ts";
+import { translatableMessage, withI18nMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
@@ -18,9 +18,11 @@ import {
 import type { ChatAttachment, UploadChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ThreadEnvMode } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
+  OrchestrationV2DispatchCommandError,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
@@ -47,6 +49,7 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -698,11 +701,86 @@ export const unarchiveThread = Effect.fn("EnvironmentCommands.unarchiveThread")(
   return yield* simpleThreadCommand("thread.unarchive", input);
 });
 
+const isOrchestrationDispatchCommandError = Schema.is(OrchestrationDispatchCommandError);
+const isOrchestrationV2DispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
+
+type SettleRefusal = "request" | "running" | "queued" | "background";
+
+const SETTLE_REFUSALS: ReadonlyArray<{
+  readonly refusal: SettleRefusal;
+  /** Matches older servers too, which put the thread id first. */
+  readonly serverText: RegExp;
+  readonly message: string;
+}> = [
+  {
+    refusal: "request",
+    serverText: /is waiting on an approval or question\. Answer it before settling\./u,
+    message: msg("This thread is waiting on an approval or question. Answer it before settling."),
+  },
+  {
+    refusal: "running",
+    serverText: /is still running\. Stop it before settling\./u,
+    message: msg("This thread is still running. Stop it before settling."),
+  },
+  {
+    refusal: "queued",
+    serverText: /has a queued message\. Send it or remove it from the queue before settling\./u,
+    message: msg(
+      "This thread has a queued message. Send it or remove it from the queue before settling.",
+    ),
+  },
+  {
+    refusal: "background",
+    serverText: /is still running background agents or commands, and settling would end them\./u,
+    message: msg(
+      "This thread is still running background agents or commands, and settling would end them. Wait for them to finish, open the thread to stop them, or snooze it instead.",
+    ),
+  },
+];
+
+const settleRefusalOf = (error: unknown) =>
+  isOrchestrationV2DispatchCommandError(error) || isOrchestrationDispatchCommandError(error)
+    ? SETTLE_REFUSALS.find(({ serverText }) => serverText.test(error.message))
+    : undefined;
+
+/** Whether work that ends, or that Stop ends, is what refused the settle. */
+export function settleRefusedByWork(error: unknown): boolean {
+  const refusal = settleRefusalOf(error)?.refusal;
+  return refusal === "running" || refusal === "background";
+}
+
+/** Localizes refused `thread.settle` errors, including older servers that prefix the thread id. */
+function localizeSettleThreadError<E>(error: E): E {
+  const refusal = settleRefusalOf(error);
+  return refusal !== undefined && error instanceof Error
+    ? withI18nMessage(error, refusal.message)
+    : error;
+}
+
 export const settleThread = Effect.fn("EnvironmentCommands.settleThread")(function* (
   input: SettleThreadInput,
 ) {
-  return yield* simpleThreadCommand("thread.settle", input);
+  return yield* simpleThreadCommand("thread.settle", input).pipe(
+    Effect.mapError(localizeSettleThreadError),
+  );
 });
+
+export interface SetSettleWhenFinishedInput extends ThreadCommandInput {
+  readonly enabled: boolean;
+  readonly stop?: boolean;
+}
+/** Settles the thread once its work ends, or stops that work first; `enabled: false` cancels it. */
+export const setSettleWhenFinished = Effect.fn("EnvironmentCommands.setSettleWhenFinished")(
+  function* (input: SetSettleWhenFinishedInput) {
+    return yield* dispatch({
+      type: "thread.settle-when-finished.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      enabled: input.enabled,
+      ...(input.stop === undefined ? {} : { stop: input.stop }),
+    }).pipe(Effect.mapError(localizeSettleThreadError));
+  },
+);
 
 export const pinThread = Effect.fn("EnvironmentCommands.pinThread")(function* (
   input: PinThreadInput,
