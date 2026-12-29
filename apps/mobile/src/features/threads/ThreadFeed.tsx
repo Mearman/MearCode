@@ -4822,9 +4822,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // The provisional row is not one of them: the message to open at arrives with the detail.
   const provisionalId = provisionalFeedMessageId(props.feed);
   const showsProvisionalRow = provisionalId !== null;
+  const cardOpen = useAtomValue(
+    environmentThreadDetails.cardOpenAtom(scopeThreadRef(props.environmentId, props.threadId)),
+  );
   if (openAnchorMessageId === undefined && props.feed.length > 0 && !showsProvisionalRow) {
     const lastUserMessage =
-      props.openAtLastUserMessage && !props.jumpToMessageId
+      props.openAtLastUserMessage && !props.jumpToMessageId && !cardOpen
         ? props.feed.findLast((entry) => entry.type === "message" && entry.message.role === "user")
         : undefined;
     setOpenAnchorMessageId(lastUserMessage?.type === "message" ? lastUserMessage.message.id : null);
@@ -5000,6 +5003,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ? undefined
           : true,
     restsAtEnd,
+    cardOpen,
     readLengths: () => ({
       header: headerSizeRef.current - provisionalSpaceRef.current + FEED_PADDING_TOP,
       footer: footerSizeRef.current,

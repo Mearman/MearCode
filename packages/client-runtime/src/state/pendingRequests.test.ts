@@ -572,7 +572,10 @@ describe("pending requests without their thread", () => {
           return lost ? Effect.fail({ _tag: "Lost" }) : card;
         },
       });
-      const { atoms, registry } = yield* mountAtoms(supervisor, waiting(secret.id, 1));
+      const { atoms, registry, shell, sequence } = yield* mountAtoms(
+        supervisor,
+        waiting(secret.id, 1),
+      );
       const failed = yield* Effect.forkChild(
         AtomRegistry.toStream(registry, atoms.loadFailedAtom(ref)).pipe(
           Stream.filter((value) => value),
@@ -589,6 +592,16 @@ describe("pending requests without their thread", () => {
         Stream.runHead,
       );
       expect(Option.getOrThrow(cards)[0]?.item).toMatchObject({ reason: "To publish" });
+
+      // The thread's own rows have the card now, and it still waits.
+      registry.set(sequence, 9);
+      expect(registry.get(atoms.waitingCardsAtom(ref))).toEqual([]);
+      expect(registry.get(atoms.cardOpenAtom(ref))).toBe(true);
+      registry.set(shell, {
+        environmentId: ref.environmentId,
+        id: threadId,
+      } as EnvironmentThreadShell);
+      expect(registry.get(atoms.cardOpenAtom(ref))).toBe(false);
     }),
   );
 

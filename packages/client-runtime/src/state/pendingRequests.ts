@@ -540,6 +540,13 @@ export function createPendingRequestAtoms<R, E>(input: {
     });
   });
 
+  const cardOpenAtomFamily = Atom.family((key: string) =>
+    Atom.make((get) => {
+      const read = get(readAtomFamily(key));
+      return read !== null && waitingCardRows(read).length > 0;
+    }),
+  );
+
   /** The requests that could not be loaded; a plain disconnect loses none. */
   const lostAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
@@ -607,6 +614,11 @@ export function createPendingRequestAtoms<R, E>(input: {
     answeredAtom: (ref: ScopedThreadRef) => answeredAtomFamily(threadKey(ref)),
     pendingRequestsAtom: (ref: ScopedThreadRef) => pendingRequestsAtomFamily(threadKey(ref)),
     waitingCardsAtom: (ref: ScopedThreadRef) => waitingCardsAtomFamily(threadKey(ref)),
+    /**
+     * Whether a secret or link card waits on the person. Unlike `waitingCardsAtom`, it stays true
+     * when the card moves from above the composer into the thread's own rows.
+     */
+    cardOpenAtom: (ref: ScopedThreadRef) => cardOpenAtomFamily(threadKey(ref)),
   };
 }
 

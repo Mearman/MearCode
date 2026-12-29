@@ -1673,6 +1673,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(threadRef),
   );
   const opening = useAtomValue(environmentThreadDetails.openingThreadAtom(threadRef));
+  const cardOpen = useAtomValue(environmentThreadDetails.cardOpenAtom(threadRef));
   const { height: screenHeight } = useScreenSize();
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.environment.platform.os ===
@@ -2031,6 +2032,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         provisionalId === null && presented.length > 0 ? listed.map(({ key }) => key) : [],
       hasMoreHistory,
       lastUserMessageKey: lastUserMessage?.key ?? null,
+      cardOpen,
       now: Date.now(),
     });
     // oxlint-disable-next-line react/set-state-in-effect -- The feed is built here for the native List, and only its built rows say what follows the message.
@@ -2048,7 +2050,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     }
     // Setup and pending rows can arrive before the feed; only its own rows decide the anchor.
     if (openAnchorKey === undefined && presented.length > 0 && feedItems === items) {
-      const anchor = openAtLastUserMessage ? lastUserMessage : undefined;
+      const anchor = openAtLastUserMessage && !cardOpen ? lastUserMessage : undefined;
       setOpenAnchorKey(anchor?.key ?? null);
       // The anchor reaches the list before its first rows, so it never paints the end first.
       if (anchor) return;
@@ -2216,6 +2218,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     };
   }, [
     activeWorkStartedAt,
+    cardOpen,
     embedWidth,
     environmentId,
     expandedGroups,
@@ -2344,7 +2347,8 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           ? { anchorItem: jumpAnchor }
           : openAnchorKey
             ? { anchorItem: { type: "user-message" as const, key: openAnchorKey } }
-            : provisionalAnchor
+            : // Android goes back to the end only with new rows, so the anchor is off before they load.
+              provisionalAnchor && !cardOpen
               ? { anchorItem: provisionalAnchor }
               : {})}
         {...(provisionalSpace > 0 && projection !== null
@@ -2369,6 +2373,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       jumpAnchor,
       openAnchorKey,
       provisionalAnchor,
+      cardOpen,
       provisionalSpace,
       projection,
       contentSidesLeft,

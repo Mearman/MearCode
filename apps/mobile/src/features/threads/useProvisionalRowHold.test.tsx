@@ -50,6 +50,7 @@ function openThread(initial: Partial<HoldInput> = {}) {
     rows,
     opensAtEnd: true,
     restsAtEnd: true,
+    cardOpen: false,
     readLengths: () => lengths,
     ...initial,
   };
@@ -115,6 +116,13 @@ it("leaves the list at its end when nothing loads below the message, or it was n
   await quick.render({});
   await quick.load({ earlier: 900, reply: 100, tools: 60 });
   expect(quick.scrollToKey).not.toHaveBeenCalled();
+});
+
+it("leaves the list at its end while a card waits on the person", async () => {
+  await using thread = openThread({ cardOpen: true });
+  await thread.read();
+  await thread.load({ earlier: 900, reply: 100, secret: 240 });
+  expect(thread.scrollToKey).not.toHaveBeenCalled();
 });
 
 it("leaves a thread that opens at the last user message to that", async () => {

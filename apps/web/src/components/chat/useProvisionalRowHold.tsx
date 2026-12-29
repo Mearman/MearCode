@@ -45,7 +45,7 @@ export function useProvisionalRowHold(input: {
   /** The message while the provisional row stands in for it, else null. */
   readonly provisionalId: MessageId | null;
   readonly rows: ReadonlyArray<{ readonly id: string }>;
-  /** False where something else decides the position: a restore, a citation, a sent message. */
+  /** False where something else decides the position: a restore, a citation, a sent message, an open card. */
   readonly enabled: boolean;
   /** The list follows its end, or does again once the reader went back there. */
   readonly following: boolean;

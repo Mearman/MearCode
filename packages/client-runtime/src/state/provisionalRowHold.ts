@@ -44,7 +44,8 @@ const ROWS_THAT_FILL_A_VIEWPORT = 40;
 /**
  * The next anchor, and the blank space above the first row: a viewport of it, none, or what is
  * left of it. A message read as a provisional row stays anchored once its thread loads if anything
- * is listed after it.
+ * is listed after it, unless a card waits on the person: that moves from above the composer to
+ * below the message, where holding the message would leave it out of view.
  */
 export function stepProvisionalAnchor<Type extends string>(input: {
   readonly anchor: ProvisionalAnchor<Type> | null;
@@ -54,6 +55,7 @@ export function stepProvisionalAnchor<Type extends string>(input: {
   readonly loadedKeys: ReadonlyArray<string>;
   readonly hasMoreHistory: boolean;
   readonly lastUserMessageKey: string | null;
+  readonly cardOpen: boolean;
   readonly now: number;
 }): { readonly anchor: ProvisionalAnchor<Type> | null; readonly space: "full" | "none" | "keep" } {
   const { anchor, provisional, loadedKeys, lastUserMessageKey, now } = input;
@@ -68,14 +70,18 @@ export function stepProvisionalAnchor<Type extends string>(input: {
   }
   if (anchor === null || loadedKeys.length === 0) return { anchor, space: "keep" };
   if (anchor.loadedWith !== undefined) {
-    return { anchor: anchor.loadedWith === lastUserMessageKey ? anchor : null, space: "keep" };
+    const holds = !input.cardOpen && anchor.loadedWith === lastUserMessageKey;
+    return { anchor: holds ? anchor : null, space: "keep" };
   }
   const index = loadedKeys.indexOf(anchor.key);
   if (index < 0 || now - anchor.shownAt < PROVISIONAL_ROW_READ_MS) {
     return { anchor: null, space: "none" };
   }
   return {
-    anchor: index < loadedKeys.length - 1 ? { ...anchor, loadedWith: lastUserMessageKey } : null,
+    anchor:
+      index < loadedKeys.length - 1 && !input.cardOpen
+        ? { ...anchor, loadedWith: lastUserMessageKey }
+        : null,
     space: !input.hasMoreHistory && index < ROWS_THAT_FILL_A_VIEWPORT ? "full" : "none",
   };
 }

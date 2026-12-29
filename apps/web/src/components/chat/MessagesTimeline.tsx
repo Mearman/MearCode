@@ -18,7 +18,7 @@ import {
   type ThreadHistoryAutoLoadViewport,
   type ThreadHistoryGapSeam,
 } from "@t3tools/client-runtime/state/threads";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
@@ -192,6 +192,7 @@ import { useProvisionalRowHold } from "./useProvisionalRowHold";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { serverEnvironment } from "../../state/server";
 
 function timelineListStateFor(identity: string): {
@@ -210,6 +211,7 @@ function timelineListStateFor(identity: string): {
   };
 }
 
+const NO_CARD_ATOM = Atom.make(false);
 const TIMELINE_LIST_HEADER = <div className="h-3 sm:h-4" />;
 const TIMELINE_LIST_FADE_HEADER = (
   <div className="h-[var(--workspace-titlebar-scroll-fade-height)]" />
@@ -985,6 +987,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   ) {
     setHeldOpeningTarget(null);
   }
+  // An open card moves from above the composer to below the message, so the list stays at its end.
+  const cardOpen = useAtomValue(
+    citationThreadRef ? environmentThreadDetails.cardOpenAtom(citationThreadRef) : NO_CARD_ATOM,
+  );
   const provisionalHold = useProvisionalRowHold({
     listRef,
     viewport: attachedViewport,
@@ -993,6 +999,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     rows,
     enabled:
       !opensAwayFromEnd &&
+      !cardOpen &&
       liveFollowEnabled &&
       !findActive &&
       citationRequest === null &&

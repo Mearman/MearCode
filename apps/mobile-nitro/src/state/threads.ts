@@ -118,6 +118,7 @@ export const environmentThreadDetails = {
   ...threadDetails,
   pendingRequestsAtom: pendingRequestAtoms.pendingRequestsAtom,
   waitingCardsAtom: pendingRequestAtoms.waitingCardsAtom,
+  cardOpenAtom: pendingRequestAtoms.cardOpenAtom,
   ...createOpeningThreadAtoms({
     threadShellAtom: (ref) => environmentThreadShells.threadShellAtom(ref),
     detail: threadDetails,
