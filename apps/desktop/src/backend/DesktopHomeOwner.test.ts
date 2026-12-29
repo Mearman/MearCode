@@ -8,6 +8,7 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
+import { ownershipCases } from "@t3tools/ssh/testing";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -145,6 +146,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer", () => {
         yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
         yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
         yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+        yield* fs.writeFileString(`${home}/ssh-launch/key/port`, "3999\n");
         yield* writeRuntime("0.0.1");
         assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
         assert.isNull(owner.exitCode ?? owner.signalCode);
@@ -380,6 +382,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
           yield* fs.makeDirectory(launchDir, { recursive: true });
           yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
           yield* fs.writeFileString(`${launchDir}/pid`, `${child.pid}\n`);
+          yield* fs.writeFileString(`${launchDir}/port`, "3999\n");
           // Left from the server before it, which had the same PID and ran out of time.
           yield* fs.writeFileString(`${launchDir}/server-id`, `${child.pid} 1700000000-2\n`);
           yield* fs.writeFileString(`${launchDir}/starting`, `${child.pid} 0.0.0 0 timed-out\n`);
@@ -395,6 +398,45 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
   );
 });
 
+describe("DesktopHomeOwner.sshServerProcesses", () => {
+  it.each(ownershipCases)("finds the server of a record with $name", ({ processes, records }) => {
+    const names = [...Object.keys(processes), "gone"];
+    const pidOf = (name: string) => names.indexOf(name) + 2;
+    const running = Object.entries(processes).map(([name, { launchId, elsewhere }]) => ({
+      pid: pidOf(name),
+      port: elsewhere === "port" ? "3999" : "3773",
+      home: elsewhere === "home" ? "/home/me/.t3-dev" : "/home/me/.t3",
+      launchId,
+    }));
+    const parents = new Map(
+      Object.entries(processes).map(([name, { below }]) => [
+        pidOf(name),
+        below === undefined ? 1 : pidOf(below),
+      ]),
+    );
+    const written = records.map((record, index) => ({
+      pid: pidOf(record.pid),
+      writtenAt: index,
+      port: "3773",
+      launchId: record.launchId,
+    }));
+    for (const [index, record] of written.entries()) {
+      const found = DesktopHomeOwner.sshServerProcesses(
+        record,
+        written.filter((other) => other !== record),
+        "/home/me/.t3",
+        running,
+        parents,
+      );
+      // Of a server without an ID, this app takes only the recorded process.
+      const server = (records[index]?.server ?? []).filter(
+        (name) => processes[name]?.launchId !== undefined || pidOf(name) === record.pid,
+      );
+      assert.deepEqual(found.toSorted(), server.map(pidOf).toSorted(), records[index]?.key);
+    }
+  });
+});
+
 describe("DesktopHomeOwner.awaitHomeAvailable", () => {
   it.live("reclaims a server launched over SSH that records itself while startup waits", () =>
     withTempHome((userdata) =>
@@ -406,6 +448,7 @@ describe("DesktopHomeOwner.awaitHomeAvailable", () => {
         yield* fs.makeDirectory(`${home}/ssh-launch/key`, { recursive: true });
         yield* fs.writeFileString(`${home}/ssh-launch/key/managed`, "managed\n");
         yield* fs.writeFileString(`${home}/ssh-launch/key/pid`, `${owner.pid}\n`);
+        yield* fs.writeFileString(`${home}/ssh-launch/key/port`, "3999\n");
         const runtime = JSON.stringify({
           version: 1,
           pid: owner.pid,
