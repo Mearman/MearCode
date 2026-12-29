@@ -102,6 +102,9 @@ export function installThreadPopoutNavigation(router: AnyRouter): void {
             previous !== undefined && !matchesThread(previous.pathname, threadRef)
               ? previous
               : router.buildLocation({ to: "/" });
+          // On a history traversal the router still compares commits with the page we just left.
+          // Refresh the comparison so restoring that page actually replaces the detached entry.
+          router.updateLatestLocation();
           return commit({ ...fallback, replace: true, resetScroll: false, ignoreBlocker: true });
         }
       }
