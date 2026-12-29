@@ -1,0 +1,207 @@
+// Temporary, not for merge: gives the checks a scripted agent for each kind of request, and a server whose reads can be held or failed by a file.
+import * as NodeFS from "node:fs";
+
+const patch = (path: string, pairs: ReadonlyArray<readonly [string, string]>, tail = "", head = "") => {
+  let text = NodeFS.readFileSync(path, "utf8");
+  for (const [from, to] of pairs) {
+    if (text.split(from).length !== 2) throw new Error(`${path} changed: ${from.slice(0, 60)}`);
+    text = text.replace(from, () => to);
+  }
+  NodeFS.writeFileSync(path, head + text + tail);
+};
+
+// Each server command on a connection of its own.
+const file = "scripts/mobile-behavior/environment.ts";
+const source = NodeFS.readFileSync(file, "utf8");
+const start = source.indexOf("  const ticket = yield* http");
+const client = "  const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));\n";
+const end = source.indexOf(client);
+const exported = "    origin,\n    environmentId,\n";
+if (start < 0 || end < start || !source.includes(exported)) throw new Error("environment.ts changed");
+NodeFS.writeFileSync(
+  file,
+  `${source.slice(0, start)}  const connect = Effect.gen(function* () {
+${source.slice(start, end)}  return yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+  });
+  const client: any = new Proxy({}, {
+    get: (_, method: string) => (payload: any) =>
+      Effect.scoped(Effect.flatMap(connect, (live: any) => live[method](payload))),
+  });
+${source.slice(end + client.length)}`.replace(exported, `${exported}    client,\n    shellAll: shell,\n    projectId,\n`),
+);
+
+const gate = `
+function tmpGate(name: string): Effect.Effect<void> {
+  return Effect.suspend(() =>
+    TmpFS.existsSync(\`\${process.env.T3_CHECK_CONTROL}/\${name}\`)
+      ? Effect.sleep("200 millis").pipe(Effect.andThen(tmpGate(name)))
+      : Effect.void,
+  );
+}
+`;
+const fs = 'import * as TmpFS from "node:fs";\n';
+patch(
+  "apps/server/src/ws.ts",
+  [
+    [
+      "Effect.andThen(subscribeOrchestrationV2Thread(input, providers.preloadAdapter)),",
+      'Effect.andThen(tmpGate("hold-thread")),\n            Effect.andThen(subscribeOrchestrationV2Thread(input, providers.preloadAdapter)),',
+    ],
+    [
+      "Effect.andThen(readPendingRequests(threadManagement, input)),",
+      "Effect.andThen(tmpRead(input)),\n          Effect.andThen(readPendingRequests(threadManagement, input)),",
+    ],
+  ],
+  `${gate}
+function tmpRead(input: { readonly requestId?: unknown }): Effect.Effect<void, any> {
+  const kind = input.requestId === undefined ? "list" : "byid";
+  return tmpGate(\`hold-\${kind}\`).pipe(
+    Effect.andThen(
+      Effect.suspend(() =>
+        TmpFS.existsSync(\`\${process.env.T3_CHECK_CONTROL}/fail-\${kind}\`)
+          ? Effect.fail(new Error("Check: this read is made to fail."))
+          : Effect.void,
+      ),
+    ),
+  );
+}
+`,
+  fs,
+);
+patch(
+  "apps/server/src/orchestration-v2/http.ts",
+  [
+    [
+      "      return yield* threadManagement.getThreadSnapshot(threadId).pipe(",
+      '      yield* tmpGate("hold-thread");\n      return yield* threadManagement.getThreadSnapshot(threadId).pipe(',
+    ],
+    [
+      "        return yield* threadManagement\n          .getThreadSnapshotWindow(threadId, {",
+      '        yield* tmpGate("hold-thread");\n        return yield* threadManagement\n          .getThreadSnapshotWindow(threadId, {',
+    ],
+  ],
+  gate,
+  fs,
+);
+
+patch(
+  "scripts/mobile-behavior/fake-fx.ts",
+  [
+    ["http: true, sse: true, acp: true", "http: false, sse: false, acp: false"],
+    [
+      "      return reply({ sessionId, configOptions, modes });",
+      "      servers.set(sessionId, params.mcpServers);\n      return reply({ sessionId, configOptions, modes });",
+    ],
+    [
+      "      return reply({ configOptions, modes });",
+      "      servers.set(sessionId, params.mcpServers);\n      return reply({ configOptions, modes });",
+    ],
+    [
+      "  const messageId = `${sessionId}-m${turn}`;\n",
+      "  const messageId = `${sessionId}-m${turn}`;\n  const wanted = /\\[\\[chk:([a-z-]+)\\]\\]/.exec(prompt)?.[1];\n  if (wanted !== undefined) {\n    await streamText(sessionId, `RESULT ${JSON.stringify(await runCheck(sessionId, wanted, turn))}`, 0, messageId);\n    return { stopReason: cancelled.has(sessionId) ? \"cancelled\" : \"end_turn\" };\n  }\n",
+    ],
+  ],
+  `
+const servers = new Map<string, any>();
+
+/** Calls one of the server's own tools through the MCP bridge it gives the agent. */
+async function callTool(sessionId: string, name: string, args: object): Promise<any> {
+  const own = (servers.get(sessionId) ?? []).find((server: any) => server.name === "t3-code");
+  if (own?.command === undefined) throw new Error("No tool server was given");
+  const child = CheckProcess.spawn(own.command, own.args, {
+    env: { ...process.env, ...Object.fromEntries(own.env.map((entry: any) => [entry.name, entry.value])) },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const waiting = new Map<number, (message: any) => void>();
+  NodeReadline.createInterface({ input: child.stdout! }).on("line", (line) => {
+    const message = JSON.parse(line);
+    waiting.get(message.id)?.(message);
+  });
+  let id = 0;
+  const ask = (method: string, params: object) =>
+    new Promise<any>((resolve) => {
+      waiting.set(++id, resolve);
+      child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n");
+    });
+  try {
+    await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "check", version: "0.0.0" } });
+    child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\\n");
+    const listed = (await ask("tools/list", {})).result.tools.map((tool: any) => tool.name);
+    const answer = await (listed.includes(name)
+      ? ask("tools/call", { name, arguments: args })
+      : ask("tools/call", { name: "tool_call", arguments: { name, arguments: args } }));
+    return answer.error ?? answer.result.structuredContent ?? answer.result.content;
+  } finally {
+    child.kill();
+  }
+}
+
+export const LONG = Array.from({ length: 900 }, (_, index) => \`part-\${index}\`).join(" ") + " TAIL-OF-THE-TEXT";
+
+const elicit = (sessionId: string, text: string) =>
+  request("elicitation/create", {
+    sessionId,
+    mode: "form",
+    message: text,
+    requestedSchema: { type: "object", properties: { choice: { type: "string", title: "Option", description: text, enum: ["First", "Second"] } }, required: ["choice"] },
+  }).then((reply) => (reply.result as any)?.content ?? reply.result ?? null);
+
+const permit = (sessionId: string, toolCallId: string, command: string) =>
+  request("session/request_permission", {
+    sessionId,
+    toolCall: { toolCallId, kind: "execute", status: "pending", title: command, rawInput: { command } },
+    options: [
+      { optionId: "allow", name: "Allow once", kind: "allow_once" },
+      { optionId: "reject", name: "Reject", kind: "reject_once" },
+    ],
+  }).then((reply) => (reply.result as any)?.outcome ?? null);
+
+const askSecret = (sessionId: string) =>
+  callTool(sessionId, "request_secret", { label: "Check token", reason: "Needed for the check.", timeoutMs: 3_600_000 });
+
+async function runCheck(sessionId: string, wanted: string, turn: number): Promise<any> {
+  const id = \`\${sessionId}-check-\${turn}\`;
+  switch (wanted) {
+    case "question":
+      return elicit(sessionId, "Which option should I use?");
+    case "question-long":
+      return elicit(sessionId, LONG);
+    case "approval-long":
+      return permit(sessionId, id, \`echo \${LONG}\`);
+    case "approval-busy": {
+      let open = true;
+      const answer = permit(sessionId, id, "echo busy").finally(() => (open = false));
+      for (let index = 0; open && index < 3000; index++) {
+        const toolCallId = \`\${id}-read-\${index}\`;
+        update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: \`Read file \${index}\`, kind: "read", status: "pending", rawInput: {} });
+        update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+        await sleep(400);
+      }
+      return answer;
+    }
+    case "secret": {
+      const { status } = await askSecret(sessionId);
+      return { status };
+    }
+    case "secret-long": {
+      // Paragraphs taller than any phone, so the person's message and the card never fit together.
+      await streamText(sessionId, Array.from({ length: 40 }, (_, index) => \`Paragraph \${index + 1} of what was done before the token was needed.\\n\\n\`).join(""), 0, \`\${id}-text\`);
+      const { status } = await askSecret(sessionId);
+      return { status };
+    }
+    case "link":
+      return callTool(sessionId, "t3_environment_link", { hint: "build box", reason: "To run the build there." });
+    case "both": {
+      const [choice, secret] = await Promise.all([elicit(sessionId, "Which option should I use?"), askSecret(sessionId)]);
+      return { choice, secret: secret.status };
+    }
+  }
+  throw new Error(\`No check named \${wanted}\`);
+}
+`,
+  'import * as CheckProcess from "node:child_process";\n',
+);
+// The agent starts at the end of its file, before the tables above exist.
+patch("scripts/mobile-behavior/fake-fx.ts", [
+  ["if (import.meta.main) main(process.argv.slice(2));\n", ""],
+], "\nif (import.meta.main) main(process.argv.slice(2));\n");
