@@ -694,7 +694,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         expect(created).toContain("Created the machine identity key");
         expect(unreadable).toContain("could not be read");
         // The loop after a fault only reads, so a machine that never had a key gets none from it.
-        expect(unreadable).toContain("Restore the file");
+        expect(unreadable).toContain("restore the file from a backup");
         expect(unreadable).toContain("restart the server");
         expect(rest).toEqual([]);
       }),
