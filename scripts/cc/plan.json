@@ -6,6 +6,11 @@
       "dist": "",
       "only": "^(339 waiting|300)",
       "desktop": true
+    },
+    {
+      "name": "339m",
+      "dist": "now",
+      "only": "339 model"
     }
   ],
   "dist": [],
