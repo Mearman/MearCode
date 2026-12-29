@@ -12,6 +12,7 @@ import {
   turnItemFoldReplyEntry,
   type TurnFoldReplyEntry,
 } from "@t3tools/shared/turnFoldReplies";
+import { firstRunMessage } from "@t3tools/shared/threadConversation";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -1313,6 +1314,9 @@ function messagesForBoundedProjection(
     if (run.delegatedCompletion?.delivery?.messageId !== undefined) {
       retainedMessageIds.add(String(run.delegatedCompletion.delivery.messageId));
     }
+    // It names the run's schedule once the prompt item is off the window.
+    const first = run.freshContext === true ? firstRunMessage(run, projection.messages) : undefined;
+    if (first !== undefined) retainedMessageIds.add(String(first.id));
     const runId = String(run.id);
     if (!latestAssistantRunIds.has(runId) && !turnItemRunIds.has(runId)) continue;
     retainedMessageIds.add(String(run.userMessageId));

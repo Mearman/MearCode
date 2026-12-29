@@ -7808,11 +7808,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
           const loadedRunIds = new Set<string>();
           const activeOrQueuedRunIds: string[] = [];
+          const freshRunIds: string[] = [];
           const latestAssistantRunIds = new Set<string>();
           let latestRun: (typeof runs)[number] | undefined;
           for (const run of runs) {
             loadedRunIds.add(run.id);
             wantedMessageIds.add(run.userMessageId);
+            if (run.freshContext === true) freshRunIds.push(run.id);
             if (run.delegatedCompletion?.delivery?.messageId !== undefined) {
               wantedMessageIds.add(run.delegatedCompletion.delivery.messageId);
             }
@@ -7883,6 +7885,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ON message.run_id = active_run.value
                   WHERE message.thread_id = ${threadId}
                     AND (message.role = 'user' OR message.streaming = 1)
+                `);
+          }
+          // The first message names the run's schedule, and a steer can have replaced userMessageId.
+          if (freshRunIds.length > 0) {
+            branches.push(sql`
+                  SELECT message.payload_json, message.created_at, message.message_id
+                  FROM json_each(${encodeIdList(freshRunIds)}) AS fresh_run
+                  CROSS JOIN orchestration_v2_projection_messages AS message
+                    ON message.message_id = (
+                      SELECT candidate.message_id
+                      FROM orchestration_v2_projection_messages AS candidate
+                        INDEXED BY orchestration_v2_projection_messages_run_idx
+                      WHERE candidate.run_id = fresh_run.value
+                        AND candidate.thread_id = ${threadId}
+                        AND candidate.role = 'user'
+                      ORDER BY candidate.created_at ASC, candidate.message_id ASC
+                      LIMIT 1
+                    )
+                  WHERE message.thread_id = ${threadId}
                 `);
           }
           branches.push(sql`
