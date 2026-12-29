@@ -16,7 +16,8 @@ const OLD_FILE = "thread-outbox.json";
 /** Stands in for the device: `start` is the app after a restart. */
 const device = (stored: Record<string, string>) => {
   const disk = new Map(Object.entries(stored));
-  const failing = new Set<"write" | "remove">();
+  /** `ignore-remove` is Android, where a delete that fails still resolves. */
+  const failing = new Set<"write" | "remove" | "ignore-remove">();
   const files = cacheOutboxFiles(() => ({
     readCacheFile: async (name) => disk.get(name),
     writeCacheFile: async (name, text) => {
@@ -25,6 +26,7 @@ const device = (stored: Record<string, string>) => {
     },
     removeCacheFiles: async (name) => {
       if (failing.has("remove")) throw new Error("not permitted");
+      if (failing.has("ignore-remove")) return;
       disk.delete(name);
     },
   }));
@@ -114,17 +116,17 @@ it.effect("moves the chats that the version before stored into the shared outbox
   }),
 );
 
-it.effect(
-  "lists the chats of an old file that cannot be removed, and brings none of them back",
-  () =>
+it.effect.each(["remove", "ignore-remove"] as const)(
+  "lists the chats of an old file that stays, and brings none of them back (%s)",
+  (how) =>
     Effect.gen(function* () {
       const odd = oldChat("odd", { workspaceMode: "from-another-version" });
       const { disk, failing, start } = device(oldFile([odd, ...chats]));
-      failing.add("remove");
+      failing.add(how);
       const { store, chats: storage } = start();
-      expect(yield* load(storage)).toEqual(chats);
-      // Sent, and deleted from the notice about what cannot be read.
       const listed = yield* load(storage);
+      expect(listed).toEqual(chats);
+      // Sent, and deleted from the notice about what cannot be read.
       yield* Effect.promise(() => storage.save(listed.slice(1)));
       yield* store.settleUnreadable(["command-odd"], "delete");
 
@@ -135,6 +137,22 @@ it.effect(
       expect(yield* load(start().chats)).toEqual(chats.slice(1));
       expect([...disk.keys()]).toEqual(["command-outbox.json"]);
     }),
+);
+
+it.effect("names an unreadable file shortly, and does not bring it back once deleted", () =>
+  Effect.gen(function* () {
+    const { failing, start } = device({ [OLD_FILE]: `{ cut off ${"x".repeat(5000)}` });
+    failing.add("ignore-remove");
+    const { store, chats: storage } = start();
+    yield* load(storage);
+    const { unreadable } = yield* store.update((stored) => stored);
+    expect(unreadable).toHaveLength(1);
+    expect(unreadable[0]!.id.length).toBeLessThan(40);
+    yield* store.settleUnreadable([unreadable[0]!.id], "delete");
+    const restarted = start();
+    yield* load(restarted.chats);
+    expect((yield* restarted.store.update((stored) => stored)).unreadable).toEqual([]);
+  }),
 );
 
 it.effect("keeps the old file while the shared outbox cannot be written", () =>
