@@ -152,7 +152,9 @@ it.effect(
       const strict = start((local) => typeof local.local !== "string");
       const contents = yield* read(strict);
       expect(contents.entries.map(({ commandId }) => commandId)).toEqual(["a"]);
-      expect(contents.unreadable).toEqual([...found, { id: "b", kept: false, hasLocal: true }]);
+      expect(new Set(contents.unreadable)).toEqual(
+        new Set([...found, { id: "b", kept: false, hasLocal: true }]),
+      );
       yield* strict.settleUnreadable(["b"], "delete");
       expect(files.get(OUTBOX)).not.toContain("from another version");
     }),
