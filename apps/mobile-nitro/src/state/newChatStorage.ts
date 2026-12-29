@@ -3,7 +3,6 @@ import {
   type CommandOutboxFiles,
   type CommandOutboxStoreShape,
   encodeUnsentMessage,
-  outboxIdentityOf,
   unsentMessageEntry,
   unsentMessageOf,
 } from "@t3tools/client-runtime/platform";
@@ -26,8 +25,6 @@ import { SavedDraftAttachment } from "./savedDraftAttachment.ts";
 
 /** Where versions before the shared outbox kept every chat. */
 const OLD_FILE = "thread-outbox.json";
-/** The ids of what was moved out of it, for as long as it cannot be removed. */
-const IMPORTED_FILE = "thread-outbox-imported.json";
 
 /** What the shared outbox has no field for and keeps as it is. */
 const localFields = {
@@ -73,9 +70,6 @@ const decodeOldFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ chats: Schema.Array(Schema.Unknown) })),
 );
 const decodeOldChat = Schema.decodeUnknownOption(QueuedNewChat);
-const ImportedIds = Schema.fromJsonString(Schema.Array(Schema.String));
-const decodeImported = Schema.decodeUnknownOption(ImportedIds);
-const encodeImported = Schema.encodeSync(ImportedIds);
 
 const storedChat = (chat: QueuedNewChat) => ({
   type: "new-thread-draft" as const,
@@ -120,39 +114,22 @@ const readOldRecord = (raw: unknown): ReadonlyArray<unknown> | undefined =>
 /** The unsent new chats among the entries of the outbox that all stored actions share. */
 export function createNewChatStorage(store: CommandOutboxStoreShape, files: CommandOutboxFiles) {
   /**
-   * Moves the old file into the outbox, once. What was moved is noted before anything is listed, so
-   * a file that cannot be removed brings nothing back that was sent or deleted since. A chat that
-   * cannot be read is stored as it is. The outbox tells the person of it, and each start tries it
-   * again.
+   * Moves the old file into the outbox, once: the store remembers what it took, so a file that stays
+   * brings nothing back. A chat that cannot be read is stored as it is. The outbox tells the person
+   * of it, and each start tries it again.
    */
   const importOldFile = async () => {
     const text = await files.read(OLD_FILE);
-    if (text !== null) {
-      const imported = decodeImported((await files.read(IMPORTED_FILE)) ?? "[]").pipe(
-        Option.getOrElse((): ReadonlyArray<string> => []),
-      );
-      const known = new Set(imported);
-      const raws =
+    if (text === null) return;
+    await Effect.runPromise(
+      store.importEntries(
         text.trim() === ""
           ? []
-          : Option.getOrElse(chatsInOldFile(text), (): ReadonlyArray<unknown> => [text]);
-      const added = raws.filter((raw) => !known.has(outboxIdentityOf(raw)));
-      if (added.length > 0) {
-        await Effect.runPromise(store.importEntries(added));
-        await files.write(
-          IMPORTED_FILE,
-          encodeImported([...imported, ...added.map(outboxIdentityOf)]),
-        );
-      }
-      try {
-        await files.remove(OLD_FILE);
-      } catch {
-        // The next start tries again.
-        return;
-      }
-    }
-    // Only an old file needs the note. One that is left does no harm.
-    await files.remove(IMPORTED_FILE).catch(() => undefined);
+          : Option.getOrElse(chatsInOldFile(text), (): ReadonlyArray<unknown> => [text]),
+      ),
+    );
+    // Android reports success for a file that it could not remove, and each start tries again.
+    await files.remove(OLD_FILE).catch(() => undefined);
   };
 
   return {
