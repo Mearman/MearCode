@@ -1,0 +1,201 @@
+name: Temporary client check for 191
+on:
+  push:
+    branches: [tmp/n191-client-check]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-191-${{ github.sha }}
+env:
+  T3CODE_ENVIRONMENT_LABEL: Test machine
+  T3CODE_TELEMETRY_ENABLED: "false"
+  CHECK_ROOT: /tmp/check
+jobs:
+  android:
+    name: Android ${{ matrix.app }} ${{ matrix.rev }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [expo, nitro]
+        rev: [head]
+    env:
+      CHECK_APP: ${{ matrix.app }}
+      CHECK_REV: ${{ matrix.rev }}
+      CHECK_PLATFORM: android
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_PUBLIC_T3_BEHAVIOR_PROBE: "1"
+      SENTRY_DISABLE_AUTO_UPLOAD: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL; df -h / | tail -1
+      - id: key
+        run: |
+          rev=HEAD
+          echo "tree=$(git rev-parse "${rev}:apps" | cut -c1-12)-$(git rev-parse "${rev}:packages" | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: done
+        with:
+          path: app.apk
+          key: tmp-191-android-${{ matrix.app }}-${{ steps.key.outputs.tree }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: matrix.app == 'nitro'
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/${{ matrix.app == 'nitro' && 'mobile-nitro' || 'mobile' }}... --filter=@t3tools/scripts... --filter=t3...
+          save-pnpm-store: false
+      - name: Build
+        if: steps.done.outputs.cache-hit != 'true'
+        run: |
+          if [ "$CHECK_APP" = expo ]; then
+            export JAVA_HOME="$JAVA_HOME_21_X64"
+            cd apps/mobile && vp exec expo prebuild --clean --platform android --no-install
+            abi=-PreactNativeArchitectures=x86_64
+          else
+            export JAVA_HOME="$JAVA_HOME_17_X64"
+            sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+            cd apps/mobile-nitro && vp run prepare:native
+            abi=-PnitroUIAbis=x86_64
+          fi
+          (cd android && ./gradlew --no-daemon :app:assembleRelease "$abi" > "$RUNNER_TEMP/gradle.log" 2>&1) || { grep -n -A12 "went wrong\|error:" "$RUNNER_TEMP/gradle.log" | head -60; tail -40 "$RUNNER_TEMP/gradle.log"; exit 1; }
+          cp "$(find android/app/build/outputs/apk/release -name '*.apk' | head -1)" "$GITHUB_WORKSPACE/app.apk"
+          rm -rf android/app/build android/app/.cxx
+          cd "$GITHUB_WORKSPACE"
+          git checkout -q "$GITHUB_SHA" -- apps packages
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.done.outputs.cache-hit != 'true'
+        with:
+          path: app.apk
+          key: tmp-191-android-${{ matrix.app }}-${{ steps.key.outputs.tree }}
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          s="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$s/sdkmanager" --install "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" > /dev/null
+          echo no | "$s/avdmanager" create avd -n check -k "system-images;android-35;google_apis;x86_64" -d pixel_7
+          nohup "$ANDROID_HOME/emulator/emulator" -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 180 "$ANDROID_HOME/platform-tools/adb" wait-for-device || { cat emulator.log; exit 1; }
+          timeout 400 bash -c 'until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -40 emulator.log; exit 1; }
+          "$ANDROID_HOME/platform-tools/adb" install -g app.apk
+      - name: Check
+        run: |
+          mkdir -p "$CHECK_ROOT/out"; timeout -k 10 1500 node scripts/tmp-191-mobile.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-${{ matrix.app }}-${{ matrix.rev }}
+          path: /tmp/check/out/shots
+          retention-days: 3
+  ios-build:
+    name: Build iOS ${{ matrix.app }}
+    # Nitro UI needs Xcode 27; a simulator is never booted on this image.
+    runs-on: ${{ matrix.app == 'nitro' && 'xcode-27' || 'macos-26' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [expo, nitro]
+    env:
+      CHECK_APP: ${{ matrix.app }}
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_PUBLIC_T3_BEHAVIOR_PROBE: "1"
+      SENTRY_DISABLE_AUTO_UPLOAD: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: key
+        run: echo "tree=$(git rev-parse HEAD:apps | cut -c1-12)-$(git rev-parse HEAD:packages | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: done
+        with:
+          path: app.tgz
+          key: tmp-191-ios-${{ matrix.app }}-${{ steps.key.outputs.tree }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: matrix.app == 'nitro' && steps.done.outputs.cache-hit != 'true'
+      - uses: ./.github/actions/setup-ci-deps
+        if: steps.done.outputs.cache-hit != 'true'
+        with:
+          install-args: --filter=@t3tools/${{ matrix.app == 'nitro' && 'mobile-nitro' || 'mobile' }}... --filter=@t3tools/scripts...
+          save-pnpm-store: false
+      - name: Build
+        if: steps.done.outputs.cache-hit != 'true'
+        run: |
+          xcodebuild -version
+          if [ "$CHECK_APP" = expo ]; then
+            cd apps/mobile && vp exec expo prebuild --clean --platform ios --no-install
+            (cd ios && pod install)
+            project=(-workspace ios/T3Code.xcworkspace -scheme T3Code)
+          else
+            cd apps/mobile-nitro && vp run prepare:native
+            project=(-project ios/ReactNitro.xcodeproj -scheme ReactNitro CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO)
+          fi
+          xcodebuild "${project[@]}" -configuration Release \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 \
+            || { grep -n -E "error:|fatal:|FAILED" "$RUNNER_TEMP/xcodebuild.log" | head -60; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+          products="$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator"
+          tar -czf "$GITHUB_WORKSPACE/app.tgz" -C "$products" "$(basename "$(ls -d "$products"/*.app | head -1)")"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.done.outputs.cache-hit != 'true'
+        with:
+          path: app.tgz
+          key: tmp-191-ios-${{ matrix.app }}-${{ steps.key.outputs.tree }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-app-${{ matrix.app }}
+          path: app.tgz
+          retention-days: 3
+  ios:
+    name: iOS ${{ matrix.app }}
+    needs: ios-build
+    if: ${{ !cancelled() }}
+    runs-on: macos-26
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [expo, nitro]
+    env:
+      CHECK_APP: ${{ matrix.app }}
+      CHECK_REV: head
+      CHECK_PLATFORM: ios
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-app-${{ matrix.app }}
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts... --filter=t3...
+          save-pnpm-store: false
+      - name: Install the simulator tool
+        run: |
+          mkdir -p "$RUNNER_TEMP/products" "$CHECK_ROOT/out" && tar -xzf app.tgz -C "$RUNNER_TEMP/products"
+          echo "CHECK_BINARY=$(ls -d "$RUNNER_TEMP"/products/*.app | head -1)" >> "$GITHUB_ENV"
+          brew tap cameroncooke/axe
+          if brew commands | grep -qx trust; then brew trust --formula cameroncooke/axe/axe; fi
+          brew install cameroncooke/axe/axe
+      - name: Check
+        run: node scripts/tmp-191-mobile.ts
+        timeout-minutes: 90
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios-${{ matrix.app }}
+          path: /tmp/check/out/shots
+          retention-days: 3
