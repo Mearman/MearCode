@@ -13,7 +13,7 @@ import { environmentPresentations } from "./presentation";
  * Mobile data counts as metered. The system knows more, such as that a Wi-Fi network is a
  * hotspot, but the app reads only the kind of network.
  */
-export function networkMetered(state: Pick<NetworkState, "type">): boolean | null {
+function networkMetered(state: Pick<NetworkState, "type">): boolean | null {
   switch (state.type as string | undefined) {
     case "CELLULAR":
       return true;

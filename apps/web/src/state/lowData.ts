@@ -17,7 +17,7 @@ interface NetworkInformationLike extends EventTarget {
 const DESKTOP_RECHECK_MS = 5 * 60_000;
 
 /** Mobile data counts as metered, as it does for the phone's own system. */
-export function browserMetered(
+function browserMetered(
   connection: Pick<NetworkInformationLike, "type" | "saveData"> | undefined,
 ): boolean | null {
   if (connection?.saveData === true || connection?.type === "cellular") return true;
