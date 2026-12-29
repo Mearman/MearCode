@@ -78,7 +78,7 @@ const warn =
   <A, R>(effect: Effect.Effect<A, ServerSecretStore.SecretStoreError, R>) =>
     effect.pipe(Effect.tapError((error) => Effect.logWarning(message, { error })));
 const warnUnreadable = warn(
-  "The machine identity key could not be read, so this environment shows none. The read is repeated every minute, and a key that is back is shown. If this machine never had a key, restart the server once this is fixed, since only a start creates one.",
+  "The machine identity key could not be read, so this environment shows none. Restore the file or its permissions; the read is repeated every minute. If this machine never had a key, restart the server once this is fixed, since only a start creates one.",
 );
 
 // Not `getOrCreateRandom`, which replaces an empty file: a damaged key is a fault to report, and
