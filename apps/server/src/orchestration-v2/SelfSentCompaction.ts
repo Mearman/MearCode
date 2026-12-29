@@ -3,6 +3,7 @@ import {
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 
@@ -20,10 +21,7 @@ export const isSelfSentCompaction = Effect.fn("SelfSentCompaction.isSelfSentComp
   return message !== undefined && idleCompactionOf(message) !== undefined;
 });
 
-/**
- * Whether the run is one that ended as done although it failed or never started. One that a restart
- * cut after it started leaves no error, so it is not told from one that compacted.
- */
+/** Whether the run is one that ended as done although it failed, was cut or never started. */
 export const endedWithoutCompacting = Effect.fn("SelfSentCompaction.endedWithoutCompacting")(
   function* (
     projections: Pick<ProjectionStoreV2Shape, "getMessagesById" | "getThreadRecords">,
@@ -34,10 +32,16 @@ export const endedWithoutCompacting = Effect.fn("SelfSentCompaction.endedWithout
     if (run.startedAt === null) return true;
     const { turnItems } = yield* projections.getThreadRecords(run.threadId, ["turnItems"], {
       turnItemRunIds: [run.id],
-      turnItemTypes: ["error"],
-      turnItemStatuses: ["failed"],
+      turnItemTypes: ["error", "system_notice"],
     });
-    return turnItems.length > 0;
+    // A restart that cuts a run leaves its notice instead of an error.
+    const cutNoticeId = IdAllocator.derive.runSignalTurnItem({
+      runId: run.id,
+      signal: "server-recovery",
+    });
+    return turnItems.some(
+      (item) => item.id === cutNoticeId || (item.type === "error" && item.status === "failed"),
+    );
   },
 );
 
