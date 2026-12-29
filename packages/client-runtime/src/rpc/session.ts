@@ -21,6 +21,7 @@ import {
   SOCKET_BYTE_WINDOWED_STREAMS,
   SOCKET_FRAME_PARTS_QUERY_PARAM,
 } from "@t3tools/shared/socketFrameParts";
+import { SOCKET_ROUTE_QUERY_PARAM, type SocketRoute } from "@t3tools/shared/socketRoute";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -69,6 +70,12 @@ import { crossesNetwork, makeLinkQuality } from "../connection/linkQuality.ts";
 import { recordServerClock } from "../clock.ts";
 import * as Persistence from "../platform/persistence.ts";
 
+const SOCKET_ROUTES = {
+  PrimaryConnectionTarget: "direct",
+  BearerConnectionTarget: "direct",
+  RelayConnectionTarget: "relay",
+  SshConnectionTarget: "ssh",
+} satisfies Record<ConnectionTarget["_tag"], SocketRoute>;
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
 const DEFAULT_PING_INTERVAL = Duration.seconds(5);
 const MAX_PING_REPLY_GRACE_NANOS = Duration.toNanosUnsafe("5 seconds");
@@ -621,6 +628,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const socketUrl = new URL(connection.socketUrl);
     socketUrl.searchParams.set(SOCKET_FRAME_PARTS_QUERY_PARAM, "1");
     socketUrl.searchParams.set(SOCKET_ACK_WINDOW_QUERY_PARAM, String(DEFAULT_SOCKET_ACK_WINDOW));
+    socketUrl.searchParams.set(SOCKET_ROUTE_QUERY_PARAM, SOCKET_ROUTES[connection.target._tag]);
     const layerSocket = Layer.effect(
       Socket.Socket,
       Effect.gen(function* () {

@@ -131,10 +131,48 @@ const storedCommands: ForkMigration = [
   }),
 ];
 
+// The device each message was sent from. Beside the messages, which everyone reading a thread gets.
+const messageDevices: ForkMigration = [
+  9,
+  "MessageDevices",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_message_devices (
+        message_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        machine TEXT NOT NULL,
+        device_type TEXT NOT NULL,
+        os TEXT,
+        name TEXT
+      )
+    `;
+    yield* sql`
+      CREATE INDEX fork_message_devices_thread ON fork_message_devices (thread_id)
+    `;
+    yield* sql`
+      CREATE TRIGGER fork_message_devices_forget
+      AFTER UPDATE OF deleted_at ON orchestration_v2_projection_threads
+      WHEN NEW.deleted_at IS NOT NULL
+      BEGIN
+        DELETE FROM fork_message_devices WHERE thread_id = NEW.thread_id;
+      END
+    `;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, storedCommands] },
+  {
+    defaultValue: () => [
+      commandRefusals,
+      peerSends,
+      peerSendUploads,
+      storedCommands,
+      messageDevices,
+    ],
+  },
 );
 
 /**

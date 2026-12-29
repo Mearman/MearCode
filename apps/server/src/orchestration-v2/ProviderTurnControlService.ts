@@ -22,6 +22,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
+import { withDeviceNote } from "./MessageDevices.ts";
 import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -443,6 +444,7 @@ export const layer: Layer.Layer<
             });
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          const devices = yield* projections.getMessageDevices(input.threadId, [message.id]);
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
@@ -460,12 +462,16 @@ export const layer: Layer.Layer<
               ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
+                text: withDeviceNote(
                   message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
+                  withMessageSenderNote(
+                    message,
+                    projectComposerContextForProvider({
+                      text: message.text,
+                      records: message.context?.records ?? [],
+                    }),
+                  ),
+                  devices.get(message.id),
                 ),
                 attachments: message.attachments,
                 createdBy: message.createdBy,

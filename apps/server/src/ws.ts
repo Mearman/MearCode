@@ -199,6 +199,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
+import * as MessageDevices from "./orchestration-v2/MessageDevices.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -340,6 +341,7 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { resolveMessageDevice } from "./auth/messageDevice.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
@@ -386,6 +388,7 @@ import {
   SOCKET_FRAME_PARTS_QUERY_PARAM,
   splitLargeSocketFrames,
 } from "@t3tools/shared/socketFrameParts";
+import { isSocketRoute, SOCKET_ROUTE_QUERY_PARAM } from "@t3tools/shared/socketRoute";
 import { isTelemetryIdHash } from "@t3tools/shared/telemetryId";
 import {
   sameUsageLimitCommandCoverage,
@@ -3338,13 +3341,48 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
   }),
 );
 
+/** The message a person's command sends, when its words are their own. */
+function sentMessage(
+  command: OrchestrationV2Command,
+): { readonly id: MessageId; readonly threadId: ThreadId } | undefined {
+  switch (command.type) {
+    case "message.dispatch":
+      return command.guestMessageId === undefined
+        ? { id: command.messageId, threadId: command.threadId }
+        : undefined;
+    case "runtime-request.respond":
+      return {
+        id: MessageDevices.asyncAnswerMessageId(command.requestId),
+        threadId: command.threadId,
+      };
+    default:
+      return undefined;
+  }
+}
+
+/** Stored before the message is, so that the turn it starts finds it. */
+const rememberSentFrom = Effect.fn("ws.rememberSentFrom")(function* (
+  sql: SqlClient.SqlClient,
+  messageDevice: WsConnectionContext["messageDevice"],
+  message: ReturnType<typeof sentMessage>,
+) {
+  const device = message === undefined ? undefined : yield* messageDevice;
+  if (message === undefined || device === undefined) return;
+  // The agent can do without the device, but not without the message.
+  yield* MessageDevices.storeMessageDevice(sql, message, device).pipe(
+    Effect.catch((cause) => Effect.logWarning("Failed to store a message's device", { cause })),
+  );
+});
+
 export const layerOrchestrationDispatchWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
+  readonly messageDevice: WsConnectionContext["messageDevice"];
   readonly clientAnalyticsProps: Readonly<Record<string, unknown>>;
 }) =>
   OrchestrationDispatchWsRpcGroup.toLayer(
     Effect.gen(function* () {
-      const { currentSession, clientAnalyticsProps: originProps } = options;
+      const { currentSession, clientAnalyticsProps: originProps, messageDevice } = options;
+      const sql = yield* SqlClient.SqlClient;
       const intakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
@@ -3428,6 +3466,11 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                         },
                       )
                   ).pipe(
+                    (dispatch) =>
+                      Effect.andThen(
+                        rememberSentFrom(sql, messageDevice, sentMessage(command)),
+                        dispatch,
+                      ),
                     Effect.provide(intakeContext),
                     Effect.provideService(
                       CanRememberProjectApproval,
@@ -3540,6 +3583,7 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
 
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
+  messageDevice: WsConnectionContext["messageDevice"],
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
@@ -3558,6 +3602,7 @@ const layerWsRpc = (
     layerOrchestrationReadWsRpc,
     layerOrchestrationDispatchWsRpc({
       currentSession,
+      messageDevice,
       clientAnalyticsProps,
     }),
     layerVcsStatusAndWorkspaceWsRpc,
@@ -3998,6 +4043,14 @@ const layerWsRpc = (
                         projectId: input.projectId,
                         workspaceStrategy,
                       });
+                      yield* rememberSentFrom(
+                        sql,
+                        messageDevice,
+                        input.threadId === undefined ||
+                          input.initialMessage?.messageId === undefined
+                          ? undefined
+                          : { id: input.initialMessage.messageId, threadId: input.threadId },
+                      );
                       return yield* ThreadMessageIntake.launchThread({
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,
@@ -5275,6 +5328,8 @@ export const WS_RPC_SERVER_OPTIONS = {
 
 export interface WsConnectionContext {
   readonly session: EnvironmentAuth.AuthenticatedSession;
+  /** The device behind this connection, looked up when it first sends a message. */
+  readonly messageDevice: Effect.Effect<MessageDevices.MessageDevice | undefined>;
   readonly clientAnalyticsProps: Readonly<Record<string, unknown>>;
   readonly settingsClient: ServerSettings.SettingsClient;
   readonly directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"] | undefined;
@@ -5351,8 +5406,17 @@ export const makeWsRoute = <E, R>(
           surface: clientAnalyticsProps.surface,
         }),
       );
+      const route = url.value.searchParams.get(SOCKET_ROUTE_QUERY_PARAM);
       const connection: WsConnectionContext = {
         session,
+        messageDevice: yield* Effect.cached(
+          resolveMessageDevice({
+            request,
+            client: session.client,
+            ownDesktop: session.subject === "desktop-bootstrap",
+            route: isSocketRoute(route) ? route : undefined,
+          }),
+        ),
         clientAnalyticsProps,
         settingsClient: readSettingsClient(url.value),
         directFileAttachments: isDirectRouteRequest(request)
@@ -5436,6 +5500,7 @@ export const layer = Layer.unwrap(
               Effect.map(serverBrowser.profileReporter, (reportProfiles) =>
                 layerWsRpc(
                   connection.session,
+                  connection.messageDevice,
                   connection.clientAnalyticsProps,
                   serverBrowser,
                   reportProfiles,

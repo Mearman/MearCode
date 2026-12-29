@@ -27,6 +27,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as CheckpointDiffQuery from "../../src/checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "../../src/checkpointing/CheckpointStore.ts";
 import * as CommandReceiptStore from "../../src/orchestration-v2/CommandReceiptStore.ts";
+import { storeMessageDevice } from "../../src/orchestration-v2/MessageDevices.ts";
 import { refusalReason } from "../../src/orchestration-v2/CommandRefusal.ts";
 import * as ThreadManagement from "../../src/orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../../src/serverSettings.ts";
@@ -266,6 +267,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultProjectId: ProjectId.make(`project:${storyName}`),
     nextCommandId: (prefix) => CommandId.make(`${storyName}:${prefix}:${++commandSeq}`),
     nextMessageId: (prefix) => MessageId.make(`${storyName}:${prefix}:${++messageSeq}`),
+    storeDevice: (message, device) => storeMessageDevice(sql, message, device).pipe(Effect.orDie),
   };
 
   const workers = yield* FiberSet.make<void, never>();

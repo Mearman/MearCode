@@ -13,6 +13,7 @@ import * as NodeZlib from "node:zlib";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { AuthClientMetadataDeviceType } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
@@ -60,6 +61,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import { withDeviceNote } from "../../apps/server/src/orchestration-v2/MessageDevices.ts";
 import { withSiblingTasks } from "../../apps/server/src/orchestration-v2/siblingTasks.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
@@ -461,6 +463,15 @@ export const McpToolUseCase = Schema.Struct({
     ),
     context: Schema.optional(Schema.String),
     precedingScheduledResponse: Schema.optional(Schema.String),
+    /** The device the user sent `prompt` from, which T3 names after it. */
+    sentFrom: Schema.optional(
+      Schema.Struct({
+        machine: Schema.Literals(["this", "other", "unknown"]),
+        deviceType: AuthClientMetadataDeviceType,
+        os: Schema.optional(Schema.String),
+        name: Schema.optional(Schema.String),
+      }),
+    ),
     remoteQuestion: Schema.optional(
       Schema.Struct({
         taskId: Schema.String,
@@ -1531,10 +1542,13 @@ export const buildMessages = (sample: Sample) => {
     }
     if (turn.text) push(turn.role, text(turn.text));
   }
-  const userText =
+  const userText = withDeviceNote(
+    { attachments: [] },
     testCase.promptContext === undefined
       ? testCase.prompt
-      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext }),
+    testCase.setup.sentFrom,
+  );
   const scheduled = testCase.setup.precedingScheduledResponse;
   const prompt = withInlineContext(
     sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),

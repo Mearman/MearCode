@@ -17,23 +17,29 @@ import * as Effect from "effect/Effect";
 
 import { hasClaudeSkillMention } from "../provider/Drivers/ClaudeSkillDispatch.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import { type MessageDevice, withDeviceNote } from "./MessageDevices.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isProviderCommand } from "./runOutput.ts";
 
 type PromptPart = Parameters<typeof withMessageSenderNote>[0] &
-  Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy">;
+  Pick<OrchestrationV2ConversationMessage, "text" | "context" | "createdBy" | "attachments">;
 
 const promptPartText = (
   part: PromptPart,
   previousCreatedBy: PromptPart["createdBy"] | undefined,
+  device: MessageDevice | undefined,
 ) => {
-  const text = withMessageSenderNote(
+  const text = withDeviceNote(
     part,
-    projectComposerContextForProvider({
-      text: part.text,
-      records: part.context?.records ?? [],
-    }),
+    withMessageSenderNote(
+      part,
+      projectComposerContextForProvider({
+        text: part.text,
+        records: part.context?.records ?? [],
+      }),
+    ),
+    device,
   );
   return part.createdBy === "user" && previousCreatedBy === "agent"
     ? `User message:\n${text}`
@@ -70,10 +76,9 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       .filter((queued) => queued.steerWhenReadyRunId === run.id)
       .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal));
     if (waiting.length === 0) return { steers, promptText, attachments };
-    const messages = yield* store.getMessagesById(
-      run.threadId,
-      waiting.map((queued) => queued.userMessageId),
-    );
+    const waitingIds = waiting.map((queued) => queued.userMessageId);
+    const messages = yield* store.getMessagesById(run.threadId, waitingIds);
+    const devices = yield* store.getMessageDevices(run.threadId, waitingIds);
     let previous = input.providerMessage;
     for (const queued of waiting) {
       const message = messages.get(queued.userMessageId);
@@ -93,6 +98,7 @@ export const joinWaitingSteers = Effect.fn("ProviderTurnStartService.joinWaiting
       const text = promptPartText(
         withMessageReferences(message, session, false),
         previous.createdBy,
+        devices.get(message.id),
       );
       const joined = [promptText, text].filter((part) => part !== "").join("\n\n");
       const files = [...attachments, ...message.attachments];
@@ -152,8 +158,16 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
     const promptMessages = [...carriedSteers, providerMessage];
+    const messageIdOf = (part: (typeof promptMessages)[number]) =>
+      "messageId" in part ? part.messageId : part.id;
+    const devices = yield* store.getMessageDevices(
+      providerMessage.threadId,
+      promptMessages.map(messageIdOf),
+    );
     const promptText = promptMessages
-      .map((part, index) => promptPartText(part, promptMessages[index - 1]?.createdBy))
+      .map((part, index) =>
+        promptPartText(part, promptMessages[index - 1]?.createdBy, devices.get(messageIdOf(part))),
+      )
       .join("\n\n");
     const promptAttachments = promptMessages.flatMap((part) => part.attachments);
     return {

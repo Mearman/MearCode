@@ -208,6 +208,7 @@ import {
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
 import { resumingMessageCondition } from "./resumingMessage.ts";
+import { type MessageDevice, readMessageDevices } from "./MessageDevices.ts";
 import { readThreadChanges } from "./ThreadChanges.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -1038,6 +1039,11 @@ export interface ProjectionStoreV2Shape {
     ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>,
     ProjectionStoreV2Error
   >;
+  /** The devices people sent these messages from, for the prompt only. */
+  readonly getMessageDevices: (
+    threadId: ThreadId,
+    messageIds: ReadonlyArray<MessageId>,
+  ) => Effect.Effect<ReadonlyMap<MessageId, MessageDevice>, ProjectionStoreV2Error>;
   readonly getThreadRecords: <K extends ProjectionRecordField>(
     threadId: ThreadId,
     fields: ReadonlyArray<K>,
@@ -11547,6 +11553,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
     );
 
+    const getMessageDevices = Effect.fn("ProjectionStore.getMessageDevices")(
+      (threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) =>
+        readMessageDevices(sql, threadId, messageIds),
+      (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
+
     /** The runs of its source that a fork inherits, as one JSON list. */
     const forkSourceRunIds = (threadId: ThreadId) => sql`
           SELECT COALESCE(fork.fork_run_ids_json, (
@@ -16889,6 +16901,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getNextTurnItemOrdinal: readOnReader(getNextTurnItemOrdinal),
       getTurnItem: readOnReader(getTurnItem),
       getMessagesById: readOnReader(getMessagesById),
+      getMessageDevices: readOnReader(getMessageDevices),
       getForkSourceRunIds: readOnReader(getForkSourceRunIds),
       getThreadRecords: (threadId, fields, filter) =>
         getThreadRecords(threadId, fields, filter).pipe(NodeSqliteClient.readOnly),

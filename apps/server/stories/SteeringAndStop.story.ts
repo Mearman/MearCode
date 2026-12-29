@@ -60,6 +60,36 @@ describe("Spec: Steering & Completion Races", () => {
     ),
   );
 
+  it.effect("tells the agent where the user is, and nobody else", () =>
+    story(
+      Story.when(
+        Thread.create(caller),
+        Thread.send(caller, "open the app", {
+          sentFrom: { machine: "other", deviceType: "mobile", os: "iOS", name: "my-phone" },
+        }),
+      ),
+      Story.call(Provider.startTurn, {
+        threadId: caller,
+        text: 'open the app\n\n[T3 Code: the user sent this from another device (iOS phone "my-phone"), not from this machine.]',
+      }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(caller)),
+      Story.when(
+        Thread.steer(caller, "now the settings", {
+          sentFrom: { machine: "this", deviceType: "desktop", os: "macOS" },
+        }),
+      ),
+      Story.call(Provider.steerTurn, {
+        threadId: caller,
+        text: "now the settings\n\n[T3 Code: the user sent this from this machine.]",
+      }),
+      Story.succeed(Provider.steerTurn),
+      Story.projection(caller, (projection) => {
+        assert.notMatch(JSON.stringify(projection), /my-phone|sent this from/);
+      }),
+    ),
+  );
+
   it.effect("queues a launch notice for a provider without steer receipts", () =>
     story(
       Story.runningTurn(caller, "coordinate"),
