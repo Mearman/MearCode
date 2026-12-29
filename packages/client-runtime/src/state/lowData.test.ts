@@ -8,6 +8,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { heldBackAtom, openHeldBack } from "./heldBack.ts";
 import {
   inBackground,
   LOW_DATA_RECOVERY_MS,
@@ -229,6 +230,24 @@ describe("inBackground", () => {
       mount();
       syncNow(registry);
       expect(asked()).toBe(0);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("heldBackAtom", () => {
+  it.effect("holds each item back until it is opened, and only that one", () =>
+    Effect.gen(function* () {
+      const { registry, start, end } = yield* makeReader();
+      const first = heldBackAtom(machineA, { attachmentId: "first" });
+      const second = heldBackAtom(machineA, { attachmentId: "second" });
+      expect([registry.get(first), registry.get(second)]).toEqual([true, true]);
+      openHeldBack(registry, machineA, { attachmentId: "first" });
+      expect([registry.get(first), registry.get(second)]).toEqual([false, true]);
+      // Opening does not wear off when the mode is switched off and on again.
+      end();
+      expect([registry.get(first), registry.get(second)]).toEqual([false, false]);
+      start();
+      expect([registry.get(first), registry.get(second)]).toEqual([false, true]);
     }).pipe(Effect.scoped),
   );
 });
