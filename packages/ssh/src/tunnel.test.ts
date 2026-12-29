@@ -1683,6 +1683,8 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
 
       // The state a launch leaves whose server never answered: the wrapper's PID, still starting.
       yield* fs.writeFileString(`${stateDir}/pid`, `${wrapperPid}\n`);
+      const [, serverId] = (yield* fs.readFileString(`${stateDir}/server-id`)).trim().split(" ");
+      yield* fs.writeFileString(`${stateDir}/server-id`, `${wrapperPid} ${serverId}\n`);
       yield* fs.writeFileString(`${stateDir}/starting`, `${wrapperPid} - 0 timed-out\n`);
       yield* fs.remove(`${home}/.t3/userdata/server-runtime.json`);
       yield* fs.writeFileString(`${stateDir}/run-t3.sh`, "another runner");
@@ -1829,6 +1831,104 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
       return live;
     });
 
+  // Ways in which a recorded PID and the ID of its process can disagree.
+  const takenPids = {
+    "a record of a released app, whose PID another connection's server has": {
+      id: "none",
+      other: "managed",
+      ours: false,
+    },
+    "a record of this app, whose PID another connection's server has": {
+      id: "another",
+      other: "managed",
+      ours: false,
+    },
+    "a record of this app, whose PID a released app's server of another connection has": {
+      id: "another",
+      other: "managed by a released app",
+      ours: false,
+    },
+    "a record that a released app took over from another connection": {
+      id: "none",
+      other: "external",
+      ours: true,
+    },
+    "a record of this app, in which a released app launched its server": {
+      id: "another",
+      other: "none",
+      ours: true,
+    },
+  } as const;
+
+  const recordTakenPid = (name: keyof typeof takenPids) =>
+    Effect.gen(function* () {
+      const { id, other } = takenPids[name];
+      const released =
+        other === "managed by a released app" || (id === "another" && other === "none");
+      const server = yield* recordServer(
+        "answered",
+        "on its own",
+        released ? "a released app" : "this app",
+      );
+      const { fs, home, port, serverPid, stateDir } = server;
+      if (other !== "none") {
+        const live = `${home}/.t3/ssh-launch/live-state`;
+        yield* fs.copy(stateDir, live);
+        if (other === "external") {
+          yield* fs.writeFileString(`${live}/managed`, "external\n");
+          yield* fs.remove(`${live}/pid`);
+        } else {
+          yield* fs.writeFileString(`${live}/launcher`, `${"b".repeat(32)}\n`);
+        }
+      }
+      yield* fs.remove(`${stateDir}/server-id`, { force: true });
+      if (id === "another") {
+        yield* fs.writeFileString(`${stateDir}/server-id`, `${serverPid} ${port}-2\n`);
+        yield* fs.writeFileString(`${stateDir}/starting`, `${serverPid} - 0 timed-out\n`);
+      }
+      yield* fs.writeFileString(`${stateDir}/launcher`, `${"a".repeat(32)}\n`);
+      return server;
+    });
+
+  // Runs the functions that the launch and disconnect scripts share, in the server's home.
+  const runShared = (server: Effect.Success<ReturnType<typeof recordServer>>, body: string) =>
+    Effect.gen(function* () {
+      const script = SshTunnel.buildRemoteLaunchScript({ nodeScriptPath: server.fakeServer });
+      const shared = script.slice(script.indexOf("pid_ours() {"), script.indexOf("\nSERVER_LOG="));
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const child = yield* realSpawner.spawn(
+        ChildProcess.make("sh", ["-c", `set -eu\n${shared}\n${body}`, "sh", server.stateDir], {
+          env: remoteEnv(server.home),
+          extendEnv: false,
+        }),
+      );
+      return (yield* child.stdout.pipe(Stream.decodeText(), Stream.mkString)).trim();
+    });
+
+  it.live("a record keeps its server when its move to another PID is cut short", () =>
+    Effect.gen(function* () {
+      const server = yield* recordServer("answered", "left by its wrapper");
+      const found = yield* runShared(
+        server,
+        `(printf() { command printf "$@"; exit 0; }; move_record "$1" ${server.serverPid})
+        read_record "$1"
+        printf '%s' "$REMOTE_PID"`,
+      );
+      assert.equal(Number(found), server.serverPid);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("a signal spares another server that has got a stopped one's PID", () =>
+    Effect.gen(function* () {
+      const server = yield* recordServer("answered", "on its own");
+      yield* runShared(
+        server,
+        `STOPPING_MARK=" --launch-id 1-1 "\nsignal_servers KILL ${server.serverPid}\nsleep 0.2`,
+      );
+      assert.isTrue(yield* isRunning(server.serverPid));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   const eachTopology = <Row extends object>(rows: ReadonlyArray<Row>) =>
     rows.flatMap((row) => topologies.map((topology) => ({ ...row, topology })));
 
@@ -1911,6 +2011,38 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           assert.isFalse(yield* server.fs.exists(`${server.stateDir}/pid`));
           assert.equal(yield* isRunning(server.serverPid), !stopped);
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live.each(Object.keys(takenPids) as Array<keyof typeof takenPids>)(
+      "stops only its own server with %s",
+      (name) =>
+        Effect.gen(function* () {
+          const server = yield* recordTakenPid(name);
+          yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+            manager.disconnectEnvironment(target),
+          ).pipe(
+            Effect.provide(managerLayer(server.sshAsLocalShell, server.fakeServer, "a".repeat(32))),
+          );
+          assert.isFalse(yield* server.fs.exists(`${server.stateDir}/pid`));
+          assert.equal(yield* isRunning(server.serverPid), !takenPids[name].ours);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("does not kill a released app's server over the mark of the one before it", () =>
+      Effect.gen(function* () {
+        const server = yield* recordTakenPid(
+          "a record of this app, in which a released app launched its server",
+        );
+        yield* server.fs.remove(`${server.home}/.t3/userdata/server-runtime.json`);
+        yield* server.fs.writeFileString(`${server.home}/stubborn-${server.serverPid}`, "");
+        const disconnected = yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+          Effect.result(manager.disconnectEnvironment(target)),
+        ).pipe(
+          Effect.provide(managerLayer(server.sshAsLocalShell, server.fakeServer, "a".repeat(32))),
+        );
+        assert.isTrue(Result.isFailure(disconnected));
+        assert.isTrue(yield* isRunning(server.serverPid));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
 
     it.live("does not kill a server that begins to upgrade as it is told to stop", () =>
@@ -2105,6 +2237,37 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           assert.include(launch.stdout, `"serverKind":"${kind}"`);
           assert.isTrue(yield* isRunning(server.serverPid));
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live.each(Object.keys(takenPids) as Array<keyof typeof takenPids>)(
+      "a newer app replaces only its own server with %s",
+      (name) =>
+        Effect.gen(function* () {
+          const server = yield* recordTakenPid(name);
+          const key = server.stateDir.slice(server.stateDir.lastIndexOf("/") + 1);
+          const launch = yield* launchWith(server, {
+            key,
+            launcherId: "a".repeat(32),
+            runnerChanged: true,
+          });
+          const { ours } = takenPids[name];
+          assert.equal(launch.exitCode, 0, launch.stderr);
+          assert.include(launch.stdout, `"serverKind":"${ours ? "managed" : "external"}"`);
+          assert.equal(yield* isRunning(server.serverPid), !ours);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.live("waits for the home although another server that holds it has the recorded PID", () =>
+      Effect.gen(function* () {
+        const server = yield* recordServer("starting", "on its own");
+        const { fs, port, serverPid, stateDir } = server;
+        yield* fs.writeFileString(`${stateDir}/server-id`, `${serverPid} ${port}-2\n`);
+        const key = stateDir.slice(stateDir.lastIndexOf("/") + 1);
+        const launch = yield* launchWith(server, { key });
+        assert.equal(launch.exitCode, 1);
+        assert.include(launch.stderr, "no second server was started");
+        assert.isTrue(yield* isRunning(serverPid));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
 
     it.live("stops its recorded server, and not the one it adopts in its place", () =>
@@ -2647,6 +2810,8 @@ const canBind = (port) =>
                 `${port}`,
                 "--base-dir",
                 `${root}/${key}`,
+                "--launch-id",
+                `${port}-1`,
               ],
               { env: { HOME: home }, extendEnv: true },
             ),
@@ -2656,6 +2821,7 @@ const canBind = (port) =>
           yield* fs.writeFileString(`${dir}/managed`, "managed\n");
           yield* fs.writeFileString(`${dir}/pid`, `${server.pid}\n`);
           yield* fs.writeFileString(`${dir}/port`, `${port}\n`);
+          yield* fs.writeFileString(`${dir}/server-id`, `${server.pid} ${port}-1\n`);
           yield* fs.writeFileString(`${dir}/starting`, `${server.pid} 0.1.6 0\n`);
           return { pid: Number(server.pid), start: fs.readFileString(`${dir}/starting`) };
         });
@@ -2872,6 +3038,22 @@ const canBind = (port) =>
           return script.replace(spawned, () => `${spawned}kill -TERM $$\n`);
         });
         assert.equal(result.exitCode, 1);
+        assert.isTrue(yield* launch.hasManagedRecord);
+        assert.isTrue(isAlive(yield* launch.readManagedPid));
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("records one whose launch is killed while it writes the record", () =>
+      Effect.gen(function* () {
+        const launch = yield* prepareLaunch(["0.1.6"]);
+        const killed = yield* launch
+          .tryConnect("0.1.6", "test-state", (script) => {
+            const idWritten = '"$REMOTE_PID" "$SERVER_ID" >"$STATE_DIR/server-id"\n';
+            assert.include(script, idWritten);
+            return script.replace(idWritten, () => `${idWritten}kill -9 $$\n`);
+          })
+          .pipe(Effect.flip);
+        assert.include(String(killed.cause), "SIGKILL");
         assert.isTrue(yield* launch.hasManagedRecord);
         assert.isTrue(isAlive(yield* launch.readManagedPid));
       }).pipe(Effect.provide(NodeServices.layer)),

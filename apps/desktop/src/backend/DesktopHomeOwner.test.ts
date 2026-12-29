@@ -91,7 +91,7 @@ const spawnSshLaunchedOwner = (
 ) =>
   Effect.acquireRelease(
     Effect.promise(async () => {
-      const hold = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(`${userdata}/server-owner.sqlite`)}); db.exec("BEGIN EXCLUSIVE"); console.log(process.pid); setInterval(() => {}, 1000);`;
+      const hold = `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(`${userdata}/server-owner.sqlite`)}); db.exec("BEGIN EXCLUSIVE"); process.stdout.write(String(process.pid)); setInterval(() => {}, 1000);`;
       const wrap = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(hold)}, ...process.argv.slice(1)], { stdio: "inherit" }); setInterval(() => {}, 1000);`;
       const child = NodeChildProcess.spawn(
         process.execPath,
@@ -192,6 +192,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
         yield* fs.makeDirectory(launchDir, { recursive: true });
         yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
         yield* fs.writeFileString(`${launchDir}/pid`, `${owner.pid}\n`);
+        yield* fs.writeFileString(`${launchDir}/server-id`, `${owner.pid} 1700000000-1\n`);
         const refuses = (start: string) =>
           Effect.gen(function* () {
             yield* fs.writeFileString(`${launchDir}/starting`, `${start}\n`);
@@ -229,6 +230,7 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
         yield* fs.makeDirectory(launchDir, { recursive: true });
         yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
         yield* fs.writeFileString(`${launchDir}/pid`, `${owner.pid}\n`);
+        yield* fs.writeFileString(`${launchDir}/server-id`, `${owner.pid} 1700000000-1\n`);
         yield* fs.writeFileString(`${launchDir}/starting`, `${owner.pid} 0.0.0 0 timed-out\n`);
         const runtime = JSON.stringify({
           version: 1,
@@ -356,6 +358,38 @@ describe("DesktopHomeOwner.reclaimHomeFromSshServer without a runtime record", (
           assert.isFalse(yield* DesktopHomeOwner.reclaimHomeFromSshServer());
           assert.doesNotThrow(() => process.kill(holder, 0));
           assert.isNull(child.exitCode ?? child.signalCode);
+        }).pipe(Effect.scoped),
+      ),
+  );
+
+  it.live.each([
+    { state: "still starting", published: false },
+    { state: "that has answered", published: true },
+  ])(
+    "takes the home from a server $state that a released app launched over this app's record: $published",
+    ({ published }) =>
+      withTempHome((userdata) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const launchDir = `${userdata.slice(0, -"/userdata".length)}/ssh-launch/key`;
+          const { child, holder } = yield* spawnSshLaunchedOwner(
+            userdata,
+            "on its own",
+            "a released app",
+          );
+          yield* fs.makeDirectory(launchDir, { recursive: true });
+          yield* fs.writeFileString(`${launchDir}/managed`, "managed\n");
+          yield* fs.writeFileString(`${launchDir}/pid`, `${child.pid}\n`);
+          // Left from the server before it, which had the same PID and ran out of time.
+          yield* fs.writeFileString(`${launchDir}/server-id`, `${child.pid} 1700000000-2\n`);
+          yield* fs.writeFileString(`${launchDir}/starting`, `${child.pid} 0.0.0 0 timed-out\n`);
+          if (published) {
+            yield* fs.writeFileString(
+              `${userdata}/server-runtime.json`,
+              JSON.stringify({ version: 1, pid: holder, port: 3999, serverVersion: "0.0.0" }),
+            );
+          }
+          assert.equal(yield* DesktopHomeOwner.reclaimHomeFromSshServer(), published);
         }).pipe(Effect.scoped),
       ),
   );
