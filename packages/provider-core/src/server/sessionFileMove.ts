@@ -140,11 +140,30 @@ export const makeSessionFiles = ({
     write: (partial: string) => Effect.Effect<A, E>,
   ) {
     const partial = `${target}.partial`;
+    // The folders that are not there yet, the innermost first.
+    const missing: Array<string> = [];
+    for (let folder = path.dirname(target); !(yield* fileSystem.exists(folder)); ) {
+      missing.push(folder);
+      folder = path.dirname(folder);
+    }
     yield* fileSystem.makeDirectory(path.dirname(target), { recursive: true, mode: 0o700 });
     yield* fileSystem.remove(partial, { force: true });
+    // Only an empty one goes, as another import can have put a session there meanwhile.
+    const removeMade = Effect.forEach(missing, (folder) =>
+      fileSystem.readDirectory(folder).pipe(
+        Effect.flatMap((entries) =>
+          entries.length === 0 ? fileSystem.remove(folder, { recursive: true }) : Effect.void,
+        ),
+        Effect.ignore,
+      ),
+    );
     const written = yield* write(partial).pipe(
       Effect.tap(() => fileSystem.rename(partial, target)),
-      Effect.onError(() => fileSystem.remove(partial, { force: true }).pipe(Effect.ignore)),
+      Effect.onError(() =>
+        fileSystem
+          .remove(partial, { force: true })
+          .pipe(Effect.ignore, Effect.andThen(removeMade)),
+      ),
     );
     return { written, undo: fileSystem.remove(target, { force: true }).pipe(Effect.ignore) };
   });

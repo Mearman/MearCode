@@ -1199,6 +1199,8 @@ export interface ProviderAdapterSessionMove {
     readonly lastNativeTurnId?: string;
     /** The entry the conversation was rewound to, which the file must hold. */
     readonly headId?: string;
+    /** Nothing ran since a rewind to that turn, which can have given what was kept new ids. */
+    readonly rewound?: boolean;
     readonly directory: string;
     readonly maxBytes: number;
   }) => Effect.Effect<
