@@ -17,7 +17,6 @@ import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
-import * as IsolatedFiles from "../process/isolatedFiles.ts";
 import * as ScannerFiles from "../project/ScannerFiles.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -465,7 +464,6 @@ export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
 
 export const layerProduction = Layer.mergeAll(
-  IsolatedFiles.layer,
   layerCommandReceiptStoreProvided,
   WorktreeBranchSync.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerCore,

@@ -1,8 +1,9 @@
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import type * as Exit from "effect/Exit";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
 import * as Semaphore from "effect/Semaphore";
@@ -15,7 +16,7 @@ import {
   type PlaceState,
   stateOfExit,
 } from "./blockedPaths.ts";
-import type { IsolatedFiles } from "./isolatedFiles.ts";
+import type { HelperCalls, IsolatedFiles } from "./isolatedFiles.ts";
 
 /**
  * A native call that can block for good keeps its libuv thread, which WebSocket compression also
@@ -166,14 +167,17 @@ const callInSlot = Effect.fn("probeSlots.callInSlot", { attributes: routineSpan 
 >(call: {
   readonly kind: ProbeKind;
   readonly call: Effect.Effect<A, E, R>;
-  readonly isolated?: ((isolated: IsolatedFiles) => Effect.Effect<A, E, R>) | undefined;
+  readonly isolated?: ((helper: HelperCalls) => Effect.Effect<A, E, R>) | undefined;
   readonly onStall: Effect.Effect<never, E2>;
   readonly path: string | undefined;
   /** Lists the place once the call outlives its deadline. */
   readonly listOverdue: () => BlockedListing | undefined;
-  /** Runs when the call ends, even long after its caller stopped waiting. */
+  /**
+   * Runs when the call ends, even long after its caller stopped waiting. Without an exit it ended
+   * with the helper process, and nothing is known about the place.
+   */
   readonly onEnd: (
-    exit: Exit.Exit<A, E>,
+    exit: Exit.Exit<unknown, E> | undefined,
     listed: BlockedListing | undefined,
   ) => Effect.Effect<void>;
 }): Effect.fn.Return<A, E | E2, R> {
@@ -192,7 +196,7 @@ const callInSlot = Effect.fn("probeSlots.callInSlot", { attributes: routineSpan 
   /** Undefined when no slot was released for as long as `wait`. */
   const startIn = (
     slots: ProbeSlots,
-    started: Effect.Effect<A, E, R>,
+    started: Effect.Effect<Option.Option<A>, E, R>,
     wait: Effect.Effect<void>,
   ) => {
     const noRoom: Effect.Effect<undefined> = Effect.suspend(() => {
@@ -219,7 +223,10 @@ const callInSlot = Effect.fn("probeSlots.callInSlot", { attributes: routineSpan 
                     settled = true;
                     clearSlot?.();
                     release();
-                    return call.onEnd(exit, listed);
+                    return call.onEnd(
+                      Exit.isSuccess(exit) && Option.isNone(exit.value) ? undefined : exit,
+                      listed,
+                    );
                   }),
                 ),
                 Effect.interruptible,
@@ -231,24 +238,36 @@ const callInSlot = Effect.fn("probeSlots.callInSlot", { attributes: routineSpan 
     );
   };
 
+  const startHere = (wait: Effect.Effect<void>) => startIn(here, Effect.asSome(call.call), wait);
+
   let running: Effect.Success<ReturnType<typeof startIn>>;
-  if (helper === undefined) {
-    if (!here.blocked(kind)) running = yield* startIn(here, call.call, deadline);
-  } else if (!here.blocked(kind) && !here.anyOverdue(kind)) {
-    running = yield* startIn(here, call.call, patience);
-  }
-  if (running === undefined && helper !== undefined && call.isolated !== undefined) {
-    if (stalledAlready()) return yield* onStall;
-    if (!helper.slots.blocked(kind) && (yield* helper.ready)) {
-      running = yield* startIn(helper.slots, call.isolated(helper), deadline);
-    } else if (!here.blocked(kind)) {
-      running = yield* startIn(here, call.call, deadline);
+  if (helper === undefined || call.isolated === undefined) {
+    if (!here.blocked(kind)) running = yield* startHere(deadline);
+  } else {
+    if (!here.blocked(kind) && !here.anyOverdue(kind)) running = yield* startHere(patience);
+    if (running === undefined) {
+      if (stalledAlready()) return yield* onStall;
+      // Loading the helper takes far longer than a lookup, so a slot left here goes first.
+      const ready = yield* Effect.raceFirst(
+        helper.ready,
+        Effect.as(here.blocked(kind) ? deadline : patience, false),
+      );
+      const inHelper = helper.run(call.isolated);
+      // Twice, as hanging calls may fill the helper while this one waits for a slot in it.
+      for (let attempt = 0; ready && running === undefined && attempt < 2; attempt++) {
+        if (helper.slots.blocked(kind) && !helper.replace()) break;
+        running = yield* startIn(helper.slots, inHelper, deadline);
+      }
+      if (running === undefined && !here.blocked(kind)) running = yield* startHere(deadline);
     }
   }
   if (running === undefined) return yield* onStall;
   const { fiber, slots } = running;
   return yield* Effect.raceFirst(
-    Effect.interruptible(Fiber.join(fiber)),
+    Effect.interruptible(Fiber.join(fiber)).pipe(
+      // The helper went, which must not pass for an answer: callers read some errors as "missing".
+      Effect.flatMap(Option.match({ onNone: () => onStall, onSome: Effect.succeed })),
+    ),
     Effect.interruptible(deadline).pipe(
       Effect.andThen(
         Effect.suspend(() => {
@@ -302,7 +321,7 @@ export const probeWithDeadline = Effect.fnUntraced(function* <A, E, R, E2>(
   path?: string,
   options?: {
     /** The same call in the helper process, for when hanging calls hold the slots here. */
-    readonly isolated?: (isolated: IsolatedFiles) => Effect.Effect<A, E, R>;
+    readonly isolated?: (helper: HelperCalls) => Effect.Effect<A, E, R>;
     /**
      * Also lists a refusal, for a folder the server has to read. Asked before each repeat; false
      * ends the listing.
@@ -326,7 +345,10 @@ export const probeWithDeadline = Effect.fnUntraced(function* <A, E, R, E2>(
       onEnd: () => Effect.void,
     });
   }
-  const place = { path, operation: "read-folder" as const };
+  const place = {
+    path,
+    operation: kind === "spawn" ? ("start-process" as const) : ("read-folder" as const),
+  };
   const ask = call.pipe(
     Effect.exit,
     Effect.map((exit) => stateOfExit(exit, platform)),
@@ -343,7 +365,7 @@ export const probeWithDeadline = Effect.fnUntraced(function* <A, E, R, E2>(
     onEnd: (exit, listed) =>
       afterCall({
         place,
-        state: stateOfExit(exit, platform),
+        state: exit === undefined ? "unknown" : stateOfExit(exit, platform),
         listed,
         listsRefusals: inUse !== undefined,
         recheck:

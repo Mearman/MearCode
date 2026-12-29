@@ -28,7 +28,13 @@ import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixture
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { makeProbeSlots, ProbeDeadline, ProbeSlots } from "../process/probeSlots.ts";
+import { makeIsolatedFiles } from "../process/isolatedFiles.ts";
+import {
+  makeProbeSlots,
+  ProbeDeadline,
+  ProbeSlots,
+  probeWithDeadline,
+} from "../process/probeSlots.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
@@ -2001,8 +2007,12 @@ it.live.each([
   ),
 );
 
-it.live("keeps a worktree when a thread's own path to it does not answer", () => {
+it.live.each([
+  { gone: "a thread's own path to it does not answer", dies: false },
+  { gone: "the helper process dies while it looks at a thread's own path", dies: true },
+])("keeps a worktree when $gone", ({ dies }) => {
   const hanging = new Set<string>();
+  const slots = makeProbeSlots();
   const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
   const asked = Deferred.makeUnsafe<void>();
   return Effect.gen(function* () {
@@ -2013,6 +2023,7 @@ it.live("keeps a worktree when a thread's own path to it does not answer", () =>
     const worktree = path.join(tmp, "feature");
     const alias = path.join(tmp, "feature-alias");
     yield* run(project, "worktree", "add", "-b", "feature", worktree);
+    yield* fileSystem.writeFileString(path.join(worktree, "unsaved.md"), "mine\n");
     yield* fileSystem.symlink(worktree, alias);
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     yield* projections.apply(
@@ -2021,7 +2032,37 @@ it.live("keeps a worktree when a thread's own path to it does not answer", () =>
         makeThread(threadId, yield* DateTime.now, { worktreePath: alias }),
       ),
     );
-    hanging.add(alias);
+    if (dies) {
+      const helper = makeIsolatedFiles({
+        executable: process.execPath,
+        isExecutable: false,
+        environment: process.env,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(helper.close));
+      slots.useIsolated({
+        ...helper,
+        run: (call) =>
+          helper.run((calls) =>
+            call({
+              ...calls,
+              files: {
+                ...calls.files,
+                realPath: (target) => {
+                  if (target === alias) process.kill(helper.pid()!, "SIGKILL");
+                  return calls.files.realPath(target);
+                },
+              },
+            }),
+          ),
+      });
+      yield* probeWithDeadline("path", Effect.never, Effect.fail("stalled"), "/dead").pipe(
+        Effect.flip,
+        Effect.provideService(ProbeDeadline, Effect.void),
+      );
+      assert.isTrue(yield* helper.ready);
+    } else {
+      hanging.add(alias);
+    }
     const refused = yield* taskFolders
       .removeWorktree({
         cwd: project,
@@ -2029,9 +2070,12 @@ it.live("keeps a worktree when a thread's own path to it does not answer", () =>
         force: true,
         projectCommands: "permitted",
       })
-      .pipe(Effect.flip, Effect.provideService(ProbeDeadline, Deferred.await(asked)));
+      .pipe(
+        Effect.flip,
+        Effect.provideService(ProbeDeadline, dies ? Effect.never : Deferred.await(asked)),
+      );
     assert.include(refused.message, "did not answer");
-    assert.isTrue(yield* fileSystem.exists(worktree));
+    assert.isTrue(yield* fileSystem.exists(path.join(worktree, "unsaved.md")));
   }).pipe(
     Effect.provide(
       layerFor(state, undefined, {
@@ -2039,7 +2083,7 @@ it.live("keeps a worktree when a thread's own path to it does not answer", () =>
         onAsked: Deferred.succeed(asked, undefined),
       }),
     ),
-    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeSlots, slots),
     Effect.scoped,
   );
 });

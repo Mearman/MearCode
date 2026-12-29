@@ -39,8 +39,8 @@ import { PROJECT_FAVICON_EXTENSIONS, isProjectFaviconPath } from "@t3tools/share
 import { scoreSubsequenceMatch } from "@t3tools/shared/searchRanking";
 
 import { boundHostFiles, boundLookups, isStalledLookup } from "../process/boundedFiles.ts";
-import { type HostFiles, hostFiles, type HostStats } from "../process/hostFiles.ts";
-import type { Lookups } from "../process/isolatedFiles.ts";
+import { BATCH_TIME_MS, hostFiles, type HostStats } from "../process/hostFiles.ts";
+import type { HelperCalls, Lookups } from "../process/isolatedFiles.ts";
 import { probeWithDeadline } from "../process/probeSlots.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import {
@@ -2304,12 +2304,11 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   // Calls on indexed folders that got no answer and have not ended. These can lie on a nested mount,
   // so they name no path: the workspace around a dead mount still works.
   const hanging = new Set<symbol>();
-  type FolderFiles = { readonly files: Lookups; readonly host: HostFiles };
-  const askFolders = <A>(call: (from: FolderFiles) => Effect.Effect<A>) =>
+  const askFolders = <A>(call: (from: HelperCalls) => Effect.Effect<A>) =>
     Effect.suspend(() => {
       const id = Symbol();
       let running = false;
-      const run = (from: FolderFiles) =>
+      const run = (from: HelperCalls) =>
         Effect.sync(() => {
           running = true;
         }).pipe(
@@ -2351,9 +2350,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       for (const directory of directories) stale.push({ directory, stamp: undefined });
     } else {
       const stats: Array<HostStats | undefined> = [];
-      for (let start = 0; start < directories.length; start += SYMLINK_STAMP_BATCH) {
-        if (hanging.size > 0) break;
-        const names = directories.slice(start, start + SYMLINK_STAMP_BATCH);
+      while (stats.length < directories.length && hanging.size === 0) {
+        const names = directories.slice(stats.length, stats.length + SYMLINK_STAMP_BATCH);
         const read = yield* askFolders(({ host }) =>
           Effect.promise(() => host.statEntries(cwd, names, true)),
         ).pipe(Effect.option);
@@ -2395,9 +2393,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         const batch = stale.slice(nextStale, nextStale + SYMLINK_SCAN_BATCH);
         nextStale += batch.length;
         const readBatch = askFolders(({ files, host }) =>
-          Effect.forEach(
-            batch,
-            Effect.fnUntraced(function* ({ directory, stamp }) {
+          Effect.gen(function* () {
+            const read: ScannedDirectory[] = [];
+            const end = performance.now() + BATCH_TIME_MS;
+            for (const { directory, stamp } of batch) {
               const before =
                 previous === undefined
                   ? directoryStamp(
@@ -2407,14 +2406,19 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
                       settledBefore,
                     )
                   : stamp;
-              return yield* scanDirectory(files, path, cwd, root, directory, before);
-            }),
-          ),
+              read.push(yield* scanDirectory(files, path, cwd, root, directory, before));
+              if (performance.now() >= end) break;
+            }
+            return read;
+          }),
         );
         const read = hanging.size > 0 ? Option.none() : yield* readBatch.pipe(Effect.option);
-        reread.push(
-          ...(Option.isSome(read) ? read.value : batch.map(({ directory }) => unread(directory))),
-        );
+        if (Option.isSome(read)) {
+          reread.push(...read.value);
+          stale.push(...batch.slice(read.value.length));
+        } else {
+          reread.push(...batch.map(({ directory }) => unread(directory)));
+        }
       }
     });
     yield* Effect.all(

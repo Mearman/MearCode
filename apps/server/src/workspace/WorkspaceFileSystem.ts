@@ -2,10 +2,11 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
-import type {
-  FilesystemEntryMetadata,
-  FilesystemGetMetadataInput,
-  FilesystemGetMetadataResult,
+import {
+  type FilesystemEntryMetadata,
+  FilesystemGetMetadataError,
+  type FilesystemGetMetadataInput,
+  type FilesystemGetMetadataResult,
 } from "@t3tools/contracts/filesystem";
 import type {
   ProjectReadFileInput,
@@ -152,7 +153,7 @@ export class WorkspaceFileSystem extends Context.Service<
   {
     readonly getMetadata: (
       input: FilesystemGetMetadataInput,
-    ) => Effect.Effect<FilesystemGetMetadataResult>;
+    ) => Effect.Effect<FilesystemGetMetadataResult, FilesystemGetMetadataError>;
 
     readonly readFile: (
       input: ProjectReadFileInput,
@@ -270,9 +271,16 @@ export const make = Effect.gen(function* () {
     // Chips ask as soon as an agent's message renders, and touching a network
     // path makes Windows sign in to its host with the user's NTLM credentials.
     if (!path.isAbsolute(expandedPath) || isNetworkPath(expandedPath)) return null;
-    const stat = yield* fileSystem.stat(expandedPath).pipe(Effect.option);
+    // Clients look elsewhere for a missing file, so one without an answer must not pass for it.
+    const stalled = new FilesystemGetMetadataError({ path: requestedPath });
+    const stat = yield* fileSystem.stat(expandedPath).pipe(
+      Effect.asSome,
+      Effect.catch((cause) => (isStalledLookup(cause) ? Effect.fail(stalled) : Effect.succeedNone)),
+    );
+    if (stat._tag === "None") return null;
     // Server state files answer like missing paths, as readFile refuses them.
-    if (stat._tag === "None" || (yield* isServerInternalPath(expandedPath))) return null;
+    const isInternal = isServerInternalPath(expandedPath).pipe(Effect.mapError(() => stalled));
+    if (yield* isInternal) return null;
     if (stat.value.type === "Directory") return { kind: "directory" } as const;
     if (stat.value.type !== "File") return { kind: "other" } as const;
     let mimeType: string | undefined;
@@ -483,7 +491,20 @@ export const make = Effect.gen(function* () {
     };
     const realTargetPath = target.realTargetPath;
     if (realTargetPath === null) return absentResult;
-    if (yield* isServerInternalPath(realTargetPath)) {
+    const isInternal = isServerInternalPath(realTargetPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: realTargetPath,
+            operationPath: realTargetPath,
+            operation: "realpath-target",
+            cause,
+          }),
+      ),
+    );
+    if (yield* isInternal) {
       return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
         workspaceRoot: input.cwd,
         relativePath: input.relativePath,

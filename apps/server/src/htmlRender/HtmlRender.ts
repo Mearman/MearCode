@@ -660,7 +660,10 @@ const make = Effect.gen(function* () {
           : new HtmlRenderFileError({ path: filePath, cause }),
       ),
     );
-    if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isServerInternalPath(realPath))) {
+    const isInternal = isServerInternalPath(realPath).pipe(
+      Effect.mapError((cause) => new HtmlRenderFileError({ path: filePath, cause })),
+    );
+    if (!HTML_FILE_EXTENSION.test(realPath) || (yield* isInternal)) {
       return yield* unreadable;
     }
     // Open without following links and recheck the path, so a link or FIFO swapped in is refused.

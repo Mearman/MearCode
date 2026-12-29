@@ -36,7 +36,7 @@ export const catchStalled =
 export const isStalledLookup = (error: unknown): boolean =>
   error instanceof PlatformError.PlatformError && error.reason._tag === "TimedOut";
 
-const failStalled = (path: string, method: string) =>
+export const failStalled = (path: string, method: string) =>
   Effect.fail(
     PlatformError.systemError({
       _tag: "TimedOut",

@@ -29,6 +29,7 @@ import { PATH_QUERY_PREFIX_PATTERN } from "@t3tools/shared/searchRanking";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { boundHostFiles } from "../process/boundedFiles.ts";
+import type { HostStats } from "../process/hostFiles.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
@@ -852,9 +853,22 @@ export const make = Effect.gen(function* () {
     keepSmallest();
     const host = yield* boundHostFiles();
     // lstat: following a link could stall on a slow or remote target.
-    const stats = yield* Effect.promise(() =>
-      host.statEntries(normalizedCwd, paths, false).catch(() => []),
-    );
+    const stats = yield* Effect.tryPromise({
+      try: async () => {
+        const read: Array<HostStats | undefined> = [];
+        while (read.length < paths.length) {
+          read.push(...(await host.statEntries(normalizedCwd, paths.slice(read.length), false)));
+        }
+        return read;
+      },
+      catch: (cause) =>
+        new WorkspaceEntriesReadDirectoryError({
+          cwd: input.cwd,
+          partialPath: "",
+          parentPath: normalizedCwd,
+          cause,
+        }),
+    });
     const files = paths.map((relativePath, index) => {
       const stat = stats[index];
       return stat?.kind === "file" ? { path: relativePath, byteLength: stat.size } : null;

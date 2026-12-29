@@ -156,6 +156,29 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
 
     // A file chip for `file://attacker.test/s/a.ts` in an agent's message sent
     // the Windows user's NTLM credentials to attacker.test as it rendered.
+    it.effect("fails for a file without an answer, and does not call it missing", () =>
+      Effect.gen(function* () {
+        const hanging = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.map(FileSystem.FileSystem, (fileSystem) => ({
+            ...fileSystem,
+            stat: () => Effect.never,
+          })),
+        );
+        const workspaceFileSystem = yield* WorkspaceFileSystem.make.pipe(
+          Effect.provide(Layer.merge(layerKnownWorkspacesTest, hanging)),
+        );
+        const failure = yield* workspaceFileSystem
+          .getMetadata({ paths: ["/stalled/notes.md"] })
+          .pipe(
+            Effect.flip,
+            Effect.provideService(ProbeSlots, makeProbeSlots()),
+            Effect.provideService(ProbeDeadline, Effect.void),
+          );
+        expect(failure.message).toContain("did not answer");
+      }),
+    );
+
     it.effect("never stats a network path", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
