@@ -1,27 +1,9 @@
 {
   "android": [
     {
-      "app": "nitro",
-      "name": "stop",
-      "only": "^401",
-      "build": "52411677740"
-    },
-    {
-      "app": "nitro",
-      "name": "400c",
-      "only": "^400",
-      "build": "52411677740"
-    },
-    {
-      "app": "nitro",
-      "name": "405d",
-      "only": "^405 provisional",
-      "build": "52411677740"
-    },
-    {
       "app": "expo",
-      "name": "405d",
-      "only": "^405 provisional",
+      "name": "300c",
+      "only": "^300 queue",
       "build": "52411677740"
     }
   ],

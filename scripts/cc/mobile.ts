@@ -165,7 +165,7 @@ const LINE = /Position \d/;
 const showQueue = async (server: Server, id: string, title: string, name: string) => { D.stop(); await D.launch(); await openThread(server.environmentId, id, title); await sleep(5000); let list = await cap(name); if (!has(list, LINE)) {
     const PILL = /queued$|^Open queue/i; const box = find(list, /^Ask anything$/);
     if (has(list, PILL)) await press(PILL, async () => has(await nodes(), LINE), 1);
-    else if (box) { console.log(`PILL not in the accessibility tree: ${name}`); D.rawTree(name); await tapAt(box.x < 200 ? 540 : box.x, box.y - 107); await sleep(2500); }
+    else if (box) { console.log(`PILL not in the accessibility tree: ${name}`); D.rawTree(name); const quiet = find(list, /^The agent has been quiet/); await tapAt(540, quiet ? quiet.y + quiet.h / 2 - 132 : box.y - 107); await sleep(2500); }
     list = await cap(`${name}-open`);
   } return list; };
 await section("300 queue line", async () => {
