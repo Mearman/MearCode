@@ -30,8 +30,11 @@ export interface BlockedListing {
   readonly clear: () => void;
   /** False once cleared, or once the place was forgotten. */
   readonly active: () => boolean;
-  /** Takes on the rechecks of the place until cleared; false while another listing has them. */
-  readonly claimRechecks: (kind: string) => boolean;
+  /**
+   * Takes on the rechecks of the place, each made by `ask`, until cleared. False while another
+   * listing has them.
+   */
+  readonly claimRechecks: (kind: string, ask: Effect.Effect<unknown>) => boolean;
 }
 
 export interface BlockedPaths {
@@ -39,6 +42,8 @@ export interface BlockedPaths {
   /** Drops what was read or started in the folders that `matches` accepts, once unused. */
   readonly forgetFolders: (matches: (path: string) => boolean) => void;
   readonly setServerStart: (start: ServerStart) => void;
+  /** Asks every listed place again now. One that does not answer stays listed. */
+  readonly askAgain: Effect.Effect<void>;
   /** Oldest first, and the same array until something changes. */
   readonly current: () => ReadonlyArray<BlockedPath>;
   /** Calls `listener` after each change, until the returned function is called. */
@@ -57,7 +62,10 @@ export const makeBlockedPaths = (): BlockedPaths => {
       readonly since: string;
       readonly causes: Map<symbol, BlockedCause>;
       /** Who asks again, by what they ask. */
-      readonly rechecks: Map<string, symbol>;
+      readonly rechecks: Map<
+        string,
+        { readonly owner: symbol; readonly ask: Effect.Effect<unknown> }
+      >;
     }
   >();
   const listeners = new Set<() => void>();
@@ -105,14 +113,14 @@ export const makeBlockedPaths = (): BlockedPaths => {
         },
         clear: () => {
           if (!causes.delete(id)) return;
-          for (const [kind, owner] of rechecks) if (owner === id) rechecks.delete(kind);
+          for (const [kind, { owner }] of rechecks) if (owner === id) rechecks.delete(kind);
           if (causes.size === 0) places.delete(key);
           changed();
         },
         active: () => causes.has(id),
-        claimRechecks: (kind) => {
+        claimRechecks: (kind, ask) => {
           if (rechecks.has(kind)) return false;
-          rechecks.set(kind, id);
+          rechecks.set(kind, { owner: id, ask });
           return true;
         },
       };
@@ -132,6 +140,13 @@ export const makeBlockedPaths = (): BlockedPaths => {
       serverStart = start;
       if (places.size > 0) changed();
     },
+    askAgain: Effect.suspend(() =>
+      Effect.forEach(
+        [...places.values()].flatMap(({ rechecks }) => [...rechecks.values()]),
+        ({ ask }) => ask,
+        { discard: true },
+      ),
+    ),
     current: () => listed,
     listen: (listener) => {
       listeners.add(listener);
@@ -274,19 +289,22 @@ export const afterCall = Effect.fnUntraced(function* (call: {
   const blocked = yield* BlockedPaths;
   const listing =
     listed ?? blocked.report({ ...place, cause: state === "unknown" ? "stalled" : state });
-  // Whoever rechecks the place already keeps it listed.
-  if (!listing.claimRechecks(listsRefusals ? "access" : "device")) return listing.clear();
-  if (state !== "unknown") listing.update(state);
-  const delay = yield* RecheckDelay;
-  const again = Effect.gen(function* () {
-    yield* delay;
+  const ask = Effect.gen(function* () {
     if (!listing.active()) return false;
     const next = yield* recheck;
-    if (next === "usable") return false;
+    if (next === "usable") {
+      listing.clear();
+      return false;
+    }
     if (next !== "unknown") listing.update(next);
     return true;
   });
-  yield* again.pipe(
+  // Whoever rechecks the place already keeps it listed.
+  if (!listing.claimRechecks(listsRefusals ? "access" : "device", ask)) return listing.clear();
+  if (state !== "unknown") listing.update(state);
+  const delay = yield* RecheckDelay;
+  yield* delay.pipe(
+    Effect.andThen(ask),
     Effect.repeat({ while: (blockedStill) => blockedStill }),
     Effect.ensuring(Effect.sync(listing.clear)),
     Effect.interruptible,

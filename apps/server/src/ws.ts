@@ -333,6 +333,7 @@ import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import { checkPermissions } from "./environment/permissionCheck.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
@@ -4561,6 +4562,16 @@ const layerWsRpc = (
             }),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
+          [WS_METHODS.serverCheckPermissions]: () =>
+            checkPermissions(projectService).pipe(
+              Effect.map(({ complete, blocked }) => ({
+                complete,
+                blockedPaths: BlockedPaths.visibleTo(
+                  currentSession.scopes.includes(AuthEnvironmentMaintainScope),
+                  blocked,
+                ),
+              })),
+            ),
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),

@@ -96,6 +96,7 @@ import { readProjects, useProjects, waitForProject } from "../../state/entities"
 import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../../state/environments";
 import { managedTelemetryOffMessage, useManagedPolicy } from "../../state/managedPolicy";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { permissionCheck } from "../../state/permissionCheck";
 import { useProjectScans } from "../../onboarding/useProjectScans";
 import { projectEnvironment } from "../../state/projects";
 import { environmentProvidersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
@@ -114,6 +115,7 @@ import {
 import { getProviderSummary } from "@t3tools/client-runtime/provider-status";
 import { AddProviderInstanceDialog } from "../settings/AddProviderInstanceDialog";
 import { useDesktopCliCommand } from "../settings/CliCommandSettingsRow";
+import { PermissionNotices, usePermissionCheck } from "../settings/PermissionCheckSettings";
 import { useTelemetryLockedOffMessage } from "../settings/TelemetrySettings";
 import { TerminalViewport } from "../ThreadTerminalDrawer";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -362,6 +364,7 @@ export function WelcomePage({
             {projectsOpen && showPhone && !IS_FORK_PRODUCT ? (
               <PhoneSection environmentId={environmentId} />
             ) : null}
+            <MissingPermissionsSection environmentId={environmentId} />
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
               {projectsOpen ? (
                 <span />
@@ -520,6 +523,29 @@ function WelcomeSection({
       </div>
       <div className="min-w-0">{children}</div>
     </section>
+  );
+}
+
+/** Shown only while a permission or folder is missing, for this device and the page's computer. */
+function MissingPermissionsSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const { rows } = usePermissionCheck();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the environment what it cannot use when the page opens for it
+  useEffect(() => {
+    void permissionCheck.run(appAtomRegistry, environmentId);
+  }, [environmentId]);
+  const notices = rows
+    .filter(({ key }) => key === "device" || key === environmentId)
+    .flatMap((row) => row.notices);
+  return notices.length === 0 ? null : (
+    <WelcomeSection title={gt`Permissions`}>
+      <div className="grid gap-2 py-2">
+        <PermissionNotices notices={notices} />
+        <p className="text-xs text-muted-foreground">
+          <T>Settings → About lists these at any time and checks again.</T>
+        </p>
+      </div>
+    </WelcomeSection>
   );
 }
 

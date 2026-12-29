@@ -118,13 +118,15 @@ it.layer(layerTest)("service commands", (it) => {
         current: false,
       });
 
-      const [lines, up] = yield* Command.runWith(serviceCommand, { version: packageJson.version })([
-        "install",
-        "--base-dir",
-        baseDir,
-      ]).pipe(
+      const [lines, up, permissions] = yield* Command.runWith(serviceCommand, {
+        version: packageJson.version,
+      })(["install", "--base-dir", baseDir]).pipe(
         Effect.andThen(
-          Effect.all([TestConsole.logLines, resolveHostCliCommand("up", ["--base-dir", baseDir])]),
+          Effect.all([
+            TestConsole.logLines,
+            resolveHostCliCommand("up", ["--base-dir", baseDir]),
+            resolveHostCliCommand("permissions", ["--base-dir", baseDir]),
+          ]),
         ),
         Effect.provideService(BootService.BootService, service),
         Effect.provideService(HostProcess.Environment, {}),
@@ -136,8 +138,13 @@ it.layer(layerTest)("service commands", (it) => {
         ),
       );
       expect(yield* fs.readFileString(`${baseDir}/service.env`)).toBe(input.expected);
-      expect(lines.map(String).filter((line) => line.includes("other devices"))).toEqual(
-        input.installed ? [] : [`Run \`${up.command}\` to choose how your other devices reach it.`],
+      expect(lines.map(String).filter((line) => line.startsWith("Run `"))).toEqual(
+        input.installed
+          ? []
+          : [
+              `Run \`${up.command}\` to choose how your other devices reach it.`,
+              `Run \`${permissions.command}\` to list folders and permissions it needs and cannot use.`,
+            ],
       );
     }),
   );

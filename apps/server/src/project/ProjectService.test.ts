@@ -28,6 +28,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
+import { checkPermissions } from "../environment/permissionCheck.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -189,6 +190,43 @@ it.effect.skipIf(!deniesAccess)(
       Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
     );
   },
+);
+
+it.effect.skipIf(!deniesAccess)(
+  "a check lists only the folder it may not use, and no longer once access is granted",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const service = yield* ProjectService.ProjectService;
+      const check = checkPermissions(service).pipe(
+        Effect.map(({ complete, blocked }) => ({
+          complete,
+          paths: blocked.map(({ path }) => path),
+        })),
+      );
+      const [granted, denied] = [
+        yield* fileSystem.makeTempDirectoryScoped(),
+        yield* fileSystem.makeTempDirectoryScoped(),
+      ];
+      for (const [name, workspaceRoot] of Object.entries({ granted, denied })) {
+        yield* service.create({
+          commandId: CommandId.make(`command:check:${name}`),
+          projectId: ProjectId.make(`project:check:${name}`),
+          title: name,
+          workspaceRoot,
+        });
+      }
+      assert.deepEqual(yield* check, { complete: true, paths: [] });
+      yield* fileSystem.chmod(denied, 0o000);
+      assert.deepEqual(yield* check, { complete: true, paths: [denied] });
+      yield* fileSystem.chmod(denied, 0o700);
+      assert.deepEqual(yield* check, { complete: true, paths: [] });
+    }).pipe(
+      Effect.provide(Layer.merge(layerTest, NodeServices.layer)),
+      Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths()),
+      // Nothing but the check itself asks again.
+      Effect.provideService(BlockedPaths.RecheckDelay, Effect.never),
+    ),
 );
 
 it.effect.skipIf(!deniesAccess)("lists a refused folder while any project works in it", () => {

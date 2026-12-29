@@ -609,6 +609,8 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`client storage`,
             msg({ context: "settings search keyword" })`cache`,
             msg({ context: "settings search keyword" })`diagnostics`,
+            msg("Permission check"),
+            msg({ context: "settings search keyword" })`permissions`,
             msg({ context: "settings search keyword" })`crash log`,
             msg({ context: "settings search keyword" })`connection traces`,
             msg({ context: "settings search keyword" })`legal`,

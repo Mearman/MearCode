@@ -11,7 +11,9 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import { checkPermissions } from "../../../environment/permissionCheck.ts";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as BlockedPaths from "../../../process/blockedPaths.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
@@ -316,6 +318,12 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       const seesPaths = yield* assertNotLinked(caller, "see blocked paths").pipe(
         Effect.andThen(assertFullAccess(caller, "Blocked paths need full access.")),
         Effect.isSuccess,
+      );
+      // A folder that hangs must not hold up a caller that compares machines. The check goes on.
+      yield* checkPermissions(yield* Project.ProjectService).pipe(
+        Effect.forkDetach,
+        Effect.flatMap(Fiber.join),
+        Effect.timeoutOption("1 second"),
       );
       const blockedPaths = BlockedPaths.visibleTo(
         seesPaths,

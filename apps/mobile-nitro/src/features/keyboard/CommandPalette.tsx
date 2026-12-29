@@ -123,6 +123,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   toggleBoringSidebar: "folder",
   threadRows: "text.alignleft",
   environments: "desktopcomputer",
+  permissionCheck: "checkmark.circle",
   scheduledTasks: "clock",
   usage: "chart.bar.xaxis",
   wrapped: "star",
@@ -452,6 +453,13 @@ function OpenCommandPaletteContent() {
         title: m(msg("Manage environments")),
         searchTerms: ["connections", "server", "remote"],
         run: () => openAppLink({ kind: "settings", screen: { name: "Environments" } }),
+      },
+      {
+        key: "permissionCheck",
+        kind: "action",
+        title: m(msg("Permission check")),
+        searchTerms: ["missing", "denied", "blocked", "folder access", "local network"],
+        run: () => openAppLink({ kind: "settings", screen: { name: "Diagnostics" } }),
       },
       {
         key: "scheduledTasks",

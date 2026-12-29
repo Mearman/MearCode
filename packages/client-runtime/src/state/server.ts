@@ -2354,6 +2354,15 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,
     }),
+    /** What the host cannot use now, after it asked again. Only where `permissionCheck` is served. */
+    checkPermissions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:check-permissions",
+      tag: WS_METHODS.serverCheckPermissions,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId }) => environmentId,
+      },
+    }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",
       tag: WS_METHODS.serverListTextGeneratorModels,

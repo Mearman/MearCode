@@ -52,6 +52,7 @@ const shared = {
     ThreadCommandExecutor.ThreadCommandExecutor,
     HostResources.HostResources,
     McpSignIn.McpSignIn,
+    Project.ProjectService,
   ],
 };
 const Machine = Schema.Struct({
@@ -133,7 +134,7 @@ const mcpServerFields = <Value extends Schema.Top>(value: Value) =>
   });
 const mcpShared = {
   ...shared,
-  dependencies: [...shared.dependencies, SecretRequests.SecretRequests, Project.ProjectService],
+  dependencies: [...shared.dependencies, SecretRequests.SecretRequests],
 };
 const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
   ...mcpShared,

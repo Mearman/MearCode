@@ -29,6 +29,7 @@ import type { feedbackCommand } from "./cli/feedback.ts";
 import type { importCommand } from "./cli/import.ts";
 import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
+import type { permissionsCommand } from "./cli/permissions.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
 import type { serveCommand, startCommand } from "./cli/serverCommand.ts";
@@ -153,6 +154,7 @@ type LoadedCliSubcommand =
   | typeof themeCommand
   | typeof traceCommand
   | typeof doctorCommand
+  | typeof permissionsCommand
   | typeof policyCommand
   | typeof triageCommand
   | typeof connectCommand
@@ -335,6 +337,12 @@ function makeSubcommandEntries(
       description:
         "Inspect this T3 Code data directory and repair it. Pauses and restarts the background service as needed.",
       load: () => import("./cli/doctor.ts").then((m) => m.doctorCommand),
+    },
+    {
+      name: "permissions",
+      description:
+        "List the folders and permissions the running server needs and cannot use, each with its fix.",
+      load: () => import("./cli/permissions.ts").then((m) => m.permissionsCommand),
     },
     {
       name: "policy",

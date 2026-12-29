@@ -388,6 +388,13 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsEnvironments"),
       },
       {
+        key: "permissionCheck",
+        kind: "action",
+        title: gt`Permission check`,
+        searchTerms: ["missing", "denied", "blocked", "folder access", "local network"],
+        run: () => openSettings(navigation, "SettingsDiagnostics"),
+      },
+      {
         key: "scheduledTasks",
         kind: "action",
         title: gt`Scheduled tasks`,
