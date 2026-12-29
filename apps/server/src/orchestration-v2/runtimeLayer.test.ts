@@ -5442,6 +5442,55 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("settles after the turn that continues one a restart cut", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const management = yield* ThreadManagementService.ThreadManagementService;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("settle-when-finished-restart-cut");
+      const thread = yield* queueTestThread(threadId);
+      yield* thread.send("work", "user", true);
+      yield* orchestrator.dispatch({
+        type: "thread.settle-when-finished.set",
+        commandId: CommandId.make(`${threadId}:set`),
+        threadId,
+        enabled: true,
+      });
+      const cut = yield* thread.runFor("work");
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          runEvent(`${threadId}:cut`, "run.updated", {
+            ...cut,
+            status: "cancelled",
+            completedAt: now,
+          }),
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "agent",
+        creationSource: "server",
+        commandId: CommandId.make(`${threadId}:message:continued`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:message:continued`),
+        text: "Note: the server restarted.",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "start_immediately" },
+        restartContinuationOfRunId: cut.id,
+      });
+      yield* management.resumeSettlesWhenFinished;
+      assert.notEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
+      yield* thread.end("continued", "completed");
+      const after = yield* awaitThread(threadId, (current) => current.settleWhenFinished === null);
+      assert.equal(after.settledOverride, "settled");
+    }),
+  );
+
   it.effect("keeps held agent messages while the thread's worktree setup is unresolved", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

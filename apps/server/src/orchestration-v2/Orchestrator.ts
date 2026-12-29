@@ -18533,7 +18533,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Stop writes the whole thread too, and this event must not undo that.
       const stopped = (yield* Ref.get(events)).findLast(
         (event) =>
-          event.type === "thread.metadata-updated" || event.type === "thread.pull-request-synced",
+          event.threadId === threadId &&
+          (event.type === "thread.metadata-updated" || event.type === "thread.pull-request-synced"),
       );
       const thread =
         stopped?.type === "thread.metadata-updated" ||
