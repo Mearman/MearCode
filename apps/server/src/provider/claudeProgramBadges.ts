@@ -10,7 +10,6 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 const DEFAULT_ANTHROPIC_API_BASE = "https://api.anthropic.com";
 const DEFAULT_CLI_VERSION = "2.1.358";
@@ -46,10 +45,9 @@ export const claudeKeychainServiceName = Effect.fn("claudeKeychainServiceName")(
   isCustomConfigDir: boolean,
 ) {
   if (!isCustomConfigDir) return "Claude Code-credentials";
-  const digest = yield* Effect.tryPromise({
-    try: () => globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(configDir)),
-    catch: (cause) => cause,
-  });
+  const digest = yield* Effect.promise(() =>
+    globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(configDir)),
+  );
   const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
     "",
   );
@@ -103,14 +101,7 @@ export const readClaudeProgramBadges = Effect.fn("readClaudeProgramBadges")(
     readonly apiKey: string | undefined;
     readonly oauthToken: string | undefined;
     readonly allowSavedOAuthRead: boolean;
-  }): Effect.fn.Return<
-    ReadonlyMap<string, ServerProviderModelProgramBadge> | undefined,
-    never,
-    | HttpClient.HttpClient
-    | FileSystem.FileSystem
-    | Path.Path
-    | ChildProcessSpawner.ChildProcessSpawner
-  > {
+  }) {
     const baseUrl = input.endpointBaseUrl?.trim().replace(/\/+$/, "") || DEFAULT_ANTHROPIC_API_BASE;
     const headers: Record<string, string> = {
       "anthropic-version": "2023-06-01",
