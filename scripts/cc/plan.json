@@ -1,23 +1,10 @@
 {
-  "android": [
-    {
-      "app": "nitro",
-      "name": "300s",
-      "only": "^300 stock",
-      "build": "52411677740"
-    }
-  ],
+  "android": [],
   "web": [
     {
-      "name": "339c",
+      "name": "339e",
       "dist": "now",
       "only": "^339 model"
-    },
-    {
-      "name": "desktop2",
-      "dist": "",
-      "only": "^339",
-      "desktop": true
     }
   ],
   "dist": [],
