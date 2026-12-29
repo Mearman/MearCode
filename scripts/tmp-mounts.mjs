@@ -36,7 +36,7 @@ export const makeMount = async (name, nested = 0) => {
   for (let i = 0; i < 60 && !FS.existsSync(project); i++) await wait(500);
   if (FS.readFileSync(Path.join(project, "notes.md"), "utf8") !== `notes of ${name}\n`) throw new Error(`${name} is not mounted`);
   const mount = {
-    project, port: used,
+    project, port: used, source: Path.join(source, "project"),
     pause: () => process.platform === "win32" ? windowsProcess(child.pid, "NtSuspendProcess") : child.kill("SIGSTOP"),
     resume: () => process.platform === "win32" ? windowsProcess(child.pid, "NtResumeProcess") : child.kill("SIGCONT"),
     end: () => { if (process.platform !== "win32") CP.spawnSync("sudo", ["umount", ...(process.platform === "linux" ? ["-l"] : ["-f"]), dir], { timeout: 20_000 }); child.kill("SIGKILL"); },

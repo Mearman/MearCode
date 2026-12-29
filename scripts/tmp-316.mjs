@@ -16,9 +16,9 @@ FS.mkdirSync(Path.join(healthy, "api", ".git"), { recursive: true });
 FS.writeFileSync(Path.join(healthy, "notes.md"), "readable\n");
 const slow = process.env.SLOW === "1" ? await makeMount("slow", 30) : undefined;
 if (slow) { // More ignored files than one deadline covers on a slow mount.
-  CP.execFileSync("git", ["init", "-q", slow.project]);
-  FS.writeFileSync(Path.join(slow.project, ".gitignore"), "*.log\n");
-  for (let i = 0; i < 90; i++) FS.writeFileSync(Path.join(slow.project, `file-${String(i).padStart(3, "0")}.log`), "x");
+  CP.execFileSync("git", ["init", "-q", slow.source]);
+  FS.writeFileSync(Path.join(slow.source, ".gitignore"), "*.log\n");
+  for (let i = 0; i < 90; i++) FS.writeFileSync(Path.join(slow.source, `file-${String(i).padStart(3, "0")}.log`), "x");
 }
 const [one, two] = [await makeMount("one"), await makeMount("two")];
 const session = (name, cwd) => { const dir = Path.join(home, ".claude", "projects", `-${name}`); FS.mkdirSync(dir, { recursive: true });
