@@ -76,11 +76,7 @@ export function RemoveT3ConnectEnvironmentDialog({
             </AlertDialogDescription>
             {unsentNote === null ? null : (
               <AlertDialogDescription>
-                {unsentNote.split("\n").map((line, index) => (
-                  <span key={index} className="block">
-                    {line}
-                  </span>
-                ))}
+                <span className="whitespace-pre-line">{unsentNote}</span>
               </AlertDialogDescription>
             )}
             <AlertDialogDescription>

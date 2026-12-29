@@ -294,16 +294,16 @@ describe.each([
 
   it.effect("keeps messages over a restart, and sends each once and in order", () =>
     Effect.gen(function* () {
-      const before = yield* makeHarness({ stock });
+      const before = yield* makeHarness({ stock, row: { itemCount: 4 } });
       expect(yield* before.send("one")).toMatchObject({ waits: true });
       yield* before.send("two", { dispatchMode: "queue" });
-      const after = yield* makeHarness({ stock, disk: before.disk });
+      const after = yield* makeHarness({ stock, disk: before.disk, row: { itemCount: 4 } });
       expect(yield* after.stored).toEqual([
         ["one", "waiting", undefined],
         ["two", "waiting", undefined],
       ]);
       // Somebody else's run is active on arrival. Neither message says to join it.
-      yield* after.show({ ...working });
+      yield* after.show({ ...working, itemCount: 4 });
       const sent = yield* after.sent;
       expect(sent).toMatchObject([
         { text: "one", dispatchMode: { type: "start_immediately" } },

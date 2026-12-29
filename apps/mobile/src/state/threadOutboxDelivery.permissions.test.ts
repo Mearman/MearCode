@@ -66,6 +66,9 @@ const state = vi.hoisted(() => ({
   },
   /** The thread as the server describes it, for what the device compares itself. */
   row: {} as object,
+  /** What the store knows of an earlier attempt at the message. */
+  attempt: undefined as ReadonlyArray<object> | undefined,
+  resolve: vi.fn(),
   config: {
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
@@ -116,6 +119,7 @@ vi.mock("./threads", async () => {
     threadEnvironment: {
       startTurn: state.command(Effect, state.start),
       updateMetadata: state.command(Effect, state.metadata),
+      resolveCommand: state.command(Effect, state.resolve),
       setRuntimeMode: state.command(Effect, state.runtime),
       setInteractionMode: state.command(Effect, state.interaction),
     },
@@ -129,6 +133,13 @@ vi.mock("./threads", async () => {
   };
 });
 vi.mock("./message-seen", () => ({ readThreadRow: () => state.row }));
+vi.mock("./queued-attempt", async () => {
+  const Effect = await import("effect/Effect");
+  return {
+    readQueuedAttempt: () => Effect.sync(() => state.attempt),
+    markQueuedAttempt: () => Effect.void,
+  };
+});
 vi.mock("./git", async () => ({
   gitEnvironment: {
     preparePullRequestThread: state.command(await import("effect/Effect"), state.checkout),
@@ -687,6 +698,27 @@ describe("a message that waited, against what was on screen", () => {
     await wait({ shown: { ...shown, isEmpty: true } });
     expect(state.start).not.toHaveBeenCalled();
     expect(state.draftText).toContain("Keep this queued");
+  });
+
+  it.each([
+    ["unknown-history", 0],
+    ["not-seen", 1],
+    ["accepted", 1],
+  ])("after a lost reply that the server calls %s, sends it %i times", async (outcome, sends) => {
+    state.config.environment.capabilities = { storedCommands: true };
+    state.attempt = [{ eventLogId: "log", sequence: 7 }];
+    onTestFinished(() => {
+      state.config.environment.capabilities = {};
+      state.attempt = undefined;
+    });
+    state.resolve.mockResolvedValue(AsyncResult.success({ outcome }));
+    await wait();
+    expect(state.resolve.mock.calls[0]?.[0].input).toMatchObject({
+      commandId: "command",
+      cursors: [{ eventLogId: "log", sequence: 7 }],
+    });
+    expect(state.start).toHaveBeenCalledTimes(sends);
+    expect(state.draftText.includes("Keep this queued")).toBe(sends === 0);
   });
 
   it("goes on stock when nothing changed", async () => {

@@ -333,6 +333,23 @@ describe("thread outbox", () => {
     });
   });
 
+  it.effect("remembers an attempt through a later change of the message", () =>
+    Effect.gen(function* () {
+      const store = makeCommandOutboxStore(memoryCommandOutboxStorage());
+      const storage = createThreadOutboxStorage(store, async () => []);
+      const message = queuedMessage({ messageId: "sent", createdAt: "2026-06-08T10:00:01.000Z" });
+      yield* Effect.promise(() => storage.write(message));
+      const cursors = [{ eventLogId: "log", sequence: 7 }];
+      yield* store.update((entries) =>
+        entries.map((entry) => ({ ...entry, state: "attempted" as const, cursors })),
+      );
+      yield* Effect.promise(() => storage.write({ ...message, text: "with its upload" }));
+      expect((yield* store.update((entries) => entries)).entries).toMatchObject([
+        { state: "attempted", cursors, action: { text: "with its upload" } },
+      ]);
+    }),
+  );
+
   it("removes the old directory once it is empty", async () => {
     onTestFinished(() => outboxFiles.clear());
     outboxFiles.set("odd.json", "{");

@@ -24,6 +24,7 @@ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-label
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { CommandId, MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationV2ResolveCommandInput } from "@t3tools/contracts/orchestrationV2";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
@@ -55,6 +56,7 @@ import {
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
 import { readThreadRow } from "./message-seen";
+import { markQueuedAttempt, readQueuedAttempt } from "./queued-attempt";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
 import {
   clearPendingThreadCreationOutcome,
@@ -940,6 +942,24 @@ export function createThreadOutboxDelivery(): {
     blockedRecoveries.set(queuedMessage.messageId, { message: queuedMessage, unsubscribe });
   });
 
+  /**
+   * Whether an earlier attempt may have run in a history that the server has lost since, such as
+   * after it was restored from a backup. Any other outcome is safe to repeat under the same id.
+   */
+  const mayHaveRunBefore = Effect.fn("ThreadOutbox.mayHaveRunBefore")(function* (
+    { environmentId, threadId, commandId }: QueuedThreadMessage,
+    sent: OrchestrationV2ResolveCommandInput["sent"],
+  ) {
+    const cursors = yield* readQueuedAttempt(commandId).pipe(Effect.catch(() => retryDelivery));
+    if (cursors === undefined) return false;
+    const outcome = yield* deliveryCommand(threadEnvironment.resolveCommand, {
+      environmentId,
+      input: { commandId, threadId, sent, cursors },
+    });
+    if (AsyncResult.isFailure(outcome)) return yield* retryDelivery;
+    return AsyncResult.isSuccess(outcome) && outcome.value.outcome === "unknown-history";
+  });
+
   const sendQueuedMessage = Effect.fn("ThreadOutbox.sendQueuedMessage")(function* (
     queuedMessage: QueuedThreadMessage,
     thread: EnvironmentThreadShell,
@@ -975,6 +995,27 @@ export function createThreadOutboxDelivery(): {
     const { seen, shown } = queuedMessage;
     const compared = waited.has(queuedMessage.messageId) ? seen : undefined;
     const serverCompares = serverConfig.environment.capabilities.storedCommands === true;
+    const historyLost = initialMessages(outboxFailureText({ reason: "history-lost" }));
+    if (serverCompares) {
+      const sent = { type: "command", commandType: "message.dispatch" } as const;
+      if (yield* mayHaveRunBefore(queuedMessage, sent)) {
+        return yield* restoreQueuedMessage(queuedMessage, historyLost);
+      }
+    } else if (
+      (yield* readQueuedAttempt(queuedMessage.commandId).pipe(
+        Effect.catch(() => retryDelivery),
+      )) !== undefined
+    ) {
+      attempted.add(queuedMessage.messageId);
+      // The first attempt set the mode, or somebody changed it since. Nobody can tell which.
+      if (
+        compared !== undefined &&
+        (settings.runtimeMode !== thread.runtimeMode ||
+          settings.interactionMode !== thread.interactionMode)
+      ) {
+        return yield* restoreQueuedMessage(queuedMessage, historyLost);
+      }
+    }
     const usedRow =
       compared === undefined || attempted.has(queuedMessage.messageId)
         ? undefined
@@ -1152,6 +1193,9 @@ export function createThreadOutboxDelivery(): {
     }
     if (!hasAccess()) return;
     attempted.add(queuedMessage.messageId);
+    yield* markQueuedAttempt(queuedMessage.commandId, queuedMessage.environmentId).pipe(
+      Effect.catch(() => retryDelivery),
+    );
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
       input: {
@@ -1351,7 +1395,19 @@ export function createThreadOutboxDelivery(): {
         startFromOrigin: false,
       };
     }
+    if (
+      currentConfig.environment.capabilities.storedCommands === true &&
+      (yield* mayHaveRunBefore(persistedMessage, { type: "launch" }))
+    ) {
+      return yield* restoreQueuedMessage(
+        persistedMessage,
+        m(outboxFailureText({ reason: "history-lost" })),
+      );
+    }
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
+    yield* markQueuedAttempt(queuedMessage.commandId, queuedMessage.environmentId).pipe(
+      Effect.catch(() => retryDelivery),
+    );
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
       input: buildProjectThreadStartTurnInput(

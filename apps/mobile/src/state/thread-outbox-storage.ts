@@ -191,7 +191,11 @@ export function createThreadOutboxStorage(
         await trackInFlightWrite(
           update((entries) =>
             entries.some(isMessage)
-              ? entries.map((entry) => (isMessage(entry) ? next : entry))
+              ? entries.map((entry) => {
+                  if (!isMessage(entry)) return entry;
+                  // What is known of an earlier attempt outlives a change of the message.
+                  return { ...next, state: entry.state, cursors: entry.cursors };
+                })
               : [...entries, next],
           ).then(() => undefined),
         );

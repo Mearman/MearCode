@@ -354,6 +354,11 @@ export function createThreadEnvironmentAtoms<R, E>(
           `history:${JSON.stringify([environmentId, input.threadId])}`,
       },
     }),
+    /** Asks what became of a command whose reply was lost, of a server with `storedCommands`. */
+    resolveCommand: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:thread:resolve-command",
+      tag: ORCHESTRATION_V2_WS_METHODS.resolveCommand,
+    }),
     uploadFeedback: inThreadOrder(
       createEnvironmentRpcCommand(runtime, {
         label: "environment-data:commands:thread:upload-feedback",
