@@ -12,7 +12,7 @@ env:
   T3_CHECK_CONTROL: /tmp/check/control
 jobs:
   plan:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       android: ${{ steps.plan.outputs.android }}
@@ -29,7 +29,7 @@ jobs:
     name: Android ${{ matrix.app }} ${{ matrix.only }}
     needs: plan
     if: needs.plan.outputs.android != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: read
@@ -101,7 +101,7 @@ jobs:
     name: Web client ${{ matrix.ref }}
     needs: plan
     if: needs.plan.outputs.dist != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -126,7 +126,7 @@ jobs:
     name: Web ${{ matrix.name }}
     needs: [plan, dist]
     if: ${{ !cancelled() && needs.plan.outputs.web != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: read
