@@ -17,11 +17,10 @@ export interface PermissionCheck {
  */
 export const checkPermissions = Effect.fn("environment.checkPermissions")(function* (
   projects: Pick<ProjectService.ProjectService["Service"], "checkFoldersNow">,
-  options?: { readonly onlyIfDue: true },
 ): Effect.fn.Return<PermissionCheck> {
   const blockedPaths = yield* BlockedPaths;
   const allAnswered = yield* blockedPaths.askAgain(yield* ProbeDeadline);
-  const allLookedInto = yield* projects.checkFoldersNow(options);
+  const allLookedInto = yield* projects.checkFoldersNow;
   // While a call hangs, no listed place is asked again.
   const hangs = (yield* ProbeSlots).anyOverdue();
   return { complete: allAnswered && allLookedInto && !hangs, blocked: blockedPaths.current() };

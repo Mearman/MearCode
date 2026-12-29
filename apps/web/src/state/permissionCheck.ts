@@ -1,8 +1,4 @@
-import {
-  type DeniedPermission,
-  localNetworkAddresses,
-  readLocalNetworkBlock,
-} from "@t3tools/client-runtime/connection";
+import { localNetworkAddresses } from "@t3tools/client-runtime/connection";
 import { createPermissionCheck } from "@t3tools/client-runtime/state/permission-check";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 
@@ -10,6 +6,7 @@ import { isLocalNetworkDenied } from "../connection/requestBlock";
 import { getClientSettings } from "../hooks/useSettings";
 import { hasDesktopNotifications } from "../threadNotifications";
 import { environmentPresentations } from "./presentation";
+import { readWebDevice } from "./permissionCheck.logic";
 import { serverEnvironment } from "./server";
 
 async function isMicrophoneDenied() {
@@ -31,29 +28,18 @@ export const permissionCheck = createPermissionCheck({
       { environmentId, input: {} },
       { reportFailure: false },
     ),
-  readDevice: async (entries) => {
-    const bridge = window.desktopBridge;
-    const readBlock = bridge?.readRequestBlock;
-    const [localNetwork, microphoneDenied] = await Promise.all([
-      readBlock === undefined
-        ? isLocalNetworkDenied(navigator).then((denied) =>
-            denied ? ("local_network_browser" as const) : null,
-          )
-        : readLocalNetworkBlock(localNetworkAddresses(entries), async (address) =>
-            (await readBlock({ address, localNetwork: true })) === "local-network"
-              ? "local_network_macos"
-              : null,
-          ),
-      bridge?.isMicrophoneDenied?.() ?? isMicrophoneDenied(),
-    ]);
-    const denied: DeniedPermission[] = [];
-    if (localNetwork !== null) denied.push(localNetwork);
-    // Only while this device is set to use them. Electron grants them to every page itself.
-    const notifies = hasDesktopNotifications(getClientSettings().notificationMode);
-    if (notifies && typeof Notification !== "undefined" && Notification.permission === "denied") {
-      denied.push("notifications");
-    }
-    if (microphoneDenied) denied.push("microphone");
-    return { denied, ...(notifies && bridge !== undefined ? { notificationsUnknown: true } : {}) };
-  },
+  readDevice: (entries) =>
+    readWebDevice({
+      isSecureContext: window.isSecureContext,
+      bridge: window.desktopBridge,
+      // The page came from its own origin, so the browser may reach that one.
+      localAddresses: localNetworkAddresses(entries).filter(
+        (address) => address !== window.location.origin,
+      ),
+      notifies: hasDesktopNotifications(getClientSettings().notificationMode),
+      notificationPermission: () =>
+        typeof Notification === "undefined" ? undefined : Notification.permission,
+      isMicrophoneDenied,
+      isLocalNetworkDenied: () => isLocalNetworkDenied(navigator),
+    }),
 });

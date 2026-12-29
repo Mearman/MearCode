@@ -89,8 +89,7 @@ const askServer = Effect.fn("cli.permissions.askServer")(function* (origin: stri
     const { environment } = yield* client[WS_METHODS.serverGetConfig]({});
     if (environment.capabilities.permissionCheck !== true) {
       return yield* new PermissionsCommandError({
-        message:
-          "The running T3 Code server is older than this command. Restart it, then run this again.",
+        message: "The running server does not offer this check, so nothing was checked.",
       });
     }
     const result = yield* client[WS_METHODS.serverCheckPermissions]({});

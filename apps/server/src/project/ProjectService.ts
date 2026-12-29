@@ -215,9 +215,8 @@ export class ProjectService extends Context.Service<
     /**
      * The same now, for whoever waits for the answer. False when a folder that does not answer kept
      * others from being looked into, or the projects could not be read. Calls that overlap share one round.
-     * `onlyIfDue` skips a round that `checkFolders` would skip too, for callers that ask often.
      */
-    readonly checkFoldersNow: (options?: { readonly onlyIfDue: true }) => Effect.Effect<boolean>;
+    readonly checkFoldersNow: Effect.Effect<boolean>;
     /** Monotonic counter bumped whenever projects or their workspace/tracked folders change. */
     readonly topologyRevision: Effect.Effect<number>;
   }
@@ -323,7 +322,7 @@ export const make = Effect.gen(function* () {
     if (allFoldersDue <= (yield* Clock.currentTimeMillis)) yield* checkEachFolder();
   });
   let roundForCallers: Deferred.Deferred<boolean> | undefined;
-  const startRoundForCallers = Effect.suspend(() => {
+  const checkFoldersNow = Effect.suspend(() => {
     if (roundForCallers !== undefined) return Deferred.await(roundForCallers);
     const round = Deferred.makeUnsafe<boolean>();
     roundForCallers = round;
@@ -344,12 +343,6 @@ export const make = Effect.gen(function* () {
       Effect.forkIn(scope),
       Effect.andThen(Deferred.await(round)),
     );
-  });
-  const checkFoldersNow = Effect.fn("ProjectService.checkFoldersNow")(function* (options?: {
-    readonly onlyIfDue: true;
-  }) {
-    const due = options === undefined || allFoldersDue <= (yield* Clock.currentTimeMillis);
-    return due ? yield* startRoundForCallers : true;
   });
   /** Drops from the blocked paths what `row` named and no project works in now. */
   const forgetFolders = Effect.fn("ProjectService.forgetFolders")(

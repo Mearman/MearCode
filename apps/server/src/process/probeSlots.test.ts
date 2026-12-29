@@ -183,7 +183,7 @@ it.effect("a permission check ends without an answer from a place that hangs, an
       stalled,
       "/srv/share",
     ).pipe(Effect.flip);
-    const check = checkPermissions({ checkFoldersNow: () => Effect.succeed(true) });
+    const check = checkPermissions({ checkFoldersNow: Effect.succeed(true) });
     // Whoever started the call that hangs leaves, which must not hide that it still has its slot.
     const left = yield* Effect.forkChild(check, { startImmediately: true });
     yield* TestClock.adjust(0);

@@ -1,4 +1,4 @@
-import type { ServerConfig } from "@t3tools/contracts/server";
+import type { ServerBlockedPath, ServerConfig } from "@t3tools/contracts/server";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -19,6 +19,8 @@ export interface DevicePermissions {
   readonly denied: ReadonlyArray<DeniedPermission>;
   /** The app is set to send notifications, and cannot read whether the system lets it. */
   readonly notificationsUnknown?: true;
+  /** A page not served over HTTPS is told "denied" whatever was chosen, so nothing was read. */
+  readonly unreadable?: "insecure-origin";
 }
 
 export interface PermissionNotice {
@@ -30,6 +32,12 @@ export interface PermissionNotice {
 
 /** How a check of one machine ended. */
 export type MachineCheckOutcome = "checking" | "complete" | "incomplete" | "failed";
+
+export interface MachineCheck {
+  readonly outcome: MachineCheckOutcome;
+  /** What the check answered with, until the machine's live list next changes. It can arrive first. */
+  readonly reply?: ReadonlyArray<ServerBlockedPath>;
+}
 
 export interface MachineCheckTarget {
   readonly hostLabel: string;
@@ -47,8 +55,8 @@ export const canCheckPermissions = (machine: MachineCheckTarget): boolean =>
   machine.phase === "connected" &&
   machine.serverConfig?.environment.capabilities.permissionCheck === true;
 
-// Each address costs a request, and one per network is enough to tell.
-const MAX_LOCAL_ADDRESSES = 8;
+// How many addresses are asked at once.
+const LOCAL_ADDRESS_BATCH = 8;
 
 /** Saved addresses on this device's own network, which the system may keep the app from. */
 export function localNetworkAddresses(
@@ -63,7 +71,7 @@ export function localNetworkAddresses(
       if (target?.localNetwork === true) addresses.add(target.address);
     }
   }
-  return [...addresses].slice(0, MAX_LOCAL_ADDRESSES);
+  return [...addresses];
 }
 
 /**
@@ -75,11 +83,12 @@ export async function readLocalNetworkBlock(
   addresses: ReadonlyArray<string>,
   read: (address: string) => Promise<RequestBlockCause | null>,
 ): Promise<LocalNetworkBlock | null> {
-  const causes = await Promise.all(addresses.map(read));
-  if (causes.includes("local_network_ios")) return "local_network_ios";
-  return causes.length > 0 && causes.every((cause) => cause === "local_network_macos")
-    ? "local_network_macos"
-    : null;
+  for (let start = 0; start < addresses.length; start += LOCAL_ADDRESS_BATCH) {
+    const causes = await Promise.all(addresses.slice(start, start + LOCAL_ADDRESS_BATCH).map(read));
+    if (causes.includes("local_network_ios")) return "local_network_ios";
+    if (!causes.every((cause) => cause === "local_network_macos")) return null;
+  }
+  return addresses.length > 0 ? "local_network_macos" : null;
 }
 
 function deniedPermissionText(permission: DeniedPermission, resolve: M) {
@@ -136,7 +145,7 @@ export function devicePermissionNotices(
  */
 export function machineCheckView(
   machine: MachineCheckTarget,
-  outcome: MachineCheckOutcome | undefined,
+  check: MachineCheck | undefined,
   nowMs: number,
   resolve: M = mSource,
 ): MachineCheckView {
@@ -144,12 +153,23 @@ export function machineCheckView(
   if (machine.phase !== "connected" || machine.serverConfig === null) {
     return { notices: [], status: resolve(msg("Not connected, so it cannot be checked.")) };
   }
-  const notices = blockedPathNotices(host, machine.serverConfig, nowMs, resolve);
+  const config = machine.serverConfig;
+  const live = blockedPathNotices(host, config, nowMs, resolve);
+  // The reply can beat the live list, which must not read as nothing missing.
+  const notices =
+    live.length > 0 || check?.reply === undefined
+      ? live
+      : blockedPathNotices(
+          host,
+          { environment: config.environment, blockedPaths: check.reply },
+          nowMs,
+          resolve,
+        );
   const status = () => {
     if (!canCheckPermissions(machine)) {
-      return resolve(msg`T3 Code on ${{ host }} cannot run this check. Update it there.`);
+      return resolve(msg`${{ host }} cannot run this check.`);
     }
-    switch (outcome) {
+    switch (check?.outcome) {
       case undefined:
         return notices.length === 0 ? resolve(msg("Not checked yet.")) : null;
       case "checking":

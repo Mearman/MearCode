@@ -44,6 +44,8 @@ export const permissionCheck = createPermissionCheck({
       isDenied(getRecordingPermissionsAsync()),
       isDenied(Camera.getCameraPermissionsAsync()),
     ]);
+    // Listed whenever denied: the app has no notification switch of its own on this device, so the
+    // system permission is that switch.
     const denied: DeniedPermission[] = [];
     if (localNetwork !== null) denied.push(localNetwork);
     if (notifications) denied.push("notifications");

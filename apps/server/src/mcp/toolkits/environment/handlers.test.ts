@@ -21,6 +21,7 @@ import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as BlockedPaths from "../../../process/blockedPaths.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../../../resourceTelemetry/NativeTelemetryClient.ts";
@@ -191,6 +192,28 @@ it.live("t3_environment_read reports what the machine cannot use", () => {
   }).pipe(
     Effect.provide(layerEnvironment({})),
     Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+  );
+});
+
+// Listing a folder can raise a system prompt, and nobody need be at the machine when an agent reads.
+it.live("t3_environment_read does not look into project folders", () => {
+  let rounds = 0;
+  return Effect.gen(function* () {
+    const projects = yield* ProjectService.ProjectService;
+    const toolkit = yield* EnvironmentToolkit;
+    yield* toolkit.handle("t3_environment_read", {}).pipe(
+      Stream.unwrap,
+      Stream.runCollect,
+      Effect.provideService(ProjectService.ProjectService, {
+        ...projects,
+        checkFolders: Effect.sync(() => void rounds++),
+        checkFoldersNow: Effect.sync(() => ++rounds > 0),
+      }),
+    );
+    expect(rounds).toBe(0);
+  }).pipe(
+    Effect.provide(layerEnvironment({})),
+    Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths()),
   );
 });
 

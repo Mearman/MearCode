@@ -7,6 +7,8 @@ import { nativeRequestBlock } from "@t3tools/client-runtime/rpc";
 import { createPermissionCheck } from "@t3tools/client-runtime/state/permission-check";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 
+import { Platform } from "nitro-ui-core";
+
 import { t3Platform } from "../platform/native.ts";
 import { cameraPermission } from "../ui/QrScanner.tsx";
 import { environmentPresentations } from "./environments.ts";
@@ -18,7 +20,9 @@ const isDenied = (read: () => string | Promise<string>) =>
   Promise.resolve()
     .then(read)
     .then(
-      (status) => status === "denied",
+      // iOS says "restricted" where a policy forbids it, which apps/mobile and the desktop app
+      // count as denied. Android says it of a device without a camera.
+      (status) => status === "denied" || (status === "restricted" && Platform.OS === "ios"),
       () => false,
     );
 
@@ -42,6 +46,8 @@ export const permissionCheck = createPermissionCheck({
       isDenied(() => getNativeVoice().microphonePermission()),
       isDenied(cameraPermission),
     ]);
+    // Listed whenever denied: the app has no notification switch of its own on this device, so the
+    // system permission is that switch.
     const denied: DeniedPermission[] = [];
     if (localNetwork !== null) denied.push(localNetwork);
     if (notifications) denied.push("notifications");
