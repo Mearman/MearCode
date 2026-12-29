@@ -1,33 +1,15 @@
 {
   "android": [
     {
-      "app": "expo",
-      "name": "492-405",
-      "only": "^(492 save|405 (provisional|offline))",
+      "app": "nitro",
+      "name": "492-update",
+      "only": "^492 update",
       "build": "52411677740"
     },
     {
       "app": "expo",
-      "name": "405-300",
-      "only": "^(405 (while|at|large)|300)",
-      "build": "52411677740"
-    },
-    {
-      "app": "expo",
-      "name": "455-419",
-      "only": "^(455|419)",
-      "build": "52411677740"
-    },
-    {
-      "app": "expo",
-      "name": "446",
-      "only": "^446",
-      "build": "52411677740"
-    },
-    {
-      "app": "expo",
-      "name": "400",
-      "only": "^400",
+      "name": "492-update",
+      "only": "^492 update",
       "build": "52411677740"
     }
   ],
