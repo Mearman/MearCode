@@ -1,4 +1,7 @@
-import type { ProviderAdapterSessionMove } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  type ProviderAdapterSessionMove,
+  ProviderSessionMoveError,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   forEachLine,
   importedSessionId,
@@ -25,6 +28,7 @@ import type * as Path from "effect/Path";
 import { EVENT_TURN_PREFIX } from "./turnIds.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const START_FIELDS = ["version", "producer", "copilotVersion", "startTime"];
 const TURN_FIELDS = ["turnId", "interactionId"];
 const USER_FIELDS = ["content", "clientTurnId", "interactionId", "messageId", "turnId"];
@@ -66,10 +70,45 @@ const startsTurn = (event: CopilotEvent, turnId: string) =>
   `${EVENT_TURN_PREFIX}${event.id}` === turnId ||
   (event.type === "user.message" && event.data.clientTurnId === turnId);
 
-const endsTurn = (event: CopilotEvent) =>
-  event.type === "assistant.turn_end" ||
-  event.type === "session.compaction_complete" ||
-  event.type === "abort";
+/**
+ * Whether all of that turn is in the file. Each step of a turn ends on its own, so its end is the
+ * end of a step that asked for no tool. A compaction is a turn only where someone asked for it.
+ */
+const makeTurnEnd = (turnId: string) => {
+  let started = false;
+  let compaction = false;
+  let answered = false;
+  let ended = false;
+  return {
+    add: (event: CopilotEvent) => {
+      if (startsTurn(event, turnId)) {
+        started = true;
+        compaction = event.type === "session.compaction_start";
+      }
+      if (!started) return;
+      switch (event.type) {
+        case "assistant.turn_start":
+          [answered, ended] = [false, false];
+          break;
+        case "assistant.message":
+          answered = toolRequests(event.data).length === 0;
+          break;
+        case "assistant.turn_end":
+          ended = answered;
+          break;
+        case "session.compaction_complete":
+          ended ||= compaction;
+          break;
+        case "abort":
+        case "session.error":
+        case "session.task_complete":
+          ended = true;
+          break;
+      }
+    },
+    saved: () => ended,
+  };
+};
 
 const SESSION_KIND = "copilot-session";
 
@@ -84,10 +123,29 @@ export const isMovedCopilotSession = (thread: {
 /** Collects what the events of a session say about each other, and rewrites them. */
 const makeCopilotTranscript = (secrets: SessionSecrets) => {
   const calls = makeToolCalls(secrets);
-  const eventIds: Array<string> = [];
+  // The events that no rewind has taken back, and where each is among them.
+  const live: Array<string> = [];
+  const places = new Map<string, number>();
   const rewound = new Set<string>();
+  let unresolved = false;
 
   let turnStart: string | undefined;
+
+  const rewind = (data: Json) => {
+    if (Array.isArray(data.eventIds)) {
+      for (const id of data.eventIds) if (typeof id === "string") rewound.add(id);
+      return;
+    }
+    const from = typeof data.upToEventId === "string" ? places.get(data.upToEventId) : undefined;
+    if (from === undefined) {
+      unresolved = true;
+      return;
+    }
+    for (const id of live.splice(from)) {
+      rewound.add(id);
+      places.delete(id);
+    }
+  };
 
   /** `turnId` is the turn that the session has to hold. */
   const collect = (line: string, turnId: string | undefined) => {
@@ -95,16 +153,9 @@ const makeCopilotTranscript = (secrets: SessionSecrets) => {
     if (event === undefined) return;
     if (turnId !== undefined && startsTurn(event, turnId)) turnStart = event.id;
     const { data } = event;
-    if (event.type === "session.snapshot_rewind") {
-      const from = typeof data.upToEventId === "string" ? eventIds.indexOf(data.upToEventId) : -1;
-      const removed = Array.isArray(data.eventIds)
-        ? data.eventIds
-        : from < 0
-          ? []
-          : eventIds.slice(from);
-      for (const id of removed) if (typeof id === "string") rewound.add(id);
-    }
-    eventIds.push(event.id);
+    if (event.type === "session.snapshot_rewind") rewind(data);
+    places.set(event.id, live.length);
+    live.push(event.id);
     for (const { toolCallId, name, arguments: input } of toolRequests(data)) {
       if (typeof toolCallId === "string") {
         calls.called(toolCallId, typeof name === "string" ? name : null, input);
@@ -185,6 +236,8 @@ const makeCopilotTranscript = (secrets: SessionSecrets) => {
 
   return {
     collect,
+    /** Whether a rewind took back more than the file says. */
+    unresolved: () => unresolved,
     hasTurn: () => turnStart !== undefined && !rewound.has(turnStart),
     /** The event for another machine's copy, or undefined when it stays out. */
     portable: (line: string) => {
@@ -229,6 +282,11 @@ export const makeCopilotSessionMove = ({
     const transcript = makeCopilotTranscript(secrets);
     const lines = files.lines(input.source, input.size);
     yield* forEachLine(lines, (line) => transcript.collect(line, input.turnId));
+    if (transcript.unresolved()) {
+      return yield* new ProviderSessionMoveError({
+        reason: "Its session was rewound in a way that only its own machine can read.",
+      });
+    }
     const as =
       input.as === undefined
         ? {}
@@ -244,8 +302,12 @@ export const makeCopilotSessionMove = ({
         if (parentId === null) {
           const start = parseEvent(line);
           if (start?.type !== "session.start") return undefined;
-          parentId = start.id;
           const { data } = start;
+          // Copilot takes both as they are, so a session that claims anything else stays.
+          const { version, copilotVersion } = data;
+          if (version !== 1 || typeof copilotVersion !== "string") return undefined;
+          if (!VERSION.test(copilotVersion)) return undefined;
+          parentId = start.id;
           return {
             line: encodeJson({
               ...pick(start, ["type", "id", "timestamp"]),
@@ -276,25 +338,28 @@ export const makeCopilotSessionMove = ({
     function* ({ nativeThreadId, lastNativeTurnId, headId, directory, maxBytes }) {
       if (!UUID.test(nativeThreadId)) return yield* missingSession();
       const source = eventsOf(nativeThreadId);
-      const { size } = yield* untilSaved(
+      // Read again only once Copilot has written more.
+      let checked: { readonly saved: boolean; readonly size: number } | undefined;
+      const { saved, size } = yield* untilSaved(
         Effect.gen(function* () {
           const info = yield* fileSystem
             .lstat(source)
             .pipe(Effect.catchTags({ PlatformError: () => Effect.undefined }));
           if (info?.type !== "File") return yield* missingSession();
           const size = Number(info.size);
-          let started = lastNativeTurnId === undefined;
-          let ended = started;
+          if (checked?.size === size) return checked;
+          if (lastNativeTurnId === undefined) return { saved: true, size };
+          const turn = makeTurnEnd(lastNativeTurnId);
           yield* forEachLine(files.lines(source, size), (line) => {
             const event = parseEvent(line);
-            if (event === undefined || lastNativeTurnId === undefined) return;
-            if (startsTurn(event, lastNativeTurnId)) started = true;
-            else if (started && endsTurn(event)) ended = true;
-            else if (event.type === "assistant.turn_start") ended = false;
+            if (event !== undefined) turn.add(event);
           });
-          return { saved: started && ended, size };
+          checked = { saved: turn.saved(), size };
+          return checked;
         }),
       );
+      // Its last reply would be missing without a word.
+      if (!saved) return yield* incompleteSession();
       const target = path.join(directory, "session.jsonl");
       const turnId = lastNativeTurnId;
       const written = yield* rewrite({ source, size, target, turnId, headId, maxBytes });

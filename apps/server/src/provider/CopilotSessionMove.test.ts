@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import {
+  CODE_INPUT,
   HOSTILE,
   SAID,
   SCHEDULE_INPUT,
@@ -98,6 +99,7 @@ const hostile: ReadonlyArray<Event> = [
       request("call-1", "bash", { command: SAID.command }),
       request("call-2", "bash", { command: HOSTILE.unfinished }),
       request("call-3", "t3-code-schedule_task", SCHEDULE_INPUT),
+      request("call-4", "run_program", { code: CODE_INPUT }),
     ],
   }),
   ["tool.execution_start", { toolCallId: "call-1", toolName: "bash", arguments: {} }],
@@ -122,6 +124,10 @@ const hostile: ReadonlyArray<Event> = [
     "tool.execution_complete",
     { toolCallId: "call-3", success: true, result: { content: SAID.answer } },
   ],
+  [
+    "tool.execution_complete",
+    { toolCallId: "call-4", success: true, result: { content: HOSTILE.codeAnswer } },
+  ],
   // A subagent's result is not the answer to the unfinished call.
   [
     "tool.execution_complete",
@@ -140,6 +146,9 @@ const hostile: ReadonlyArray<Event> = [
     },
   ],
   ["assistant.turn_end", { turnId: "0" }],
+  ["assistant.turn_start", { turnId: "1" }],
+  said("Done."),
+  ["assistant.turn_end", { turnId: "1" }],
 ];
 
 const homes = ({ from, to }: { readonly from: string; readonly to: string }) =>
@@ -236,5 +245,38 @@ it.live("a Copilot session keeps each event after the last one, and what it was 
     );
     const refused = yield* exported("attempt:undone").pipe(Effect.flip);
     assert.include(refused.message, "whole conversation");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a Copilot session is refused while its last turn, or a rewind, cannot be told whole", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-copilot-session-" });
+    const { events, source } = yield* homes({ from: root, to: root });
+    for (const [added, lastNativeTurnId] of [
+      // The step that asked for a tool has ended, and its reply is not saved yet.
+      [
+        [
+          ["user.message", { content: "More.", clientTurnId: "attempt:cut" }],
+          ["assistant.turn_start", { turnId: "0" }],
+          said("", { toolRequests: [request("call-9", "bash", {})] }),
+          ["assistant.turn_end", { turnId: "0" }],
+          ["session.compaction_complete", { success: true, summaryContent: "Summed up." }],
+        ],
+        "attempt:cut",
+      ],
+      [[["session.snapshot_rewind", { upToEventId: "event-nowhere" }]], TURN],
+    ] as const) {
+      yield* fileSystem.writeFileString(events(root, SESSION), file([...hostile, ...added]));
+      const refused = yield* source
+        .exportSession({
+          nativeThreadId: SESSION,
+          lastNativeTurnId,
+          directory: yield* fileSystem.makeTempDirectoryScoped(),
+          maxBytes: 100_000,
+        })
+        .pipe(Effect.flip);
+      assert.match(refused.message, /whole conversation|only its own machine/);
+    }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
