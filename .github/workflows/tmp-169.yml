@@ -37,10 +37,26 @@ jobs:
           git checkout -q HEAD -- apps/mobile-nitro/src packages/client-runtime/src/platform
           tail -60 before.log; echo ==========; tail -30 after.log
           grep -q "nitro 1, store 1" before.log && grep -q "nitro 0, store 0" after.log
+      - name: Take the newest branch
+        if: ${{ !cancelled() }}
+        run: |
+          git fetch -q origin feat/send-any-time
+          git checkout -q FETCH_HEAD -- apps packages docs
+          git log -1 --format='%H %s' FETCH_HEAD
       - name: Tests of the message outbox
         if: ${{ !cancelled() }}
         working-directory: packages/client-runtime
         run: vp test run src/state/messageOutbox.test.ts src/state/threadCommands.test.ts src/state/storedActionKinds.test.ts src/state/outboxNotices.test.ts src/platform/commandOutboxStore.test.ts
+      - name: Tests of apps/mobile
+        if: ${{ !cancelled() }}
+        working-directory: apps/mobile
+        run: vp test run --project unit src/state/threadOutboxDelivery.permissions.test.ts src/state/threadOutboxDelivery.test.ts src/state/thread-outbox.test.ts
       - name: Types and lint
         if: ${{ !cancelled() }}
-        run: vp run check packages/client-runtime apps/mobile-nitro
+        run: vp run check packages/client-runtime apps/mobile-nitro apps/mobile/src/state apps/web/src
+      - name: Tests of apps/web
+        if: ${{ !cancelled() }}
+        working-directory: apps/web
+        run: |
+          node node_modules/playwright/cli.js install --with-deps --only-shell chromium > /dev/null
+          vp test run src/components/chat/WaitingMessages.browser.test.tsx src/components/chat/composerSubmission.test.ts src/components/chat/useQueuedRunEdit.browser.test.tsx
