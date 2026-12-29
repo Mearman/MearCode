@@ -756,14 +756,57 @@ export function restartContinuationBlockReason(
 export const CUT_TURN_NOTE =
   "Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
 
+/** The cut turn that `run` is the first to follow on its conversation, unless `run` continues it. */
+export function cutRunBefore(
+  run: OrchestrationV2Run,
+  projection: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly attempts: ReadonlyArray<Attempt>;
+    readonly providerTurns: ReadonlyArray<
+      Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "promptDropped">
+    >;
+  },
+): OrchestrationV2Run | undefined {
+  if (run.restartContinuationOfRunId !== undefined) return undefined;
+  const deliveredAttempts = new Set(
+    projection.providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
+  );
+  const deliveredRuns = new Set(
+    projection.attempts.flatMap((attempt) =>
+      deliveredAttempts.has(attempt.id) ? [attempt.runId] : [],
+    ),
+  );
+  // An earlier attempt of this run has already said it.
+  if (deliveredRuns.has(run.id)) return undefined;
+  const previous = projection.runs.reduce<OrchestrationV2Run | undefined>(
+    (latest, candidate) =>
+      candidate.id !== run.id &&
+      candidate.providerThreadId === run.providerThreadId &&
+      deliveredRuns.has(candidate.id) &&
+      runRanAfter(run, candidate) &&
+      (latest === undefined || runRanAfter(candidate, latest))
+        ? candidate
+        : latest,
+    undefined,
+  );
+  return previous?.status === "cancelled" ? previous : undefined;
+}
+
 /** Requests that wait for a person, unlike the ones T3 answers itself. */
 export function asksPerson(request: Pick<OrchestrationV2RuntimeRequest, "kind">): boolean {
   return request.kind !== "dynamic_tool_call" && request.kind !== "auth_refresh";
 }
 
 /**
- * What the cut turn had asked the person, for its continuation. A provider can record a request
- * that died with its process as refused, and a question that stays open must not be asked twice.
+ * How long before a turn is cut its open requests can close: a server that is told to stop has this
+ * long to close its sessions, and a provider that dies closes them as it goes.
+ */
+const CUT_CLOSES_REQUESTS_WITHIN_MS = 5_000;
+
+/**
+ * What the cut turn had asked the person, for the turn that follows it. A provider can record a
+ * request that died with its process as refused, and a question that stays open must not be asked
+ * twice. A request that closed earlier, such as one that a hook answered, was not the cut's.
  */
 export function cutRequestsNote(
   source: OrchestrationV2Run,
@@ -777,7 +820,7 @@ export function cutRequestsNote(
     readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   },
 ): string | undefined {
-  const runIds = new Set<RunId>([source.id]);
+  const cutRuns = [source];
   // A continuation whose prompt never arrived told the agent nothing, so its source is still due.
   const delivered = (run: OrchestrationV2Run) =>
     projection.providerTurns.some(
@@ -785,28 +828,42 @@ export function cutRequestsNote(
     );
   for (
     let run: OrchestrationV2Run | undefined = source;
-    run?.restartContinuationOfRunId !== undefined &&
-    !runIds.has(run.restartContinuationOfRunId) &&
-    !delivered(run);
+    run?.restartContinuationOfRunId !== undefined && !delivered(run);
   ) {
     const previousId: RunId = run.restartContinuationOfRunId;
-    runIds.add(previousId);
     run = projection.runs.find((candidate) => candidate.id === previousId);
+    if (run === undefined || cutRuns.includes(run)) break;
+    cutRuns.push(run);
   }
-  const attemptIds = new Set<string | null>(
-    projection.attempts.flatMap((attempt) => (runIds.has(attempt.runId) ? [attempt.id] : [])),
-  );
-  const turnIds = new Set<string | null>(
-    projection.providerTurns.flatMap((turn) =>
-      attemptIds.has(turn.runAttemptId) ? [turn.id] : [],
+  const cutAtByRun = new Map(cutRuns.map((run) => [run.id, run.completedAt]));
+  const runByAttempt = new Map<string | null, RunId>(
+    projection.attempts.flatMap((attempt) =>
+      cutAtByRun.has(attempt.runId) ? [[attempt.id, attempt.runId] as const] : [],
     ),
   );
+  const runByTurn = new Map<string | null, RunId>(
+    projection.providerTurns.flatMap((turn) => {
+      const runId = runByAttempt.get(turn.runAttemptId);
+      return runId === undefined ? [] : [[turn.id, runId] as const];
+    }),
+  );
+  const closedByCut = (runId: RunId | null | undefined, closedAt: DateTime.Utc | null) => {
+    const cutAt = runId == null ? undefined : cutAtByRun.get(runId);
+    return (
+      cutAt != null &&
+      closedAt !== null &&
+      DateTime.toEpochMillis(closedAt) >=
+        DateTime.toEpochMillis(cutAt) - CUT_CLOSES_REQUESTS_WITHIN_MS
+    );
+  };
   const asked = projection.runtimeRequests.filter(
-    (request) => request.providerTurnId !== null && turnIds.has(request.providerTurnId),
+    (request) => request.providerTurnId !== null && runByTurn.has(request.providerTurnId),
   );
   const ended = asked.filter(
     (request) =>
-      asksPerson(request) && (request.status === "expired" || request.status === "cancelled"),
+      asksPerson(request) &&
+      (request.status === "expired" || request.status === "cancelled") &&
+      closedByCut(runByTurn.get(request.providerTurnId), request.resolvedAt),
   );
   const kinds = [
     ...(ended.some((request) => request.kind !== "user_input") ? ["an approval"] : []),
@@ -814,9 +871,8 @@ export function cutRequestsNote(
     ...(projection.turnItems.some(
       (item) =>
         item.type === "secret_request" &&
-        item.runId !== null &&
-        runIds.has(item.runId) &&
-        item.secretStatus === "cancelled",
+        item.secretStatus === "cancelled" &&
+        closedByCut(item.runId, item.completedAt),
     )
       ? ["a secret"]
       : []),
@@ -826,6 +882,14 @@ export function cutRequestsNote(
       request.kind === "user_input" &&
       request.status === "pending" &&
       request.responseCapability.type === "message",
+  );
+  // Only a question that was kept can be dismissed, which leaves nobody to answer it.
+  const dismissed = asked.some(
+    (request) =>
+      request.kind === "user_input" &&
+      request.status === "resolved" &&
+      request.responseCapability.type === "message" &&
+      (request.decision === "cancel" || request.decision === "decline"),
   );
   const notes = [
     ...(kinds.length === 0
@@ -837,6 +901,9 @@ export function cutRequestsNote(
       ? [
           "Note: a question from your last turn is still open to the user, and the answer will arrive as a message. Do not ask it again. Go on with what does not depend on it.",
         ]
+      : []),
+    ...(dismissed
+      ? ["Note: the user dismissed a question from your last turn without answering it."]
       : []),
   ];
   return notes.length === 0 ? undefined : notes.join("\n\n");

@@ -43,7 +43,10 @@ import {
   resolveSelectableModel,
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
-import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import {
+  isResumableCutRun,
+  unsentManualContinuationSource,
+} from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { pendingWorktreeSetupRun } from "@t3tools/shared/queueHold";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
@@ -461,11 +464,20 @@ export function formatProviderSubagentStatus(
     : resolve(msg`${{ label }} in ${{ elapsed }}`);
 }
 
-/** The run a manual continuation resumes; the server holds the queue until it does. */
+/**
+ * The run a manual continuation resumes; the server holds the queue until it does. A cut turn with
+ * a question still open goes on with the answer, and Resume keeps releasing the queue meanwhile.
+ */
 export function deriveResumableRunId(
   projection: Pick<
     ThreadStructure,
-    "runs" | "turnItems" | "attempts" | "providerTurns" | "providerThreads" | "providerSessions"
+    | "runs"
+    | "turnItems"
+    | "attempts"
+    | "providerTurns"
+    | "providerThreads"
+    | "providerSessions"
+    | "runtimeRequests"
   >,
   runtime: Pick<ThreadStructureRuntime, "lastErrorClass"> | null,
 ): RunId | null {
@@ -473,7 +485,9 @@ export function deriveResumableRunId(
   const failure = latestRootProviderFailure(run, projection.turnItems);
   const resumable =
     run?.status === "interrupted" ||
-    run?.restartResumable === true ||
+    (run !== null &&
+      isResumableCutRun(run) &&
+      !projection.runtimeRequests.some((request) => request.status === "pending")) ||
     (run?.status === "failed" &&
       ((runtime?.lastErrorClass === "usage_limit" && failure?.class === "usage_limit") ||
         // The provider never saw the message; once the folder is restored or moved, resend it.
@@ -494,7 +508,7 @@ export function canContinueRun(
   // Without native resume the server can only resend a message the provider never received. A cut
   // turn is told so in a prompt, which needs none.
   return (
-    run.restartResumable === true ||
+    isResumableCutRun(run) ||
     runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume !== false ||
     unsentManualContinuationSource({ manualContinuationOfRunId: runId }, projection) !== undefined
   );

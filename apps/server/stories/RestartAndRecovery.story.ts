@@ -658,6 +658,113 @@ describe("Spec: A turn waiting for a person survives a restart", () => {
     );
   });
 
+  // Its stream closes with nothing said about the turn, and the session takes the request with it.
+  it.effect("expires the approval before it cuts the turn of a provider that just went", () => {
+    const t = Thread.ref("waiting-stream-closed");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      approval(t),
+      Story.emit(Provider.streamFailed(t, { cause: "provider process exited" })),
+      Story.call(Provider.interruptTurn, { threadId: t }),
+      Story.fail(Provider.interruptTurn, Provider.interruptError("provider already exited")),
+      Story.turnStarts(t, askAgain),
+      Story.events(t, (events) => {
+        const expired = events.findIndex(
+          (event) => event.type === "runtime-request.updated" && event.payload.status === "expired",
+        );
+        const cut = events.findIndex(
+          (event) => event.type === "run.updated" && event.payload.status === "cancelled",
+        );
+        assert.isAtLeast(expired, 0);
+        assert.isBelow(expired, cut);
+      }),
+    );
+  });
+
+  it.effect("says nothing of a request that ended while the turn was still working", () => {
+    const t = Thread.ref("waiting-withdrawn");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      approval(t),
+      Story.emit(Provider.requestWithdrawn(t, `${t}:approval`)),
+      Story.advance("1 minute"),
+      Story.reconcile("startup"),
+      // A note would come first.
+      Story.turnStarts(t, /^Continue where you left off/),
+    );
+  });
+
+  it.effect(
+    "holds a delegated task until the question beside its child's approval is answered",
+    () => {
+      const parent = Thread.ref("waiting-both-parent");
+      const child = Thread.ref("waiting-both-child");
+      return story(
+        ...delegated(parent, child),
+        question(child),
+        approval(child),
+        Story.reconcile("startup"),
+        Story.turnStarts(child, askAgain),
+        Story.emit(Provider.assistantMessage(child, "HALF")),
+        Story.emit(Provider.turnCompleted(child)),
+        questionsOpen(child, 1),
+        taskStaysOpen(parent),
+        Story.when(answer(child)),
+        Story.turnStarts(child, answerText),
+        ...childReports(parent, child),
+      );
+    },
+  );
+
+  it.effect("tells the turn that an answer starts what became of the approval beside it", () => {
+    const t = Thread.ref("waiting-both-off");
+    return off(
+      Story.runningTurn(t, "deploy"),
+      question(t),
+      approval(t),
+      Story.reconcile("startup"),
+      Story.runs(t, ["cancelled"]),
+      questionsOpen(t, 1),
+      Story.when(answer(t)),
+      Story.turnStarts(t, /for an approval.*That is not a refusal.*Which port\?\nUse 8080$/s),
+      Story.emit(Provider.turnCompleted(t)),
+      // Said once.
+      Story.when(Thread.send(t, "thanks")),
+      Story.turnStarts(t, "thanks"),
+    );
+  });
+
+  it.effect("says that a kept question was dismissed when its turn is resumed", () => {
+    const t = Thread.ref("waiting-dismissed");
+    return story(
+      Story.runningTurn(t, "deploy"),
+      question(t),
+      Story.reconcile("startup"),
+      Story.when(Thread.dismiss(t, `${t}:question`)),
+      Story.when(Thread.continue(t)),
+      Story.turnStarts(t, /dismissed a question.*Continue where you left off/s),
+    );
+  });
+
+  it.effect("does not resume a cut turn that was reverted", () => {
+    const t = Thread.ref("waiting-reverted");
+    return off(
+      Story.runningTurn(t, "kept"),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.when(Thread.send(t, "deploy")),
+      Story.turnStarts(t, "deploy"),
+      approval(t),
+      Story.reconcile("startup"),
+      Story.runs(t, ["completed", "cancelled"]),
+      Story.when(Thread.rollback(t, 1, { restoreFiles: false })),
+      Story.call(Provider.rollbackThread, { threadId: t }),
+      Story.succeed(Provider.rollbackThread),
+      Story.runs(t, ["completed", "rolled_back"]),
+      Story.when(Thread.continue(t)),
+      Story.rejected("OrchestratorDispatchError", /can no longer be resumed/),
+    );
+  });
+
   it.effect("offers to resume a turn that a restart cut with continuing off", () => {
     const t = Thread.ref("waiting-off");
     return off(
@@ -673,7 +780,14 @@ describe("Spec: A turn waiting for a person survives a restart", () => {
         ),
       ),
       Story.when(Thread.continue(t)),
-      Story.turnStarts(t, /That is not a refusal.*Continue where you left off/s),
+      // Providers undo or bound what they resume by themselves only for a turn named as cut.
+      Story.call(Provider.startTurn, {
+        threadId: t,
+        continuesCut: true,
+        text: /That is not a refusal.*Continue where you left off/s,
+      }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t)),
       Story.emit(Provider.turnCompleted(t)),
       Story.runs(t, ["cancelled", "completed"]),
     );
@@ -943,6 +1057,8 @@ describe("Spec: Turns cut by a lost provider", () => {
         assert.equal(notices(p).length, 1);
         assert.include(notices(p)[0], "3 times");
       }),
+      Story.when(Thread.continue(t1)),
+      Story.turnStarts(t1, /Continue where you left off/),
     );
   });
 

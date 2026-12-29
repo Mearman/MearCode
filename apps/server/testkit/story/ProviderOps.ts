@@ -54,6 +54,8 @@ export interface StartTurnCallView extends CallViewBase {
   readonly providerThreadId: ProviderThreadId;
   readonly pendingBackgroundTaskIds: ReadonlyArray<string>;
   readonly raw: ProviderAdapter.ProviderAdapterTurnInput;
+  /** The turn goes on with a run that a restart or a lost provider cut. */
+  readonly continuesCut: boolean;
 }
 
 /** A native compaction request; `text` is the `/compact` message that asked for it. */

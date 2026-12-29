@@ -112,6 +112,7 @@ import {
   usageLimitContinuationChain,
   usageLimitRecoveryResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isResumableCutRun } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -9405,7 +9406,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.dispatchMode.type !== "start_immediately" ||
         source === undefined ||
         (source.status !== "interrupted" &&
-          source.restartResumable !== true &&
+          !isResumableCutRun(source) &&
           failure?.class !== "usage_limit" &&
           failure?.code !== WORKSPACE_MISSING_ERROR_CODE) ||
         latestExecutedRun(projection.runs)?.id !== source.id ||
@@ -18915,6 +18916,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return nodes.some((node) => node.runId === resultRun.id);
   });
 
+  /**
+   * Also counts a question that an earlier turn of a continued run left open beside its approval:
+   * its answer still starts work, so what the continuation said is not the result yet.
+   */
+  const awaitsKeptQuestion = Effect.fnUntraced(function* (
+    childThreadId: ThreadId,
+    resultRun: OrchestrationV2Run,
+    taskCancelled = false,
+    pendingRuntimeRequests?: ReadonlyArray<OrchestrationV2RuntimeRequest>,
+  ) {
+    const requests =
+      pendingRuntimeRequests ??
+      (yield* projectionStore.getThreadRecords(childThreadId, ["runtimeRequests"], {
+        runtimeRequestStatuses: ["pending"],
+      })).runtimeRequests;
+    if (requests.length === 0) return false;
+    let asking: OrchestrationV2Run | undefined = resultRun;
+    const seen = new Set<RunId>();
+    while (asking !== undefined && !seen.has(asking.id)) {
+      if (asking.status !== "completed" && asking.status !== "cancelled") return false;
+      if (yield* awaitsRecoveredQuestion(childThreadId, asking, taskCancelled, requests))
+        return true;
+      seen.add(asking.id);
+      const previousId: RunId | undefined = asking.restartContinuationOfRunId;
+      asking =
+        previousId === undefined
+          ? undefined
+          : yield* projectionStore.getRun(childThreadId, previousId);
+    }
+    return false;
+  });
+
   const childAwaitsFollowUp = (
     child: Pick<DelegatedChildControls, "thread" | "runs" | "turnItems"> & {
       readonly runtimeRequests?: ReadonlyArray<OrchestrationV2RuntimeRequest>;
@@ -18931,7 +18964,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return Effect.succeed(true);
     }
     const runIds = new Set(runs.map((run) => run.id));
-    return awaitsRecoveredQuestion(
+    return awaitsKeptQuestion(
       child.thread.id,
       resultRun,
       taskCancelled,
@@ -22580,7 +22613,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   {
                     ...common,
                     type: "run.updated" as const,
-                    payload: { ...run, continuationGivenUpAt: now },
+                    payload: { ...run, continuationGivenUpAt: now, restartResumable: true },
                   },
                 ]
               : []),
@@ -22685,7 +22718,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (followUpRun !== undefined ||
               (child.thread.forkedFrom?.type === "node" &&
                 child.thread.forkedFrom.nodeId === input.taskId)) &&
-            (yield* awaitsRecoveredQuestion(
+            (yield* awaitsKeptQuestion(
               command.threadId,
               awaitingRun,
               false,
@@ -22766,7 +22799,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     interruptRunFollowingRestart,
     recoveredQuestionPending: Effect.fn("OrchestratorV2.recoveredQuestionPending")(
       function (threadId, run, pendingRuntimeRequests) {
-        return awaitsRecoveredQuestion(threadId, run, false, pendingRuntimeRequests).pipe(
+        return awaitsKeptQuestion(threadId, run, false, pendingRuntimeRequests).pipe(
           Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
         );
       },

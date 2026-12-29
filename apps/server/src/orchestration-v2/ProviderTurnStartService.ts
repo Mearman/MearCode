@@ -113,7 +113,10 @@ import { joinWaitingSteers, restartSteerPrompt } from "./restartSteerPrompt.ts";
 import { siblingTaskFilter, withSiblingTasks } from "./siblingTasks.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import {
+  isResumableCutRun,
+  unsentManualContinuationSource,
+} from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
@@ -128,6 +131,7 @@ import {
   continuationRefusedNotice,
   CUT_TURN_NOTE,
   cutRequestsNote,
+  cutRunBefore,
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
@@ -1382,6 +1386,12 @@ export const layer: Layer.Layer<
       const resumeSource = manualResume
         ? unsentManualContinuationSource(run, projection)
         : undefined;
+      const cutSource =
+        manualResume && resumeSource === undefined
+          ? projection.runs.find(
+              (source) => source.id === run.manualContinuationOfRunId && isResumableCutRun(source),
+            )
+          : undefined;
       const unsentResumeMessage =
         resumeSource !== undefined
           ? projection.messages.find((source) => source.id === resumeSource.userMessageId)
@@ -2317,27 +2327,26 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
-      const cutSource = manualResume
-        ? projection.runs.find(
-            (source) =>
-              source.id === run.manualContinuationOfRunId && source.restartResumable === true,
-          )
-        : undefined;
-      // Carried as context, it also makes the resume a prompt, which every provider can take.
-      const cutTurnNotes =
-        cutSource === undefined
-          ? []
-          : [
-              cutRequestsNote(cutSource, {
-                ...projection,
-                ...(yield* projectionStore.getThreadRecords(
-                  projection.thread.id,
-                  ["runtimeRequests", "turnItems"],
-                  { turnItemTypes: ["secret_request"], turnItemRunIds: [cutSource.id] },
-                )),
-              }) ?? "",
-              CUT_TURN_NOTE,
-            ];
+      // An answer or another message can follow a cut turn instead of its continuation, and is then
+      // the only place that tells what became of the turn's other requests.
+      const cutBefore =
+        cutSource ??
+        (compactionMessageIds().has(run.userMessageId) ? undefined : cutRunBefore(run, projection));
+      const requestsNote =
+        cutBefore === undefined ||
+        (cutSource === undefined &&
+          (yield* projectionStore.hasRunInterruptRequest(projection.thread.id, cutBefore.id)))
+          ? undefined
+          : cutRequestsNote(cutBefore, {
+              ...projection,
+              ...(yield* projectionStore.getThreadRecords(
+                projection.thread.id,
+                ["runtimeRequests", "turnItems"],
+                { turnItemTypes: ["secret_request"] },
+              )),
+            });
+      // Carried as context, these also make a resume a prompt, which every provider can take.
+      const cutTurnNotes = [requestsNote ?? "", cutSource === undefined ? "" : CUT_TURN_NOTE];
       const turnContext = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
@@ -3138,7 +3147,7 @@ export const layer: Layer.Layer<
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
                 importedNativeSession,
-                ...(run.restartContinuationOfRunId === undefined
+                ...(run.restartContinuationOfRunId === undefined && cutSource === undefined
                   ? {}
                   : { restartContinuationRunId: run.id }),
               }),
@@ -4037,6 +4046,7 @@ export const layer: Layer.Layer<
         ),
         providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
         resume: manualResume && unsentResumeMessage === undefined,
+        ...(cutSource === undefined ? {} : { resumedCutRunId: cutSource.id }),
         nativeThreadHasTurns:
           acceptedAttempts.some(
             (source) =>
