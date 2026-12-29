@@ -854,12 +854,28 @@ describe("Spec: Queue and Holds", () => {
         );
       });
 
+      const refusing = Story.make({
+        name: `refused-idle-compaction-${on ? "on" : "off"}`,
+        continueThreadsAfterServerUpdate: on,
+        providers: { codex: { refusesCompactionEarly: true } },
+      });
+
+      it.effect("a refused start that is interrupted leaves its run to the lost provider", () => {
+        const t1 = Thread.ref("compaction-refused-then-interrupted");
+        return refusing(
+          ...sent(t1),
+          Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+          Story.runs(t1, ["completed", "running"]),
+          Story.interruptCalls(),
+          Story.runs(t1, ["completed", "completed"]),
+          Story.projection(t1, (p) => {
+            const error = p.turnItems.find((item) => item.type === "error");
+            assert.equal(error?.type === "error" ? error.failure.class : undefined, "unknown");
+          }),
+        );
+      });
+
       it.effect("a limit that refused the start counts, though the provider dies after it", () => {
-        const refusing = Story.make({
-          name: `refused-idle-compaction-${on ? "on" : "off"}`,
-          continueThreadsAfterServerUpdate: on,
-          providers: { codex: { refusesCompactionEarly: true } },
-        });
         const t1 = Thread.ref("compaction-refused-then-lost");
         return refusing(
           ...sent(t1),
