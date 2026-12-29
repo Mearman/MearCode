@@ -18,9 +18,9 @@ import { useScaledTextRole } from "../../features/settings/appearance/useScaledT
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
-import { shownThreadKey } from "../../lib/rootNavigation";
 import type { Alert, AlertButton } from "react-native";
 import type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
+import { askedOverShownThread } from "./questionThread";
 
 export type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
 
@@ -37,8 +37,10 @@ type DialogRequest =
   | { readonly kind: "confirm"; readonly request: ConfirmDialogRequest }
   | { readonly kind: "text-input"; readonly request: TextInputDialogRequest };
 
-/** `over` is the thread on screen when it opened. */
-type PresentedDialog = DialogRequest & { readonly id: number; readonly over: string | null };
+type PresentedDialog = DialogRequest & {
+  readonly id: number;
+  readonly isCurrent: () => boolean;
+};
 
 // App services raise dialogs before the root mounts, so the request lives in
 // the module and the Host renders whatever is current. One dialog shows at a
@@ -54,7 +56,7 @@ function setPresented(next: PresentedDialog | null) {
 
 function submitRequest(dialog: DialogRequest) {
   const replaced = presented;
-  setPresented({ ...dialog, id: ++nextPresentationId, over: shownThreadKey() });
+  setPresented({ ...dialog, id: ++nextPresentationId, isCurrent: askedOverShownThread() });
   // A replaced dialog closed without an answer, which its owner hears as a dismissal.
   if (replaced) closeUnanswered(replaced);
 }
@@ -67,7 +69,7 @@ function closeUnanswered(dialog: DialogRequest) {
 /** Closes a question, unanswered, once the thread it was asked over is not on screen. */
 export function closeQuestionOfLeftThread(): void {
   const dialog = presented;
-  if (dialog === null || dialog.over === shownThreadKey()) return;
+  if (dialog === null || dialog.isCurrent()) return;
   if (dialog.kind === "alert" && !dialog.request.choiceList) return;
   setPresented(null);
   closeUnanswered(dialog);
