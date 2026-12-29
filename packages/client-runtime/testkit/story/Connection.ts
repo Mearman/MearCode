@@ -751,6 +751,8 @@ export const Connection = {
       }
       if (expected.ownedDataCleared === true)
         expect(state.storage.ownedDataCleared).toContain(box.environmentId);
+      if (expected.ownedDataCleared === false)
+        expect(state.storage.ownedDataCleared).not.toContain(box.environmentId);
       if (expected.bearerCredential !== undefined) {
         expect(state.storage.credentials.get(expected.bearerCredential.connectionId)).toEqual(
           new BearerConnectionCredential({ token: expected.bearerCredential.token }),

@@ -943,6 +943,10 @@ export const make = Effect.gen(function* () {
 
   // Its stored commands stay: a backend missing from one scan, such as WSL while it restarts, is a
   // disconnected machine and gets them when it returns.
+  /**
+   * For a backend that the desktop app stopped finding, such as WSL while it restarts. It is a
+   * disconnected machine: its saved copy, drafts and stored actions stay until it is back.
+   */
   const removePlatformEnvironment = Effect.fn("EnvironmentRegistry.removePlatformEnvironment")(
     function* (environmentId: EnvironmentId) {
       return yield* withLeaseLock(
@@ -983,20 +987,6 @@ export const make = Effect.gen(function* () {
               ),
             );
           }
-          yield* Effect.all(
-            [
-              cache.clear(environmentId).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("Could not clear cached environment data after removal.", {
-                    environmentId,
-                    error,
-                  }),
-                ),
-              ),
-              ownedDataCleanup.clear(environmentId),
-            ],
-            { concurrency: "unbounded", discard: true },
-          );
           return true;
         }),
       );
