@@ -9,6 +9,8 @@ import {
   type UsageTokenTotals,
 } from "@t3tools/contracts/usage";
 
+import * as DateTime from "effect/DateTime";
+
 export interface EnvironmentUsage {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -129,7 +131,57 @@ export interface UsageContractMismatch {
   readonly contractVersion: number;
 }
 
+/** Demand within the requested report, grouped after duplicate sources have been reconciled. */
+export interface WorkloadDemand {
+  readonly totalTokens: number;
+  readonly daily: ReadonlyMap<string, number>;
+  readonly hourly: ReadonlyMap<string, number>;
+  readonly byUtcHour: ReadonlyMap<number, number>;
+  readonly byWeekday: ReadonlyMap<number, number>;
+}
+
+function demandAccumulator() {
+  const data = new Map<
+    string,
+    {
+      totalTokens: number;
+      daily: Map<string, number>;
+      hourly: Map<string, number>;
+      byUtcHour: Map<number, number>;
+      byWeekday: Map<number, number>;
+    }
+  >();
+  return {
+    data,
+    add(label: string | undefined, bucket: UsageBucket, tokens: number) {
+      if (label === undefined) return;
+      let d = data.get(label);
+      if (!d) {
+        d = {
+          totalTokens: 0,
+          daily: new Map(),
+          hourly: new Map(),
+          byUtcHour: new Map(),
+          byWeekday: new Map(),
+        };
+        data.set(label, d);
+      }
+      d.totalTokens += tokens;
+      d.daily.set(bucket.day, (d.daily.get(bucket.day) ?? 0) + tokens);
+      const weekday = DateTime.getPartUtc(DateTime.makeUnsafe(bucket.day), "weekDay");
+      d.byWeekday.set(weekday, (d.byWeekday.get(weekday) ?? 0) + tokens);
+      if (bucket.hourStart !== undefined) {
+        const hour = DateTime.getPartUtc(DateTime.makeUnsafe(bucket.hourStart), "hour");
+        d.hourly.set(bucket.hourStart, (d.hourly.get(bucket.hourStart) ?? 0) + tokens);
+        d.byUtcHour.set(hour, (d.byUtcHour.get(hour) ?? 0) + tokens);
+      }
+    },
+  };
+}
+
 export interface MergedUsage {
+  readonly byProject: ReadonlyMap<string, WorkloadDemand>;
+  readonly byRepo: ReadonlyMap<string, WorkloadDemand>;
   readonly costUsd: number;
   readonly uncachedInputTokens: number;
   readonly cachedInputTokens: number;
@@ -426,6 +478,8 @@ export function usageByComputer(
 }
 
 const EMPTY_MERGED: MergedUsage = {
+  byProject: new Map(),
+  byRepo: new Map(),
   costUsd: 0,
   uncachedInputTokens: 0,
   cachedInputTokens: 0,
@@ -459,6 +513,8 @@ export function mergeUsage(
 ): MergedUsage {
   if (environments.length === 0) return EMPTY_MERGED;
 
+  const byProject = demandAccumulator();
+  const byRepo = demandAccumulator();
   const current: EnvironmentUsage[] = [];
   const contractMismatches: UsageContractMismatch[] = [];
   for (const environment of environments) {
@@ -565,6 +621,8 @@ export function mergeUsage(
 
     for (const bucket of buckets) {
       const tokens = bucketTokens(bucket);
+      byProject.add(bucket.projectId, bucket, tokens);
+      byRepo.add(bucket.repo, bucket, tokens);
 
       costUsd += bucket.costUsd;
       savings.add(bucket);
@@ -709,6 +767,8 @@ export function mergeUsage(
   );
 
   return {
+    byProject: byProject.data,
+    byRepo: byRepo.data,
     costUsd,
     uncachedInputTokens,
     cachedInputTokens,

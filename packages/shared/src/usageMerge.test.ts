@@ -395,3 +395,24 @@ describe("mergeUsage", () => {
     });
   });
 });
+
+it("attributes hourly demand to each project and repository once across repeated sources", () => {
+  const first = bucket({
+    projectId: "one",
+    repo: "org/service",
+    hourStart: "2026-08-07T10:00:00Z",
+  });
+  const second = bucket({ ...first, projectId: "two" });
+  const report = summary(
+    [first, second],
+    [{ provider: "claude", hostId: "one", homePath: "/home" }],
+  );
+  const usage = mergeUsage(
+    [environment("a", report), environment("b", report)],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(usage.byProject.get("two")?.totalTokens).toBe(1160);
+  expect(usage.byRepo.get("org/service")?.byUtcHour.get(10)).toBe(2320);
+  expect(usage.byRepo.get("org/service")?.byWeekday.get(5)).toBe(2320);
+  expect(usage.byProject.get("one")?.daily.get(first.day)).toBe(1160);
+});

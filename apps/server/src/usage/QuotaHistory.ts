@@ -81,7 +81,7 @@ export const recordQuota = Effect.fn("QuotaHistory.record")(function* (
         : [];
     }),
   );
-  if (samples.length === 0) return providers;
+
   const rates = yield* sql.withTransaction(
     Effect.gen(function* () {
       yield* sql`DELETE FROM fork_quota_history WHERE observed < ${now - 7 * day}`;
@@ -120,12 +120,22 @@ export const recordQuota = Effect.fn("QuotaHistory.record")(function* (
     const reading = quota.source
       ? byKey.get(accountKey(quota.source.id, quota.source.account))
       : instances.get(provider.instanceId);
-    if (!reading) return provider;
+    if (!reading)
+      return quota.source
+        ? {
+            ...provider,
+            usageLimits: {
+              checkedAt: provider.checkedAt,
+              windows: [],
+              unavailable: { reason: "probeFailed" as const },
+            },
+          }
+        : provider;
     const windows = reading.limits.windows.map((window) => {
       const rate = ratesByWindow.get(accountKey(reading.key, window.id));
       return rate === undefined
         ? window
-        : { ...window, burnPerHour: Math.max(rate, window.burnPerHour ?? 0) };
+        : { ...window, hasTrend: true, burnPerHour: Math.max(rate, window.burnPerHour ?? 0) };
     });
     return { ...provider, usageLimits: { ...reading.limits, windows } };
   });
@@ -144,7 +154,24 @@ export const layer = Layer.effect(
         return yield* recordQuota(providers, yield* sources.current, yield* settings.getSettings);
       }).pipe(
         Effect.catchCause((cause) =>
-          Effect.logWarning("Could not update quota history", cause).pipe(Effect.as(providers)),
+          Effect.logWarning("Could not update quota history", cause).pipe(
+            Effect.as(
+              providers.map((provider) =>
+                provider.usageLimits
+                  ? {
+                      ...provider,
+                      usageLimits: {
+                        ...provider.usageLimits,
+                        windows: provider.usageLimits.windows.map((window) => ({
+                          ...window,
+                          hasTrend: false,
+                        })),
+                      },
+                    }
+                  : provider,
+              ),
+            ),
+          ),
         ),
       );
     });

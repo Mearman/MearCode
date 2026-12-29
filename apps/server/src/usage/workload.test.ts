@@ -1,5 +1,9 @@
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceConfig, WorkloadHeaders } from "@t3tools/contracts/providerInstance";
+import {
+  ProviderInstanceConfigs,
+  ProviderInstanceConfig,
+  WorkloadHeaders,
+} from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
 import { workloadHeaders } from "./workload.ts";
 
@@ -54,4 +58,28 @@ it("refuses a second owner and empty or wildcard borrower lists", () => {
   expect(Schema.is(ProviderInstanceConfig)(instance("proxy", ["approved"]))).toBe(false);
   expect(Schema.is(ProviderInstanceConfig)(instance("instance", []))).toBe(false);
   expect(Schema.is(ProviderInstanceConfig)(instance("instance", ["*"]))).toBe(false);
+});
+
+it("refuses a second allocator configured through an alias of the same source account", () => {
+  const quota = {
+    group: "a",
+    source: { id: "gateway", account: "shared" },
+    dedicated_for: "client",
+  };
+  const instance = (reserveOwner: string) => ({
+    driver: "codex",
+    quota: { ...quota, reserveOwner },
+  });
+  expect(
+    Schema.is(ProviderInstanceConfigs)({ first: instance("proxy"), alias: instance("instance") }),
+  ).toBe(false);
+  expect(
+    Schema.is(ProviderInstanceConfigs)({
+      first: instance("instance"),
+      alias: instance("instance"),
+    }),
+  ).toBe(false);
+  expect(
+    Schema.is(ProviderInstanceConfigs)({ first: instance("proxy"), alias: instance("proxy") }),
+  ).toBe(true);
 });
