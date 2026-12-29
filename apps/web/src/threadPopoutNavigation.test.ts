@@ -58,7 +58,6 @@ function navigationRouter(initialEntries: string[]) {
   const router = createRouter({
     routeTree: root.addChildren([home, thread]),
     history: createMemoryHistory({ initialEntries }),
-    isServer: false,
   });
   installThreadPopoutNavigation(router);
   return router;
