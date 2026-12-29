@@ -1,0 +1,32 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | Done · Loading messages… |  | 72,88,114,14 | 
+GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 14,549,374,96 | 
+GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 14,649,374,73 | 
+StaticText | Copy message link |  | 16,728,30,30 | 
+StaticText | 7:52 PM |  | 50,736,46,15 | 
+Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+StaticText | Send |  | 346,788,44,44 | 
+Image | Up |  | 361,803,15,15 | 
+GenericElement | Copy |  | 34,614,68,44 | 
+StaticText | Copy |  | 50,627,36,18 | 
+GenericElement | Copy as Markdown |  | 102,614,163,44 | 
+StaticText | Copy as Markdown |  | 118,627,131,18 | 
+GenericElement | Look Up |  | 265,614,89,44 | 
+StaticText | Look Up |  | 281,627,57,18 | 
+Button | Back |  | -1,618,36,36 | 
+Button | Forward |  | 352,618,36,36 | 

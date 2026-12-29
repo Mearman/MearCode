@@ -1,0 +1,43 @@
+Application | T3Nitro |  | 0,0,402,874 | 
+Button | T3 Code |  | 16,62,44,44 | 
+Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+Button | Files |  | 223,66,44,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Terminal |  | 337,66,45,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+GenericElement | Question 3 of AWAY. [[eval:stream:200:0]] |  | 214,4,160,48 | 
+StaticText | 7:52 PM |  | 242,73,46,15 | 
+StaticText | Copy message |  | 292,66,28,28 | 
+StaticText | Copy message link |  | 324,66,28,28 | 
+StaticText | Quote message |  | 356,66,28,28 | 
+Heading | Part 1 |  | 14,108,374,30 | 
+GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs. |  | 14,141,374,166 | 
+GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why. |  | 14,310,374,166 | 
+GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 14,479,374,166 | 
+GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 14,648,374,74 | 
+StaticText | Copy message |  | 16,728,30,30 | 
+StaticText | Copy message link |  | 50,728,30,30 | 
+StaticText | Quote message |  | 84,728,30,30 | 
+StaticText | Fork from this response |  | 118,728,30,30 | 
+StaticText | 7:52 PM |  | 152,736,46,15 | 
+Slider | Vertical scroll bar, 4 pages | 100% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Vertical scroll bar, 4 pages | 100% | 369,116,30,696 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Button | Add attachment |  | 12,788,44,44 | 
+Image | add |  | 24,800,20,20 | 
+TextArea | Ask anything |  | 60,788,260,44 | 
+Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+StaticText | eval/scripted |  | 322,788,22,44 | 
+Image | go down |  | 328,805,10,10 | 
+StaticText | Send |  | 346,788,44,44 | 
+Image | Up |  | 361,803,15,15 | 
+GenericElement | Copy |  | 53,614,68,44 | 
+StaticText | Copy |  | 69,627,36,18 | 
+GenericElement | Cite |  | 121,614,60,44 | 
+StaticText | Cite |  | 137,627,28,18 | 
+GenericElement | Copy as Markdown |  | 181,614,163,44 | 
+StaticText | Copy as Markdown |  | 197,627,131,18 | 
+Button | Back |  | 18,618,36,36 | 
+Button | Forward |  | 342,618,36,36 | 

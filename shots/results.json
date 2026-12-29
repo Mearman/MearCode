@@ -1,0 +1,17 @@
+[
+  {
+    "name": "405 nitro/iOS: with the machine offline, a thread that was never opened shows its title and newest message",
+    "ok": true,
+    "detail": "[\"Copy message link\"]"
+  },
+  {
+    "name": "405 nitro/iOS: a message link to the newest reply lands on it",
+    "ok": true,
+    "detail": "[648,74,874]"
+  },
+  {
+    "name": "405 nitro/iOS: selected text in the provisional row offers no quoting",
+    "ok": true,
+    "detail": "{\"held\":[\"Copy message link\",\"Copy\",\"Copy\",\"Copy as Markdown\",\"Copy as Markdown\"],\"loaded\":[\"Copy message\",\"Copy message link\",\"Quote message\",\"Copy message\",\"Copy message link\",\"Quote message\",\"Copy\",\"Copy\",\"Copy as Markdown\",\"Copy as Markdown\"]}"
+  }
+]

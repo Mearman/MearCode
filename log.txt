@@ -1,0 +1,189 @@
+SIMULATOR iPhone 17 Pro com.apple.CoreSimulator.SimRuntime.iOS-26-5
+SERVER ready
+
+##### 405 offline, links and quoting
+tap Add environment
+AXE tap 1 Error: The input was refused. No input was sent.
+AXE tap 2 Error: The input was refused. No input was sent.
+AXE tap 3 Error: The input was refused. No input was sent.
+AXE tap 4 Error: The input was refused. No input was sent.
+AXE tap 5 Error: The input was refused. No input was sent.
+AXE tap 6 Error: Input stopped. Some input may have been sent; it was not repeated. Read the screen before trying again.
+== 01-405-offline
+   Application | T3Nitro |  | 0,0,402,874 | 
+   Button | Back |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,140,22 | 
+   Button | Files |  | 283,66,44,36 | 
+   Button | Git controls |  | 343,66,39,36 | 
+   StaticText | Done |  | 72,88,29,14 | 
+   GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 14,549,374,
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 14,649,374,73 | 
+   StaticText | Copy message link |  | 16,728,30,30 | 
+   StaticText | 7:52 PM |  | 50,736,46,15 | 
+   Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   Image | add |  | 24,800,20,20 | 
+   TextArea | Ask anything |  | 60,788,260,44 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+   StaticText | eval/scripted |  | 322,788,22,44 | 
+   Image | go down |  | 328,805,10,10 | 
+   StaticText | Queue |  | 346,788,44,44 | 
+   Image | outbox |  | 361,803,15,15 | 
+PASS 405 nitro/iOS: with the machine offline, a thread that was never opened shows its title and newest message | ["Copy message link"]
+tap Add environment
+AXE tap 1 Error: The input was refused. No input was sent.
+== 02-405-link-held
+   Application | T3Nitro |  | 0,0,402,874 | 
+   Button | T3 Code |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Files |  | 223,66,44,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Terminal |  | 337,66,45,36 | 
+   StaticText | Done · Loading messages… |  | 72,88,114,14 | 
+   GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 14,549,374,
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 14,649,374,73 | 
+   StaticText | Copy message link |  | 16,728,30,30 | 
+   StaticText | 7:52 PM |  | 50,736,46,15 | 
+   Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   Image | add |  | 24,800,20,20 | 
+   TextArea | Ask anything |  | 60,788,260,44 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+   StaticText | eval/scripted |  | 322,788,22,44 | 
+   Image | go down |  | 328,805,10,10 | 
+   StaticText | Send |  | 346,788,44,44 | 
+   Image | Up |  | 361,803,15,15 | 
+== 03-405-link-loaded
+   Application | T3Nitro |  | 0,0,402,874 | 
+   Button | T3 Code |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Files |  | 223,66,44,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Terminal |  | 337,66,45,36 | 
+   StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+   GenericElement | Question 3 of AWAY. [[eval:stream:200:0]] |  | 214,4,160,48 | 
+   StaticText | 7:52 PM |  | 242,73,46,15 | 
+   StaticText | Copy message |  | 292,66,28,28 | 
+   StaticText | Copy message link |  | 324,66,28,28 | 
+   StaticText | Quote message |  | 356,66,28,28 | 
+   Heading | Part 1 |  | 14,108,374,30 | 
+   GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes an
+   GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent m
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 14,648,374,74 | 
+   StaticText | Copy message link |  | 50,728,30,30 | 
+   StaticText | 7:52 PM |  | 152,736,46,15 | 
+   Slider | Vertical scroll bar, 4 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Slider | Vertical scroll bar, 4 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   Image | add |  | 24,800,20,20 | 
+   TextArea | Ask anything |  | 60,788,260,44 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+   StaticText | eval/scripted |  | 322,788,22,44 | 
+   Image | go down |  | 328,805,10,10 | 
+   StaticText | Send |  | 346,788,44,44 | 
+   Image | Up |  | 361,803,15,15 | 
+PASS 405 nitro/iOS: a message link to the newest reply lands on it | [648,74,874]
+tap Add environment
+AXE tap 1 Error: The input was refused. No input was sent.
+AXE tap 2 Error: The input was refused. No input was sent.
+AXE tap 3 Error: The input was refused. No input was sent.
+AXE tap 4 Error: The input was refused. No input was sent.
+AXE tap 5 Error: The input was refused. No input was sent.
+AXE touch 1 Error: The input was refused. No input was sent.
+== 04-405-select-held
+   Application | T3Nitro |  | 0,0,402,874 | 
+   Button | T3 Code |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Files |  | 223,66,44,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Terminal |  | 337,66,45,36 | 
+   StaticText | Done · Loading messages… |  | 72,88,114,14 | 
+   GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 14,549,374,
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 14,649,374,73 | 
+   StaticText | Copy message link |  | 16,728,30,30 | 
+   StaticText | 7:52 PM |  | 50,736,46,15 | 
+   Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Slider | Vertical scroll bar, 2 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   Image | add |  | 24,800,20,20 | 
+   TextArea | Ask anything |  | 60,788,260,44 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+   StaticText | eval/scripted |  | 322,788,22,44 | 
+   Image | go down |  | 328,805,10,10 | 
+   StaticText | Send |  | 346,788,44,44 | 
+   Image | Up |  | 361,803,15,15 | 
+   GenericElement | Copy |  | 34,614,68,44 | 
+   StaticText | Copy |  | 50,627,36,18 | 
+   GenericElement | Copy as Markdown |  | 102,614,163,44 | 
+   StaticText | Copy as Markdown |  | 118,627,131,18 | 
+   GenericElement | Look Up |  | 265,614,89,44 | 
+   StaticText | Look Up |  | 281,627,57,18 | 
+   Button | Back |  | -1,618,36,36 | 
+   Button | Forward |  | 352,618,36,36 | 
+AXE touch 1 Error: The input was refused. No input was sent.
+AXE touch 2 Error: The input was refused. No input was sent.
+AXE touch 3 Error: The input was refused. No input was sent.
+AXE touch 4 Error: The input was refused. No input was sent.
+AXE touch 5 Error: The input was refused. No input was sent.
+== 05-405-select-loaded
+   Application | T3Nitro |  | 0,0,402,874 | 
+   Button | T3 Code |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Files |  | 223,66,44,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Terminal |  | 337,66,45,36 | 
+   StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+   GenericElement | Question 3 of AWAY. [[eval:stream:200:0]] |  | 214,4,160,48 | 
+   StaticText | 7:52 PM |  | 242,73,46,15 | 
+   StaticText | Copy message |  | 292,66,28,28 | 
+   StaticText | Copy message link |  | 324,66,28,28 | 
+   StaticText | Quote message |  | 356,66,28,28 | 
+   Heading | Part 1 |  | 14,108,374,30 | 
+   GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes an
+   GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent m
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 14,648,374,74 | 
+   StaticText | Copy message |  | 16,728,30,30 | 
+   StaticText | Copy message link |  | 50,728,30,30 | 
+   StaticText | Quote message |  | 84,728,30,30 | 
+   StaticText | Fork from this response |  | 118,728,30,30 | 
+   StaticText | 7:52 PM |  | 152,736,46,15 | 
+   Slider | Vertical scroll bar, 4 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Slider | Vertical scroll bar, 4 pages | 100% | 369,116,30,696 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   Image | add |  | 24,800,20,20 | 
+   TextArea | Ask anything |  | 60,788,260,44 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 287,788,30,44 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,258,22 | 
+   StaticText | eval/scripted |  | 322,788,22,44 | 
+   Image | go down |  | 328,805,10,10 | 
+   StaticText | Send |  | 346,788,44,44 | 
+   Image | Up |  | 361,803,15,15 | 
+   GenericElement | Copy |  | 53,614,68,44 | 
+   StaticText | Copy |  | 69,627,36,18 | 
+   GenericElement | Cite |  | 121,614,60,44 | 
+   StaticText | Cite |  | 137,627,28,18 | 
+   GenericElement | Copy as Markdown |  | 181,614,163,44 | 
+   StaticText | Copy as Markdown |  | 197,627,131,18 | 
+   Button | Back |  | 18,618,36,36 | 
+   Button | Forward |  | 342,618,36,36 | 
+PASS 405 nitro/iOS: selected text in the provisional row offers no quoting | {"held":["Copy message link","Copy","Copy","Copy as Markdown","Copy as Markdown"],"loaded":["Copy message","Copy message link","Quote message","Copy message","Copy message link","Quote message","Copy","Copy","Copy as Markdown","Copy as Markdown"]}
+
+===== 3 passed, 0 failed
