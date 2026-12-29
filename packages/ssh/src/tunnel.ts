@@ -866,112 +866,143 @@ process_tree() {
       if (up == root && pid != root) print pid
     } }' 2>/dev/null
 }
-# Whether another managed record than the one in directory $1 is for the server with ID $3, or, with
-# no $3, for PID $2.
+# Reads the record in directory $1 as it was written. FILE_ID is empty if the ID was written for
+# another PID than the one there now: a released app writes only the PID.
+read_files() {
+  FILE_PID="$(cat "$1/pid" 2>/dev/null || true)"
+  FILE_ID=""
+  ID_PID=""
+  { read -r ID_PID FILE_ID <"$1/server-id"; } 2>/dev/null || true
+  [ -n "$FILE_PID" ] && [ "$ID_PID" = "$FILE_PID" ] || FILE_ID=""
+  case "$FILE_ID" in *[!0-9-]*) FILE_ID="" ;; esac
+}
+# Prints the PIDs that may have launch ID $1 in their arguments. The case is not inside a $( ), where
+# bash 3.2, the sh of macOS, cannot parse its patterns.
+id_candidates() {
+  if [ ! -r /proc/self/cmdline ]; then
+    ps -A -ww -o pid= -o args= 2>/dev/null | grep -F -e " --launch-id $1" | sed 's/^[[:space:]]*//; s/[[:space:]].*//'
+  elif printf 'a\\000b' | grep -qF b; then
+    grep -lF -e "$1" /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3
+  else
+    # BusyBox grep reads a line only up to its first NUL, so it sees none of the arguments.
+    for ARGS_FILE in /proc/[0-9]*/cmdline; do
+      case "$({ tr '\\000' ' ' <"$ARGS_FILE"; } 2>/dev/null)" in
+        *" --launch-id $1 "*)
+          ARGS_FILE="\${ARGS_FILE%/cmdline}"
+          printf '%s\\n' "\${ARGS_FILE##*/}"
+          ;;
+      esac
+    done
+  fi
+}
+# Prints the processes with launch ID $1 in their arguments. Process $2 is known to have it, so it is
+# there even where no process can be listed.
+id_processes() {
+  if [ -n "\${2:-}" ]; then printf '%s ' "$2"; fi
+  for SERVE_PID in $(id_candidates "$1"); do
+    if [ "$SERVE_PID" != "\${2:-}" ] && managed_server_running "$SERVE_PID"; then
+      case "$MANAGED_ARGS " in *" --launch-id $1 "*) printf '%s ' "$SERVE_PID" ;; esac
+    fi
+  done
+}
+# Whether the process that find_server looks at is the server of another managed record than the one
+# in directory $1: that one names its ID, or was written later and names a process of the same server.
+# A PID has one process at a time, so of two records with the same PID the earlier one's is gone.
 other_record_has() {
+  BELOW_RECORDED=" $(process_tree "$RECORD_PID" | tr '\\n' ' ')"
   for OTHER_DIR in "\${1%/*}"/*; do
     [ "$OTHER_DIR" != "$1" ] && [ "$(cat "$OTHER_DIR/managed" 2>/dev/null || true)" = managed ] || continue
-    OTHER_PID="$(cat "$OTHER_DIR/pid" 2>/dev/null || true)"
-    if [ -z "$3" ]; then
-      [ "$OTHER_PID" != "$2" ] || return 0
-    elif [ "$(cat "$OTHER_DIR/server-id" 2>/dev/null || true)" = "$OTHER_PID $3" ]; then
-      return 0
-    fi
+    read_files "$OTHER_DIR"
+    if [ -n "$PROCESS_ID" ] && [ "$FILE_ID" = "$PROCESS_ID" ]; then return 0; fi
+    [ -n "$FILE_PID" ] && [ "$OTHER_DIR/pid" -nt "$1/pid" ] || continue
+    [ "$FILE_PID" != "$RECORD_PID" ] || return 0
+    managed_server_running "$FILE_PID" && [ "\${MANAGED_ARGS##* serve --host }" = "$RECORD_COMMAND" ] || continue
+    [ -z "$PROCESS_ID" ] || return 0
+    case "$BELOW_RECORDED" in *" $FILE_PID "*) return 0 ;; esac
+    case " $(process_tree "$FILE_PID" | tr '\\n' ' ')" in *" $RECORD_PID "*) return 0 ;; esac
   done
   return 1
 }
-# Reads the PID in the record in directory $1 and the ID its launch gave the server. RECORD_ID is
-# empty for a server that a released app launched or took over: such an app writes only the PID, so
-# an ID counts only with the PID it was written for, and only if the process there has one at all.
-# RECORD_TAKEN is 1 if the PID is another connection's server by now.
-recorded_id() {
-  RECORD_PID="$(cat "$1/pid" 2>/dev/null || true)"
-  RECORD_ID=""
+# Finds the server recorded in directory $1: RECORD_SERVERS are its live processes and RECORD_ID is
+# the ID of its launch, if it has one. "States of a server launched over SSH" in
+# docs/internals/05_remote.md has the rule, which DesktopHomeOwner.ts follows too. RECORD_TAKEN is 1
+# if the recorded PID is another server's by now.
+find_server() {
+  read_files "$1"
+  RECORD_PID="$FILE_PID"
+  RECORD_ID="$FILE_ID"
+  WRITTEN_ID="$FILE_ID"
+  RECORD_COMMAND=""
+  RECORD_SERVERS=""
   RECORD_TAKEN=0
-  ID_PID=""
-  { read -r ID_PID RECORD_ID <"$1/server-id"; } 2>/dev/null || true
-  [ "$ID_PID" = "$RECORD_PID" ] || RECORD_ID=""
-  case "$RECORD_ID" in *[!0-9-]*) RECORD_ID="" ;; esac
-  if managed_server_running "$RECORD_PID" && [ -n "$MANAGED_ARGS" ]; then
-    PROCESS_ID=""
-    case "$MANAGED_ARGS" in
-      *" --launch-id "*)
-        PROCESS_ID="\${MANAGED_ARGS##* --launch-id }"
-        PROCESS_ID="\${PROCESS_ID%% *}"
-        ;;
-    esac
-    if [ -n "$PROCESS_ID" ] && [ -n "$RECORD_ID" ]; then
-      [ "$PROCESS_ID" = "$RECORD_ID" ] || RECORD_TAKEN=1
-    elif [ -n "$PROCESS_ID" ]; then
-      # Without an ID here, a released app may have taken the server over. It is someone else's only
-      # if it is still in the record of its own launch.
-      if other_record_has "$1" "" "$PROCESS_ID"; then RECORD_TAKEN=1; fi
-    elif [ -n "$RECORD_ID" ]; then
-      if other_record_has "$1" "$RECORD_PID" ""; then RECORD_TAKEN=1; else RECORD_ID=""; fi
-    fi
-  fi
-}
-# Prints all processes of the server recorded in directory $1. A host wrapper can spawn the server
-# instead of replacing itself, and either can outlive the other, so neither the recorded PID nor its
-# children are enough. What they share is the ID in their arguments. Home and port are not enough:
-# another connection's server can have had the same ones since. The recorded PID is there even where
-# no process can be listed.
-server_processes() {
-  recorded_id "$1"
-  if [ -z "$RECORD_ID" ]; then
-    if [ "$RECORD_TAKEN" -eq 1 ]; then return 0; fi
-    # A released app's server: the recorded process, and those below it with the same command.
-    printf '%s ' "$RECORD_PID"
-    if managed_server_running "$RECORD_PID"; then
-      RECORD_COMMAND="\${MANAGED_ARGS##* serve --host }"
-      for SERVE_PID in $(process_tree "$RECORD_PID"); do
-        if managed_server_running "$SERVE_PID" && [ "\${MANAGED_ARGS##* serve --host }" = "$RECORD_COMMAND" ]; then
-          printf '%s ' "$SERVE_PID"
-        fi
-      done
-    fi
+  if [ -n "$RECORD_ID" ]; then RECORD_SERVERS="$(id_processes "$RECORD_ID")"; fi
+  managed_server_running "$RECORD_PID" || return 0
+  if [ -n "$RECORD_SERVERS" ]; then
+    case " $RECORD_SERVERS" in *" $RECORD_PID "*) ;; *) RECORD_TAKEN=1 ;; esac
     return 0
   fi
-  if [ "$RECORD_TAKEN" -eq 0 ]; then printf '%s ' "$RECORD_PID"; fi
-  for SERVE_PID in $(if [ -r /proc/self/cmdline ]; then
-    grep -lF -e "$RECORD_ID" /proc/[0-9]*/cmdline 2>/dev/null | cut -d/ -f3
-  else
-    ps -A -ww -o pid= -o args= 2>/dev/null | grep -F -e " --launch-id $RECORD_ID" | sed 's/^[[:space:]]*//; s/[[:space:]].*//'
-  fi); do
-    if [ "$SERVE_PID" != "$RECORD_PID" ] && managed_server_running "$SERVE_PID"; then
-      case "$MANAGED_ARGS " in *" --launch-id $RECORD_ID "*) printf '%s ' "$SERVE_PID" ;; esac
+  # Where no arguments can be read, the PID is all there is.
+  if [ -z "$MANAGED_ARGS" ]; then
+    RECORD_SERVERS="$RECORD_PID "
+    return 0
+  fi
+  RECORD_TAKEN=1
+  RECORD_COMMAND="\${MANAGED_ARGS##* serve --host }"
+  PROCESS_ID=""
+  case "$MANAGED_ARGS" in
+    *" --launch-id "*)
+      PROCESS_ID="\${MANAGED_ARGS##* --launch-id }"
+      PROCESS_ID="\${PROCESS_ID%% *}"
+      ;;
+  esac
+  if [ -n "$RECORD_ID" ] && [ "$PROCESS_ID" = "$RECORD_ID" ]; then
+    RECORD_TAKEN=0
+    RECORD_SERVERS="$RECORD_PID "
+    return 0
+  fi
+  if [ -n "$RECORD_ID" ] && [ -n "$PROCESS_ID" ]; then return 0; fi
+  # Without an ID on both sides it has to run what a launch over this record would have started.
+  case "$RECORD_COMMAND " in
+    "127.0.0.1 --port $(cat "$1/port" 2>/dev/null || true) --base-dir $HOME/${PRODUCT_IDENTITY.homeDirName} "*) ;;
+    *) return 0 ;;
+  esac
+  if other_record_has "$1"; then return 0; fi
+  RECORD_TAKEN=0
+  RECORD_ID="$PROCESS_ID"
+  if [ -n "$RECORD_ID" ]; then
+    RECORD_SERVERS="$(id_processes "$RECORD_ID" "$RECORD_PID")"
+    return 0
+  fi
+  RECORD_SERVERS="$RECORD_PID "
+  for SERVE_PID in $(process_tree "$RECORD_PID"); do
+    if managed_server_running "$SERVE_PID" && [ "\${MANAGED_ARGS##* serve --host }" = "$RECORD_COMMAND" ]; then
+      RECORD_SERVERS="$RECORD_SERVERS$SERVE_PID "
     fi
   done
 }
 # Makes $2 the PID in the record in directory $1, for another process of the same server. The PID
-# comes first: cut short after it, the record still has the server, only without its ID.
+# comes first: cut short after it, the record still has the server, whose arguments have the ID.
 move_record() {
-  recorded_id "$1"
+  find_server "$1"
   printf '%s\\n' "$2" >"$1/pid"
   if [ -n "$RECORD_ID" ]; then printf '%s %s\\n' "$2" "$RECORD_ID" >"$1/server-id"; fi
 }
-recorded_server_running() {
-  for SERVER_PID in $(server_processes "$1"); do
-    managed_server_running "$SERVER_PID" && return 0
-  done
-  return 1
-}
-# Lists the server recorded in directory $1 in STOPPING, to be stopped. STOPPING_MARK is what tells
-# its processes from one that gets the PID of a stopped one meanwhile.
+# Lists the server recorded in directory $1 in STOPPING, to be stopped. Its ID, or its command if it
+# has none, is what tells its processes from one that gets the PID of a stopped one meanwhile.
 mark_stopping() {
-  STOPPING="$(server_processes "$1")"
-  recorded_id "$1"
-  STOPPING_MARK=""
-  if [ -n "$RECORD_ID" ]; then
-    STOPPING_MARK=" --launch-id $RECORD_ID "
-  elif managed_server_running "$RECORD_PID" && [ -n "$MANAGED_ARGS" ]; then
-    STOPPING_MARK=" serve --host \${MANAGED_ARGS##* serve --host }"
-  fi
+  find_server "$1"
+  STOPPING="$RECORD_SERVERS"
+  STOPPING_ID="$RECORD_ID"
+  STOPPING_COMMAND="$RECORD_COMMAND"
 }
 stopping_running() {
   managed_server_running "$1" || return 1
   [ -n "$MANAGED_ARGS" ] || return 0
-  case "$MANAGED_ARGS " in *"$STOPPING_MARK"*) return 0 ;; esac
+  if [ -z "$STOPPING_ID" ]; then
+    [ "\${MANAGED_ARGS##* serve --host }" = "$STOPPING_COMMAND" ]
+    return
+  fi
+  case "$MANAGED_ARGS " in *" --launch-id $STOPPING_ID "*) return 0 ;; esac
   return 1
 }
 servers_running() {
@@ -1005,7 +1036,10 @@ start_answered() {
   PUBLISHED_PID="$(printf '%s\\n' "$RUNTIME_RECORD" | sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p')"
   PUBLISHED_PORT="$(printf '%s\\n' "$RUNTIME_RECORD" | sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p')"
   [ -n "$PUBLISHED_PID" ] && [ "$PUBLISHED_PORT" = "$(cat "$1/port" 2>/dev/null || true)" ] || return 1
-  case " $(server_processes "$1")" in *" $PUBLISHED_PID "*) return 0 ;; esac
+  find_server "$1"
+  # A server that has answered and is gone can have left its wrapper.
+  if [ "$RECORD_TAKEN" -eq 0 ] && [ "$PUBLISHED_PID" = "$RECORD_PID" ]; then return 0; fi
+  case " $RECORD_SERVERS" in *" $PUBLISHED_PID "*) return 0 ;; esac
   return 1
 }
 unfinished_start() {
@@ -1016,9 +1050,9 @@ unfinished_start() {
   { read -r START_PID START_VERSION START_TIME START_STATE <"$1/starting"; } 2>/dev/null || true
   case "$START_TIME" in "" | *[!0-9]*) START_TIME=0 ;; esac
   [ -n "$REMOTE_PID" ] && [ "$START_PID" = "$REMOTE_PID" ] || return 1
-  # A released app writes no such file, so with its server this one is left from the server before.
-  recorded_id "$1"
-  [ -n "$RECORD_ID" ] || return 1
+  # It comes after the ID, so without that one it is left from the server before.
+  find_server "$1"
+  [ -n "$WRITTEN_ID" ] && [ "$RECORD_ID" = "$WRITTEN_ID" ] || return 1
   if start_answered "$1"; then
     rm -f "$1/starting"
     return 1
@@ -1031,14 +1065,20 @@ read_record() {
   REMOTE_PID="$(cat "$1/pid" 2>/dev/null || true)"
   REMOTE_PORT="$(cat "$1/port" 2>/dev/null || true)"
   REMOTE_MANAGED="$(cat "$1/managed" 2>/dev/null || true)"
-  recorded_id "$1"
-  if [ "$RECORD_TAKEN" -eq 1 ]; then
-    REMOTE_PID=""
-  elif managed_server_running "$REMOTE_PID"; then
-    return 0
-  fi
-  if [ "$REMOTE_MANAGED" != managed ] || [ -z "$RECORD_ID" ]; then return 0; fi
-  for LEFT_PID in $(server_processes "$1"); do
+  find_server "$1"
+  if [ "$RECORD_TAKEN" -eq 1 ]; then REMOTE_PID=""; fi
+  case " $RECORD_SERVERS" in
+    *" $RECORD_PID "*)
+      # A launch was cut short before it wrote the ID, which outlives the recorded process.
+      if [ -n "$RECORD_ID" ] && [ -z "$WRITTEN_ID" ]; then
+        rm -f "$1/starting"
+        { printf '%s %s\\n' "$RECORD_PID" "$RECORD_ID" >"$1/server-id"; } 2>/dev/null || true
+      fi
+      return 0
+      ;;
+  esac
+  if [ "$REMOTE_MANAGED" != managed ]; then return 0; fi
+  for LEFT_PID in $RECORD_SERVERS; do
     if managed_server_running "$LEFT_PID"; then
       REMOTE_PID="$RECORD_PID"
       if unfinished_start "$1"; then
@@ -1332,7 +1372,8 @@ owner_pid() {
 }
 # Whether process $1 belongs to the server recorded in directory $2.
 belongs_to_server() {
-  case " $(server_processes "$2")" in *" $1 "*) return 0 ;; esac
+  find_server "$2"
+  case " $RECORD_SERVERS" in *" $1 "*) return 0 ;; esac
   return 1
 }
 # Both are SQLite locks the OS drops with their holder: a server holds
@@ -1545,10 +1586,10 @@ if adopt_default_server && [ -n "$ADOPTED_PID" ] && [ -n "$LAUNCHER_ID" ]; then
     [ "$(cat "$SIBLING_DIR/launcher" 2>/dev/null || true)" = "$LAUNCHER_ID" ] || break
     REMOTE_PID="$ADOPTED_PID"
     REMOTE_MANAGED="managed"
-    recorded_id "$SIBLING_DIR"
+    rm -f "$STATE_DIR/starting" "$STATE_DIR/server-id"
     printf 'managed\\n' >"$MANAGED_FILE"
     printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"
-    printf '%s %s\\n' "$REMOTE_PID" "$RECORD_ID" >"$STATE_DIR/server-id"
+    if [ -n "$RECORD_ID" ]; then printf '%s %s\\n' "$REMOTE_PID" "$RECORD_ID" >"$STATE_DIR/server-id"; fi
     printf 'external\\n' >"$SIBLING_DIR/managed"
     rm -f "$SIBLING_DIR/pid" "$SIBLING_DIR/starting" "$SIBLING_DIR/server-id"
     printf '%s\\n' "$LAUNCHER_ID" >"$STATE_DIR/launcher"
@@ -1695,7 +1736,7 @@ fi
 # stopped may still be exiting. The sleep count bounds a host clock that stops.
 OWNER_WAITED=0
 OWNER_DEADLINE=$(($(date +%s) + @@T3_READY_TIMEOUT_SECONDS@@))
-while [ -z "$REMOTE_PORT" ] && ! recorded_server_running "$STATE_DIR" && home_owned; do
+while [ -z "$REMOTE_PORT" ] && find_server "$STATE_DIR" && [ -z "$RECORD_SERVERS" ] && home_owned; do
   if adopt_default_server; then break; fi
   REMOTE_PID=""
   REMOTE_PORT=""
@@ -1738,7 +1779,9 @@ if [ -z "$REMOTE_PORT" ]; then
   trap 'STOP_REQUESTED=1' HUP INT PIPE TERM
   nohup env T3CODE_NO_BROWSER=1 "$RUNNER_FILE" serve --host 127.0.0.1 --port "$REMOTE_PORT" --base-dir "$DEFAULT_SERVER_HOME" --launch-id "$SERVER_ID" 9>&- >>"$LOG_FILE" 2>&1 < /dev/null &
   REMOTE_PID="$!"
-  # The PID completes a record that has the server, so what only adds to it comes after.
+  # The PID completes a record that has the server, so what only adds to it comes after. What is
+  # left of the record before would count for this server if that one had the same PID.
+  rm -f "$STATE_DIR/starting" "$STATE_DIR/server-id"
   printf 'managed\\n' >"$MANAGED_FILE"
   printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
   printf '%s\\n' "$REMOTE_PID" >"$PID_FILE"

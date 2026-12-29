@@ -104,23 +104,101 @@ export const readLiveHomeOwner = Effect.fn("DesktopHomeOwner.readLiveHomeOwner")
 const SSH_LAUNCH_LOCK_WAIT = Duration.seconds(10);
 const SSH_LAUNCH_LOCK_HOLD = Duration.minutes(2);
 
-// The SSH launch script in packages/ssh starts exactly this command line.
-const SSH_LAUNCHED_SERVE = / serve --host 127\.0\.0\.1 --port \d.*$/u;
+// The SSH launch script in packages/ssh starts exactly this command line. Released apps' scripts
+// pass no launch ID.
+const SSH_LAUNCHED_SERVE =
+  / serve --host 127\.0\.0\.1 --port (?<port>\d+) --base-dir (?<home>.+?)(?: --launch-id (?<id>[\d-]+))?$/u;
 
-/** Every process that runs a server's command as the SSH launch script starts it. */
-const listSshServeProcesses = Effect.tryPromise({
+interface SshServeProcess {
+  readonly pid: number;
+  readonly port: string;
+  readonly home: string;
+  readonly launchId: string | undefined;
+}
+
+/** What `<home>/ssh-launch/<key>/` says of a server that an app on another machine launched. */
+interface SshServerRecord {
+  readonly pid: number;
+  /** When the PID was written. */
+  readonly writtenAt: number;
+  readonly port: string;
+  /** Undefined in the record of a released app, or if it was written for another PID. */
+  readonly launchId: string | undefined;
+}
+
+/**
+ * The live processes of a recorded server, by the rule under "States of a server launched over SSH"
+ * in docs/internals/05_remote.md, which the scripts in packages/ssh follow too. Of a server without
+ * a launch ID it is only the recorded process. `others` are the other managed records, `processes`
+ * serve `home`, and `parents` has the parent of every process.
+ */
+export const sshServerProcesses = (
+  record: SshServerRecord,
+  others: ReadonlyArray<SshServerRecord>,
+  home: string,
+  processes: ReadonlyArray<SshServeProcess>,
+  parents: ReadonlyMap<number, number>,
+): ReadonlyArray<number> => {
+  const withId = (id: string) =>
+    processes.flatMap((process) => (process.launchId === id ? process.pid : []));
+  const own = record.launchId === undefined ? [] : withId(record.launchId);
+  if (own.length > 0) return own;
+  const recorded = processes.find((process) => process.pid === record.pid);
+  if (recorded === undefined) return [];
+  const { launchId } = recorded;
+  if (record.launchId !== undefined && launchId !== undefined) return [];
+  if (recorded.port !== record.port || recorded.home !== home) return [];
+  const isBelow = (pid: number, ancestor: number) => {
+    const seen = new Set<number>();
+    for (let up = parents.get(pid); up !== undefined && !seen.has(up); up = parents.get(up)) {
+      if (up === ancestor) return true;
+      seen.add(up);
+    }
+    return false;
+  };
+  const isTaken = others.some((other) => {
+    if (launchId !== undefined && other.launchId === launchId) return true;
+    if (other.writtenAt <= record.writtenAt) return false;
+    if (other.pid === record.pid) return true;
+    const process = processes.find(({ pid }) => pid === other.pid);
+    return (
+      process !== undefined &&
+      process.launchId === launchId &&
+      process.port === recorded.port &&
+      process.home === recorded.home &&
+      (launchId !== undefined ||
+        isBelow(process.pid, recorded.pid) ||
+        isBelow(recorded.pid, process.pid))
+    );
+  });
+  if (isTaken) return [];
+  return launchId === undefined ? [recorded.pid] : withId(launchId);
+};
+
+/** Every process with its parent, and those that run a server as the SSH launch script starts it. */
+const listProcesses = Effect.tryPromise({
   try: () =>
-    execFile("ps", ["-A", "-ww", "-o", "pid=", "-o", "args="], { maxBuffer: 64 * 1024 * 1024 }),
+    execFile("ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="], {
+      maxBuffer: 64 * 1024 * 1024,
+    }),
   catch: () => undefined,
 }).pipe(
   Effect.match({
-    onFailure: () => [],
-    onSuccess: ({ stdout }) =>
-      stdout.split("\n").flatMap((line) => {
-        const pid = Number.parseInt(line, 10);
-        const command = SSH_LAUNCHED_SERVE.exec(line.trimEnd())?.[0];
-        return command === undefined || !Number.isInteger(pid) ? [] : [{ pid, command }];
-      }),
+    onFailure: () => "",
+    onSuccess: ({ stdout }) => stdout,
+  }),
+  Effect.map((stdout) => {
+    const parents = new Map<number, number>();
+    const servers: Array<SshServeProcess> = [];
+    for (const line of stdout.split("\n")) {
+      const [, pid, parent, args] = /^\s*(\d+)\s+(\d+)\s(.*)$/u.exec(line) ?? [];
+      if (args === undefined) continue;
+      parents.set(Number(pid), Number(parent));
+      const { port, home, id } = SSH_LAUNCHED_SERVE.exec(args.trimEnd())?.groups ?? {};
+      if (port === undefined || home === undefined) continue;
+      servers.push({ pid: Number(pid), port, home, launchId: id });
+    }
+    return { parents, servers };
   }),
 );
 
@@ -135,50 +213,57 @@ const readSshServers = Effect.fn("DesktopHomeOwner.readSshServers")(function* ()
       Effect.map((text) => text.trim()),
       Effect.orElseSucceed(() => ""),
     );
-  const processes = yield* listSshServeProcesses;
-  const servers: Array<{
-    readonly pid: number;
-    /**
-     * All that have this launch's ID in their arguments: a host wrapper can spawn the server instead
-     * of replacing itself, and either can outlive the other. Without an ID, from a released app, only
-     * the recorded process.
-     */
-    readonly processes: ReadonlyArray<number>;
-    /** The version of a server that ran out of time to start, "-" when it is not a release. */
-    readonly timedOutVersion: string | undefined;
-  }> = [];
+  const resolve = (home: string) => fs.realPath(home).pipe(Effect.orElseSucceed(() => home));
+  const { parents, servers } = yield* listProcesses;
+  const processes = yield* Effect.forEach(servers, (process) =>
+    Effect.map(resolve(process.home), (home) => ({ ...process, home })),
+  );
+  const home = yield* resolve(baseDir);
+  const records: Array<SshServerRecord & { readonly key: string }> = [];
   for (const key of yield* fs.readDirectory(launchDir).pipe(Effect.orElseSucceed(() => []))) {
     if ((yield* read(path.join(key, "managed"))) !== "managed") continue;
     const pid = yield* read(path.join(key, "pid"));
-    const [startPid, version, , state] = (yield* read(path.join(key, "starting"))).split(" ");
+    const writtenAt = yield* fs.stat(path.join(launchDir, key, "pid")).pipe(
+      Effect.map(({ mtime }) => Option.match(mtime, { onNone: () => 0, onSome: Number })),
+      Effect.orElseSucceed(() => 0),
+    );
     const [idPid, id] = (yield* read(path.join(key, "server-id"))).split(" ");
-    const recorded = processes.find((process) => process.pid === Number(pid));
-    // An ID counts only with the PID it was written for, and not if a released app has launched its
-    // server with that PID since: that one has none.
-    const launchId =
-      idPid === pid && id && recorded?.command.includes(" --launch-id ") !== false
-        ? ` --launch-id ${id} `
-        : undefined;
-    const timedOut =
-      launchId !== undefined &&
-      startPid === pid &&
-      state === "timed-out" &&
-      !isRunningDatabaseMigrations(yield* read(path.join(key, "server.log")));
-    servers.push({
+    records.push({
+      key,
       pid: Number(pid),
-      processes: processes.flatMap((process) =>
-        (
-          launchId === undefined
-            ? process.pid === Number(pid)
-            : `${process.command} `.includes(launchId)
-        )
-          ? process.pid
-          : [],
-      ),
-      timedOutVersion: timedOut ? version : undefined,
+      writtenAt,
+      port: yield* read(path.join(key, "port")),
+      launchId: idPid === pid && id ? id : undefined,
     });
   }
-  return servers;
+  return yield* Effect.forEach(
+    records,
+    Effect.fnUntraced(function* (record) {
+      const { key, pid, launchId } = record;
+      const own = sshServerProcesses(
+        record,
+        records.filter((other) => other !== record),
+        home,
+        processes,
+        parents,
+      );
+      const [startPid, version, , state] = (yield* read(path.join(key, "starting"))).split(" ");
+      // The file comes after the ID, so with a server that has another one or none it is left from
+      // the server before.
+      const timedOut =
+        launchId !== undefined &&
+        processes.some((process) => own.includes(process.pid) && process.launchId === launchId) &&
+        startPid === `${pid}` &&
+        state === "timed-out" &&
+        !isRunningDatabaseMigrations(yield* read(path.join(key, "server.log")));
+      return {
+        pid,
+        processes: own,
+        /** The version of a server that ran out of time to start, "-" when it is not a release. */
+        timedOutVersion: timedOut ? version : undefined,
+      };
+    }),
+  );
 });
 
 /**

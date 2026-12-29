@@ -87,13 +87,36 @@ through `/api/preview/tunnel` on the environment's own origin:
 
 ## States of a server launched over SSH
 
-A launch gives its server an ID, `serve --launch-id`, and records it. The recorded server is every
-process with that ID in its arguments. A host wrapper can spawn the server instead of replacing
-itself, and either can outlive the other, so the recorded PID and its children are not enough. Home
-and port are not enough either: after a server is gone, another connection's server can get the same
-ones. A server launched by a release without the ID is the recorded process, and for the two scripts also
-those below it; the desktop app takes only the recorded one. A PID can be reused, so a recorded
-process is not the server if its ID is in the managed record of another connection.
+A launch gives its server an ID, `serve --launch-id`, and records it with the PID. A PID alone never
+says whose a server is: another process can get it, and a host wrapper can spawn the server instead of
+replacing itself, with either outliving the other. Which live processes are a record's server:
+
+1. If the record has an ID, all processes with that ID, whatever has the recorded PID.
+2. If there are none, the process with the recorded PID, but only if all of this holds:
+   - Not both have an ID. A released app writes and passes none, and a launch can be cut short before
+     it records its own.
+   - It runs the command of a launch with the record's port and this home. One started by hand does not.
+   - It is not in another managed record: none has its ID, and none that was written later names the
+     same PID or another process of that server. A PID has one process at a time, so the server of the
+     earlier record is gone.
+
+   Its ID then counts as the record's. If it has none, the server is that process and those below it
+   with the same command; the desktop app takes only that process.
+
+3. Otherwise the server is gone, and a disconnect signals nothing.
+
+| Record     | With its ID | At the recorded PID                        | The record's server                                  |
+| ---------- | ----------- | ------------------------------------------ | ---------------------------------------------------- |
+| ID         | Alive       | Anything or nothing                        | The processes with its ID                            |
+| ID         | None        | Another ID                                 | None                                                 |
+| ID or none | None        | No ID, this port and home, no other claim  | That process and those below it, from a released app |
+| None       |             | An ID that no other managed record has     | The processes with that ID                           |
+| None       |             | An ID that another managed record has      | None                                                 |
+| ID or none | None        | In a managed record that was written later | None                                                 |
+| ID or none | None        | Another port or home, or no server         | None                                                 |
+
+The scripts in `packages/ssh` and `DesktopHomeOwner.ts` each implement this. The cases in
+`packages/ssh/src/testing.ts` run against both.
 
 The server's runtime record is what says that it has answered: it is written after the first answer
 and removed on a clean exit.
