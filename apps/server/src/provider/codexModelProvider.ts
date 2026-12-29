@@ -25,15 +25,21 @@ const flagValues = (args: ReadonlyArray<string>, [short, long]: readonly [string
 export const codexModelProvider = (configToml: string, launchArgs: string): string => {
   const args = tokenizeCliArgs(launchArgs);
   const config = readToml(configToml);
-  const profile = flagValues(args, ["-p", "--profile"]).at(-1) ?? config.profile;
+  const settings = flagValues(args, ["-c", "--config"]);
+  /** What `-c key=value` sets, the last one winning. */
+  const override = (key: string) => {
+    const value = settings
+      .flatMap((setting) => new RegExp(`^\\s*${key}\\s*=(.*)$`, "s").exec(setting)?.[1] ?? [])
+      .at(-1);
+    // Codex takes a value that is no TOML as it is.
+    return value === undefined ? undefined : (readToml(`value=${value}`).value ?? value.trim());
+  };
+  const profile =
+    flagValues(args, ["-p", "--profile"]).at(-1) ?? override("profile") ?? config.profile;
   const profiles = isObject(config.profiles) ? config.profiles : {};
   const chosen = typeof profile === "string" ? profiles[profile] : undefined;
-  const override = flagValues(args, ["-c", "--config"])
-    .flatMap((setting) => /^\s*model_provider\s*=(.*)$/s.exec(setting)?.[1] ?? [])
-    .at(-1);
-  // Codex takes a value that is no TOML as it is.
   const candidates = [
-    override === undefined ? undefined : (readToml(`value=${override}`).value ?? override.trim()),
+    override("model_provider"),
     isObject(chosen) ? chosen.model_provider : undefined,
     config.model_provider,
   ];

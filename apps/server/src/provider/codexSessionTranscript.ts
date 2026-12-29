@@ -99,11 +99,20 @@ export const makeCodexTranscript = (secrets: SessionSecrets) => {
   let newestCompaction: Json | undefined;
   let rolledBack = false;
   const turnIds = new Set<string>();
+  // A program that went on in the background answers a later `wait` call.
+  const waits = new Set<string>();
+  let hidProgram = false;
 
   const collectItem = (item: Json) => {
     if (typeof item.call_id !== "string") return;
     const field = inputField(item);
-    if (field !== undefined) calls.called(item.call_id, toolName(item), readInput(item[field]));
+    if (field !== undefined) {
+      const name = toolName(item);
+      const input = readInput(item[field]);
+      calls.called(item.call_id, name, input);
+      if (name === "wait") waits.add(item.call_id);
+      hidProgram ||= name === "exec" && secrets.toolInput(name, input) === secrets.withheld;
+    }
     if (isOutput(item)) calls.answered(item.call_id);
   };
   const replacementHistory = (compaction: Json) => contentBlocks(compaction.replacement_history);
@@ -157,7 +166,8 @@ export const makeCodexTranscript = (secrets: SessionSecrets) => {
       };
     }
     if (!isOutput(item) || calls.result(callId) === undefined) return undefined;
-    const shown = calls.output(callId, item.output);
+    const shown =
+      hidProgram && waits.has(callId) ? secrets.withheld : calls.output(callId, item.output);
     return {
       ...pick(item, ["type", "call_id"]),
       output: Array.isArray(shown) ? portableContent(shown) : shown,

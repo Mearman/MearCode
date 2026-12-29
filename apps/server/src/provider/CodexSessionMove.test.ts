@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import {
+  CODE_INPUT,
   HOSTILE,
   SAID,
   SCHEDULE_INPUT,
@@ -119,6 +120,13 @@ const hostile = [
       arguments: encode({ cmd: HOSTILE.unfinished }),
       call_id: "call-3",
     }),
+    item("custom_tool_call", { name: "exec", input: CODE_INPUT, call_id: "call-4" }),
+    item("custom_tool_call_output", {
+      call_id: "call-4",
+      output: "Script running with cell ID 7",
+    }),
+    item("function_call", { name: "wait", arguments: encode({ cell_id: "7" }), call_id: "call-5" }),
+    item("function_call_output", { call_id: "call-5", output: HOSTILE.codeAnswer }),
   ),
 ];
 /** The turn that a rewind then took back. */
@@ -197,6 +205,7 @@ it("a moved Codex session is given the model provider that Codex uses here", () 
     ["not toml", "", "openai"],
     [config, "", "own"],
     [config, "--profile fast", "quick"],
+    [config, "-c profile=fast", "quick"],
     [config, `-p fast -c 'model_provider="mine"'`, "mine"],
     [config, "--config=model_provider=bare --config model=x", "bare"],
   ] as const) {
@@ -253,5 +262,47 @@ it.live("a Codex session keeps its turns, numbered without a gap, and a summary 
       ...inTurn(2, user("And now?")),
     ]).pipe(Effect.flip);
     assert.include(refused.message, "encrypted");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.live("a Codex session is refused when its last turn is not all saved, or its date is none", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-codex-session-move-" });
+    const { path, folder, source, target } = yield* homes({ from: root, to: root });
+    const directory = yield* fileSystem.makeTempDirectoryScoped();
+    yield* fileSystem.writeFileString(
+      path.join(folder, name(THREAD)),
+      file([...hostile, event("task_started", { turn_id: turn(2) }), user("And now?")]),
+    );
+    const cut = yield* source
+      .exportSession({
+        nativeThreadId: THREAD,
+        lastNativeTurnId: turn(2),
+        directory,
+        maxBytes: 100_000,
+      })
+      .pipe(Effect.flip);
+    assert.include(cut.message, "whole conversation");
+
+    yield* fileSystem.writeFileString(
+      path.join(folder, name(THREAD)),
+      file([meta({ timestamp: "2026-02-30T00:00:00.000Z" }), ...hostile.slice(1)]),
+    );
+    const sent = yield* source.exportSession({
+      nativeThreadId: THREAD,
+      directory: yield* fileSystem.makeTempDirectoryScoped(),
+      maxBytes: 100_000,
+    });
+    const refused = yield* target
+      .importSession({
+        threadId: "thread:import:date" as never,
+        path: sent.path,
+        sha256: sent.sha256,
+        cwd: directory,
+        maxBytes: 100_000,
+      })
+      .pipe(Effect.flip);
+    assert.include(refused.message, "whole conversation");
   }).pipe(Effect.provide(NodeServices.layer)),
 );

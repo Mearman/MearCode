@@ -19,6 +19,7 @@ import {
   parseObject,
   type SessionSecrets,
 } from "@t3tools/provider-core/server/sessionTranscript";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -105,9 +106,10 @@ export const makeCodexSessionMove = ({
    * The rollouts that hold a thread, oldest first. A rewind or a fork starts a new one, which names
    * the part of an earlier one that it goes on from.
    */
-  const locate = Effect.fn("CodexSessionMove.locate")(function* (threadId: string) {
-    if (!UUID.test(threadId)) return yield* missingSession();
-    const rollouts = yield* listRollouts;
+  const locate = Effect.fn("CodexSessionMove.locate")(function* (
+    threadId: string,
+    rollouts: ReadonlyArray<Rollout>,
+  ) {
     // Names start with the time. Where a file is there compressed too, the plain one is newer.
     const newest = (found: ReadonlyArray<Rollout>) =>
       found
@@ -225,20 +227,26 @@ export const makeCodexSessionMove = ({
         (id): id is string => id !== undefined && UUID.test(id),
       );
       const awaited = turnIds[0];
-      const { meta, lines } = yield* untilSaved(
+      if (!UUID.test(nativeThreadId)) return yield* missingSession();
+      // The thread is idle, so what is waited for is added to a file that is there already.
+      const rollouts = yield* listRollouts;
+      const { saved, meta, lines } = yield* untilSaved(
         Effect.gen(function* () {
-          const { meta, segments } = yield* locate(nativeThreadId);
+          const { meta, segments } = yield* locate(nativeThreadId, rollouts);
           const lines = threadLines(segments);
           const saved =
             awaited === undefined ||
             (yield* Stream.runFold(
               lines,
               () => false,
-              (seen, line) => seen || endedCodexTurnId(line) === awaited,
+              (seen, line) =>
+                seen || (line.includes(awaited) && endedCodexTurnId(line) === awaited),
             ));
           return { saved, meta, lines };
         }),
       );
+      // Its last reply would be missing without a word.
+      if (!saved) return yield* incompleteSession();
       const target = path.join(directory, "session.jsonl");
       const written = yield* rewrite({ meta, lines, target, turnIds, maxBytes });
       return { path: target, ...written };
@@ -257,9 +265,13 @@ export const makeCodexSessionMove = ({
       const received = files.lines(source, size);
       const head = yield* received.pipe(Stream.runHead);
       const meta = parseCodexSessionMeta(Option.getOrElse(head, () => ""));
-      const [, year, month, day, hour, minute, second] =
+      const [start = "", year, month, day, hour, minute, second] =
         TIMESTAMP.exec(meta?.timestamp ?? "") ?? [];
-      if (meta === undefined || year === undefined || month === undefined || day === undefined) {
+      // The date names folders and the file, so it has to be one: `2026-02-30` is read as March.
+      const isDate = Option.exists(DateTime.make(meta?.timestamp ?? ""), (date) =>
+        DateTime.formatIso(date).startsWith(start),
+      );
+      if (meta === undefined || year === undefined || !isDate) {
         return yield* incompleteSession();
       }
       const id = importedSessionId("codex-session", threadId);
