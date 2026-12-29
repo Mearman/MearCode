@@ -2,9 +2,14 @@
   "android": [],
   "web": [
     {
+      "name": "300",
+      "dist": "now",
+      "only": "^300"
+    },
+    {
       "name": "desktop3",
       "dist": "",
-      "only": "^339",
+      "only": "^(339|300)",
       "desktop": true
     }
   ],

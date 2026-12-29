@@ -115,6 +115,17 @@ await section("339 stock server", async () => {
   page = old;
 });
 }
+// ---------------------------------------------------------------- 300
+await section(`300 queue line ${KIND}`, async () => {
+  const LINE = /Position \d · [^\n]*/g;
+  const queue = async (title: string, server: Server) => { const id = await launch(title, "First question. [[eval:reply]]", {}, server); await server.send(id, `Second question. [[eval:hold:${id.slice(0, 8)}]]`); await server.running(id); await server.send(id, "Add a test for the parser"); await server.send(id, "Then update the README"); await sleep(1500); return id; };
+  const busy = await queue("Busy with a queue", A); await anew(); await open(page, busy); await sees(/Then update the README/); await sleep(2500); await cap(page, "300-active"); let lines = (await text()).match(LINE) ?? [];
+  check(`300 ${KIND}: queued messages show their position and what they wait for`, lines.length === 2 && lines.every((line) => /Waiting for the current turn/.test(line)), lines);
+  await A.interrupt(busy, { holdQueue: true }); await sees(/Held after Stop/, 20_000); await sleep(1500); await cap(page, "300-stopped"); lines = (await text()).match(LINE) ?? []; check(`300 ${KIND}: after Stop they say so`, lines.length > 0 && lines.every((line) => /Held after Stop/.test(line)), lines);
+  const S = await new Server("stock-queue", { program: [process.env.STOCK!] }).create(); const plain = await queue("On a stock server", S);
+  if (desktop) { await page.evaluate(() => { location.hash = "#/settings/connections"; }); await sleep(2500); await addMachine(page, S, ""); } else await addMachine(page, S, base(A));
+  await open(page, plain, S); await sees(/Then update the README/); await sleep(2500); await cap(page, "300-stock"); const now = await text(); check(`300 ${KIND}: against stock T3 Code the queued messages show and nothing new is claimed`, /Then update the README/.test(now) && !/Position \d ·/.test(now), now.match(LINE) ?? []);
+});
 // ---------------------------------------------------------------- 405
 if (!desktop) await section("405 provisional row", async () => {
   const make = async (title: string, mark: string, last = "[[eval:stream:200:0]]") => { const id = await launch(title, `OLDER-${mark} question [[eval:stream:200:0]]`); for (let n = 2; n < 5; n++) await A.turn(id, `Question ${n} [[eval:stream:200:0]]`); if (last) await A.turn(id, `Question 5 ${last}`); return id; };
