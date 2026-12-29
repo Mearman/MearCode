@@ -23147,6 +23147,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(Effect.orElseSucceed((): ReadonlySet<ThreadId> => new Set())),
   );
 
+  /** Ends the work of a thread that a heal stopped or, outside its lock, of a task it abandoned. */
+  const stopHealed = (threadId: ThreadId, commandName: "stop" | "stop-task") =>
+    idAllocator.allocate.command({ fixtureName: "record-healing", commandName }).pipe(
+      Effect.flatMap((commandId) =>
+        (commandName === "stop" ? dispatchWithReceiptEffect : service.dispatch)({
+          type: "thread.stop",
+          commandId,
+          threadId,
+        }),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not end the work of a healed thread", { threadId, cause }),
+      ),
+    );
+
   const healRecords = Effect.fn("Orchestrator.healRecords")(function* (
     threadIds: ReadonlyArray<ThreadId>,
   ) {
@@ -23163,51 +23178,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     yield* addPlans(threadIds);
     for (const plan of plans.values()) {
-      const heal = yield* threadDispatch.withLock(
-        plan.threadId,
-        Effect.gen(function* () {
-          // An agent still at work would write to the records that are about to move.
-          for (const sessionId of plan.sessionIds) yield* providerSessions.close(sessionId);
-          const heal = yield* eventSink.healThread(plan.threadId);
-          if (heal?.stopped) {
-            yield* dispatchWithReceiptEffect({
-              type: "thread.stop",
-              commandId: yield* idAllocator.allocate.command({
-                fixtureName: "record-healing",
-                commandName: "stop",
-              }),
-              threadId: plan.threadId,
-            }).pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("Could not end what a healed thread had delegated", {
-                  threadId: plan.threadId,
-                  cause,
-                }),
-              ),
-            );
-          }
-          return heal;
-        }),
-      );
-      for (const abandonedId of heal?.abandoned ?? []) {
-        yield* service
-          .dispatch({
-            type: "thread.stop",
-            commandId: yield* idAllocator.allocate.command({
-              fixtureName: "record-healing",
-              commandName: "stop-task",
-            }),
-            threadId: abandonedId,
-          })
-          .pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("Could not stop the work of a delegated task that was set aside", {
-                threadId: abandonedId,
-                cause,
-              }),
-            ),
+      let abandoned: ReadonlyArray<ThreadId> = [];
+      const healUnlessAtWork = Effect.gen(function* () {
+        const current = (yield* projectionStore.getHealPlans(plan.threadId)).find(
+          ({ threadId }) => threadId === plan.threadId,
+        );
+        // An agent still at work would write to the records that are about to move.
+        const atWork = yield* Effect.filter(current?.sessionIds ?? [], providerSessions.isLive);
+        if (atWork.length > 0) return atWork;
+        const heal = yield* eventSink.healThread(plan.threadId);
+        if (heal === undefined) return [];
+        abandoned = heal.abandoned;
+        if (heal.stopped) yield* stopHealed(plan.threadId, "stop");
+        return [];
+      });
+      yield* Effect.gen(function* () {
+        let atWork = plan.sessionIds;
+        do {
+          // Before the lock: a close waits for the event its session is storing, which can wait
+          // for that lock.
+          for (const sessionId of atWork) yield* providerSessions.close(sessionId);
+          atWork = yield* threadDispatch.withLock(
+            plan.threadId,
+            Effect.uninterruptible(healUnlessAtWork),
           );
-      }
+        } while (atWork.length > 0);
+      }).pipe(
+        // The heal can cancel the very effect that runs it, and nothing else sends these stops.
+        Effect.ensuring(
+          Effect.suspend(() =>
+            Effect.forEach(abandoned, (threadId) => stopHealed(threadId, "stop-task"), {
+              discard: true,
+            }),
+          ),
+        ),
+      );
     }
   });
 

@@ -78,6 +78,7 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { ReadingBuild } from "../persistence/ReadingBuild.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import { readUnreadableRecords } from "./RecordHealing.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { THREAD_FIELD_COLUMNS, THREAD_FIELDS, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import {
   isUndecodableRecord,
@@ -1058,7 +1059,7 @@ it.effect("a client that resumes at another build gets how that build reads the 
   }).pipe(Effect.provide(layerDatabase)),
 );
 
-it.effect("ends the work of a delegated task whose record was set aside", () =>
+it.effect("ends the work of a delegated task set aside by an effect that this cancels", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const sql = yield* SqlClient.SqlClient;
@@ -1082,10 +1083,27 @@ it.effect("ends the work of a delegated task whose record was set aside", () =>
       SELECT subagent_id, child_thread_id FROM orchestration_v2_projection_subagents
     `;
     assert.isDefined(task);
+    const child = ThreadId.make(task.child_thread_id);
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    yield* (yield* EventSink.EventSinkV2).writeWithEffects({
+      events: [],
+      effects: [
+        {
+          id: "effect:healing",
+          commandId: CommandId.make("title"),
+          threadId: parent,
+          request: { type: "provider-session.apply-thread-title", title: "New" },
+        },
+      ],
+    });
     yield* damageRecord("subagents", task.subagent_id);
-    yield* orchestrator.getThreadProjection(parent);
-    const child = yield* orchestrator.getThreadProjection(ThreadId.make(task.child_thread_id));
-    assert.isFalse(child.runs.some((run) => ["starting", "running"].includes(run.status)));
+    // The worker ends an effect so, and a heal cancels the one that runs it.
+    yield* Effect.raceFirst(
+      orchestrator.getThreadProjection(parent),
+      outbox.awaitCancellation("effect:healing"),
+    );
+    const { runs } = yield* orchestrator.getThreadProjection(child);
+    assert.isFalse(runs.some((run) => ["starting", "running"].includes(run.status)));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -2074,6 +2092,8 @@ it.effect("closes the live agent session before it moves the records of its turn
       SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id = ${ids.node}
     `;
     const storedAtClose: Array<unknown> = [];
+    let lockedThreads: Effect.Effect<ReadonlyArray<ThreadId>> = Effect.succeed([]);
+    const lockedAtClose: Array<ThreadId> = [];
     const withSession = {
       ...adapter,
       openSession: (input) =>
@@ -2083,6 +2103,8 @@ it.effect("closes the live agent session before it moves the records of its turn
             stored.pipe(
               Effect.orDie,
               Effect.map((rows) => storedAtClose.push(...rows)),
+              Effect.andThen(Effect.suspend(() => lockedThreads)),
+              Effect.map((threadIds) => lockedAtClose.push(...threadIds)),
             ),
           );
           const unused = () => Effect.die("Nothing is sent to the session");
@@ -2107,6 +2129,7 @@ it.effect("closes the live agent session before it moves the records of its turn
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      lockedThreads = (yield* ThreadCommandExecutor.ThreadCommandExecutor).activeKeys;
       yield* createThread(threadId);
       yield* storeTurn(threadId, 1, "running");
       yield* sessions.open({
@@ -2124,6 +2147,8 @@ it.effect("closes the live agent session before it moves the records of its turn
 
       yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(storedAtClose, [{ payload_json: REFUSED }]);
+      // Its events take the lock while the session holds what its close waits for.
+      assert.deepEqual(lockedAtClose, []);
       assert.deepEqual(yield* stored, []);
     }).pipe(Effect.scoped, Effect.provide(serverOf("a", withSession)));
   }).pipe(Effect.provide(layerDatabase)),

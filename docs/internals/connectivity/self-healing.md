@@ -60,7 +60,7 @@ If no rule applies, the row moves out of its table, so that every reader, and a 
 | Runtime request (an approval or a question)                                | It never counts as answered or granted                                                                                                                       |
 | Provider session, provider thread                                          | Nothing is resumed by guess. The next message starts a new provider conversation from the stored history. Every thread that shared the session gets the note |
 
-**A heal that touches unfinished work stops it.** This holds for rules 1 and 2 as well as for setting aside. The provider session is stopped first, the run ends as interrupted, and queued messages are held, as after a Stop.
+**A heal that touches unfinished work stops it.** This holds for rules 1 and 2 as well as for setting aside. The provider session is stopped first, the run ends as interrupted, and queued messages are held, as after a Stop. The session is closed before the healer takes the thread's lock, since closing it waits for the event it is storing, which can wait for that lock. From the commit to the last stop of an abandoned task, the heal cannot be interrupted, because it can cancel the very effect that runs it.
 
 A number that a set-aside record used (position, run, provider turn, checkpoint) is never given out again. Today the next run number is taken only from the runs that can be read.
 
