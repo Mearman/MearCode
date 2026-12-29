@@ -7,6 +7,7 @@
     "./settings": "./src/settings.ts",
     "./server": "./src/server.ts",
     "./server/driver": "./src/server/driver.ts",
+    "./server/sessionMove": "./src/server/sessionMove.ts",
     "./testing": "./src/testing.ts",
     "./server/OpenCodeRuntime": "./src/server/OpenCodeRuntime.ts",
     "./server/OpenCodeServerLedger": "./src/server/OpenCodeServerLedger.ts",

@@ -69,6 +69,7 @@ import {
   type ProbedOpenCode,
 } from "./versionProbe.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
+import { makeOpenCodeSessionMove } from "./sessionMove.ts";
 import * as OpenCode2Client from "./v2/OpenCode2ClientService.ts";
 import * as OpenCode2Server from "./v2/OpenCode2Server.ts";
 import {
@@ -76,6 +77,7 @@ import {
   type ProviderDriver,
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
+import { sessionMoveFailed } from "@t3tools/provider-core/server/sessionFileMove";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { providerProbeEnvironment } from "@t3tools/provider-core/server/snapshotProbe";
@@ -178,6 +180,7 @@ function selectOpenCodeRuntimeAdapter(input: {
   readonly resolve: Effect.Effect<ProbedOpenCode, OpenCodeRuntime.OpenCodeRuntimeError>;
   readonly v1: ProviderAdapter.ProviderAdapter["Service"];
   readonly v2: ProviderAdapter.ProviderAdapter["Service"];
+  readonly sessionMove: NonNullable<ProviderAdapter.ProviderAdapter["Service"]["sessionMove"]>;
 }): ProviderAdapter.ProviderAdapter["Service"] {
   const pick = <PE>(probed: Effect.Effect<ProbedOpenCode | undefined, PE>) =>
     byOpenCodeRuntime(probed, { v1: Effect.succeed(input.v1), v2: Effect.succeed(input.v2) });
@@ -185,7 +188,7 @@ function selectOpenCodeRuntimeAdapter(input: {
   return {
     instanceId: input.v1.instanceId,
     driver: DRIVER_KIND,
-    sessionMove: "unsupported",
+    sessionMove: input.sessionMove,
     preload: Effect.flatMap(input.probe.lastSuccess, (probed) =>
       Option.isSome(probed)
         ? ((probed.value.generation === "v2" ? input.v2 : input.v1).preload ?? Effect.void)
@@ -377,10 +380,33 @@ export const OpenCodeDriver: ProviderDriver<
               Effect.andThen(cachedMaintenance({ fresh: true })),
             )
           : cachedMaintenance();
+    // OpenCode's own commands reach only the sessions of the installation here, not those of a
+    // server that someone else runs.
+    const sessionMove =
+      effectiveConfig.serverUrl.trim().length > 0
+        ? ("unsupported" as const)
+        : resolveRuntime.pipe(
+            Effect.map(({ generation }) =>
+              makeOpenCodeSessionMove({
+                generation,
+                run: (args, cwd) =>
+                  openCodeRuntime.runOpenCodeCommand({
+                    binaryPath: effectiveConfig.binaryPath,
+                    args,
+                    cwd,
+                    environment: processEnv,
+                  }),
+                secrets: host.sessionSecrets,
+                fileSystem,
+                path: pathService,
+              }),
+            ),
+            Effect.mapError(sessionMoveFailed("OpenCode did not say which version it is.")),
+          );
     const openCodeV1Adapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
-      sessionMove: "unsupported",
+      sessionMove,
       getCapabilities: () => Effect.succeed(OpenCodeProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => import("./adapter.ts"),
@@ -421,7 +447,7 @@ export const OpenCodeDriver: ProviderDriver<
     const openCodeV2Adapter = yield* makeLazyProviderAdapter({
       instanceId,
       driver: DRIVER_KIND,
-      sessionMove: "unsupported",
+      sessionMove,
       getCapabilities: () => Effect.succeed(OpenCode2ProviderCapabilities),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       loadModule: () => import("./v2/adapter.ts"),
@@ -435,6 +461,7 @@ export const OpenCodeDriver: ProviderDriver<
       resolve: resolveRuntime,
       v1: openCodeV1Adapter,
       v2: openCodeV2Adapter,
+      sessionMove,
     });
     const catalogWatch = yield* makeOpenCode2CatalogWatch(processEnv);
     // An external server may not have the host's cwd; without a location it uses its own default.
