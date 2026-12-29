@@ -463,6 +463,7 @@ const UNPRICEABLE_MODELS = new Set([
   "sonnet",
   "haiku",
   "fable",
+  "mythos",
 ]);
 
 // Immutable tables permit caching rates across twice-per-record pricing lookups.

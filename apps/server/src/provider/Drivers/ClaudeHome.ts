@@ -13,9 +13,21 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
-import { readClaudeSettingsEnv } from "./ClaudeSkills.ts";
+import { customClaudeApiEndpointHost, readClaudeSettingsEnv } from "./ClaudeSkills.ts";
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
+
+export function hasExplicitClaudeEnvKey(
+  environment: Readonly<Record<string, unknown>>,
+  name: string,
+  platform: NodeJS.Platform,
+): boolean {
+  if (platform !== "win32") return environment[name] !== undefined;
+  const target = name.toUpperCase();
+  return Object.keys(environment).some(
+    (key) => key.toUpperCase() === target && environment[key] !== undefined,
+  );
+}
 
 export const resolveClaudeHomePath = Effect.fn("resolveClaudeHomePath")(function* (
   config: Pick<ClaudeSettings, "homePath">,
@@ -92,11 +104,20 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
   );
   // A turned-off Claude never runs, so its settings stay unread.
   if (!config.enabled) return environment;
-  const settingsEntrypoint = (yield* readClaudeSettingsEnv(config, undefined, environment))
-    .CLAUDE_CODE_ENTRYPOINT;
-  return settingsEntrypoint
-    ? { ...environment, CLAUDE_CODE_ENTRYPOINT: settingsEntrypoint }
-    : environment;
+  const settingsEnv = yield* readClaudeSettingsEnv(config, undefined, environment);
+  const settingsEntrypoint = settingsEnv.CLAUDE_CODE_ENTRYPOINT;
+  const effectiveBaseUrl = settingsEnv.ANTHROPIC_BASE_URL ?? environment.ANTHROPIC_BASE_URL;
+  const platform = yield* HostProcess.Platform;
+  const enableGatewayDiscovery =
+    customClaudeApiEndpointHost(effectiveBaseUrl) !== undefined &&
+    !hasExplicitClaudeEnvKey(environment, "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", platform) &&
+    settingsEnv.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY === undefined;
+  if (!settingsEntrypoint && !enableGatewayDiscovery) return environment;
+  return {
+    ...environment,
+    ...(enableGatewayDiscovery ? { CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1" } : {}),
+    ...(settingsEntrypoint ? { CLAUDE_CODE_ENTRYPOINT: settingsEntrypoint } : {}),
+  };
 });
 
 /** managed-mcp.json excludes other MCP config and forbids --strict-mcp-config; omit the flag when present. */
