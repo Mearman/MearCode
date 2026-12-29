@@ -29,14 +29,14 @@ jobs:
       - name: Tests of the message outbox
         if: ${{ !cancelled() }}
         working-directory: packages/client-runtime
-        run: vp test run src/state/messageOutbox.test.ts src/state/threadCommands.test.ts src/state/storedActionKinds.test.ts src/state/outboxNotices.test.ts src/platform/commandOutboxStore.test.ts stories/ConnectionLifecycle.story.ts
+        run: vp test run src/state/messageOutbox.test.ts src/operations/commands.test.ts src/state/threadCommands.test.ts src/state/storedActionKinds.test.ts src/state/outboxNotices.test.ts src/platform/commandOutboxStore.test.ts stories/ConnectionLifecycle.story.ts
       - name: Tests of apps/mobile
         if: ${{ !cancelled() }}
         working-directory: apps/mobile
-        run: vp test run --project unit src/state/threadOutboxDelivery.permissions.test.ts src/state/threadOutboxDelivery.test.ts src/state/thread-outbox.test.ts
+        run: vp test run --project unit src/state/threadOutboxDelivery.permissions.test.ts src/state/threadOutboxDelivery.test.ts src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/use-composer-drafts.test.ts src/state/thread-task-permissions.test.ts src/lib/filePreview.test.ts
       - name: Types and lint
         if: ${{ !cancelled() }}
-        run: vp run check packages/client-runtime apps/mobile-nitro apps/mobile/src/state apps/web/src
+        run: vp run check packages/client-runtime apps/mobile-nitro apps/mobile/src apps/web/src && vp run knip:check
       - name: Tests of apps/web
         if: ${{ !cancelled() }}
         working-directory: apps/web
