@@ -1,0 +1,31 @@
+name: Temporary session move checks
+on:
+  push:
+    branches: ["tmp/session-move"]
+permissions:
+  contents: read
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: codex, branch: codex, package: "@openai/codex@0.166.0" }
+          - { name: pi, branch: pi, package: "@earendil-works/pi-coding-agent@1.10.0" }
+          - { name: copilot, branch: copilot, package: "@github/copilot@1.0.127" }
+          - { name: opencode, branch: opencode, package: "opencode-ai@1.19.6" }
+          - { name: opencode2, branch: opencode, package: "@opencode/cli@2.6.7" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false, ref: "feat/session-move-${{ matrix.branch }}" }
+      - run: |
+          git log -1 --format='CHECKED %H'
+          git fetch -q --depth=1 origin tmp/session-move && git checkout -q FETCH_HEAD -- scripts/tmp-503
+      - uses: ./.github/actions/setup-ci-deps
+      - if: matrix.package != ''
+        run: npm install --global --prefix "$RUNNER_TEMP/cli" ${{ matrix.package }} && echo "$RUNNER_TEMP/cli/bin" >> "$GITHUB_PATH"
+      - env: { CHECK_ROOT: /tmp/probe }
+        run: mkdir -p /tmp/probe && bash scripts/tmp-503/${{ matrix.name }}.sh
