@@ -1,3 +1,4 @@
+import { usageRepo } from "../../usage/workload.ts";
 import type { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
@@ -87,6 +88,7 @@ function parseClaudeRecord(parsed: unknown): readonly UsageRecord[] {
     provider: "claude",
     timestampMs,
     model,
+    repo: usageRepo(record["cwd"]),
     sessionId: typeof record["sessionId"] === "string" ? record["sessionId"] : "",
     totals: tokenTotals(usageRecord),
     ...cacheCreation1h(usageRecord),
@@ -114,6 +116,7 @@ function parseClaudeRecord(parsed: unknown): readonly UsageRecord[] {
       timestampMs,
       model: advisorModel,
       sessionId: executor.sessionId,
+      repo: executor.repo,
       totals: tokenTotals(advisor),
       ...cacheCreation1h(advisor),
       reportedCostUsd: null,
@@ -134,6 +137,7 @@ export const claudeUsageFormat: TranscriptUsageFormat<void> = {
     timestamp: true,
     requestId: true,
     sessionId: true,
+    cwd: true,
     costUSD: true,
     message: { id: true, model: true, usage: true },
   },

@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -1392,4 +1392,91 @@ describe("external usage links", () => {
     expect(collectExternalUsageLinks(presentations)).toHaveLength(links);
     expect(collectLimitNotices(presentations)).toHaveLength(notices);
   });
+});
+
+describe("new thread quota groups", () => {
+  const projectId = ProjectId.make("project");
+  const primary = ProviderInstanceId.make("primary");
+  const spare = ProviderInstanceId.make("spare");
+  const driver = ProviderDriverKind.make("codex");
+  const selection = { instanceId: primary, model: "test" };
+  const candidate = (instanceId: ProviderInstanceId, used: number, burn: number) =>
+    provider({
+      instanceId,
+      models: [{ name: "test", slug: "test", capabilities: null, isCustom: true }],
+      usageLimits: {
+        checkedAt: "2026-09-03T12:00:00.000Z",
+        windows: [
+          { ...window, usedPercent: used, burnPerHour: burn },
+          {
+            ...window,
+            id: "week",
+            kind: "weekly",
+            usedPercent: used,
+            burnPerHour: burn,
+            resetsAt: "2026-09-04T12:00:00.000Z",
+          },
+        ],
+      },
+    });
+  const group = { group: "shared" };
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    providerInstances: {
+      [primary]: { driver, quota: group },
+      [spare]: { driver, quota: group },
+    },
+  };
+  const defaults = {
+    settings,
+    defaultSelection: selection,
+    projectId,
+    fallbackSelection: null,
+    now,
+    providers: [candidate(primary, 70, 1), candidate(spare, 20, 0.1)],
+  };
+  it("ranks forecast capacity on a new thread and preserves an explicit choice", () => {
+    expect(resolveNewThreadModelSelection(defaults).selection?.instanceId).toBe(spare);
+    expect(
+      resolveNewThreadModelSelection({ ...defaults, explicitSelection: selection }).selection,
+    ).toBe(selection);
+    expect(
+      resolveNewThreadModelSelection({
+        ...defaults,
+        providers: [candidate(primary, 70, 1), candidate(spare, 20, 4)],
+      }).selection,
+    ).toBe(selection);
+  });
+  it.each([
+    [true, 44, 0.1, "project", spare],
+    [false, 10, 0.1, "project", primary],
+    [true, 45, 0.1, "project", primary],
+    [true, 44, 1.5, "project", primary],
+    [true, 10, 0.1, "elsewhere", primary],
+  ] as const)(
+    "applies the owner reserve, ceiling and allowlist (%s, %s, %s, %s)",
+    (enabled, used, burn, allowed, expected) => {
+      const quota = {
+        ...group,
+        dedicated_for: "owner",
+        reserveOwner: "instance" as const,
+        borrow_policy: {
+          enabled,
+          projects: [allowed],
+          reserve_7d_percent: 20,
+          ceiling_5h_percent: 45,
+        },
+      };
+      expect(
+        resolveNewThreadModelSelection({
+          ...defaults,
+          settings: {
+            ...settings,
+            providerInstances: { ...settings.providerInstances, [spare]: { driver, quota } },
+          },
+          providers: [candidate(primary, 70, 1), candidate(spare, used, burn)],
+        }).selection?.instanceId,
+      ).toBe(expected);
+    },
+  );
 });

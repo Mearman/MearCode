@@ -6,6 +6,7 @@ import {
   MessageId,
   NodeId,
   PositiveInt,
+  ProjectId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -35,7 +36,11 @@ import {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderMcpSignInError } from "@t3tools/contracts/provider";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  WorkloadHeaders,
+} from "@t3tools/contracts/providerInstance";
 import {
   ProviderApprovalDecision,
   ProviderInteractionMode,
@@ -71,6 +76,7 @@ export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
 export type ProviderAdapterRuntimeWorkspace = typeof ProviderAdapterRuntimeWorkspace.Type;
 
 export const ProviderAdapterRuntimePolicy = Schema.Struct({
+  workload: Schema.optional(Schema.Struct({ target: WorkloadHeaders, projectId: ProjectId })),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   cwd: Schema.NullOr(Schema.String),

@@ -58,6 +58,8 @@ export const UsageCategoryCost = Schema.Struct({
 export type UsageCategoryCost = typeof UsageCategoryCost.Type;
 
 export const UsageBucket = Schema.Struct({
+  projectId: Schema.optional(TrimmedNonEmptyString),
+  repo: Schema.optional(TrimmedNonEmptyString),
   day: UsageDay,
   hourStart: Schema.optional(TrimmedNonEmptyString),
   provider: UsageProviderKind,

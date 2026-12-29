@@ -75,6 +75,71 @@ export type ResolvedProviderInstanceEnvironment = ReadonlyArray<
 export const ProviderUsageAccess = Schema.Literals(["allowed", "denied"]);
 export type ProviderUsageAccess = typeof ProviderUsageAccess.Type;
 
+const percentage = Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThan(100));
+
+/** A named group keeps automatic routing within instances explicitly selected together. */
+const InstanceQuota = Schema.Struct({
+  group: TrimmedNonEmptyString,
+  source: Schema.optionalKey(
+    Schema.Struct({ id: TrimmedNonEmptyString, account: TrimmedNonEmptyString }),
+  ),
+  dedicated_for: Schema.optionalKey(TrimmedNonEmptyString),
+  reserveOwner: Schema.optionalKey(Schema.Literals(["proxy", "instance"])),
+  borrow_policy: Schema.optionalKey(
+    Schema.Struct({
+      enabled: Schema.Boolean,
+      projects: Schema.Array(TrimmedNonEmptyString),
+      reserve_7d_percent: percentage,
+      ceiling_5h_percent: percentage,
+    }),
+  ),
+}).check(
+  Schema.makeFilter(
+    (quota) =>
+      !quota.borrow_policy?.enabled ||
+      (quota.reserveOwner === "instance" &&
+        quota.dedicated_for !== undefined &&
+        quota.borrow_policy.projects.length > 0 &&
+        !quota.borrow_policy.projects.includes("*")) ||
+      "Borrowing needs a dedicated instance-owned reserve and explicit projects.",
+  ),
+);
+
+export const isCustomWorkloadEndpoint = (value: string): boolean => {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    !["https:", "http:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    return false;
+  const host = url.hostname.replace(/\.+$/u, "");
+  return ![
+    "anthropic.com",
+    "claude.ai",
+    "claude.com",
+    "openai.com",
+    "chatgpt.com",
+    "googleapis.com",
+    "google.com",
+    "x.ai",
+  ].some((suffix) => host === suffix || host.endsWith("." + suffix));
+};
+
+/** Fixed names prevent accidentally forwarding vendor-specific control headers. */
+export const WorkloadHeaders = Schema.Struct({
+  endpoint: TrimmedNonEmptyString.check(
+    Schema.makeFilter(
+      (value) => isCustomWorkloadEndpoint(value) || "A custom endpoint is required.",
+    ),
+  ),
+  project: Schema.optionalKey(Schema.Literal("X-Workload-Project")),
+  repo: Schema.optionalKey(Schema.Literal("X-Workload-Repo")),
+});
+
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
@@ -83,6 +148,8 @@ export const ProviderInstanceConfig = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  workloadHeaders: Schema.optionalKey(WorkloadHeaders),
+  quota: Schema.optionalKey(InstanceQuota),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;

@@ -34,6 +34,7 @@ import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapsh
 import type { CodexEffectiveRuntime } from "../../provider/CodexManagedRuntime.ts";
 import { classifyCodexManagedError } from "../../provider/CodexManagedErrors.ts";
 import {
+  decodeCodexRoutingConfig,
   buildCodexInitializeParams,
   codexAppServerEnvironment,
   codexDefaultReasoningEffortOverride,
@@ -158,6 +159,7 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import * as WindowsProcessEnvironment from "../../process/windowsProcessEnvironment.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
+import { workloadHeaders } from "../../usage/workload.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
@@ -1921,6 +1923,7 @@ const ownStartLimit = (threadId: ThreadId, seconds = 30) => {
 };
 
 interface CodexMcpServerNames {
+  readonly route?: { readonly name: string; readonly url: string } | undefined;
   /** The stdio servers, the ones Codex starts per thread. */
   readonly stdio: ReadonlyArray<string>;
   /** The browser servers, with the start limit in seconds that their config sets. */
@@ -1945,15 +1948,22 @@ function codexMcpServerNames(config: {
   readonly mcp_servers?: unknown;
   readonly model_auto_compact_token_limit?: number | null;
 }): CodexMcpServerNames {
+  const decoded = decodeCodexRoutingConfig(config);
+  const routing = Option.getOrUndefined(decoded);
+  const name = routing?.model_provider;
+  const url = name && routing?.model_providers?.[name]?.base_url;
+  const route =
+    name && name !== "openai" && /^[a-zA-Z0-9_-]+$/u.test(name) && url ? { name, url } : undefined;
   const defaultCompactLimit = config.model_auto_compact_token_limit == null;
   const mcpServers = config.mcp_servers;
   if (mcpServers === null || typeof mcpServers !== "object")
-    return { ...NO_CODEX_MCP_SERVER_NAMES, defaultCompactLimit };
+    return { ...NO_CODEX_MCP_SERVER_NAMES, defaultCompactLimit, route };
   // Codex splits config override keys on every dot.
   const entries = Object.entries(mcpServers).filter(
     ([name, server]) => !name.includes(".") && server !== null && typeof server === "object",
   );
   return {
+    route,
     stdio: entries
       .filter(([, server]) => typeof Reflect.get(server, "command") === "string")
       .map(([name]) => name),
@@ -1987,6 +1997,12 @@ function codexThreadRuntimeParams(input: {
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession, threadId } = input;
+  const route = input.mcpServerNames?.route;
+  const labels = workloadHeaders(
+    input.runtimePolicy?.workload,
+    route?.url,
+    input.runtimePolicy?.cwd,
+  );
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -2024,6 +2040,14 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(route
+        ? Object.fromEntries(
+            Object.entries(labels).map(([key, value]) => [
+              `model_providers.${route.name}.http_headers.${key}`,
+              value,
+            ]),
+          )
+        : {}),
       ...(input.mcpToolRefresh ? CODEX_MCP_TOOL_REFRESH_CONFIG : {}),
       ...(!input.backgroundCompaction
         ? {}

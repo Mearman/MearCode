@@ -87,7 +87,7 @@ const CodexRoutingConfig = Schema.Struct({
     ),
   ),
 });
-const decodeCodexRoutingConfig = Schema.decodeUnknownOption(CodexRoutingConfig);
+export const decodeCodexRoutingConfig = Schema.decodeUnknownOption(CodexRoutingConfig);
 
 const CodexCyberAccessConfig = Schema.Struct({
   daybreak: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),

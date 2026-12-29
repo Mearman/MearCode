@@ -251,6 +251,7 @@ import * as ServerConfig from "../../config.ts";
 import { NativeTelemetryClient } from "../../resourceTelemetry/NativeTelemetryClient.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
+import { workloadHeaders } from "../../usage/workload.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
@@ -17159,6 +17160,34 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
+          const launchEnvironment = {
+            ...adapterOptions.environment,
+            ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
+          };
+          if (turnInput.runtimePolicy.workload) {
+            const settingsEnv = yield* readClaudeSettingsEnv(
+              adapterOptions.settings,
+              turnInput.runtimePolicy.cwd ?? undefined,
+              launchEnvironment,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            );
+            const endpoint = settingsEnv.ANTHROPIC_BASE_URL ?? launchEnvironment.ANTHROPIC_BASE_URL;
+            const labels = workloadHeaders(
+              turnInput.runtimePolicy.workload,
+              endpoint,
+              turnInput.runtimePolicy.cwd,
+            );
+            if (Object.keys(labels).length > 0) {
+              launchEnvironment.ANTHROPIC_CUSTOM_HEADERS = [
+                launchEnvironment.ANTHROPIC_CUSTOM_HEADERS,
+                ...Object.entries(labels).map(([key, value]) => `${key}: ${value}`),
+              ]
+                .filter(Boolean)
+                .join("\n");
+            }
+          }
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
@@ -17176,10 +17205,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             promptSuggestions,
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
-              {
-                ...adapterOptions.environment,
-                ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
-              },
+              launchEnvironment,
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
                 ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)

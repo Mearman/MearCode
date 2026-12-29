@@ -11,6 +11,9 @@ import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 
 /** Stable per-provider ids let sparse updates merge with full probes. */
 export const ServerProviderUsageWindow = Schema.Struct({
+  burnPerHour: Schema.optional(Schema.Finite),
+  observedAt: Schema.optional(IsoDateTime),
+  reserveOwner: Schema.optional(Schema.Literals(["proxy", "instance"])),
   id: TrimmedNonEmptyString,
   kind: Schema.Literals(["session", "weekly", "monthly", "other"]),
   label: TrimmedNonEmptyString,
@@ -89,12 +92,15 @@ export const UsageLimitSourceAccount = Schema.Struct({
 export type UsageLimitSourceAccount = typeof UsageLimitSourceAccount.Type;
 
 export const HttpQuotaAccount = Schema.Struct({
+  reserveOwner: ServerProviderUsageWindow.fields.reserveOwner,
   id: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   providerInstanceId: Schema.optional(ProviderInstanceId),
   windows: Schema.Array(
     Schema.Struct({
       id: ServerProviderUsageWindow.fields.id,
+      observedAt: ServerProviderUsageWindow.fields.observedAt,
+      burnPerHour: ServerProviderUsageWindow.fields.burnPerHour,
       kind: ServerProviderUsageWindow.fields.kind,
       label: ServerProviderUsageWindow.fields.label,
       usedPercent: ServerProviderUsageWindow.fields.usedPercent,

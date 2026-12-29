@@ -20,6 +20,7 @@ import {
   UsageSummary,
   UsageReadError,
 } from "@t3tools/contracts/usage";
+import { usageRepo } from "./workload.ts";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -390,6 +391,39 @@ export const make = Effect.gen(function* () {
       ),
     ),
     Effect.withSpan("UsageService.readT3Sessions"),
+  );
+  const readWorkloads = sql<{ session: string; projectId: string; root: string }>`
+    WITH sessions(thread_id, session) AS (
+      SELECT thread_id, json_extract(payload_json, '$.nativeThreadRef.nativeId')
+      FROM orchestration_v2_projection_provider_threads
+      UNION ALL
+      SELECT thread_id, json_extract(payload_json, '$.nativeConversationHeadRef.nativeId')
+      FROM orchestration_v2_projection_provider_threads
+      UNION ALL
+      SELECT thread_id, json_extract(payload_json, '$.nativeThreadId')
+      FROM orchestration_v2_projection_run_attempts
+    )
+    SELECT session, t.project_id AS "projectId", p.workspace_root AS root
+    FROM sessions JOIN orchestration_v2_projection_threads t USING(thread_id)
+    JOIN projection_projects p ON p.project_id = t.project_id
+    WHERE session IS NOT NULL AND session != ''
+    ORDER BY t.updated_at, t.thread_id
+  `.pipe(
+    readOnly,
+    Effect.map(
+      (rows) =>
+        new Map(
+          rows.map(
+            ({ session, projectId, root }) =>
+              [session, { projectId, repo: usageRepo(root) }] as const,
+          ),
+        ),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not read workload projections", cause).pipe(
+        Effect.as(new Map<string, { projectId: string; repo: string | undefined }>()),
+      ),
+    ),
   );
   const hostScope = hostEnvironment[DESKTOP_HOST_SCOPE_ENV]?.trim();
   // A mount or a directory's on-disk name does not change under a running server.
@@ -2274,6 +2308,7 @@ export const make = Effect.gen(function* () {
       providerRateModels.get(provider)?.(model);
 
     const t3Sessions = yield* readT3Sessions;
+    const workloads = yield* readWorkloads;
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -2286,6 +2321,7 @@ export const make = Effect.gen(function* () {
       rateModel: rateModelResolver,
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       t3Sessions,
+      workloads,
     });
 
     let resolvedAny = false;
@@ -2448,6 +2484,7 @@ export const make = Effect.gen(function* () {
           isDaily &&
           cached !== undefined &&
           isIsolatedCachedFile(cached) &&
+          (cached.sessionId !== undefined || getFileMeta(cached).sessionIds.length <= 1) &&
           !duplicateCachedFiles.has(cached) &&
           (externalCollisions.size === 0 ||
             !getFileMeta(cached).uniqueDedupeKeys.some((key) => externalCollisions.has(key))) &&

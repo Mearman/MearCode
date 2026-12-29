@@ -131,10 +131,28 @@ const storedCommands: ForkMigration = [
   }),
 ];
 
+const quotaHistory: ForkMigration = [
+  9,
+  "QuotaHistory",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_quota_history (
+        account TEXT NOT NULL, window_id TEXT NOT NULL, observed INTEGER NOT NULL,
+        resets INTEGER NOT NULL, used REAL NOT NULL,
+        PRIMARY KEY (account, window_id, observed)
+      ) WITHOUT ROWID
+    `;
+    yield* sql`CREATE INDEX fork_quota_expiry ON fork_quota_history(observed)`;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
-  { defaultValue: () => [commandRefusals, peerSends, peerSendUploads, storedCommands] },
+  {
+    defaultValue: () => [commandRefusals, peerSends, peerSendUploads, storedCommands, quotaHistory],
+  },
 );
 
 /**
