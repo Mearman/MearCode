@@ -5807,8 +5807,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ? // idleStopRun
                   sql`AND status <> 'queued'
                     AND NOT (status = 'cancelled'
-                      AND json_extract(payload_json, '$.startedAt') IS NULL
-                      AND json_extract(payload_json, '$.restartContinuationOfRunId') IS NULL)`
+                      AND json_extract(payload_json, '$.startedAt') IS NULL)`
                 : sql``
             }
           ORDER BY ordinal DESC
@@ -7287,7 +7286,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     SELECT provider_session_id FROM orchestration_v2_projection_provider_threads
                     WHERE provider_thread_id = ${sourceRun("provider_thread_id")})`
                 : sql`AND (
-                  sessions.status IN ('starting','running','waiting')
+                  -- isLiveProviderSession: an idle one can still work, or leave a Stop unanswered.
+                  sessions.status NOT IN ('stopped', 'error')
                   OR sessions.provider_session_id IN (
                     SELECT threads.provider_session_id
                     FROM json_each(${cohortProviderThreadIds}) AS wanted

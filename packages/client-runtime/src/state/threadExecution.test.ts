@@ -32,6 +32,7 @@ import {
   formatSelectedEffort,
   isBackgroundWorkStopPending,
   presentRunStop,
+  shownRunStop,
   interruptibleRunId,
   threadRuntimeHasInterruptibleRun,
   deriveThreadPendingBackgroundTasks,
@@ -566,8 +567,39 @@ describe("presentRunStop", () => {
       state: "unresponsive",
     },
   ])("presents $name", ({ runs, turnItems, state }) => {
-    expect(presentRunStop({ runs, turnItems })?.state ?? null).toBe(state);
+    expect(presentRunStop({ runs, turnItems, providerSessions: [] })?.state ?? null).toBe(state);
   });
+
+  it.each([
+    { name: "shows it for unlisted work", listed: false, status: "ready", shown: true },
+    { name: "hides it once listed work has ended", listed: true, status: "ready", shown: false },
+    { name: "hides it once the session has ended", listed: false, status: "stopped", shown: false },
+  ] as const)(
+    "$name of an older session behind a run that stopped",
+    ({ listed, status, shown }) => {
+      const session = {
+        id: ProviderSessionId.make("older-session"),
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: v2Projection.thread.providerInstanceId,
+        status,
+        cwd: "/repo",
+        model: null,
+        capabilities: {} as never,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      };
+      const stop = presentRunStop({
+        runs: [{ ...running, status: "interrupted" as const, completedAt: now }],
+        turnItems: [
+          { ...request, unresponsiveAt: now, unansweredSessions: [{ id: session.id, listed }] },
+          signal("run_interrupt_result", running.id),
+        ],
+        providerSessions: [session],
+      });
+      expect(shownRunStop(stop, [])?.state ?? null).toBe(shown ? "unresponsive" : null);
+    },
+  );
 });
 
 describe("isBackgroundWorkStopPending", () => {

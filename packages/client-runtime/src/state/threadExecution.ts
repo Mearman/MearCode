@@ -33,6 +33,7 @@ import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/ser
 import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
+  isLiveProviderSession,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
@@ -843,15 +844,17 @@ export interface RunStopPresentation {
   readonly requestedAt: string;
   /** The run already ended; the Stop targeted its background work. */
   readonly background: boolean;
+  /** The work that did not answer is not among the thread's pending tasks. */
+  readonly unlisted: boolean;
 }
 
 /**
  * A Stop the provider has not finished yet. It stays `stopping` while the agent winds down,
  * since some providers confirm the request before the turn actually ends. On a run that
- * already ended, only an unanswered Stop of its background work counts.
+ * already ended, only an unanswered Stop of background work counts, which can be another session's.
  */
 export function presentRunStop(
-  projection: Pick<ThreadStructure, "runs" | "turnItems">,
+  projection: Pick<ThreadStructure, "runs" | "turnItems" | "providerSessions">,
 ): RunStopPresentation | null {
   let active: ThreadStructure["runs"][number] | null = null;
   for (const candidate of projection.runs) {
@@ -866,19 +869,36 @@ export function presentRunStop(
   let request:
     | Extract<ThreadStructure["turnItems"][number], { type: "run_interrupt_request" }>
     | undefined;
+  let answered = false;
   for (const item of projection.turnItems) {
     if (item.runId !== run.id || item.status === "cancelled") continue;
-    if (item.type === "run_interrupt_result") return null;
+    if (item.type === "run_interrupt_result") answered = true;
     if (item.type === "run_interrupt_request") request = item;
   }
   if (request === undefined || (active === null && request.unresponsiveAt === undefined))
     return null;
+  // A session that ended since took its work with it.
+  const unanswered = (request.unansweredSessions ?? []).filter(({ id }) =>
+    projection.providerSessions.some(
+      (session) => session.id === id && isLiveProviderSession(session),
+    ),
+  );
+  if (answered && unanswered.length === 0) return null;
   return {
     state: request.unresponsiveAt === undefined ? "stopping" : "unresponsive",
     runId: run.id,
     requestedAt: DateTime.formatIso(request.startedAt ?? request.updatedAt),
     background: active === null,
+    unlisted: unanswered.some(({ listed }) => !listed),
   };
+}
+
+/** The Stop to show beside the thread's pending tasks: one for listed work ends with that work. */
+export function shownRunStop(
+  stop: RunStopPresentation | null,
+  pendingBackgroundTasks: ReadonlyArray<unknown>,
+): RunStopPresentation | null {
+  return stop?.background && !stop.unlisted && pendingBackgroundTasks.length === 0 ? null : stop;
 }
 
 export interface PendingBackgroundWorkItem {

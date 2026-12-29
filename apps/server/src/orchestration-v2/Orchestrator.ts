@@ -17124,8 +17124,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerTurnId: command.providerTurnId,
         })
         .pipe(mapDispatchError(command));
-      const { runs } = yield* projectionStore
-        .getThreadRecords(command.threadId, ["runs"])
+      const { thread, runs, providerThreads, providerSessions } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs", "providerThreads", "providerSessions"])
         .pipe(mapDispatchError(command));
       const turnRun = runs.find(
         (candidate) =>
@@ -17142,15 +17142,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemRunIds: stoppedRuns.map((run) => run.id),
         })
         .pipe(mapDispatchError(command));
+      const sessionId = providerThreads.find(
+        ({ id }) => id === command.providerThreadId,
+      )?.providerSessionId;
+      let unanswered: { readonly id: ProviderSessionId; readonly listed: boolean } | undefined;
+      if (!isActiveRun(turnRun) && sessionId != null) {
+        const { turnItems: openItems } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["turnItems"], {
+            turnItemTypes: ["command_execution", "dynamic_tool", "subagent"],
+            turnItemStatuses: ["pending", "running", "waiting"],
+          })
+          .pipe(mapDispatchError(command));
+        const listed =
+          derivePendingBackgroundWork({
+            latestRun: turnRun,
+            providerThreads: providerThreads.filter(({ id }) => id === command.providerThreadId),
+            bound: { threadId: command.threadId, providerSessions },
+            turnItems: openItems,
+            activeProviderThreadId: thread.activeProviderThreadId,
+            hasActiveRun: false,
+            runs,
+          }).length > 0;
+        const busy = yield* busyProviderThreads({ thread, providerThreads, providerSessions });
+        if (listed || busy.some(({ providerSessionId }) => providerSessionId === sessionId)) {
+          unanswered = { id: sessionId, listed };
+        }
+      }
       const now = yield* DateTime.now;
       for (const run of stoppedRuns) {
         const signals = turnItems.filter((item) => item.runId === run.id);
-        // A provider that stopped late already wrote the result; it needs no Force stop.
-        if (signals.some((item) => item.type === "run_interrupt_result")) continue;
-        const request = signals.find((item) => item.type === "run_interrupt_request");
-        if (request?.type !== "run_interrupt_request" || request.unresponsiveAt !== undefined) {
+        // A provider that stopped late already wrote the result; it needs no Force stop. The result
+        // of another session's run says nothing about this one.
+        if (
+          signals.some((item) => item.type === "run_interrupt_result") &&
+          (run === turnRun || unanswered === undefined)
+        ) {
           continue;
         }
+        const request = signals.find((item) => item.type === "run_interrupt_request");
+        if (request?.type !== "run_interrupt_request") continue;
+        const known = request.unansweredSessions ?? [];
+        const added =
+          unanswered === undefined || known.some(({ id }) => id === unanswered.id)
+            ? []
+            : [unanswered];
+        if (request.unresponsiveAt !== undefined && added.length === 0) continue;
         yield* emit(
           events,
           command,
@@ -17161,7 +17197,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(request.nodeId === null ? {} : { nodeId: request.nodeId }),
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...request, unresponsiveAt: now, updatedAt: now },
+          payload: {
+            ...request,
+            unresponsiveAt: request.unresponsiveAt ?? now,
+            ...(added.length === 0 ? {} : { unansweredSessions: [...known, ...added] }),
+            updatedAt: now,
+          },
         });
       }
     },
@@ -17834,10 +17875,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
       // The run has settled without a provider turn, but another session of the thread still works.
-      const [interrupted] = otherProviderInterrupts.flatMap(({ request }) =>
+      const interrupted = otherProviderInterrupts.flatMap(({ request }) =>
         request.type === "provider-turn.interrupt" ? [request] : [],
       );
-      if (!isActiveRun(run) && run.status !== "queued" && interrupted !== undefined) {
+      if (!isActiveRun(run) && run.status !== "queued" && interrupted.length > 0) {
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: command.threadId,
@@ -17851,7 +17892,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const { providerTurns: interruptedTurns } = yield* loadProjectionForCommand(
           command,
           ["providerTurns"],
-          { providerTurnIds: [interrupted.providerTurnId] },
+          { providerTurnIds: interrupted.map((request) => request.providerTurnId) },
         );
         const { attempts } = yield* loadProjectionForCommand(command, ["attempts"], {
           attemptIds: interruptedTurns.flatMap((turn) =>
@@ -17861,8 +17902,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const { runs: owners } = yield* loadProjectionForCommand(command, ["runs"], {
           runIds: attempts.map((attempt) => attempt.runId),
         });
-        for (const owner of owners) {
-          if (owner.rootNodeId === null) continue;
+        // Newest first: an agent that stops the thread is told the first of these runs.
+        const newestFirst = owners.toSorted((left, right) => right.ordinal - left.ordinal);
+        for (const owner of newestFirst) {
+          const turn = interruptedTurns.find((candidate) =>
+            attempts.some(
+              (attempt) => attempt.id === candidate.runAttemptId && attempt.runId === owner.id,
+            ),
+          );
+          if (owner.rootNodeId === null || turn === undefined) continue;
           yield* emitEvent({
             type: "turn-item.updated",
             threadId: command.threadId,
@@ -17878,8 +17926,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               }),
               runId: owner.id,
               nodeId: owner.rootNodeId,
-              providerThreadId: interrupted.providerThreadId,
-              providerTurnId: interrupted.providerTurnId,
+              providerThreadId: turn.providerThreadId,
+              providerTurnId: turn.id,
               ordinal: interruptRequestItem.ordinal + 1,
             },
           });

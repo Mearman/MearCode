@@ -2541,6 +2541,13 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
       /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */
       unresponsiveAt: Schema.optionalKey(timestamp),
+      /**
+       * Sessions whose work from an ended run did not answer the stop. The run named here can have
+       * stopped, and the thread may not list the work.
+       */
+      unansweredSessions: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ id: ProviderSessionId, listed: Schema.Boolean })),
+      ),
     }),
     Schema.Struct({
       ...base,

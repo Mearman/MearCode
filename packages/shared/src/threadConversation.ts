@@ -63,19 +63,21 @@ export function cancelledBeforeStart(
   return run.status === "cancelled" && neverStarted(run);
 }
 
+/** A message removed from the queue, or a restart's continuation stopped before it started. */
+export function removedBeforeStart(run: Pick<OrchestrationV2Run, "status" | "startedAt">): boolean {
+  return run.status === "cancelled" && run.startedAt === null;
+}
+
 /**
  * The run that Stop and Force stop act on while none is active, and that shows whether the provider
- * answered. Queued and removed messages never reached a provider.
+ * answered. Queued and removed runs never reached a provider.
  */
 export function idleStopRun<
-  Run extends Pick<
-    OrchestrationV2Run,
-    "ordinal" | "status" | "startedAt" | "restartContinuationOfRunId"
-  >,
+  Run extends Pick<OrchestrationV2Run, "ordinal" | "status" | "startedAt">,
 >(runs: ReadonlyArray<Run>): Run | undefined {
   let latest: Run | undefined;
   for (const run of runs) {
-    if (run.status === "queued" || cancelledBeforeStart(run)) continue;
+    if (run.status === "queued" || removedBeforeStart(run)) continue;
     if (latest === undefined || run.ordinal > latest.ordinal) latest = run;
   }
   return latest;

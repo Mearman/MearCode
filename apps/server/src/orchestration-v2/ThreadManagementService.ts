@@ -103,6 +103,7 @@ import {
   contextBoundaryOrdinal,
   idleStopRun,
   neverStarted,
+  removedBeforeStart,
 } from "@t3tools/shared/threadConversation";
 import { answeringRestartContinuation, restartContinuedRunIds } from "./RestartBackgroundNote.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
@@ -817,6 +818,16 @@ const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_INTERRUPT_WAIT = "5 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
+
+/** Whether `run` started once `removed` had left the queue. A run still being prepared counts. */
+function ranAfterRemoval(run: OrchestrationV2Run, removed: OrchestrationV2Run): boolean {
+  const ranAt = run.startedAt ?? run.completedAt;
+  return (
+    ranAt === null ||
+    removed.completedAt === null ||
+    DateTime.isGreaterThan(ranAt, removed.completedAt)
+  );
+}
 
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
@@ -2464,7 +2475,7 @@ const make = Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
             input.threadId,
             ["runs", "providerThreads", "providerSessions"],
-            { stopRunIds: [] },
+            { stopRunIds: input.runId === undefined ? [] : [input.runId] },
           );
           const limit = yield* DispatchModeLimit;
           const exceeded =
@@ -2483,7 +2494,17 @@ const make = Effect.gen(function* () {
           // Queued follow-ups and removed messages never ran, so they neither count as targets nor
           // supersede the request.
           const target = latestActiveRun(records) ?? idleStopRun(records.runs);
-          if (input.runId !== undefined && input.runId !== target?.id) {
+          // Shells and stock clients show a removed message as the latest run, so they name it here.
+          const removed = records.runs.find(
+            (run) => run.id === input.runId && removedBeforeStart(run),
+          );
+          const ranSince =
+            removed !== undefined && target !== undefined && ranAfterRemoval(target, removed);
+          if (
+            input.runId !== undefined &&
+            input.runId !== target?.id &&
+            (removed === undefined || ranSince)
+          ) {
             return yield* new OrchestrationV2ForceStopThreadError({
               threadId: input.threadId,
               reason: "superseded",

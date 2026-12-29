@@ -2158,8 +2158,32 @@ it.effect("forceStopThread refuses once a newer run has started without killing 
       creationSource: "web",
     });
 
-    const error = yield* Effect.flip(threads.forceStopThread({ threadId, runId: run1.id }));
-    expect(error.reason).toBe("superseded");
+    const run2 = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
+    const removed = {
+      ...run2,
+      id: RunId.make("force-stop:removed"),
+      ordinal: 3,
+      status: "cancelled" as const,
+      startedAt: null,
+      completedAt: now,
+    };
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("force-stop:removed"),
+          type: "run.created",
+          threadId,
+          runId: removed.id,
+          occurredAt: now,
+          payload: removed,
+        },
+      ],
+    });
+
+    for (const runId of [run1.id, removed.id]) {
+      const error = yield* Effect.flip(threads.forceStopThread({ threadId, runId }));
+      expect(error.reason).toBe("superseded");
+    }
     expect(killed).toBe(false);
   }).pipe(Effect.provide(layer));
 });
