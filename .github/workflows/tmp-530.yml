@@ -1,0 +1,204 @@
+name: Temporary client check for 530
+on:
+  push:
+    branches: [tmp/n530-sheets]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: tmp-530-${{ github.sha }}
+env:
+  T3CODE_ENVIRONMENT_LABEL: Test machine
+  T3CODE_TELEMETRY_ENABLED: "false"
+  CHECK_ROOT: /tmp/check
+jobs:
+  unit:
+    if: contains(github.event.head_commit.message, '[unit]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: false
+      - name: The test without the fix in rootNavigation.ts
+        run: |
+          cp apps/mobile-nitro/src/navigation/rootNavigation.ts "$RUNNER_TEMP/fixed.ts"
+          git show HEAD~2:apps/mobile-nitro/src/navigation/rootNavigation.ts > apps/mobile-nitro/src/navigation/rootNavigation.ts
+          (cd apps/mobile-nitro && vp test run src/navigation/rootNavigation.test.ts) && { echo "::error::passes without the fix"; exit 1; }
+          cp "$RUNNER_TEMP/fixed.ts" apps/mobile-nitro/src/navigation/rootNavigation.ts
+      - name: With it
+        run: cd apps/mobile-nitro && vp test run
+      - name: Checks
+        if: ${{ !cancelled() }}
+        run: vp run check $(git diff --name-only HEAD~2 HEAD~1 | grep -E '\.tsx?$')
+  android:
+    name: Android
+    if: contains(github.event.head_commit.message, '[android]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CHECK_APP: nitro
+      CHECK_REV: after
+      CHECK_PLATFORM: android
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_PUBLIC_T3_BEHAVIOR_PROBE: "1"
+      SENTRY_DISABLE_AUTO_UPLOAD: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL; df -h / | tail -1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile-nitro... --filter=@t3tools/scripts... --filter=t3...
+          save-pnpm-store: false
+      - name: Build
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          cd apps/mobile-nitro && vp run prepare:native
+          (cd android && ./gradlew --no-daemon :app:assembleRelease -PnitroUIAbis=x86_64 > "$RUNNER_TEMP/gradle.log" 2>&1) || { grep -n -A12 "went wrong\|error:\|^e: " "$RUNNER_TEMP/gradle.log" | head -60; tail -40 "$RUNNER_TEMP/gradle.log"; exit 1; }
+          cp "$(find android/app/build/outputs/apk/release -name '*.apk' | head -1)" "$GITHUB_WORKSPACE/app.apk"
+          rm -rf android/app/build android/app/.cxx
+      - name: Fetch the apps without the fix
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for app in nitro expo; do gh run download 52411677740 -R "$GITHUB_REPOSITORY" -n "apk-$app-v0.31.0" -D "$RUNNER_TEMP/$app"; done
+      - name: Seed
+        run: |
+          mkdir -p "$CHECK_ROOT/out"
+          node scripts/tmp-530-patch.ts
+          node scripts/tmp-530-seed.ts || { tail -40 "$CHECK_ROOT/env/server.log"; exit 1; }
+          mv "$CHECK_ROOT/env" "$CHECK_ROOT/env.seed"
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          s="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$s/sdkmanager" --install "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" > /dev/null
+          echo no | "$s/avdmanager" create avd -n check -k "system-images;android-35;google_apis;x86_64" -d pixel_7
+          nohup "$ANDROID_HOME/emulator/emulator" -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 180 "$ANDROID_HOME/platform-tools/adb" wait-for-device || { cat emulator.log; exit 1; }
+          timeout 400 bash -c 'until [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done' || { tail -40 emulator.log; exit 1; }
+      - name: Check
+        run: |
+          check() { # name app rev apk
+            echo "@@@@@ $1"
+            adb uninstall com.t3tools.nitrotrial > /dev/null 2>&1 || true
+            adb install -g "$4"
+            CHECK_APP=$2 CHECK_REV=$3 timeout -k 10 1500 node scripts/tmp-530-mobile.ts || echo "::error::$1 stopped early"
+            mv "$CHECK_ROOT/out/shots" "$CHECK_ROOT/out/$1"
+          }
+          check nitro-after nitro after app.apk
+          check nitro-before nitro before "$RUNNER_TEMP/nitro/app.apk"
+          check expo expo after "$RUNNER_TEMP/expo/app.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android
+          path: /tmp/check/out
+          retention-days: 3
+  ios-build:
+    name: Build iOS
+    if: contains(github.event.head_commit.message, '[ios]')
+    # Nitro UI needs Xcode 27; a simulator is never booted on this image.
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      CHECK_APP: nitro
+      NODE_OPTIONS: --max-old-space-size=6144
+      APP_VARIANT: production
+      MOBILE_VERSION_POLICY: appVersion
+      EXPO_NO_GIT_STATUS: "1"
+      EXPO_PUBLIC_T3_BEHAVIOR_PROBE: "1"
+      SENTRY_DISABLE_AUTO_UPLOAD: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile-nitro... --filter=@t3tools/scripts...
+          save-pnpm-store: false
+      - name: Build
+        run: |
+          xcodebuild -version
+          if [ "$CHECK_APP" = expo ]; then
+            cd apps/mobile && vp exec expo prebuild --clean --platform ios --no-install
+            (cd ios && pod install)
+            project=(-workspace ios/T3Code.xcworkspace -scheme T3Code)
+          else
+            cd apps/mobile-nitro && vp run prepare:native
+            project=(-project ios/ReactNitro.xcodeproj -scheme ReactNitro CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO)
+          fi
+          xcodebuild "${project[@]}" -configuration Release \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath "$RUNNER_TEMP/dd" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 \
+            || { grep -n -E "error:|fatal:|FAILED" "$RUNNER_TEMP/xcodebuild.log" | head -60; tail -60 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+          products="$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator"
+          tar -czf "$GITHUB_WORKSPACE/app.tgz" -C "$products" "$(basename "$(ls -d "$products"/*.app | head -1)")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-app-nitro
+          path: app.tgz
+          retention-days: 3
+  ios:
+    name: iOS
+    needs: ios-build
+    if: ${{ !cancelled() && contains(github.event.head_commit.message, '[ios]') }}
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      CHECK_PLATFORM: ios
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts... --filter=t3...
+          save-pnpm-store: false
+      - name: Prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$CHECK_ROOT/out"
+          get() { gh run download "$2" -R "$GITHUB_REPOSITORY" -n "$3" -D "$RUNNER_TEMP/dl-$1" && mkdir -p "$RUNNER_TEMP/$1" && tar -xzf "$RUNNER_TEMP/dl-$1/app.tgz" -C "$RUNNER_TEMP/$1"; }
+          get nitro-after "$GITHUB_RUN_ID" ios-app-nitro
+          get nitro-before 52391337698 ios-app-nitro
+          get expo 52391337698 ios-app-expo
+          brew tap cameroncooke/axe
+          if brew commands | grep -qx trust; then brew trust --formula cameroncooke/axe/axe; fi
+          brew install cameroncooke/axe/axe
+          node scripts/tmp-530-patch.ts
+          node scripts/tmp-530-seed.ts || { tail -40 "$CHECK_ROOT/env/server.log"; exit 1; }
+          mv "$CHECK_ROOT/env" "$CHECK_ROOT/env.seed"
+      - name: Check
+        timeout-minutes: 110
+        run: |
+          check() {
+            echo "@@@@@ $1"
+            CHECK_APP=$2 CHECK_REV=$3 CHECK_BINARY="$(ls -d "$RUNNER_TEMP/$1"/*.app | head -1)" node scripts/tmp-530-mobile.ts || echo "::error::$1 stopped early"
+            mv "$CHECK_ROOT/out/shots" "$CHECK_ROOT/out/$1"
+          }
+          check nitro-after nitro after
+          check nitro-before nitro before
+          check expo expo after
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ios
+          path: /tmp/check/out
+          retention-days: 3
