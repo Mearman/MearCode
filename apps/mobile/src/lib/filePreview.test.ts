@@ -199,7 +199,15 @@ vi.mock("../state/session", () => ({
   usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://example.com" } }),
 }));
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));
-vi.mock("../state/threads", () => ({ environmentThreadShells: {}, threadEnvironment: {} }));
+vi.mock("../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const noCard = Atom.make(false);
+  return {
+    environmentThreadDetails: { cardOpenAtom: () => noCard },
+    environmentThreadShells: {},
+    threadEnvironment: {},
+  };
+});
 vi.mock("../features/threads/useThreadChipIcons", () => ({ useThreadChipIcons: () => new Map() }));
 vi.mock("../features/threads/useShowSendPoint", () => ({ useShowSendPoint: () => vi.fn() }));
 vi.mock("../state/entities", () => ({
