@@ -20,6 +20,24 @@ export const isSelfSentCompaction = Effect.fn("SelfSentCompaction.isSelfSentComp
   return message !== undefined && idleCompactionOf(message) !== undefined;
 });
 
+/** Whether the run is one that ended as done although it did not compact. */
+export const endedWithoutCompacting = Effect.fn("SelfSentCompaction.endedWithoutCompacting")(
+  function* (
+    projections: Pick<ProjectionStoreV2Shape, "getMessagesById" | "getThreadRecords">,
+    run: CompactionRun & Pick<OrchestrationV2Run, "status" | "startedAt">,
+  ) {
+    if (run.status !== "completed" || !(yield* isSelfSentCompaction(projections, run)))
+      return false;
+    if (run.startedAt === null) return true;
+    const { turnItems } = yield* projections.getThreadRecords(run.threadId, ["turnItems"], {
+      turnItemRunIds: [run.id],
+      turnItemTypes: ["error"],
+      turnItemStatuses: ["failed"],
+    });
+    return turnItems.length > 0;
+  },
+);
+
 /**
  * Whether a run that failed or was cut ends as done, so that what waits behind it goes on. Every
  * route that ends one asks here. A compaction nobody asked for left the conversation as it was and

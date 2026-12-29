@@ -2941,9 +2941,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : ("failed" as const);
     yield* writeSystemEvents([
       ...retainedUserItems.map((item) => {
-        const failedItem = {
+        const endedItem = {
           ...item,
-          status: "failed" as const,
+          status,
           completedAt: now,
           updatedAt: now,
         };
@@ -2959,8 +2959,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload:
             retainedMessage?.notification !== undefined
-              ? notificationTurnItem(failedItem, retainedMessage, [])
-              : failedItem,
+              ? notificationTurnItem(endedItem, retainedMessage, [])
+              : endedItem,
         };
       }),
       ...(attempt !== undefined && rootNode !== undefined
@@ -4584,6 +4584,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
     const completedRun = runs.find((run) => run.id === completedRunId);
     if (completedRun === undefined) return;
+    if (yield* SelfSentCompaction.endedWithoutCompacting(projectionStore, completedRun)) return;
     const projection = yield* projectionStore.getThreadRecords(
       threadId,
       ["messages", "turnItems"],

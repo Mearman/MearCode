@@ -158,7 +158,7 @@ class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScr
   }
 }
 
-/** Runs whose provider turn may still project as running, a completed one only if it failed. */
+/** Runs that ended. Their provider turn may still project as running. */
 const TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "completed",
   "failed",
