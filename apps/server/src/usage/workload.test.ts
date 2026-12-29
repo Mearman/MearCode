@@ -7,6 +7,10 @@ import {
 import * as Schema from "effect/Schema";
 import { workloadHeaders } from "./workload.ts";
 
+const isWorkloadHeaders = Schema.is(WorkloadHeaders);
+const isProviderInstanceConfig = Schema.is(ProviderInstanceConfig);
+const isProviderInstanceConfigMap = Schema.is(ProviderInstanceConfigMap);
+
 const endpoint = "https://gateway.example.org/api";
 const target = WorkloadHeaders.make({
   endpoint,
@@ -30,7 +34,7 @@ it.each(["api.openai.com", "api.anthropic.com", "chatgpt.com", "api.anthropic.co
   "refuses %s",
   (host) => {
     const url = "https://" + host;
-    expect(Schema.is(WorkloadHeaders)({ ...target, endpoint: url })).toBe(false);
+    expect(isWorkloadHeaders({ ...target, endpoint: url })).toBe(false);
     expect(workloadHeaders({ ...input, target: { ...target, endpoint: url } }, url, cwd)).toEqual(
       {},
     );
@@ -40,7 +44,7 @@ it.each(["api.openai.com", "api.anthropic.com", "chatgpt.com", "api.anthropic.co
 it.each(["X-Claude-Project", "Anthropic-Repo", "X-Stainless-Repo", "X-Codex-Project"])(
   "refuses %s",
   (project) => {
-    expect(Schema.is(WorkloadHeaders)({ ...target, project })).toBe(false);
+    expect(isWorkloadHeaders({ ...target, project })).toBe(false);
   },
 );
 
@@ -54,10 +58,10 @@ it("refuses a second owner and empty or wildcard borrower lists", () => {
       borrow_policy: { enabled: true, projects, reserve_7d_percent: 20, ceiling_5h_percent: 45 },
     },
   });
-  expect(Schema.is(ProviderInstanceConfig)(instance("instance", ["approved"]))).toBe(true);
-  expect(Schema.is(ProviderInstanceConfig)(instance("proxy", ["approved"]))).toBe(false);
-  expect(Schema.is(ProviderInstanceConfig)(instance("instance", []))).toBe(false);
-  expect(Schema.is(ProviderInstanceConfig)(instance("instance", ["*"]))).toBe(false);
+  expect(isProviderInstanceConfig(instance("instance", ["approved"]))).toBe(true);
+  expect(isProviderInstanceConfig(instance("proxy", ["approved"]))).toBe(false);
+  expect(isProviderInstanceConfig(instance("instance", []))).toBe(false);
+  expect(isProviderInstanceConfig(instance("instance", ["*"]))).toBe(false);
 });
 
 it("refuses a second allocator configured through an alias of the same source account", () => {
@@ -71,15 +75,15 @@ it("refuses a second allocator configured through an alias of the same source ac
     quota: { ...quota, reserveOwner },
   });
   expect(
-    Schema.is(ProviderInstanceConfigMap)({ first: instance("proxy"), alias: instance("instance") }),
+    isProviderInstanceConfigMap({ first: instance("proxy"), alias: instance("instance") }),
   ).toBe(false);
   expect(
-    Schema.is(ProviderInstanceConfigMap)({
+    isProviderInstanceConfigMap({
       first: instance("instance"),
       alias: instance("instance"),
     }),
   ).toBe(false);
-  expect(
-    Schema.is(ProviderInstanceConfigMap)({ first: instance("proxy"), alias: instance("proxy") }),
-  ).toBe(true);
+  expect(isProviderInstanceConfigMap({ first: instance("proxy"), alias: instance("proxy") })).toBe(
+    true,
+  );
 });
