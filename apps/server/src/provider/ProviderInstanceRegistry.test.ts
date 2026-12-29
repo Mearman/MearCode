@@ -390,7 +390,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         cursor: "unsupported",
         opencode: "unsupported",
         fx: "unsupported",
-        pi: "unsupported",
+        pi: "pi-session 1",
         kiro: "unsupported",
         muse: "unsupported",
       });
