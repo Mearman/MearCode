@@ -854,6 +854,28 @@ describe("Spec: Queue and Holds", () => {
         );
       });
 
+      it.effect("a limit that refused the start counts, though the provider dies after it", () => {
+        const refusing = Story.make({
+          name: `refused-idle-compaction-${on ? "on" : "off"}`,
+          continueThreadsAfterServerUpdate: on,
+          providers: { codex: { refusesCompactionEarly: true } },
+        });
+        const t1 = Thread.ref("compaction-refused-then-lost");
+        return refusing(
+          ...sent(t1),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.emit(Provider.streamFailed(t1, { cause: "provider process exited" })),
+          Story.runs(t1, ["completed", "running", "queued"]),
+          Story.fail(
+            Provider.compactThread,
+            Provider.startError("limit reached", {
+              usageLimit: { resetAt: "2099-01-01T00:00:00.000Z" },
+            }),
+          ),
+          Story.runs(t1, ["completed", "failed", "queued"]),
+        );
+      });
+
       it.effect("the message waits until a turn left by a refused start was stopped", () => {
         const t1 = Thread.ref("compaction-refused-while-running");
         return story(
@@ -1069,6 +1091,24 @@ describe("Spec: Queue and Holds", () => {
       );
     },
   );
+
+  it.effect("a self-sent compaction that a restart cut releases no message held before it", () => {
+    const story = Story.make({ name: "queue-held-before-cut-compaction" });
+    const t1 = Thread.ref("held-before-cut-compaction");
+    const agent = { createdBy: "agent", creationSource: "server" } as const;
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "agent-issue", agent)),
+      Story.emit(Provider.turnFailed(t1, { message: "transient 502" })),
+      Story.when(Thread.send(t1, "/compact", { ...agent, idleCompaction: "onReturn" })),
+      Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
+      Story.succeed(Provider.compactThread),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.reconcile("startup"),
+      Story.resumeQueuedRuns(),
+      Story.runs(t1, ["failed", "queued:held", "completed"]),
+    );
+  });
 
   it.effect("a self-sent compaction that failed releases no message held before it", () => {
     const story = Story.make({ name: "queue-held-before-idle-compaction" });

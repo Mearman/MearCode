@@ -722,6 +722,11 @@ export interface ProviderAdapterTurnInput {
    * fails, fail the start without sending the prompt.
    */
   readonly onPromptOffer?: Effect.Effect<void, ProviderAdapterTurnStartError>;
+  /**
+   * Run once the provider refused the start, before any wait that delays the error. The error then
+   * settles the run, even if the event stream ends during that wait.
+   */
+  readonly onStartRefused?: Effect.Effect<void>;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterRuntimePolicy;
   readonly appContext?: ReadonlyArray<{
