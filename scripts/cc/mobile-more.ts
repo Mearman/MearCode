@@ -185,6 +185,19 @@ await section("402 folded", async () => {
   check(`402 ${APPNAME}: and reads "You stopped" once a newer turn has folded it`, has(folded, /You stopped/), { runs: await A.runs(id), shown: say(folded, /stopped|interrupted|Worked/i) });
 });
 
+await section("403 sent once", async () => {
+  await fresh([A.pairingUrl]); await A.hold("any", "orchestration\\.(subscribeThread|getThread(Projection|Family))|/api/orchestration/threads/");
+  const known = new Set((A.db((db) => db.prepare("SELECT DISTINCT thread_id AS id FROM orchestration_v2_projection_messages").all()) as any[]).map((row) => row.id));
+  await openUrl(`${scheme}://new`); await sleep(6000); let list = await nodes(); if (!list.some((node) => node.type === "EditText") && has(list, /^acme-app/)) { await tap(/^acme-app/); await sleep(4000); list = await nodes(); }
+  const box = list.findLast((node) => node.type === "EditText")!; await D.tapAt(box.x + box.w / 2, box.y + box.h / 2); await sleep(2000); await D.type("SENT-ONCE say hello [[eval:stream:12:0]]"); await sleep(2000); await cap("403-typed"); await tap(/^(Send|Send message|Start|Submit)$/);
+  let id = ""; await until(() => { id = (A.db((db) => db.prepare("SELECT DISTINCT thread_id AS id FROM orchestration_v2_projection_messages").all()) as any[]).map((row) => row.id).find((entry) => !known.has(entry)) ?? ""; return id !== ""; }, 60_000);
+  await until(async () => (await A.view(id)).messages.some((m: any) => m.role === "assistant" && !m.streaming), 60_000); await sleep(6000);
+  const reply = (await A.view(id)).messages.filter((m: any) => m.role === "assistant" && m.text.trim()).at(-1).text.trim().split(/\n+/).at(-1).slice(-40).replace(/[^\w ]/g, ".");
+  const look = (all: D.Node[]) => ({ sent: [...new Set(all.filter((node) => /SENT-ONCE/.test(node.label) && node.y > 320).map((node) => Math.round(node.y / 40)))].length, sentAt: find(all, /^SENT-ONCE/)?.y, replyAt: find(all, new RegExp(reply))?.y, loading: has(all, /Loading messages/) });
+  const held = look(await cap("403-held")); await A.release("any"); await sleep(8000); const loaded = look(await cap("403-loaded"));
+  check(`403 ${APPNAME}: the first message, still shown as sent, shows once above the newer reply`, held.loading && held.sent === 1 && loaded.sent === 1 && held.replyAt !== undefined && held.replyAt > (held.sentAt ?? Infinity), { held, loaded });
+});
+
 await section("401 stop dialog", async () => {
   const id = await A.launch("Stopped once", "Take the steps. [[chk:long-steps]]", { wait: false }); await A.running(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Stopped once"); await sleep(3000);
   const counts: number[] = [];
