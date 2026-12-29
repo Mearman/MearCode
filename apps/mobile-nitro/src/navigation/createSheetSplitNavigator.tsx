@@ -533,6 +533,7 @@ function SheetSplitNavigator({
       hideSidebar,
       hasInspector: () => latestRef.current.hasInspector,
       isInspectorVisible: () => latestRef.current.isInspectorVisible,
+      isInspectorSheetOpen: () => latestRef.current.inspectorSheetOpen,
       showInspector,
       hideInspector,
       toggleInspector,

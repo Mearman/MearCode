@@ -22,6 +22,7 @@ vi.mock("app-t3uikit", () => ({
     closePresented() {
       log.push("close");
     }
+    closeMenus() {}
     setComposeTabHidden() {}
     setComposeFabShown() {}
   },
@@ -58,6 +59,7 @@ vi.mock("../state/threads.ts", async () => {
 
 import { chooseOption, presentSheet } from "../ui/uikit.ts";
 import { attachRootNavigation, openAppLink, recordRootNavigationState } from "./rootNavigation.ts";
+import { registerTabSplitController, unregisterTabSplitController } from "./splitView.logic.ts";
 
 const environmentId = EnvironmentId.make("environment");
 const threadRoute = (threadId: string, name = "Thread"): Route => ({
@@ -168,7 +170,13 @@ describe("a sheet over a thread", () => {
       pullRequests: [threadRoute("a"), threadRoute("a", "ThreadAgents")],
       tab: "PullRequests",
     });
+    const inspector = {
+      isInspectorSheetOpen: () => true,
+      hideInspector: () => log.push("hide inspector"),
+    } as never;
+    registerTabSplitController("PullRequests", inspector);
     link("b");
-    expect(log).toEqual(["POP 1 on prs", "tab Chats"]);
+    unregisterTabSplitController("PullRequests", inspector);
+    expect(log).toEqual(["hide inspector", "POP 1 on prs", "tab Chats"]);
   });
 });
