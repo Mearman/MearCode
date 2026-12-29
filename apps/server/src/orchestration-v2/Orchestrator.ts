@@ -23926,10 +23926,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return withHealing(undefined, snapshot, Effect.flatten(service.readShellSnapshot(options)));
     }),
     getThreadShell: healing(service.getThreadShell, first),
-    getThreadsToSettleWhenFinished: withHealing(
-      undefined,
-      service.getThreadsToSettleWhenFinished,
-    ),
+    getThreadsToSettleWhenFinished: withHealing(undefined, service.getThreadsToSettleWhenFinished),
   });
 });
 
