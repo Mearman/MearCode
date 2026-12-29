@@ -11,7 +11,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
+import {
+  CLI_RELEASE_REPOSITORY,
+  type CliArchivePlatformKey,
+  serverArchivePlatformKey,
+} from "@t3tools/shared/cliRelease";
 import Constants from "expo-constants";
 import { type M, msg } from "gt-react-native";
 
@@ -24,18 +28,20 @@ const buildReleaseRepository =
     ? configuredReleaseRepository
     : CLI_RELEASE_REPOSITORY;
 
-/** A server's version, and the repository it updates from when it reports one. */
+/** A server's version and archive, and the repository it updates from when it reports one. */
 export interface EnvironmentReleaseSource {
   readonly serverVersion: string;
+  readonly archive: CliArchivePlatformKey | undefined;
   readonly releaseRepository: string | undefined;
 }
 
 /** What a server's release check reads from its descriptor. */
 export function environmentReleaseSource(
-  descriptor: Pick<ExecutionEnvironmentDescriptor, "serverVersion" | "capabilities">,
+  descriptor: Pick<ExecutionEnvironmentDescriptor, "serverVersion" | "platform" | "capabilities">,
 ): EnvironmentReleaseSource {
   return {
     serverVersion: descriptor.serverVersion,
+    archive: serverArchivePlatformKey(descriptor.platform),
     releaseRepository: descriptor.capabilities.serverReleaseRepository,
   };
 }
@@ -76,7 +82,7 @@ export const environmentReleaseCheckAtom = Atom.family((environmentId: Environme
       // Servers from before serverReleaseRepository update from this app's own repository.
       const repository = server.releaseRepository ?? buildReleaseRepository;
       const targetVersion = yield* Effect.tryPromise({
-        try: (signal) => findEnvironmentUpdate(fromVersion, repository, signal),
+        try: (signal) => findEnvironmentUpdate(fromVersion, repository, server.archive, signal),
         catch: asError,
       }).pipe(
         Effect.timeoutOrElse({

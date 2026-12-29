@@ -1,6 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentNotRegisteredError } from "@t3tools/client-runtime/connection";
 import { isTransportConnectionErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  makeCommandOutboxStore,
+  memoryCommandOutboxStorage,
+} from "@t3tools/client-runtime/platform";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import {
@@ -13,55 +17,83 @@ import {
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource } from "gt-react-native";
+import * as Effect from "effect/Effect";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";
-import { onTestFinished, vi } from "vite-plus/test";
+import { beforeEach, onTestFinished, vi } from "vite-plus/test";
 
 const outboxFiles = vi.hoisted(() => new Map<string, string | Error>());
+const queueDirectory = vi.hoisted(() => ({ exists: true }));
 
 vi.mock("expo-file-system", () => {
+  // Records of the queue before the shared outbox are keyed by their bare name, any other file by
+  // its path.
+  const QUEUE_DIRECTORY = "/documents/thread-outbox";
+
   class Directory {
+    readonly path: string;
+
+    get exists() {
+      return this.path !== QUEUE_DIRECTORY || queueDirectory.exists;
+    }
+
+    constructor(...parts: ReadonlyArray<string | Directory>) {
+      this.path = parts.map((part) => (typeof part === "string" ? part : part.path)).join("/");
+    }
+
     create() {}
 
+    delete() {
+      if (this.path === QUEUE_DIRECTORY) queueDirectory.exists = false;
+    }
+
     list() {
-      return Array.from(outboxFiles.keys(), (name) => new File(name));
+      return this.path === QUEUE_DIRECTORY
+        ? Array.from(outboxFiles.keys())
+            .filter((key) => !key.startsWith("/"))
+            .map((name) => new File(this, name))
+        : [];
     }
   }
 
   class File {
+    readonly key: string;
     readonly name: string;
-    readonly parentDirectory = new Directory();
+    readonly parentDirectory: Directory;
 
-    constructor(...parts: [string] | [Directory, string]) {
-      this.name = parts.length === 1 ? parts[0] : parts[1];
+    constructor(directory: string | Directory, name: string) {
+      this.name = name;
+      this.parentDirectory = new Directory(directory);
+      const { path } = this.parentDirectory;
+      this.key = path === QUEUE_DIRECTORY ? name : `${path}/${name}`;
     }
 
     get exists() {
-      return outboxFiles.has(this.name);
+      return outboxFiles.has(this.key);
     }
 
     create() {
-      outboxFiles.set(this.name, "");
+      outboxFiles.set(this.key, "");
     }
 
     write(contents: string) {
-      outboxFiles.set(this.name, contents);
+      outboxFiles.set(this.key, contents);
     }
 
     moveSync(file: File) {
-      const contents = outboxFiles.get(this.name);
+      const contents = outboxFiles.get(this.key);
       if (contents === undefined) throw new Error("Missing file");
-      outboxFiles.set(file.name, contents);
-      outboxFiles.delete(this.name);
+      outboxFiles.set(file.key, contents);
+      outboxFiles.delete(this.key);
     }
 
     delete() {
-      outboxFiles.delete(this.name);
+      outboxFiles.delete(this.key);
     }
 
     async text(): Promise<string> {
-      const contents = outboxFiles.get(this.name);
+      const contents = outboxFiles.get(this.key);
       if (contents instanceof Error) throw contents;
       if (contents === undefined) throw new Error("Missing file");
       return contents;
@@ -87,7 +119,7 @@ import {
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
 import { createThreadOutboxManager, ThreadOutboxManagerError } from "./thread-outbox-manager";
-import { expoThreadOutboxStorage, type ThreadOutboxStorage } from "./thread-outbox-storage";
+import { createThreadOutboxStorage, type ThreadOutboxStorage } from "./thread-outbox-storage";
 
 function queuedMessage(input: {
   readonly environmentId?: string;
@@ -106,7 +138,211 @@ function queuedMessage(input: {
   };
 }
 
+/** The app after a start: only the files are left of the run before. */
+const startApp = async () => {
+  vi.resetModules();
+  return (await import("./thread-outbox-storage")).expoThreadOutboxStorage;
+};
+/** The shared outbox without files, and what it holds of the queue. */
+const sharedOutbox = () => {
+  const storage = createThreadOutboxStorage(
+    makeCommandOutboxStore(memoryCommandOutboxStorage()),
+    async () => [],
+  );
+  return { storage, stored: async () => (await storage.load()).messages };
+};
+
+/** Records as each released version of the app wrote them. */
+const storedByOldVersions = () => {
+  const record = (schemaVersion: number, id: string, more: object) => ({
+    schemaVersion,
+    environmentId: "environment-1",
+    threadId: `thread-${id}`,
+    messageId: id,
+    commandId: `command-${id}`,
+    text: `Text of ${id}`,
+    attachments: [],
+    createdAt: "2026-06-08T10:00:01.000Z",
+    ...more,
+  });
+  const settings = {
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    runtimeMode: "approval-required",
+    interactionMode: "plan",
+  };
+  return {
+    v1: record(1, "v1", {
+      attachments: [
+        {
+          id: "photo",
+          previewUri: "data:image/png;base64,AAAA",
+          type: "image",
+          name: "photo.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          dataUrl: "data:image/png;base64,AAAA",
+        },
+      ],
+    }),
+    v2: record(2, "v2", settings),
+    v3: record(3, "v3", {
+      ...settings,
+      creation: {
+        projectId: "project-1",
+        projectTitle: "Project",
+        projectCwd: "/repo",
+        workspaceMode: "worktree",
+        branch: "main",
+        worktreePath: null,
+      },
+    }),
+    v4: record(4, "v4", {
+      ...settings,
+      attachments: [
+        {
+          id: "report",
+          type: "file",
+          name: "report.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 42,
+          fileUri: "file:///documents/t3-composer-attachments/report.pdf",
+          uploadedAttachmentId: "uploaded-report",
+          uploadEnvironmentId: "environment-1",
+        },
+      ],
+      dispatchMode: "queue",
+      compactBeforeSend: true,
+      freshContext: true,
+      restoreToDraft: false,
+    }),
+    task: record(4, "task", {
+      ...settings,
+      creation: {
+        projectId: "project-1",
+        workspaceMode: "worktree",
+        branch: null,
+        worktreePath: null,
+        startFromOrigin: true,
+        pullRequestReference: "https://example.com/pull/123",
+        repositories: ["/repo/api"],
+        startsFromRepositoryDefaults: true,
+        group: { id: "group", name: "Group" },
+      },
+      sourceDraftKey: "new-task:draft",
+    }),
+    auto: record(4, "auto", { dispatchMode: "auto" }),
+    steer: record(4, "steer", { dispatchMode: "steer" }),
+    restart: record(4, "restart", { dispatchMode: "restart" }),
+  };
+};
+
 describe("thread outbox", () => {
+  beforeEach(() => {
+    queueDirectory.exists = true;
+  });
+
+  it("keeps what every released version stored, and lets none of it steer or restart a run", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    const stored = storedByOldVersions();
+    for (const [name, record] of Object.entries(stored)) {
+      outboxFiles.set(`${name}.json`, JSON.stringify(record));
+    }
+
+    const { messages, errors } = await (await startApp()).load();
+    expect(errors).toEqual([]);
+    expect(
+      messages
+        .toSorted((a, b) => a.messageId.localeCompare(b.messageId))
+        .map(({ dispatchMode: _, ...content }) => content),
+    ).toEqual(
+      Object.values(stored)
+        .toSorted((a, b) => a.messageId.localeCompare(b.messageId))
+        .map((record) => {
+          const {
+            schemaVersion: _version,
+            dispatchMode: _mode,
+            ...content
+          } = {
+            dispatchMode: undefined,
+            ...record,
+          };
+          return content;
+        }),
+    );
+    // The old records name no run, and one that is active on arrival may never have been seen here.
+    expect(
+      Object.fromEntries(messages.map((message) => [message.messageId, message.dispatchMode])),
+    ).toEqual({
+      v1: undefined,
+      v2: undefined,
+      v3: undefined,
+      v4: "queue",
+      task: undefined,
+      auto: undefined,
+      steer: "queue",
+      restart: "queue",
+    });
+
+    // They are now in the shared outbox alone, and are still there after a restart.
+    expect([...outboxFiles.keys()]).toEqual(["/documents/command-outbox.json"]);
+    await expect((await startApp()).load()).resolves.toEqual({ messages, errors: [] });
+  });
+
+  it("holds a message back while its old file cannot be removed, and never brings it back", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    const message = queuedMessage({ messageId: "stuck", createdAt: "2026-06-08T10:00:01.000Z" });
+    outboxFiles.set("stuck.json", JSON.stringify(encodeQueuedThreadMessage(message)));
+    const removeKey = outboxFiles.delete.bind(outboxFiles);
+    const remove = vi.spyOn(outboxFiles, "delete").mockImplementation((key) => {
+      if (key === "stuck.json") throw new Error("not permitted");
+      return removeKey(key);
+    });
+    onTestFinished(() => remove.mockRestore());
+    await expect((await startApp()).load()).resolves.toMatchObject({
+      messages: [],
+      errors: [{ operation: "remove", fileName: "stuck.json" }],
+    });
+    remove.mockRestore();
+
+    const storage = await startApp();
+    await expect(storage.load()).resolves.toEqual({ messages: [message], errors: [] });
+    await storage.remove(message);
+    await expect((await startApp()).load()).resolves.toEqual({ messages: [], errors: [] });
+  });
+
+  it.effect("holds back cleanup while it has a message that this version cannot read", () =>
+    Effect.gen(function* () {
+      const store = makeCommandOutboxStore(memoryCommandOutboxStorage());
+      const storage = createThreadOutboxStorage(store, async () => []);
+      const message = queuedMessage({ messageId: "whole", createdAt: "2026-06-08T10:00:01.000Z" });
+      yield* Effect.promise(() => storage.write(message));
+      yield* store.importEntries([{ commandId: "newer", action: { type: "newer" }, local: {} }]);
+      expect(yield* Effect.promise(() => storage.load())).toMatchObject({
+        messages: [message],
+        errors: [{ operation: "read-message" }],
+      });
+    }),
+  );
+
+  it("holds back cleanup while the outbox itself cannot be read", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    outboxFiles.set("/documents/command-outbox.json", "{ cut off");
+    await expect((await startApp()).load()).resolves.toMatchObject({
+      messages: [],
+      errors: [{ operation: "read-message" }],
+    });
+  });
+
+  it("removes the old directory once it is empty", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    outboxFiles.set("odd.json", "{");
+    await (await startApp()).load();
+    expect(queueDirectory.exists).toBe(true);
+    outboxFiles.delete("odd.json");
+    await (await startApp()).load();
+    expect(queueDirectory.exists).toBe(false);
+  });
+
   it.each(["read", "json", "schema"] as const)(
     "recovers usable messages without permitting cleanup after a record %s failure",
     async (failure) => {
@@ -131,7 +367,8 @@ describe("thread outbox", () => {
       outboxFiles.set("message-1.json", JSON.stringify(encodeQueuedThreadMessage(first)));
       const unreadable = outboxFiles.get("message-2.json");
 
-      await expect(expoThreadOutboxStorage.load()).resolves.toMatchObject({
+      const storage = await startApp();
+      await expect(storage.load()).resolves.toMatchObject({
         messages: [first],
         errors: [{ operation: "read-message", fileName: "message-2.json" }],
       });
@@ -140,7 +377,7 @@ describe("thread outbox", () => {
       onTestFinished(() => registry.dispose());
       const manager = createThreadOutboxManager({
         registry,
-        storage: expoThreadOutboxStorage,
+        storage,
         warn: () => {},
       });
       await expect(manager.load()).resolves.toBe(false);
@@ -158,17 +395,17 @@ describe("thread outbox", () => {
         operation: "clear-environment-load",
       });
       expect(outboxFiles.get("message-2.json")).toBe(unreadable);
-      expect(outboxFiles.has("message-1.json")).toBe(true);
+      await expect(storage.load()).resolves.toMatchObject({ messages: [edited] });
 
       await expect(manager.remove(edited)).resolves.toBe(edited);
-      expect(outboxFiles.has("message-1.json")).toBe(false);
+      await expect(storage.load()).resolves.toMatchObject({ messages: [] });
 
       outboxFiles.set("message-2.json", JSON.stringify(encodeQueuedThreadMessage(second)));
       await expect(manager.load()).resolves.toBe(true);
       expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
         "environment-2:thread-1": [second],
       });
-      await expect(expoThreadOutboxStorage.load()).resolves.toEqual({
+      await expect(storage.load()).resolves.toEqual({
         messages: [second],
         errors: [],
       });
@@ -213,19 +450,16 @@ describe("thread outbox", () => {
 
   it("keeps atom state aligned with durable writes and removals", async () => {
     const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
+    const shared = sharedOutbox().storage;
     const removalCause = new Error("remove failed");
     let failRemoval = true;
     const storage: ThreadOutboxStorage = {
-      load: async () => ({ messages: [...stored.values()], errors: [] }),
-      write: async (message) => {
-        stored.set(message.messageId, message);
-      },
+      ...shared,
       remove: async (message) => {
         if (failRemoval) {
           throw removalCause;
         }
-        stored.delete(message.messageId);
+        await shared.remove(message);
       },
     };
     const manager = createThreadOutboxManager({ registry, storage });
@@ -291,16 +525,7 @@ describe("thread outbox", () => {
 
   it("updates a queued message in place but never resurrects a removed one", async () => {
     const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
-    const storage: ThreadOutboxStorage = {
-      load: async () => ({ messages: [...stored.values()], errors: [] }),
-      write: async (message) => {
-        stored.set(message.messageId, message);
-      },
-      remove: async (message) => {
-        stored.delete(message.messageId);
-      },
-    };
+    const { storage, stored } = sharedOutbox();
     const manager = createThreadOutboxManager({ registry, storage });
     const message = queuedMessage({
       messageId: "message-1",
@@ -313,28 +538,19 @@ describe("thread outbox", () => {
     expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
       "environment-1:thread-1": [edited],
     });
-    expect(stored.get(message.messageId)).toEqual(edited);
+    expect(await stored()).toEqual([edited]);
 
     await manager.remove(edited);
     await expect(manager.update({ ...message, text: "stale flush" })).resolves.toBe(false);
     expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({});
-    expect(stored.size).toBe(0);
+    expect(await stored()).toEqual([]);
     registry.dispose();
   });
 
   it("composes concurrent modifications of one message instead of rejecting the later one", async () => {
     const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [], errors: [] }),
-        write: async (message) => {
-          stored.set(message.messageId, message);
-        },
-        remove: async () => undefined,
-      },
-    });
+    const { storage, stored } = sharedOutbox();
+    const manager = createThreadOutboxManager({ registry, storage });
     const message = queuedMessage({
       messageId: "message-two-uploads",
       createdAt: "2026-06-08T10:00:01.000Z",
@@ -352,7 +568,7 @@ describe("thread outbox", () => {
     expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
       "environment-1:thread-1": [composed],
     });
-    expect(stored.get(message.messageId)).toEqual(composed);
+    expect(await stored()).toEqual([composed]);
     await manager.remove(composed);
     await expect(manager.modify(message.messageId, (current) => current)).resolves.toBe(false);
     registry.dispose();
@@ -393,19 +609,8 @@ describe("thread outbox", () => {
 
   it("refuses to remove a message that was rewritten after the removal decision", async () => {
     const registry = AtomRegistry.make();
-    const stored = new Map<MessageId, QueuedThreadMessage>();
-    const manager = createThreadOutboxManager({
-      registry,
-      storage: {
-        load: async () => ({ messages: [...stored.values()], errors: [] }),
-        write: async (message) => {
-          stored.set(message.messageId, message);
-        },
-        remove: async (message) => {
-          stored.delete(message.messageId);
-        },
-      },
-    });
+    const { storage, stored } = sharedOutbox();
+    const manager = createThreadOutboxManager({ registry, storage });
     const original = queuedMessage({
       messageId: "message-remove-race",
       createdAt: "2026-06-08T10:00:01.000Z",
@@ -420,7 +625,7 @@ describe("thread outbox", () => {
     expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
       "environment-1:thread-1": [edited],
     });
-    expect(stored.get(original.messageId)).toEqual(edited);
+    expect(await stored()).toEqual([edited]);
 
     await expect(manager.remove(edited, manager.revisionOf(edited.messageId))).resolves.toEqual(
       edited,

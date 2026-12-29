@@ -1,6 +1,7 @@
 import { type ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
@@ -150,7 +151,18 @@ type PendingBackgroundWorkPullRequest = Pick<
 type PendingBackgroundWorkProviderThread = Pick<
   OrchestrationV2ProviderThread,
   "id" | "pendingBackgroundTasks" | "rollbackKeptBackgroundWork"
-> & { readonly providerInstanceId?: OrchestrationV2ProviderThread["providerInstanceId"] };
+> &
+  Partial<
+    Pick<
+      OrchestrationV2ProviderThread,
+      "appThreadId" | "providerInstanceId" | "providerSessionId" | "ownerNodeId"
+    >
+  >;
+
+interface PendingBackgroundWorkBoundSessions {
+  readonly threadId: ThreadId;
+  readonly providerSessions: ReadonlyArray<Pick<OrchestrationV2ProviderSession, "id" | "status">>;
+}
 
 type PendingBackgroundWorkTurnItem = {
   readonly id: OrchestrationV2TurnItem["id"] | string;
@@ -282,9 +294,34 @@ function rollbackEndedBackgroundWork(input: {
   );
 }
 
+export const isLiveProviderSession = (
+  session: Pick<OrchestrationV2ProviderSession, "status">,
+): boolean => session.status !== "stopped" && session.status !== "error";
+
+/**
+ * Whether a thread behind the active one still lists work. A session that ended can leave its
+ * roster behind, so only a live session's counts. A delegate's provider threads are listed too,
+ * and their work is the delegate's.
+ */
+function worksBehindActiveThread(
+  thread: PendingBackgroundWorkProviderThread,
+  bound: PendingBackgroundWorkBoundSessions | undefined,
+): boolean {
+  return (
+    bound !== undefined &&
+    thread.appThreadId === bound.threadId &&
+    (thread.ownerNodeId ?? null) === null &&
+    bound.providerSessions.some(
+      (session) => session.id === thread.providerSessionId && isLiveProviderSession(session),
+    )
+  );
+}
+
 export function derivePendingBackgroundWork(input: {
   readonly latestRun: PendingBackgroundWorkRun | null | undefined;
   readonly providerThreads: ReadonlyArray<PendingBackgroundWorkProviderThread>;
+  /** The thread and the sessions bound to it. Without them only the active provider thread's roster counts. */
+  readonly bound?: PendingBackgroundWorkBoundSessions;
   readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
   readonly activeProviderThreadId?: string | null;
   readonly hasActiveRun?: boolean;
@@ -301,20 +338,22 @@ export function derivePendingBackgroundWork(input: {
   if (hasActiveRun) {
     return [];
   }
-  // A rewind leaves the thread's pull request watches in place.
-  if (input.latestRun == null || rollbackEndedBackgroundWork(input)) {
-    return pullRequestWatchTasks(input.pullRequests);
-  }
+  if (input.latestRun == null) return pullRequestWatchTasks(input.pullRequests);
   if (!SETTLED_FOR_BACKGROUND_WAIT_RUN_STATUSES.has(input.latestRun.status)) {
     return [];
   }
 
   const byTaskId = new Map<string, PendingBackgroundWorkTask>();
 
-  const providerThreads =
-    input.activeProviderThreadId === undefined || input.activeProviderThreadId === null
-      ? input.providerThreads
-      : input.providerThreads.filter((thread) => thread.id === input.activeProviderThreadId);
+  // A rewind ends the active conversation's work. The thread's other sessions and its pull request
+  // watches stay.
+  const rewound = rollbackEndedBackgroundWork(input);
+  const providerThreads = input.providerThreads.filter(
+    (thread) =>
+      (!rewound &&
+        (input.activeProviderThreadId == null || thread.id === input.activeProviderThreadId)) ||
+      (thread.id !== input.activeProviderThreadId && worksBehindActiveThread(thread, input.bound)),
+  );
 
   for (const providerThread of providerThreads) {
     for (const task of providerThread.pendingBackgroundTasks ?? []) {
@@ -346,7 +385,7 @@ export function derivePendingBackgroundWork(input: {
   }
 
   const remoteChildKeyByTaskId = new Map<string, string>();
-  for (const item of pendingBackgroundTurnItems(input)) {
+  for (const item of rewound ? [] : pendingBackgroundTurnItems(input)) {
     const taskId = nativeTaskIdFromTurnItem(item);
     const existing = byTaskId.get(taskId);
     if (existing !== undefined) {

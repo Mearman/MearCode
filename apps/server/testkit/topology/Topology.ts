@@ -22,6 +22,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeLink, type Link } from "./Link.ts";
+import { dropNewestCommits, holdCheckpoints } from "./PowerLoss.ts";
 import { SKIP_SIGNAL, TIME_SKIPPED } from "./skippableTime.ts";
 
 /** What a client may hold that only looks. */
@@ -41,7 +42,8 @@ const REAL_PROVIDERS = [
 const REPLAY_MODEL = { instanceId: "devReplay", model: "showcase" };
 /** A dev URL makes a server register the replay agent. Nothing has to answer at it. */
 const DEV_URL = "http://127.0.0.1:9";
-const DATABASE_FILES = ["statev2.sqlite", "statev2.sqlite-wal", "statev2.sqlite-shm"];
+const DATABASE = "statev2.sqlite";
+const DATABASE_FILES = [DATABASE, `${DATABASE}-wal`, `${DATABASE}-shm`];
 const LOG_TAIL_CHARACTERS = 4_000;
 
 export class NotTemporaryError extends Schema.TaggedError<NotTemporaryError>()(
@@ -87,6 +89,8 @@ export interface EnvironmentOptions {
   };
   /** Its `T3CODE_FEATURE_FLAGS`. Every flag is off without it. */
   readonly featureFlags?: string;
+  /** Writes each thing a provider reports in a transaction of its own, so `losePower` can end between any two. */
+  readonly separateProviderCommits?: boolean;
   /** A PEM file of certificates that it trusts besides the usual ones. */
   readonly trustedCertificates?: string;
   /** Fails a start that takes longer. Without it a start waits as long as its caller does. */
@@ -155,6 +159,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     servesClient = false,
     settings,
     featureFlags = "",
+    separateProviderCommits = false,
     trustedCertificates,
     relayUrl,
     startLimit = Duration.infinity,
@@ -227,6 +232,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
           T3CODE_ENVIRONMENT_LABEL: name,
           // Always set: a server without it takes the one that the login shell exports.
           T3CODE_FEATURE_FLAGS: featureFlags,
+          T3CODE_PROVIDER_COMMIT_BATCHING: String(!separateProviderCommits),
           ...(trustedCertificates === undefined
             ? {}
             : { NODE_EXTRA_CA_CERTS: trustedCertificates }),
@@ -406,6 +412,12 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     }
   });
 
+  const backUpDatabase = Effect.gen(function* () {
+    const directory = yield* fs.makeTempDirectory({ directory: baseDir, prefix: "backup-" });
+    yield* copyDatabase(stateDir, directory);
+    return { directory } satisfies DatabaseBackup;
+  });
+
   return {
     name,
     baseDir,
@@ -431,6 +443,25 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
      * where the other side hears nothing, hold both directions of its links first.
      */
     kill,
+    /**
+     * Keeps what the server writes from now on where a power loss can take it, until the scope ends. Returns the power loss: it kills the server and drops its newest transactions until the SQL query `until` has rows, and returns those of `read` at that point. The server syncs only at a checkpoint, so a real one can drop them too.
+     */
+    exposeToPowerLoss: Effect.gen(function* () {
+      yield* holdCheckpoints(path.join(stateDir, DATABASE));
+      return Effect.fn("Topology.losePower")(function* (queries: {
+        readonly until: string;
+        readonly read: string;
+      }) {
+        yield* kill;
+        const { directory } = yield* backUpDatabase;
+        const rows = yield* dropNewestCommits(path.join(directory, DATABASE), queries);
+        if (rows === undefined) {
+          return yield* problem("wrote no transaction to lose power after");
+        }
+        yield* copyDatabase(directory, stateDir);
+        return rows;
+      });
+    }),
     /** Stops it where it is, as a sleeping machine: connections stay and nothing answers. */
     suspend: Effect.gen(function* () {
       const { pid } = yield* whileRunning;
@@ -453,11 +484,7 @@ const makeEnvironment = Effect.fn("Topology.makeEnvironment")(function* (
     /** Signs in to a session of its own. */
     client,
     /** Needs the server stopped or killed, as does `restoreDatabase`. */
-    backUpDatabase: Effect.gen(function* () {
-      const directory = yield* fs.makeTempDirectory({ directory: baseDir, prefix: "backup-" });
-      yield* copyDatabase(stateDir, directory);
-      return { directory } satisfies DatabaseBackup;
-    }),
+    backUpDatabase,
     /** Puts an earlier database back and leaves every other file as it is. */
     restoreDatabase: (backup: DatabaseBackup) => copyDatabase(backup.directory, stateDir),
   };

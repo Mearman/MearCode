@@ -44,6 +44,7 @@ import { forkParked } from "../serverActivation.ts";
 import {
   ensurePinnedRuntimeInstalled,
   isUnpublishedRelease,
+  macArchivePending,
   pinnedRuntimePaths,
   PinnedRuntimePreflightBlockedError,
   prunePinnedRuntimes,
@@ -281,6 +282,9 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
               `${mirror.organization}'s update mirror has no t3@${targetVersion} for this machine.`,
               error,
             );
+          }
+          if (platform === "darwin" && isUnpublishedRelease(error)) {
+            return failWith(macArchivePending(targetVersion), error);
           }
           const downloadFailure = [
             error.httpStatus === undefined ? undefined : `HTTP ${error.httpStatus}`,

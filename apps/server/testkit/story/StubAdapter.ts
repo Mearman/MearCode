@@ -25,6 +25,8 @@ import { makeProviderSession, makeProviderThread } from "../PersistenceFixtures.
 
 export interface StoryProviderConfig {
   readonly driver?: string;
+  /** Whether the server's settings have the instance on, as they do by default. */
+  readonly enabled?: boolean;
   readonly capabilities?: Partial<
     Omit<OrchestrationV2ProviderCapabilities, "turns" | "threads" | "sessions">
   > & {
@@ -41,9 +43,12 @@ export interface StoryProviderConfig {
   readonly prefersMessageReferences?: boolean;
   readonly backgroundTasksEndWithProcess?: true;
   readonly rollbackKeepsBackgroundWork?: true;
-  readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
+  /** Gets the session it is asked for, so that one session can be busy beside an idle one. */
+  readonly hasPendingBackgroundWork?: (session: ProviderSessionId) => Effect.Effect<boolean>;
   /** As Claude and Codex answer for one thread. A settle leaves the thread's task list while true. */
-  readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
+  readonly hasPendingBackgroundWorkForThread?: NonNullable<
+    ProviderAdapter.ProviderAdapterSessionRuntime["hasPendingBackgroundWorkForThread"]
+  >;
   readonly hasRunningDetachedCommand?: Effect.Effect<boolean>;
   readonly idleTimeoutMs?: number;
   /** Read as each session opens; completing it retires the instance under that session. */
@@ -210,13 +215,14 @@ export const make = (input: {
           : {}),
         ...(input.config.hasPendingBackgroundWork === undefined
           ? {}
-          : { hasPendingBackgroundWork: input.config.hasPendingBackgroundWork }),
+          : {
+              hasPendingBackgroundWork: input.config.hasPendingBackgroundWork(
+                session.providerSessionId,
+              ),
+            }),
         ...(input.config.hasPendingBackgroundWorkForThread === undefined
           ? {}
-          : {
-              hasPendingBackgroundWorkForThread: () =>
-                input.config.hasPendingBackgroundWorkForThread!,
-            }),
+          : { hasPendingBackgroundWorkForThread: input.config.hasPendingBackgroundWorkForThread }),
         ...(input.config.hasRunningDetachedCommand === undefined
           ? {}
           : { hasRunningDetachedCommand: input.config.hasRunningDetachedCommand }),
@@ -288,6 +294,7 @@ export const make = (input: {
             pendingBackgroundTaskIds: (turn.providerThread.pendingBackgroundTasks ?? []).map(
               (task) => task.taskId,
             ),
+            continuesCut: turn.restartContinuationOfRunId !== undefined,
             raw: turn,
           });
           yield* turn.onPromptOffer ?? Effect.void;

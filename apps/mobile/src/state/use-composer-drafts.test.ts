@@ -152,6 +152,13 @@ vi.mock("expo-file-system", () => ({
   Paths: { document: { uri: "file:///documents" } },
 }));
 
+// The one document above stands for the drafts file alone.
+vi.mock("./command-outbox-storage", async () => {
+  const { makeCommandOutboxStore, memoryCommandOutboxStorage } =
+    await import("@t3tools/client-runtime/platform");
+  return { mobileCommandOutboxStore: makeCommandOutboxStore(memoryCommandOutboxStorage()) };
+});
+
 vi.mock("../lib/composerImages", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/composerImages")>()),
   removePersistedComposerAttachmentFile: composerAttachmentCleanupMocks.remove,
@@ -1176,12 +1183,13 @@ describe("mobile composer drafts", () => {
         attachments: [file],
         createdAt: "2026-08-31T12:00:00.000Z",
       };
+      const sent = { ...queued, dispatchMode: type === "image" ? "steer" : "auto" } as const;
       appAtomRegistry.set(composerDraftsAtom, {
         [key]: { text: "Unsent notes", attachments: [file] },
         "direct-environment:thread-1": DRAFT,
         "pending-task:queued-1": { text: "Edited queued task", attachments: [file] },
       });
-      appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, { queued: [queued] });
+      appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, { queued: [sent] });
       await archiveCloudComposerDrafts("account-a", new Set([environmentId]), [
         environmentId,
         EnvironmentId.make("direct-environment"),
@@ -1234,7 +1242,10 @@ describe("mobile composer drafts", () => {
           ? "Edited queued task"
           : "Edited queued task [notes.pdf](t3-context://v1/file/local-notes) ",
       );
-      expect(enqueue).toHaveBeenCalledExactlyOnceWith(queued);
+      // It waited, so it steers no run that is active by now.
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+        type === "image" ? { ...queued, dispatchMode: "queue" } : queued,
+      );
       expect(appAtomRegistry.get(composerCloudDraftsAtom).signedOut).toEqual({});
       const persisted = decodePersistedComposerState(
         JSON.parse(composerDraftFileMocks.getDocument()),

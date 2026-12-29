@@ -2,6 +2,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
+  cliArchivePlatformKey,
   cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
   newestCliReleaseVersion,
@@ -36,6 +37,7 @@ import {
   generatedWindowsShimTarget,
   launcherOwnsVersionsDir,
   isUnpublishedRelease,
+  macArchivePending,
   pinnedRuntimePaths,
   PinnedRuntimeInstallError,
   PinnedRuntimePreflightBlockedError,
@@ -74,6 +76,7 @@ const ReleaseIndex = Schema.Array(
   Schema.Struct({
     tag_name: Schema.String,
     draft: Schema.optional(Schema.Boolean),
+    assets: Schema.optional(Schema.Array(Schema.Struct({ name: Schema.String }))),
   }),
 );
 const decodeReleaseIndex = Schema.decodeUnknownEffect(Schema.fromJsonString(ReleaseIndex));
@@ -118,6 +121,10 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* HostProcess.Environment;
   const githubToken = resolveGithubToken(explicitGithubToken, environment);
+  const archive = cliArchivePlatformKey(
+    yield* HostProcess.Platform,
+    yield* HostProcess.Architecture,
+  );
   // GitHub includes every asset and release note. Try a short first page for frequent
   // background checks, then restart at page one at full size to avoid skipping releases.
   const recentCount = channel === "nightly" ? 5 : 20;
@@ -160,6 +167,7 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
     );
     const version = newestCliReleaseVersion(releases, channel, {
       includeDrafts: channel === "preview" && githubToken !== undefined,
+      archive,
     });
     if (version !== undefined) return version;
     if (releases.length === 0) break;
@@ -675,6 +683,9 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
             reason: `${mirror.organization}'s update mirror has no t3@${targetVersion} for this machine.`,
           }),
         );
+      }
+      if (platform === "darwin" && targetChannel === "stable") {
+        return Effect.fail(new CliUpdateError({ reason: macArchivePending(targetVersion) }));
       }
       if (githubToken === undefined) {
         return Effect.fail(

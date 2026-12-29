@@ -63,6 +63,10 @@ The app checks about every ten seconds, and slow replies within one check count 
 
 A machine that is overloaded can look the same, because its replies are late too. The note never appears for a machine this app reaches at `localhost`.
 
+### Read threads before they load
+
+To keep recent, unread and waiting threads from every connected environment on this device before you open them, turn on **Save threads before you open them** in the chat settings. They then open at once, also on a slow connection, and stay readable when the environment is offline. This uses more data, about 32 MB an hour for each environment at most, not counting threads that just finished or wait for you. While it is off, which is the default, only threads that finish while the app is open are saved. The setting applies to this device.
+
 ### Tailscale HTTPS
 
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled (on Linux, grant [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)).
@@ -175,5 +179,11 @@ Open a device to revoke it on every environment shown that lists it and that you
 Switch off **Settings → Environments → Local environment** in the desktop app to run with no local server, WSL backend, or incoming connections while continuing to drive remote hosts (if a local background service uses the same T3 home, **Open in** still works locally).
 
 ## Troubleshooting
+
+When a machine cannot be reached, its row in **Settings → Environments** says what failed, and **Details** says what to try. Three causes are on the device you are using, not on the machine:
+
+- **Local network access.** macOS, iOS and some browsers ask before an app may use your local network. If you said no, turn MearCode on under **Privacy & Security → Local Network** in the system's settings. On a Mac, if it is already on, turn it off and on again.
+- **An untrusted certificate.** The address uses HTTPS with a certificate this device does not trust, for example a self-signed one. Give the address a trusted certificate, or pair again with an address that has one, such as [Tailscale HTTPS](#tailscale-https). A browser does not tell a page why a request failed, so there this is named only as a possible cause.
+- **Different versions.** The row says whether to update MearCode on this device or on the machine.
 
 See [T3 Connect troubleshooting](./t3-connect-troubleshooting.md) for step-by-step connection diagnostics, and [Outside agents](./outside-agents.md) for MCP connections.

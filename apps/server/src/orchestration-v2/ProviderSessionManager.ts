@@ -324,6 +324,8 @@ export interface ProviderSessionManagerV2Shape {
     ProviderSessionManagerV2Error
   >;
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
+  /** The threads that a live session serves. */
+  readonly attachedThreadIds: Effect.Effect<ReadonlySet<ThreadId>>;
   /**
    * Waits for the releases of this session that are under way. A session stops being live before
    * its process has ended.
@@ -2170,6 +2172,16 @@ export const layerWithOptions = (
                   // A turn still running is cut once subscribers fail, and its continuation
                   // names only the work already recorded on the run.
                   if (lost) {
+                    // Before that cut too, or the continuation finds the requests still open.
+                    yield* writeReleasedRuntimeRequestEvents({
+                      entry,
+                      reason: input.reason,
+                      releasedAt,
+                      ...detachedThread,
+                    }).pipe(
+                      entry.requestEventPermit.withPermits(1),
+                      logReleaseFailure(input.providerSessionId),
+                    );
                     yield* Effect.forEach(
                       releasedProviderThreads,
                       (thread) =>
@@ -4542,6 +4554,12 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
+        attachedThreadIds: Ref.get(sessions).pipe(
+          Effect.map(
+            (current) =>
+              new Set([...current.values()].flatMap((entry) => [...entry.attachedThreadIds])),
+          ),
+        ),
         awaitReleases: (providerSessionId) =>
           releasesUnderWay.awaitReleased(sessionKey(providerSessionId)),
         get: Effect.fn("ProviderSessionManager.get")(

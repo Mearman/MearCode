@@ -43,7 +43,11 @@ import {
   resolveSelectableModel,
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
-import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import {
+  isResumableCutRun,
+  unsentManualContinuationSource,
+} from "@t3tools/shared/orchestrationV2ManualContinuation";
+import { pendingWorktreeSetupRun } from "@t3tools/shared/queueHold";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -460,11 +464,20 @@ export function formatProviderSubagentStatus(
     : resolve(msg`${{ label }} in ${{ elapsed }}`);
 }
 
-/** The run a manual continuation resumes; the server holds the queue until it does. */
+/**
+ * The run a manual continuation resumes; the server holds the queue until it does. A cut turn with
+ * a question still open goes on with the answer, and Resume keeps releasing the queue meanwhile.
+ */
 export function deriveResumableRunId(
   projection: Pick<
     ThreadStructure,
-    "runs" | "turnItems" | "attempts" | "providerTurns" | "providerThreads" | "providerSessions"
+    | "runs"
+    | "turnItems"
+    | "attempts"
+    | "providerTurns"
+    | "providerThreads"
+    | "providerSessions"
+    | "runtimeRequests"
   >,
   runtime: Pick<ThreadStructureRuntime, "lastErrorClass"> | null,
 ): RunId | null {
@@ -472,7 +485,9 @@ export function deriveResumableRunId(
   const failure = latestRootProviderFailure(run, projection.turnItems);
   const resumable =
     run?.status === "interrupted" ||
-    run?.restartResumable === true ||
+    (run !== null &&
+      isResumableCutRun(run) &&
+      !projection.runtimeRequests.some((request) => request.status === "pending")) ||
     (run?.status === "failed" &&
       ((runtime?.lastErrorClass === "usage_limit" && failure?.class === "usage_limit") ||
         // The provider never saw the message; once the folder is restored or moved, resend it.
@@ -493,7 +508,7 @@ export function canContinueRun(
   // Without native resume the server can only resend a message the provider never received. A cut
   // turn is told so in a prompt, which needs none.
   return (
-    run.restartResumable === true ||
+    isResumableCutRun(run) ||
     runProviderSession(projection, run)?.capabilities.turns.supportsNativeResume !== false ||
     unsentManualContinuationSource({ manualContinuationOfRunId: runId }, projection) !== undefined
   );
@@ -515,13 +530,22 @@ function runProviderSession(
 
 /**
  * Whether Resume can start: the run's continuation, else the held queue. The server refuses that
- * continuation while any request is pending, so the queue must not be released in its place.
+ * continuation while any request is pending, so the queue must not be released in its place. It
+ * refuses the queue while a worktree setup has to be retried, and holds a continuation of that setup
+ * behind it; one of a later run still starts.
  */
 export function canResumeThread(
-  projection: Pick<ThreadStructure, "runtimeRequests">,
+  projection: Pick<ThreadStructure, "thread" | "runs" | "runtimeRequests">,
   resumableRunId: RunId | null,
   queueHeld: boolean,
 ): boolean {
+  const pendingSetup = pendingWorktreeSetupRun(projection);
+  if (
+    pendingSetup !== undefined &&
+    (resumableRunId === null || resumableRunId === pendingSetup.id)
+  ) {
+    return false;
+  }
   if (resumableRunId === null) return queueHeld;
   return !projection.runtimeRequests.some((request) => request.status === "pending");
 }
@@ -556,6 +580,7 @@ export function deriveThreadStructureRuntime(
     derivePendingBackgroundWork({
       latestRun: latestRunProjection,
       providerThreads: projection.providerThreads,
+      bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
       turnItems: projection.turnItems,
       activeProviderThreadId: projection.thread.activeProviderThreadId,
       runs: projection.runs,
@@ -1006,6 +1031,7 @@ export function deriveThreadPendingBackgroundTasks(
         (task) => !foregroundTaskIds.has(task.taskId),
       ),
     })),
+    bound: { threadId: projection.thread.id, providerSessions: projection.providerSessions },
     turnItems: projection.turnItems.filter(
       (item) => item.runId === null || !liveRunIds.has(item.runId),
     ),

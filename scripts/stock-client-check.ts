@@ -100,6 +100,7 @@ const driveClient = Effect.fn("driveClient")(function* (
               .pipe(Effect.andThen(recorded("went on"))),
           ),
         agentStopped: () => run(recorded("stopped")),
+        showsHolds: product === "mearcode",
         step: (name) => {
           step = name;
         },

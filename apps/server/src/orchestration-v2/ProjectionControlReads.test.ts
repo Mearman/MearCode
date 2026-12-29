@@ -359,6 +359,7 @@ it.effect("controls and replies read only their exact durable targets", () =>
         open: () => Effect.die("Unexpected open in ProjectionControlReads"),
         get: () => Effect.succeedSome(controlSession),
         isLive: () => Effect.succeed(true),
+        attachedThreadIds: Effect.succeed(new Set()),
         awaitReleases: () => Effect.void,
         close: () => Effect.void,
         closeInstance: () => Effect.void,

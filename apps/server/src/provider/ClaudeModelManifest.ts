@@ -32,6 +32,7 @@ const ClaudeVersionSchema = TrimmedNonEmptyString.pipe(
 const ClaudeCodeCompatibilitySchema = Schema.Struct({
   minVersion: Schema.optional(ClaudeVersionSchema),
   maxVersionExclusive: Schema.optional(ClaudeVersionSchema),
+  requireReported: Schema.optional(Schema.Boolean),
 }).pipe(
   Schema.check(
     Schema.makeFilter(

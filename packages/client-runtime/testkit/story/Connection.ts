@@ -112,6 +112,7 @@ export const Connection = {
       readonly failSocketOpen?: boolean;
       readonly suppressPong?: boolean;
       readonly httpSilent?: boolean;
+      readonly httpNetworkError?: boolean;
       readonly socketSilent?: boolean;
     },
   ): StoryStep {
@@ -177,6 +178,8 @@ export const Connection = {
       readonly failures: Readonly<
         Record<string, ConnectionTransientReason | ConnectionBlockedReason>
       >;
+      /** The cause each of those failures names, by route id. A route left out is not checked. */
+      readonly causes?: Readonly<Record<string, ConnectionFailureCause>>;
       readonly lastRouteId: string | null;
     },
   ): StoryStep {
@@ -188,6 +191,9 @@ export const Connection = {
             [...(health?.failures ?? [])].map(([id, failure]) => [id, failure.error.reason]),
           ),
         ).toEqual(expected.failures);
+        for (const [id, cause] of Object.entries(expected.causes ?? {})) {
+          expect(health?.failures.get(id)?.error.failureCause).toBe(cause);
+        }
         expect(health?.lastConnected?.routeId ?? null).toBe(expected.lastRouteId);
         if (expected.lastRouteId !== null) {
           expect(typeof health?.lastConnected?.at).toBe("number");
@@ -686,8 +692,10 @@ export const Connection = {
               entry.profile.value.httpBaseUrl,
           ).toBe(expected.profileHttpBaseUrl);
         }
-        if (expected.unsupported !== undefined)
+        if (expected.unsupported !== undefined) {
           expect(entry.unsupportedReason !== undefined).toBe(expected.unsupported);
+          expect(entry.unsupportedFailure?.i18nMessage !== undefined).toBe(expected.unsupported);
+        }
         if (expected.alternateRouteCount !== undefined) {
           expect(entry.alternateRoutes ?? []).toHaveLength(expected.alternateRouteCount);
         }

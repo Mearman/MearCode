@@ -860,7 +860,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           codex: {
             driver: "codex",
             capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-            hasPendingBackgroundWork: Effect.sync(() => working),
+            hasPendingBackgroundWork: () => Effect.sync(() => working),
           },
         },
       });
@@ -977,6 +977,48 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     },
   );
 
+  it.effect("Stop on a parent ends work that only a finished delegate's session reports", () => {
+    const working = new Set<string>();
+    const probed = Story.make({
+      name: "delegated-probed-work",
+      providers: {
+        codex: {
+          hasPendingBackgroundWorkForThread: ({ appThreadId }) =>
+            Effect.sync(() => appThreadId !== null && working.has(appThreadId)),
+        },
+      },
+    });
+    const parent = Thread.ref("probed-parent");
+    const [busy, idle] = [Thread.ref("probed-busy"), Thread.ref("probed-idle")];
+    return probed(
+      Story.runningTurn(parent, "delegate two reviews"),
+      ...[busy, idle].flatMap((child) => [
+        Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+        ...Story.turnStarts(child),
+      ]),
+      Story.emit(Provider.turnCompleted(parent)),
+      ...[busy, idle].flatMap((child) => [
+        Story.emit(Provider.assistantMessage(child, "REVIEWED")),
+        Story.emit(Provider.turnCompleted(child)),
+        ...Story.turnStarts(parent, /REVIEWED/),
+        Story.emit(Provider.turnCompleted(parent)),
+      ]),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          p.subagents.map((task) => task.status),
+          ["completed", "completed"],
+        );
+        const busyId = p.subagents[0]?.childThreadId;
+        assert(busyId != null);
+        working.add(busyId);
+      }),
+      Story.when(Thread.stop(parent)),
+      // An interrupt of the parent or of the idle one would be left pending and fail the story.
+      Story.call(Provider.interruptTurn, { threadId: busy }),
+      Story.succeed(Provider.interruptTurn),
+    );
+  });
+
   it.effect("keeps a finished delegate's session until its detached command ends", () => {
     let commandRunning = true;
     const detachedCommandStory = Story.make({
@@ -986,7 +1028,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
           capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
           backgroundTasksEndWithProcess: true,
           idleTimeoutMs: 30 * 60_000,
-          hasPendingBackgroundWork: Effect.succeed(false),
+          hasPendingBackgroundWork: () => Effect.succeed(false),
           hasRunningDetachedCommand: Effect.sync(() => commandRunning),
         },
       },

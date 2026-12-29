@@ -416,6 +416,40 @@ export const ProviderEvents = {
       }),
     ),
 
+  /** The provider needs no answer any more, as when a hook of its own gave one, and works on. */
+  requestWithdrawn: (threadId: ThreadId, id: string) =>
+    builder(
+      threadId,
+      `request withdrawn (${id})`,
+      Effect.fn("Story.Provider.requestWithdrawn")(function* (turn, ctx) {
+        const { runtimeRequests } = yield* projectionOf(ctx.orchestrator, turn.threadId);
+        const request = runtimeRequests.find((candidate) => candidate.id === id);
+        if (request === undefined) {
+          return yield* new StepFailed({
+            message: `Provider.requestWithdrawn: no request ${id} on ${turn.threadId}`,
+          });
+        }
+        return {
+          events: [
+            {
+              type: "runtime_request.updated",
+              driver: turn.driver,
+              threadId: turn.threadId,
+              runtimeRequest: {
+                ...request,
+                status: "cancelled",
+                resolvedAt: yield* DateTime.now,
+              },
+            },
+          ],
+          ingested: (event) =>
+            event.type === "runtime-request.updated" &&
+            event.payload.id === request.id &&
+            event.payload.status === "cancelled",
+        };
+      }),
+    ),
+
   userInputRequest: (
     threadId: ThreadId,
     input: {

@@ -8,6 +8,7 @@ import {
   providerInstanceRemovalPrompt,
   readCodexSetupMode,
   resolveRemoteOperateAccess,
+  providerPageProjectKey,
   selectedProjectIds,
   withCodexSetupMode,
   withProviderAccentColor,
@@ -35,6 +36,7 @@ import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/prov
 import type { ProviderSecretSetting } from "@t3tools/client-runtime/provider-secret-forms";
 import { groupIconColorLabels } from "@t3tools/client-runtime/thread-group-editor";
 import { ProjectIconColor } from "@t3tools/contracts/project";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { PROJECT_ICON_COLORS } from "@t3tools/shared/mobileTheme";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -91,7 +93,8 @@ import { ProviderUsageAccess } from "./ProviderUsageAccess.tsx";
 import { useProviderInstanceEditor } from "./useProviderInstanceEditor.ts";
 
 export function ProviderScreen() {
-  const { environmentId, instanceId } = useRoute().params as SettingsRoutes["Provider"];
+  const page = useRoute().params as SettingsRoutes["Provider"];
+  const { environmentId, instanceId, projectId } = page;
   const m = useMessages();
   const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
   const session = useAtomValue(environmentSession.sessionStateAtom(environmentId));
@@ -122,11 +125,11 @@ export function ProviderScreen() {
           if (!closed) navigation.dispatch(action);
         } else if (closed) {
           holdProviderDraft(environmentId, instanceId, draft);
-          navigation.push("Provider", { environmentId, instanceId });
+          navigation.push("Provider", page);
         }
       });
     });
-  }, [draft, navigation, m, environmentId, instanceId]);
+  }, [draft, navigation, m, page, environmentId, instanceId]);
   if (presentation === null) {
     return (
       <ProviderPage>
@@ -167,6 +170,7 @@ export function ProviderScreen() {
       key={`${environmentId}:${instanceId}`}
       environment={{ environmentId, label, connection, serverConfig }}
       instanceId={instanceId}
+      projectId={projectId}
       readOnly={access.kind === "read-only"}
       draft={draft}
       setDraft={setDraft}
@@ -201,6 +205,7 @@ function ProviderPage(props: {
 function ProviderDetail(props: {
   readonly environment: SettingsTarget;
   readonly instanceId: ProviderInstanceId;
+  readonly projectId: ProjectId | null | undefined;
   readonly readOnly: boolean;
   readonly draft: ProviderInstanceDraft;
   readonly setDraft: (update: (draft: ProviderInstanceDraft) => ProviderInstanceDraft) => void;
@@ -211,8 +216,12 @@ function ProviderDetail(props: {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const { projectGroups, selectedProjectKey } = useSettingsScopeFilter();
-  const project = projectGroups.find((group) => group.key === selectedProjectKey);
-  const projectIds = selectedProjectIds(projectGroups, selectedProjectKey, environmentId);
+  const projectKey = providerPageProjectKey(projectGroups, selectedProjectKey, {
+    environmentId,
+    projectId: props.projectId,
+  });
+  const project = projectGroups.find((group) => group.key === projectKey);
+  const projectIds = selectedProjectIds(projectGroups, projectKey, environmentId);
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [scrollTo, setScrollTo] = useState<{ readonly key: ProviderTextId } | null>(null);
@@ -475,6 +484,7 @@ function ProviderDetail(props: {
       environment={environment}
       description={description}
       providers={providers}
+      projectId={props.projectId}
     />,
     <ProviderEnvironmentSection
       key="environment"

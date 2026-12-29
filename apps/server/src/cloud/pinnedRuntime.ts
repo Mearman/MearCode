@@ -572,6 +572,10 @@ export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInst
       HttpClientError.isHttpClientError(error.cause) &&
       error.cause.response?.status === 404));
 
+/** Why a Mac cannot install a release that lists no archive for it. */
+export const macArchivePending = (version: string): string =>
+  `t3@${version} has no download for this Mac yet. macOS builds can be added after a release is published, so try again later.`;
+
 const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(function* (
   input: PinnedRuntimeInstallInput,
 ) {
