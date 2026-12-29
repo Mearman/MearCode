@@ -12,8 +12,9 @@ import * as Queue from "effect/Queue";
 
 export interface ProviderContinuationRequest {
   readonly threadId: ThreadId;
-  readonly providerThreadId: ProviderThreadId;
-  readonly driver: ProviderDriverKind;
+  /** For logs. Absent for an app-owned wake, which goes to the conversation the thread has by then. */
+  readonly providerThreadId?: ProviderThreadId;
+  readonly driver?: ProviderDriverKind;
   readonly detail: string | null;
   readonly notification?: OrchestrationV2Notification;
   readonly delegatedCompletion?: {

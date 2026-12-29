@@ -2953,22 +2953,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (!isUndeliveredMailboxSteer({ ...messages, ...runs, ...turns }, delivery.messageId))
           return;
       }
-      const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
-        providerThreadIds: parentRun.providerThreadId === null ? [] : [parentRun.providerThreadId],
-      });
-      const providerThread =
-        parentRun.providerThreadId === null
-          ? undefined
-          : projection.providerThreads.find(
-              (candidate) => candidate.id === parentRun.providerThreadId,
-            );
-      if (providerThread === undefined) {
-        return;
-      }
       yield* continuationRequests.offer({
         threadId,
-        providerThreadId: providerThread.id,
-        driver: providerThread.driver,
         detail: null,
         delivery: "message_text",
         ...(delayMs === undefined ? {} : { delayMs }),
@@ -23190,6 +23176,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (heal === undefined) return [];
         abandoned = heal.abandoned;
         if (heal.stopped) yield* stopHealed(plan.threadId, "stop");
+        // The read that met the record can have cut an offer off after its wake was stored, and
+        // the work that held a wake back can have gone with its conversation.
+        yield* offerDelegatedCompletionDeliveries(plan.threadId).pipe(
+          Effect.andThen(releaseHeldDelegatedWakes(plan.threadId, false)),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not offer the delegated results of a healed thread", {
+              threadId: plan.threadId,
+              cause,
+            }),
+          ),
+        );
         return [];
       });
       yield* Effect.gen(function* () {

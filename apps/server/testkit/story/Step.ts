@@ -15,6 +15,7 @@ import type * as PlatformError from "effect/PlatformError";
 
 import type { OrchestrationEffectRequestV2 } from "../../src/orchestration-v2/EffectOutbox.ts";
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import type { StoredRecordName } from "../../src/orchestration-v2/StoredRecords.ts";
 import { type CallMatcher, type CallOutcome, type Calls, describeCall } from "./Calls.ts";
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
@@ -103,6 +104,7 @@ export type Step =
       readonly effectType?: OrchestrationEffectRequestV2["type"];
     }
   | { readonly _tag: "ChangeMode"; readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode }
+  | { readonly _tag: "Damage"; readonly threadId: ThreadId; readonly name: StoredRecordName }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -285,6 +287,13 @@ export const changeModeUnrecorded = (threadId: ThreadId, runtimeMode: RuntimeMod
   _tag: "ChangeMode",
   threadId,
   runtimeMode,
+});
+
+/** Leaves every record of the kind that the thread has with a value that no build can read. */
+export const damage = (threadId: ThreadId, name: StoredRecordName): Step => ({
+  _tag: "Damage",
+  threadId,
+  name,
 });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });

@@ -845,8 +845,20 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
   );
 
   const releases: ReadonlyArray<
-    "refusal-clears" | "work-ends" | "turn-starts" | "sibling-finishes"
-  > = ["refusal-clears", "work-ends", "turn-starts", "sibling-finishes"];
+    | "refusal-clears"
+    | "work-ends"
+    | "conversation-is-set-aside"
+    | "turn-starts"
+    | "turn-starts-after-conversation-is-set-aside"
+    | "sibling-finishes"
+  > = [
+    "refusal-clears",
+    "work-ends",
+    "conversation-is-set-aside",
+    "turn-starts",
+    "turn-starts-after-conversation-is-set-aside",
+    "sibling-finishes",
+  ];
   it.effect.each(releases)(
     "[#66258] delivers a wake refused for background work once when %s",
     (release) => {
@@ -854,13 +866,21 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       const child = Thread.ref(`wake-held-${release}-child`);
       const sibling = Thread.ref(`wake-held-${release}-sibling`);
       let working = true;
+      let workingConversation: string | null = null;
       const heldStory = Story.make({
         name: `delegated-wake-held-${release}`,
         providers: {
           codex: {
             driver: "codex",
-            capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
-            hasPendingBackgroundWork: () => Effect.sync(() => working),
+            ...(release === "conversation-is-set-aside"
+              ? {
+                  hasPendingBackgroundWorkForThread: ({ id }) =>
+                    Effect.sync(() => id === workingConversation || workingConversation === null),
+                }
+              : {
+                  capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+                  hasPendingBackgroundWork: () => Effect.sync(() => working),
+                }),
           },
         },
       });
@@ -881,6 +901,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
         Story.projection(parent, (p) => {
           assert.equal(p.subagents[0]?.completionDelivery?.state, "claimed");
           if (release === "work-ends") working = false;
+          workingConversation = p.runs[0]!.providerThreadId;
         }),
       ] as const;
       return heldStory(
@@ -911,24 +932,38 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
                 Story.emit(Provider.backgroundTasks(parent, [])),
                 Story.turnStarts(parent, /CHECKS_PASSED/),
               ]
-            : release === "sibling-finishes"
+            : release === "conversation-is-set-aside"
               ? [
                   ...heldAfterRetries,
-                  // A new result is tried at once, with its own retries, and carries the held one.
-                  Story.emit(Provider.assistantMessage(sibling, "LINT_PASSED")),
-                  Story.emit(Provider.turnCompleted(sibling)),
-                  Story.call(Provider.startTurn, { threadId: parent, text: /CHECKS_PASSED/ }),
-                  Story.fail(Provider.startTurn, Provider.startError("transient session busy")),
-                  Story.advance("5 seconds"),
-                  Story.turnStarts(parent, /CHECKS_PASSED[^]*LINT_PASSED/),
+                  Story.damage(parent, "provider_threads"),
+                  Story.projection(parent, () => {}),
+                  Story.advance("1 second"),
+                  Story.turnStarts(parent, /CHECKS_PASSED/),
                 ]
-              : [
-                  ...heldAfterRetries,
-                  Story.when(Thread.send(parent, "How is it going?")),
-                  Story.turnStarts(parent, /How is it going\?/),
-                  Story.call(Provider.steerTurn, { threadId: parent, text: /CHECKS_PASSED/ }),
-                  Story.succeed(Provider.steerTurn),
-                ]),
+              : release === "sibling-finishes"
+                ? [
+                    ...heldAfterRetries,
+                    // A new result is tried at once, with its own retries, and carries the held one.
+                    Story.emit(Provider.assistantMessage(sibling, "LINT_PASSED")),
+                    Story.emit(Provider.turnCompleted(sibling)),
+                    Story.call(Provider.startTurn, { threadId: parent, text: /CHECKS_PASSED/ }),
+                    Story.fail(Provider.startTurn, Provider.startError("transient session busy")),
+                    Story.advance("5 seconds"),
+                    Story.turnStarts(parent, /CHECKS_PASSED[^]*LINT_PASSED/),
+                  ]
+                : [
+                    ...heldAfterRetries,
+                    ...(release === "turn-starts"
+                      ? []
+                      : [
+                          Story.damage(parent, "provider_threads"),
+                          Story.projection(parent, () => {}),
+                        ]),
+                    Story.when(Thread.send(parent, "How is it going?")),
+                    Story.turnStarts(parent, /How is it going\?/),
+                    Story.call(Provider.steerTurn, { threadId: parent, text: /CHECKS_PASSED/ }),
+                    Story.succeed(Provider.steerTurn),
+                  ]),
         Story.emit(Provider.turnCompleted(parent)),
         Story.runs(
           parent,
@@ -947,6 +982,33 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       );
     },
   );
+
+  it.effect.each(
+    (["provider_threads", "provider_sessions"] as const).flatMap((name) =>
+      (["before the task ends", "when the task ends"] as const).map((met) => ({ name, met })),
+    ),
+  )("wakes a parent whose unreadable $name are met $met", ({ name, met }) => {
+    const key = `${name}-${met.split(" ")[0]}`;
+    const parent = Thread.ref(`wake-healed-${key}-parent`);
+    const child = Thread.ref(`wake-healed-${key}-child`);
+    const healedStory = Story.make({ name: `delegated-wake-healed-${key}` });
+    return healedStory(
+      Story.runningTurn(parent, "Delegate work"),
+      Story.when(Thread.delegate(parent, "Run checks", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /Run checks/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.damage(parent, name),
+      ...(met === "before the task ends" ? [Story.projection(parent, () => {})] : []),
+      Story.emit(Provider.assistantMessage(child, "CHECKS_PASSED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /CHECKS_PASSED/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.runs(parent, ["completed", "completed"]),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.completionDelivery?.state, "delivered");
+      }),
+    );
+  });
 
   it.effect(
     "does not retry a delegated completion wake that failed after the provider accepted its prompt",

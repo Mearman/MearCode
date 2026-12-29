@@ -28,6 +28,10 @@ import {
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  type ProviderContinuationRequest,
+  ProviderContinuationRequests,
+} from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -98,7 +102,11 @@ const adapter = {
 } as ProviderAdapter.ProviderAdapter["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
 /** A server of the build on the database that the test holds, so that two can follow each other. */
-const serverOf = (build: string, sessionAdapter = adapter) =>
+const serverOf = (
+  build: string,
+  sessionAdapter = adapter,
+  continuationRequests?: Layer.Layer<never>,
+) =>
   Layer.unwrap(
     Effect.map(SqlClient.SqlClient, (sql) => {
       const layerSql = Layer.succeed(SqlClient.SqlClient, sql);
@@ -108,7 +116,11 @@ const serverOf = (build: string, sessionAdapter = adapter) =>
         ProviderReplayHarness.layerWithRegistry(
           { name: "record-healing" },
           ProviderAdapterRegistry.layerFromAdapters([sessionAdapter]),
-          { databaseLayer: layerSql, runEffectWorker: false },
+          {
+            databaseLayer: layerSql,
+            runEffectWorker: false,
+            ...(continuationRequests && { continuationRequests }),
+          },
         ),
       ).pipe(Layer.provide(Layer.succeed(ReadingBuild, build)));
     }),
@@ -1156,6 +1168,73 @@ it.effect("a delegated task that ends updates a parent with an unreadable record
     );
     assert.equal((yield* originals(parent, "runs")).length, 1);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a heal offers the result of a task whose offer was lost after its wake was stored", () =>
+  Effect.gen(function* () {
+    const offered: Array<ProviderContinuationRequest["delegatedCompletion"]> = [];
+    const layerOffers = Layer.succeed(ProviderContinuationRequests, {
+      offer: (request) => Effect.sync(() => void offered.push(request.delegatedCompletion)),
+      take: Effect.never,
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = ThreadId.make("thread:owed-parent");
+      yield* createThread(parent);
+      const ids = yield* storeTurn(parent, 1, "running");
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("delegate-owed"),
+        parentThreadId: parent,
+        parentRunId: ids.run,
+        parentNodeId: ids.node,
+        task: "Review",
+        modelSelection: TEST_MODEL_SELECTION,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const now = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [turnEnded(parent, now, "completed")],
+      });
+      const { runs, subagents } = yield* orchestrator.getThreadProjection(parent);
+      const run = runs[0]!;
+      const task = subagents[0]!;
+      const wake = MessageId.make("message:owed-wake");
+      yield* (yield* EventSink.EventSinkV2).writeWithEffects({
+        effects: [],
+        updateDelegatedCompletionOnly: true,
+        events: [
+          {
+            id: EventId.make("event:owed:task"),
+            type: "subagent.updated",
+            threadId: parent,
+            occurredAt: now,
+            payload: {
+              ...task,
+              status: "completed",
+              result: "Done",
+              completedAt: now,
+              completionDelivery: { state: "claimed", observedByRunId: null },
+            },
+          },
+          runEvent("event:owed:run", "run.updated", {
+            ...run,
+            delegatedCompletion: {
+              disposition: "open",
+              nextGeneration: 2,
+              delivery: { generation: 1, messageId: wake, taskIds: [task.id] },
+            },
+          }),
+        ],
+      });
+      yield* damageRecord("provider_threads", ids.conversation);
+      yield* orchestrator.getThreadProjection(parent);
+      assert.deepEqual(offered, [{ parentRunId: ids.run, generation: 1, messageId: wake }]);
+    }).pipe(Effect.provide(serverOf("a", adapter, layerOffers)));
+  }).pipe(Effect.provide(layerDatabase)),
 );
 
 it.effect("delivers once a message that is sent while its thread heals", () =>

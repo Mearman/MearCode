@@ -62,6 +62,8 @@ export const describeStep = (step: Step): string => {
       return `${step.effectType ?? "event"} writes ${step.failing ? "fail" : "work again"}`;
     case "ChangeMode":
       return `${step.threadId} mode=${step.runtimeMode}, unrecorded`;
+    case "Damage":
+      return `${step.threadId} unreadable ${step.name}`;
     case "ResumeQueuedRuns":
       return "resumeQueuedRuns";
     case "Run":

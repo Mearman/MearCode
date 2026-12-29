@@ -62,6 +62,8 @@ If no rule applies, the row moves out of its table, so that every reader, and a 
 
 **A heal that touches unfinished work stops it.** This holds for rules 1 and 2 as well as for setting aside. The provider session is stopped first, the run ends as interrupted, and queued messages are held, as after a Stop. The session is closed before the healer takes the thread's lock, since closing it waits for the event it is storing, which can wait for that lock. From the commit to the last stop of an abandoned task, the heal cannot be interrupted, because it can cancel the very effect that runs it.
 
+**A heal offers the thread's undelivered task results again.** The read that failed can have come between storing such a wake and offering it, and the work that held one back can have gone with its conversation. The wake goes to the conversation that the thread has by then.
+
 A number that a set-aside record used (position, run, provider turn, checkpoint) is never given out again. Today the next run number is taken only from the runs that can be read.
 
 ### Thread and project rows

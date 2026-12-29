@@ -39,6 +39,7 @@ import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import { storedRecordSqlName } from "../../src/orchestration-v2/StoredRecords.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
@@ -705,6 +706,13 @@ const run = Effect.fn("Story.run")(function* (
           UPDATE orchestration_v2_projection_threads
           SET payload_json = json_set(payload_json, '$.runtimeMode', ${step.runtimeMode})
           WHERE thread_id = ${threadId}
+        `.pipe(Effect.orDie);
+        return;
+      }
+      case "Damage": {
+        yield* sql`
+          UPDATE ${sql(storedRecordSqlName(step.name))} SET payload_json = '{}'
+          WHERE thread_id = ${resolve(step.threadId)}
         `.pipe(Effect.orDie);
         return;
       }
