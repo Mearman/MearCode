@@ -2143,6 +2143,16 @@ export const resolveProjectProviderInstanceEnabled = (
     ? settings.providerInstances[instanceId]
     : undefined;
   if (instanceConfig?.driver === "grok") return false;
+  const quota = instanceConfig?.quota;
+  if (
+    quota?.dedicated_for !== undefined &&
+    quota.dedicated_for !== projectId &&
+    (projectId === null ||
+      quota.reserveOwner !== "instance" ||
+      !quota.borrow_policy?.enabled ||
+      !quota.borrow_policy.projects.includes(projectId))
+  )
+    return false;
   const override =
     projectId === null
       ? undefined

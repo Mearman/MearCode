@@ -216,6 +216,29 @@ function forecastScore(
   return weekly && session ? score : undefined;
 }
 
+/** Check a new session against the current reserve policy even when the caller supplied its own model selection. */
+export function canStartOnReserve(
+  settings: ServerSettings,
+  projectId: ProjectId | null,
+  selection: ModelSelection,
+  provider: ServerProvider | undefined,
+  now: number,
+): boolean {
+  const owner = settings.providerInstances[selection.instanceId]?.quota?.dedicated_for;
+  if (owner === undefined || owner === projectId) return true;
+  return (
+    provider !== undefined &&
+    provider.instanceId === selection.instanceId &&
+    provider.enabled &&
+    provider.installed &&
+    isProviderAvailable(provider) &&
+    provider.auth.status !== "unauthenticated" &&
+    resolveProjectProviderInstanceEnabled(settings, projectId, selection.instanceId) &&
+    !exhaustedUsageWindow(provider, now, selection.model) &&
+    forecastScore(provider, selection.model, now, settings, projectId) !== undefined
+  );
+}
+
 export function resolveNewThreadModelSelection(input: {
   readonly defaultSelection: ModelSelection | null;
   readonly explicitSelection?: ModelSelection | null;
@@ -233,13 +256,9 @@ export function resolveNewThreadModelSelection(input: {
   const settings = input.settings;
   const projectId = input.projectId ?? null;
   const quota = settings?.providerInstances[selection.instanceId]?.quota;
-  const dedicated = quota?.dedicated_for !== undefined && quota.dedicated_for !== projectId;
   const blocked =
-    dedicated &&
-    (!provider ||
-      !settings ||
-      !resolveProjectProviderInstanceEnabled(settings, projectId, selection.instanceId) ||
-      forecastScore(provider, selection.model, input.now, settings, projectId) === undefined);
+    settings !== undefined &&
+    !canStartOnReserve(settings, projectId, selection, provider, input.now);
   const denied = { selection: null, fallback: null, balanced: true };
   if (input.explicitSelection) return blocked ? denied : unchanged;
   if (quota && provider && settings && (window || quota.dedicated_for !== projectId)) {

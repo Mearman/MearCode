@@ -21,6 +21,7 @@ import {
   paceRemainingPercent,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
+  canStartOnReserve,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
@@ -1447,6 +1448,53 @@ describe("new thread quota groups", () => {
       }).selection,
     ).toBe(selection);
   });
+  it("checks admission at the server with the current reading, including a direct model choice", () => {
+    const policy = {
+      ...group,
+      dedicated_for: "owner",
+      reserveOwner: "instance" as const,
+      borrow_policy: {
+        enabled: true,
+        projects: ["project"],
+        reserve_7d_percent: 20,
+        ceiling_5h_percent: 45,
+      },
+    };
+    const current = {
+      ...settings,
+      providerInstances: { ...settings.providerInstances, [spare]: { driver, quota: policy } },
+    };
+    const canStart = (provider: ServerProvider | undefined, at = now) =>
+      canStartOnReserve(current, projectId, { instanceId: spare, model: "test" }, provider, at);
+    const fresh = candidate(spare, 20, 0.1);
+    expect(canStart(fresh)).toBe(true);
+    expect(canStart(undefined)).toBe(false);
+    expect(canStart(fresh, now + 16 * 60_000)).toBe(false);
+    expect(canStart(candidate(spare, 45, 0.1))).toBe(false);
+    expect(canStart(candidate(spare, 20, 3))).toBe(false);
+    expect(
+      canStart({
+        ...fresh,
+        usageLimits: {
+          checkedAt: "2026-09-03T12:00:00.000Z",
+          windows: [
+            { ...window, usedPercent: 20 },
+            { ...window, kind: "weekly", id: "week", burnPerHour: 0, reserveOwner: "proxy" },
+          ],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      canStartOnReserve(
+        current,
+        ProjectId.make("owner"),
+        { instanceId: spare, model: "test" },
+        undefined,
+        now,
+      ),
+    ).toBe(true);
+  });
+
   it.each([
     [true, 44, 0.1, "project", spare],
     [false, 10, 0.1, "project", primary],
