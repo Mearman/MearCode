@@ -20,23 +20,6 @@ jobs:
       - uses: ./.github/actions/setup-ci-deps
         with:
           save-pnpm-store: false
-      - name: Tests of 517, without and with the fix
-        if: ${{ !cancelled() }}
-        run: |
-          run() {
-            (cd apps/mobile-nitro && vp test run src/state/newChatStorage.test.ts)
-            a=$?
-            (cd packages/client-runtime && vp test run src/platform/commandOutboxStore.test.ts)
-            echo "== $1: nitro $a, store $?"
-          }
-          set +e
-          git checkout -q ae7da6b056 -- apps/mobile-nitro/src packages/client-runtime/src/platform
-          run before > before.log 2>&1
-          git checkout -q d9e9a4e94c -- apps/mobile-nitro/src packages/client-runtime/src/platform
-          run after > after.log 2>&1
-          git checkout -q HEAD -- apps/mobile-nitro/src packages/client-runtime/src/platform
-          tail -60 before.log; echo ==========; tail -30 after.log
-          grep -q "nitro 1, store 1" before.log && grep -q "nitro 0, store 0" after.log
       - name: Take the newest branch
         if: ${{ !cancelled() }}
         run: |
@@ -46,7 +29,7 @@ jobs:
       - name: Tests of the message outbox
         if: ${{ !cancelled() }}
         working-directory: packages/client-runtime
-        run: vp test run src/state/messageOutbox.test.ts src/state/threadCommands.test.ts src/state/storedActionKinds.test.ts src/state/outboxNotices.test.ts src/platform/commandOutboxStore.test.ts
+        run: vp test run src/state/messageOutbox.test.ts src/state/threadCommands.test.ts src/state/storedActionKinds.test.ts src/state/outboxNotices.test.ts src/platform/commandOutboxStore.test.ts stories/ConnectionLifecycle.story.ts
       - name: Tests of apps/mobile
         if: ${{ !cancelled() }}
         working-directory: apps/mobile
