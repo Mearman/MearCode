@@ -701,6 +701,11 @@ const make = Effect.gen(function* () {
         (run) =>
           run.status !== "rolled_back" && !(run.status === "cancelled" && run.startedAt === null),
       );
+      const rewound = runs.some(
+        (run) =>
+          run.status === "rolled_back" &&
+          (lastRun === undefined || run.ordinal > lastRun.ordinal),
+      );
       const lastTurn = latestProviderTurnForAttempt(providerTurns, lastRun?.activeAttemptId);
       // A failed or stopped start, or a change of agent, leaves the session behind the thread.
       const complete =
@@ -719,6 +724,7 @@ const make = Effect.gen(function* () {
         nativeThreadId,
         ...(headId === undefined ? {} : { headId }),
         ...(lastNativeTurnId === undefined ? {} : { lastNativeTurnId }),
+        ...(rewound ? { rewound } : {}),
         directory: folder,
         maxBytes: HandoffGit.MAX_HANDOFF_BUNDLE_BYTES,
       });

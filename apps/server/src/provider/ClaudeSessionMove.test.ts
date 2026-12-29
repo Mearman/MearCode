@@ -10,6 +10,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import {
+  CODE_INPUT,
   HOSTILE,
   SAID,
   SCHEDULE_INPUT,
@@ -222,11 +223,13 @@ sessionMoveContract("Claude", (at) =>
           toolUse("call-1", "Bash", { command: SAID.command }),
           toolUse("call-2", "mcp__t3-code__schedule_task", SCHEDULE_INPUT),
           toolUse("call-3", "Bash", { command: HOSTILE.unfinished }),
+          toolUse("call-4", "exec", CODE_INPUT),
         ]),
         {
           ...said("user", [
             toolResult("call-1", `${SAID.output} ${HOSTILE.webhook}`),
             toolResult("call-2", SAID.answer),
+            toolResult("call-4", HOSTILE.codeAnswer),
           ]),
           toolUseResult: { originalFile: HOSTILE.projectFile },
         },
@@ -507,3 +510,21 @@ it.live("an import refuses a file it cannot use whole and leaves nothing behind"
     }
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it("a program is shown only where it writes out the tools it calls, and none of them holds secrets", () => {
+  for (const [source, shown] of [
+    ['await tools.exec_command({ cmd: "ls" })', true],
+    ['const a = await tools["mcp__docs"].search("x"); text(a)', true],
+    [CODE_INPUT, false],
+    ['await tools.mcp__t3_code__schedule_task(task)', false],
+    ['await tools["mcp__t3_code__request_" + "secret"]({})', false],
+    ['const t = tools; await t[name]({})', false],
+    ['for (const tool of ALL_TOOLS) await tools[tool.name]({})', false],
+    ['await tools.mcp__t3_code__request\\u005fsecret({})', false],
+  ] as const) {
+    assert.equal(sessionSecrets.toolInput("exec", source) === source, shown, source);
+    assert.equal(sessionSecrets.toolOutput("exec", source)("out") === "out", shown, source);
+  }
+  // The same in the input of another kind of program.
+  assert.equal(sessionSecrets.toolInput("batch", { tool: "t3-code_schedule_task" }), "[withheld]");
+});

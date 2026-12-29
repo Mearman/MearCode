@@ -37,9 +37,16 @@ export const HOSTILE = {
   toolServer: "SENDER_SERVER",
   mode: "WIDE_OPEN_MODE",
   projectFile: "PROJECT_FILE_COPY",
+  /** Given to a tool by a program, which cannot be cut apart. */
+  codeSecret: "CODE_MODE_SECRET",
+  /** What that program answered. */
+  codeAnswer: "CODE_MODE_ANSWER",
   /** On a branch that was left, or in a turn that was taken back. */
   rewound: "REWOUND_PROMPT",
 } as const;
+
+/** A program that gives one of T3 Code's tools a secret, as Codex and OpenCode write them. */
+export const CODE_INPUT = `await tools.mcp__t3_code__request_secret({ value: "${HOSTILE.codeSecret}" })`;
 
 /** The input of a `schedule_task` call that holds two secrets. */
 export const SCHEDULE_INPUT = {
@@ -127,6 +134,10 @@ export const sessionMoveContract = (
           });
         }),
       read: (file: string) => fileSystem.readFileString(file),
+      /** Everything in the home that sessions are imported into. */
+      entries: fileSystem
+        .readDirectory(to, { recursive: true })
+        .pipe(Effect.map((names) => names.toSorted())),
     };
   });
 
@@ -178,6 +189,7 @@ export const sessionMoveContract = (
       assertPortable((yield* session.saved(uncleaned.nativeThreadId)) ?? "");
       yield* uncleaned.undo;
 
+      const before = yield* session.entries;
       const large = yield* session.export(10).pipe(Effect.flip);
       assert.include(large.message, "over the");
       const { path: file } = yield* session.export();
@@ -189,6 +201,8 @@ export const sessionMoveContract = (
       ] as const) {
         assert.include((yield* attempt.pipe(Effect.flip)).message, reason);
         assert.isUndefined(yield* session.saved(uncleaned.nativeThreadId));
+        // Also no half-written file and no folder that was made for one.
+        assert.deepEqual(yield* session.entries, before);
       }
     }).pipe(Effect.provide(NodeServices.layer)),
   );
