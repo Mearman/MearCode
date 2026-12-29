@@ -106,7 +106,7 @@ Open **Settings → Providers → Usage sources → Add source → HTTP quota so
 
 Give interchangeable instances of the same driver a matching `quota.group` in server settings. The model must be available on the destination, and the project must enable it. Automatic selection compares remaining percentage points per hour through each reset after projected demand, using the tightest applicable window. A new reading must cover both the session and weekly windows and be at most 15 minutes old. Without fresh evidence the usual selection and exhausted-window fallback apply. Running threads keep their binding.
 
-The server retains seven days of observations in SQLite. It separates accounts, windows and resets, and uses the highest measured rate over the recent hour, day, week and matching UTC weekday and hour. An instance reads its own limits unless you bind a quota source by its source and account IDs. HTTP and management sources work independently. For example, these fields belong on a custom provider instance.
+The server retains seven days of observations in SQLite. It separates accounts, windows and resets, and uses the highest measured rate over the recent hour, day, week and matching UTC weekday and hour. An instance reads its own limits unless you bind a quota source by its source and account IDs. HTTP and management sources work independently. When a gateway supplies a forecast through reset, the higher of that demand and the local estimate applies. A scoped limit only affects matching models. For example, these fields belong on a custom provider instance.
 
 ```json
 {
