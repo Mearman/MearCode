@@ -1,0 +1,26 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { makeCliproxyApi } from "../cliproxyApi.ts";
+
+it.effect("reads the stock proxy through its management endpoints", () =>
+  Effect.gen(function* () {
+    const url = process.env.STOCK_QUOTA_URL;
+    if (!url) throw new Error("The stock test gateway has not started.");
+    const api = yield* makeCliproxyApi.pipe(
+      Effect.provide(FetchHttpClient.layer),
+      Effect.provide(NodeCrypto.layer),
+    );
+    const { accounts } = yield* api.readAccounts({ url, managementKey: "local-test" });
+    expect(accounts).toMatchObject([
+      {
+        id: "fixture.json",
+        usageLimits: {
+          windows: [{ kind: "session", usedPercent: 33 }],
+          resetCredits: { availableCount: 0 },
+        },
+      },
+    ]);
+  }),
+);
