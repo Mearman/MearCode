@@ -241,6 +241,8 @@ const NavigationTabSchema = Schema.Literals(NAVIGATION_TAB_ORDER);
 
 const ThreadRowLayoutSchema = Schema.Record(Schema.String, Schema.Array(Schema.String));
 
+const isLowDataMode = Schema.is(LowDataMode);
+
 const Preferences = Schema.Struct({
   /** The client `language` setting: a locale code or "system", as apps/mobile saves it. */
   language: Schema.String,
