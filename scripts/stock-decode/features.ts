@@ -164,6 +164,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.issueTrackerAccounts": flag,
   "capabilities.cloudMintKeyManifests": flag,
   "capabilities.runIdsNeverReused": flag,
+  "capabilities.machineIdentity": flag,
   "capabilities.wsAckWindow": advertised(1),
   "featureFlags.secretProviders": flag,
   "config.shellResumeCompletionMarker": flag,

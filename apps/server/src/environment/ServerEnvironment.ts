@@ -18,6 +18,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -34,6 +35,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
+import * as MachineIdentity from "./MachineIdentity.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
 
@@ -208,6 +210,7 @@ export const make = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const identity = yield* ServerEnvironmentIdentity;
+  const machineIdentity = yield* MachineIdentity.MachineIdentity;
   const hostPlatform = yield* HostProcess.Platform;
   const hostArchitecture = yield* HostProcess.Architecture;
   const hostLibc = hostPlatform === "linux" ? yield* HostProcess.LinuxLibc : undefined;
@@ -479,18 +482,30 @@ export const make = Effect.gen(function* () {
     getEnvironmentId: Effect.succeed(environmentId),
     getDescriptor: Effect.gen(function* () {
       const [hostMetadata, fields, name] = yield* Effect.all(
-        [Fiber.join(hostMetadataFiber), runtimeFields, environmentName],
+        [
+          Fiber.join(hostMetadataFiber),
+          runtimeFields,
+          environmentName,
+          machineIdentity.settled.pipe(Effect.timeoutOption("1 second")),
+        ],
         { concurrency: "unbounded" },
       );
-      return describe(hostMetadata, fields, name);
+      return MachineIdentity.describeIdentity(
+        describe(hostMetadata, fields, name),
+        yield* SubscriptionRef.get(machineIdentity.state),
+      );
     }),
   });
   // Cached settings answer before the fork returns, so a rename shows at once. Secrets are files,
   // so a change to them shows from the read after the one that notices it.
   const publicDescriptor = ServerEnvironmentPublicDescriptor.of({
     get: refresh.pipe(
-      Effect.andThen(
-        Effect.sync(() => describe(knownHostMetadata, lastRuntimeFields, lastEnvironmentName)),
+      Effect.andThen(SubscriptionRef.get(machineIdentity.state)),
+      Effect.map((identity) =>
+        MachineIdentity.describeIdentity(
+          describe(knownHostMetadata, lastRuntimeFields, lastEnvironmentName),
+          identity,
+        ),
       ),
     ),
   });
@@ -501,6 +516,7 @@ export const make = Effect.gen(function* () {
 
 export const layerIdentity = Layer.effect(ServerEnvironmentIdentity, makeIdentity);
 
+/** Leaves `MachineIdentity` to its user, since only a server may create the key. */
 export const layer = Layer.effectContext(make).pipe(
   Layer.provideMerge(layerIdentity),
   Layer.provide(ProcessRunner.layer),
