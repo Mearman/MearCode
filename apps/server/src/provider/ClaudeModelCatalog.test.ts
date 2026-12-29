@@ -6,7 +6,9 @@ import { resolveProviderCatalog, type ModelManifestData } from "./ModelManifest.
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   type ClaudeModelCatalog,
+  capClaudeCatalogEffort,
   claudeReportedModels,
+  defaultClaudeCatalogModels,
   formatClaudeVersionUpgradeMessage,
   getClaudeCatalogModelCapabilities,
   normalizeClaudeCatalogEffort,
@@ -222,10 +224,12 @@ describe("Claude model catalog", () => {
     assert.deepStrictEqual(claudeReportedModels(catalog, ["GATEWAY/current"], reported), {
       models: [],
       hasNonCatalogModels: true,
+      hasReportedGatedModels: false,
     });
     assert.deepStrictEqual(claudeReportedModels(catalog, [], reported), {
       models: [],
       hasNonCatalogModels: false,
+      hasReportedGatedModels: false,
     });
   });
 
@@ -403,5 +407,161 @@ describe("Claude model catalog", () => {
       { value: "haiku", resolvedModel: "claude-haiku-4-5-20251001" },
     ]);
     assert.strictEqual(firstParty, BUNDLED_CLAUDE_MODEL_CATALOG);
+  });
+
+  it("gates requireReported catalog models until Claude Code reports them and skips upgrade notices", () => {
+    const base = manifest();
+    const gatedCatalog = catalogFromManifest({
+      ...base,
+      providers: {
+        claudeAgent: {
+          ...base.providers!.claudeAgent!,
+          models: [
+            ...base.providers!.claudeAgent!.models,
+            {
+              slug: "claude-gated-synthetic",
+              name: "Claude Gated Synthetic",
+              aliases: ["gated"],
+              status: "current",
+              profile: "synthetic",
+              adapter: { claudeCode: { minVersion: "9.9.0", requireReported: true } },
+            },
+          ],
+        },
+      },
+    });
+    assert.deepStrictEqual(
+      defaultClaudeCatalogModels(gatedCatalog).map((model) => model.slug),
+      ["claude-synthetic-next"],
+    );
+    assert.deepStrictEqual(
+      resolveClaudeModelsForVersion(gatedCatalog, "9.9.0").map((model) => model.slug),
+      ["claude-synthetic-next"],
+    );
+    assert.deepStrictEqual(
+      resolveClaudeUpdateRequiredModels(gatedCatalog, "3.2.0").map((model) => model.slug),
+      [],
+    );
+    assert.isUndefined(formatClaudeVersionUpgradeMessage(gatedCatalog, "3.2.0"));
+
+    const reportedGated = [
+      {
+        value: "claude-gated-synthetic[1m]",
+        resolvedModel: "claude-gated-synthetic",
+        displayName: "Claude Gated Synthetic",
+        description: "",
+      },
+    ];
+    assert.deepStrictEqual(
+      resolveClaudeModelsForVersion(gatedCatalog, "9.9.0", reportedGated).map((m) => m.slug),
+      ["claude-synthetic-next", "claude-gated-synthetic"],
+    );
+    assert.deepStrictEqual(claudeReportedModels(gatedCatalog, [], reportedGated), {
+      models: [],
+      hasNonCatalogModels: false,
+      hasReportedGatedModels: true,
+    });
+
+    // Bundled Mythos entries are gated until reported and expose exact Anthropic capabilities.
+    assert.notInclude(
+      defaultClaudeCatalogModels(BUNDLED_CLAUDE_MODEL_CATALOG).map((m) => m.slug),
+      "claude-mythos-5-2",
+    );
+    assert.notInclude(
+      defaultClaudeCatalogModels(BUNDLED_CLAUDE_MODEL_CATALOG).map((m) => m.slug),
+      "claude-mythos-5-1",
+    );
+    assert.notInclude(
+      resolveClaudeUpdateRequiredModels(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.250").map((m) => m.slug),
+      "claude-mythos-5-2",
+    );
+    assert.notInclude(
+      resolveClaudeUpdateRequiredModels(BUNDLED_CLAUDE_MODEL_CATALOG, "2.1.250").map((m) => m.slug),
+      "claude-mythos-5-1",
+    );
+
+    const mythosReported = [
+      {
+        value: "claude-mythos-5-2[1m]",
+        resolvedModel: "claude-mythos-5-2",
+        displayName: "Claude Mythos 5.2",
+        description: "",
+      },
+      {
+        value: "claude-mythos-5.1",
+        resolvedModel: "claude-mythos-5.1",
+        displayName: "Claude Mythos 5.1",
+        description: "",
+      },
+    ];
+    const resolved = resolveClaudeModelsForVersion(
+      BUNDLED_CLAUDE_MODEL_CATALOG,
+      "2.1.355",
+      mythosReported,
+    );
+    const mythos52 = resolved.find((model) => model.slug === "claude-mythos-5-2");
+    const mythos51 = resolved.find((model) => model.slug === "claude-mythos-5-1");
+    assert.isDefined(mythos52);
+    assert.isDefined(mythos51);
+    assert.isUndefined(mythos52?.isLegacy);
+    assert.isTrue(mythos51?.isLegacy);
+    assert.deepStrictEqual(
+      mythos52?.capabilities?.optionDescriptors?.map(({ id, type }) => `${id}:${type}`),
+      ["effort:select", "ultracode:boolean", "fastMode:boolean"],
+    );
+    assert.deepStrictEqual(
+      mythos51?.capabilities?.optionDescriptors?.map(({ id, type }) => `${id}:${type}`),
+      ["effort:select", "ultracode:boolean"],
+    );
+    const mythos52Effort = mythos52?.capabilities?.optionDescriptors?.find(
+      (d) => d.id === "effort",
+    );
+    const mythos51Effort = mythos51?.capabilities?.optionDescriptors?.find(
+      (d) => d.id === "effort",
+    );
+    assert.strictEqual(
+      mythos52Effort?.type === "select"
+        ? mythos52Effort.options.find((o) => o.isDefault)?.id
+        : undefined,
+      "medium",
+    );
+    assert.strictEqual(
+      mythos51Effort?.type === "select"
+        ? mythos51Effort.options.find((o) => o.isDefault)?.id
+        : undefined,
+      "high",
+    );
+    assert.strictEqual(
+      resolveClaudeCatalogContextWindowTokens(BUNDLED_CLAUDE_MODEL_CATALOG, {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-mythos-5-2",
+      }),
+      1_000_000,
+    );
+    assert.strictEqual(
+      resolveClaudeCatalogContextWindowTokens(BUNDLED_CLAUDE_MODEL_CATALOG, {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-mythos-5-1",
+      }),
+      1_000_000,
+    );
+    assert.deepStrictEqual(claudeReportedModels(BUNDLED_CLAUDE_MODEL_CATALOG, [], mythosReported), {
+      models: [],
+      hasNonCatalogModels: false,
+      hasReportedGatedModels: true,
+    });
+
+    const capped = capClaudeCatalogEffort(
+      BUNDLED_CLAUDE_MODEL_CATALOG,
+      [mythos52!],
+      [{ modelMaxEffortLevels: new Map([["mythos", "high"]]) }],
+    );
+    const cappedEffort = capped[0]?.capabilities?.optionDescriptors?.find((d) => d.id === "effort");
+    assert.strictEqual(
+      cappedEffort?.type === "select"
+        ? cappedEffort.options.find((o) => o.id === "max")?.label
+        : undefined,
+      "Max (capped to High)",
+    );
   });
 });

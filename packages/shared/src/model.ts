@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { copySorted } from "./Array.ts";
@@ -20,6 +21,22 @@ export function modelSelectionCommandType(
   return currentInstanceId === selection.instanceId
     ? ("thread.model-selection.set" as const)
     : ("provider.switch" as const);
+}
+
+/** Whether both instances run over one native history, so a switch between them needs no handoff. */
+export function providersShareNativeThread(
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver" | "continuation">>,
+  from: ProviderInstanceId,
+  to: ProviderInstanceId,
+): boolean {
+  if (from === to) return true;
+  const source = providers.find(({ instanceId }) => instanceId === from);
+  const target = providers.find(({ instanceId }) => instanceId === to);
+  return (
+    source?.continuation !== undefined &&
+    source.driver === target?.driver &&
+    source.continuation.groupKey === target.continuation?.groupKey
+  );
 }
 
 export interface SelectableModelOption {
@@ -402,7 +419,8 @@ export function formatModelSlugName(slug: string): string {
       prefix + name.replace(/^gpt/i, "GPT").replace(/-([a-z])/g, (_, c) => "-" + c.toUpperCase())
     );
   }
-  if (!/^(claude-(opus|sonnet|haiku|fable)|gemini|grok|composer)-\d/i.test(name)) return slug;
+  if (!/^(claude-(opus|sonnet|haiku|fable|mythos)|gemini|grok|composer)-\d/i.test(name))
+    return slug;
   return (
     prefix +
     name

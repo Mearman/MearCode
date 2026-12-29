@@ -457,4 +457,16 @@ describe("usage pricing", () => {
       );
     }
   });
+
+  it("leaves bare Claude family names including mythos unpriceable", () => {
+    const table = parseRateTable({
+      mythos: rate(1e-5, 2.5e-7),
+      fable: rate(1e-5, 2.5e-7),
+      "claude-mythos-5-2": rate(1e-5, 2.5e-7),
+    });
+
+    expect(lookupRate(table, "mythos")).toBeNull();
+    expect(lookupRate(table, "fable")).toBeNull();
+    expect(lookupRate(table, "claude-mythos-5-2")).not.toBeNull();
+  });
 });

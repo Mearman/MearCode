@@ -54,6 +54,7 @@ Turn on **Automatically update provider CLIs** (**Automatic updates** on mobile)
 ## Troubleshooting
 
 - **Version mismatch**: Update whichever side (app or server) the connection notice names.
+- **"has no download for this Mac yet"**: A release's macOS files can be added some hours after the rest. The Mac stays on its version; try again later.
 - **Failed update**: Retry once; confirm you updated the host machine (not just the client) and that only one server owns the T3 home directory.
 - **Update refused: run the command from the refusal on the server machine**: A background service last started by an older version may roll an update back when its database upgrade takes long. After an earlier timeout, or with a large database, the server refuses the update from the app and keeps running. Update on the host once instead, in a terminal outside MearCode, since stopping the service closes MearCode's terminals. It has no time limit but makes no backup, and the server is down until the upgrade ends. On Linux:
   1. Stop the service: `systemctl --user stop t3code`.

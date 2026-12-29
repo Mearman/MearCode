@@ -102,6 +102,15 @@ const TABLE: {
     action: { type: "new-thread", launch },
     ...same({ ...launch, ...ids }),
   },
+  "new-thread-draft": {
+    action: {
+      type: "new-thread-draft",
+      messageId,
+      text: "/goal ship it",
+      creationSource: "mobile",
+    },
+    ...same(),
+  },
   answer: {
     action: { type: "answer", requestId, answers: { q: "yes" }, seen },
     mearcode: [{ ...ids, type: "runtime-request.respond", requestId, answers: { q: "yes" }, seen }],
@@ -183,6 +192,7 @@ it("decides by whether the kind can start work what a lost history means", () =>
     ["restart", "ask"],
     ["compact", "ask"],
     ["new-thread", "ask"],
+    ["new-thread-draft", "ask"],
     ["answer", "repeat"],
     ["dismiss", "repeat"],
     ["stop", "repeat"],

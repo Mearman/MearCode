@@ -45,6 +45,7 @@ import {
   memoryCommandOutboxStorage,
 } from "../src/platform/commandOutboxStore.ts";
 import * as Persistence from "../src/platform/persistence.ts";
+import { describeThreadCopy } from "../src/platform/savedThreadCopy.ts";
 import type { SyncStamp } from "../src/platform/syncStamp.ts";
 import * as PlatformConnectionSource from "../src/platform/source.ts";
 import type { AppStateSource } from "../src/rpc/backgroundActivity.ts";
@@ -135,6 +136,10 @@ export interface InMemoryStorage {
   /** Build Effect layers backed by this storage (can be called again to simulate app restart!). */
   readonly makeLayer: () => InMemoryStorageLayer;
 }
+
+/** A stored copy counts as many bytes as its text has characters. */
+const describeSnapshot = ({ projection }: OrchestrationV2ThreadDetailSnapshot) =>
+  describeThreadCopy(projection.thread.id, projection, JSON.stringify(projection).length, 0);
 
 const threadKey = (environmentId: EnvironmentId, threadId: ThreadId) =>
   `${environmentId}::${threadId}`;
@@ -462,11 +467,17 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
                 !wanted() ||
                 (sameLog && (stored?.snapshotSequence ?? -1) >= snapshot.snapshotSequence)
               )
-                return false;
+                return Option.none();
               counters.threadSaves += 1;
               threadCache.set(key, snapshot);
-              return true;
+              return Option.some(describeSnapshot(snapshot));
             }),
+          listThreads: (environmentId) =>
+            Effect.sync(() =>
+              [...threadCache]
+                .filter(([key]) => key.startsWith(`${environmentId}::`))
+                .map(([, snapshot]) => describeSnapshot(snapshot)),
+            ),
           removeThread: (environmentId, threadId) =>
             Effect.sync(() => {
               counters.threadRemoves += 1;

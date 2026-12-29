@@ -242,6 +242,10 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     }
   }
 
+  func readRequestBlock(address: String, localNetwork: Bool) throws -> any Promise<String?> {
+    return .async { await T3RequestBlock.read(address: address, localNetwork: localNetwork) }
+  }
+
   func openURL(url: String) throws -> any Promise<Bool> {
     return .async { @MainActor in
       guard let target = URL(string: url), UIApplication.shared.canOpenURL(target) else { return false }

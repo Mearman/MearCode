@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-21T19:30:00Z",
+  "updatedAt": "2026-12-29T02:00:00Z",
   "compatibility": [
     {
       "driver": "codex",
@@ -131,7 +131,13 @@
       "gpt-daybreak-blue-latest",
       "gpt-daybreak-red-latest"
     ],
-    "claudeAgent": ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
+    "claudeAgent": [
+      "claude-fable-5-2",
+      "claude-mythos-5-2",
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
+      "claude-haiku-5-5"
+    ],
     "antigravity": [
       "gemini-4-carbon",
       "gemini-4-argon",
@@ -267,6 +273,117 @@
                   {
                     "id": "high",
                     "label": "High"
+                  },
+                  {
+                    "id": "xhigh",
+                    "label": "Extra High"
+                  },
+                  {
+                    "id": "max",
+                    "label": "Max"
+                  },
+                  {
+                    "id": "ultracode",
+                    "label": "Ultracode",
+                    "description": "xhigh effort plus multi-agent workflow orchestration"
+                  },
+                  {
+                    "id": "ultrathink",
+                    "label": "Ultrathink"
+                  }
+                ],
+                "promptInjectedValues": ["ultrathink"]
+              }
+            ]
+          },
+          "adapter": {
+            "claudeCode": {
+              "effortMap": {
+                "ultracode": "xhigh",
+                "ultrathink": null
+              },
+              "fixedContextWindowTokens": 1000000
+            }
+          }
+        },
+        "mythos-5-2": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "effort",
+                "label": "Reasoning",
+                "type": "select",
+                "options": [
+                  {
+                    "id": "low",
+                    "label": "Low"
+                  },
+                  {
+                    "id": "medium",
+                    "label": "Medium",
+                    "isDefault": true
+                  },
+                  {
+                    "id": "high",
+                    "label": "High"
+                  },
+                  {
+                    "id": "xhigh",
+                    "label": "Extra High"
+                  },
+                  {
+                    "id": "max",
+                    "label": "Max"
+                  },
+                  {
+                    "id": "ultracode",
+                    "label": "Ultracode",
+                    "description": "xhigh effort plus multi-agent workflow orchestration"
+                  },
+                  {
+                    "id": "ultrathink",
+                    "label": "Ultrathink"
+                  }
+                ],
+                "promptInjectedValues": ["ultrathink"]
+              },
+              {
+                "id": "fastMode",
+                "label": "Fast Mode",
+                "type": "boolean"
+              }
+            ]
+          },
+          "adapter": {
+            "claudeCode": {
+              "effortMap": {
+                "ultracode": "xhigh",
+                "ultrathink": null
+              },
+              "fixedContextWindowTokens": 1000000
+            }
+          }
+        },
+        "mythos-5-1": {
+          "capabilities": {
+            "optionDescriptors": [
+              {
+                "id": "effort",
+                "label": "Reasoning",
+                "type": "select",
+                "options": [
+                  {
+                    "id": "low",
+                    "label": "Low"
+                  },
+                  {
+                    "id": "medium",
+                    "label": "Medium"
+                  },
+                  {
+                    "id": "high",
+                    "label": "High",
+                    "isDefault": true
                   },
                   {
                     "id": "xhigh",
@@ -944,6 +1061,34 @@
           "adapter": {
             "claudeCode": {
               "minVersion": "2.1.169"
+            }
+          }
+        },
+        {
+          "slug": "claude-mythos-5-2",
+          "name": "Claude Mythos 5.2",
+          "aliases": ["mythos", "mythos-5.2", "claude-mythos-5.2"],
+          "status": "current",
+          "releasedAt": "2026-11-09",
+          "profile": "mythos-5-2",
+          "adapter": {
+            "claudeCode": {
+              "minVersion": "2.1.290",
+              "requireReported": true
+            }
+          }
+        },
+        {
+          "slug": "claude-mythos-5-1",
+          "name": "Claude Mythos 5.1",
+          "aliases": ["mythos-5.1", "claude-mythos-5.1"],
+          "status": "legacy",
+          "releasedAt": "2026-09-01",
+          "profile": "mythos-5-1",
+          "adapter": {
+            "claudeCode": {
+              "minVersion": "2.1.251",
+              "requireReported": true
             }
           }
         },

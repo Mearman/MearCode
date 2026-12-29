@@ -552,6 +552,8 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
+  /** Shown while a draft is ready whose send would also run the held queue. */
+  heldRunsBanner?: ComposerBannerStackItem | null;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
   resumeCompactionTokens: number | null;
@@ -3615,11 +3617,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       ]
     : [];
+  // An answer, an edit and a steer leave the held queue alone.
+  const steersTurn =
+    (phase === "running" || phase === "connecting") && canSteer && followUpBehavior === "steer";
+  const heldRunsBannerItems =
+    props.heldRunsBanner &&
+    hasMessageToSend &&
+    !isEditingQueuedMessage &&
+    !activePendingProgress &&
+    !steersTurn
+      ? [props.heldRunsBanner]
+      : [];
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...replyBannerItems]
+      ? [...props.bannerItems, ...heldRunsBannerItems, ...replyBannerItems]
       : [
           ...props.bannerItems,
+          ...heldRunsBannerItems,
           ...replyBannerItems,
           {
             id: "managed-runtime-mode",

@@ -1,10 +1,15 @@
-import { cliReleaseChannelOf, newestCliReleaseVersion } from "@t3tools/shared/cliRelease";
+import {
+  type CliArchivePlatformKey,
+  cliReleaseChannelOf,
+  newestCliReleaseVersion,
+} from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Schema from "effect/Schema";
 
 export const Release = Schema.Struct({
   tag_name: Schema.String,
   draft: Schema.optionalKey(Schema.Boolean),
+  assets: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String }))),
 });
 type Release = typeof Release.Type;
 
@@ -16,12 +21,18 @@ export function releasesFromFeed(feed: string): ReadonlyArray<Release> {
   );
 }
 
-/** The newest release on `currentVersion`'s channel when newer; null when current; undefined when none is listed. */
+/**
+ * The newest release on `currentVersion`'s channel when newer; null when current; undefined when none
+ * is listed. A release listed without the server's `archive` is not one it can install.
+ */
 export function newerRelease(
   currentVersion: string,
   releases: ReadonlyArray<Release>,
+  archive: CliArchivePlatformKey | undefined,
 ): string | null | undefined {
-  const version = newestCliReleaseVersion(releases, cliReleaseChannelOf(currentVersion));
+  const version = newestCliReleaseVersion(releases, cliReleaseChannelOf(currentVersion), {
+    archive,
+  });
   if (version === undefined) return undefined;
   return compareSemverVersions(version, currentVersion) > 0 ? version : null;
 }

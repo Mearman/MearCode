@@ -213,6 +213,7 @@ import {
 import { resolveComposerSendPresentation } from "./sendPresentation.ts";
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { useThreadContentInsets } from "./embedWidth.ts";
+import { HeldSendNotice } from "./QueueHoldCard.tsx";
 import { PendingUserInputCard, StopOverlay } from "./RequestCards.tsx";
 import { useBarLineBeside } from "../../ui/bottomInsets.ts";
 
@@ -1926,6 +1927,15 @@ export const Composer = memo(function Composer(props: {
       />
       {recording || transcribing ? <DictationLevelPill levels={dictation.levels} /> : null}
       {props.accessory}
+      {hasContent &&
+      props.run !== undefined &&
+      props.onSend === undefined &&
+      queuedEdit === null &&
+      !redirectsApproval &&
+      !props.run.userInput &&
+      !(controls?.busy === true && controls.canSteer && followUpBehavior === "steer") ? (
+        <HeldSendNotice target={props.threadRef} />
+      ) : null}
       {props.run?.userInput ? (
         <PendingUserInputCard
           key={props.run.userInput.requestId}

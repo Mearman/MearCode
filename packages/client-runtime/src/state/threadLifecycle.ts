@@ -16,6 +16,7 @@ import {
   shareBranchPullRequestLinks,
 } from "../threadPullRequests.ts";
 import { applyStoredTriage, queuedThreadIds } from "./commandOutbox.ts";
+import { threadKey } from "./entities.ts";
 import { type ClosedOutboxNotice, outboxNotices } from "./outboxNotices.ts";
 import { type AtomCommand, provideAtomRuntime } from "./runtime.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
@@ -154,6 +155,10 @@ export function createOptimisticThreadLifecycle<R, E>(
   );
 
   const storedAtom = streamAtom<CommandOutboxContents>((queue) => queue.stored, EMPTY_STORED);
+  /** Keys of the threads with any stored change, waiting or refused, for every environment. */
+  const storedThreadKeysAtom = Atom.make(
+    (get): ReadonlySet<string> => new Set(get(storedAtom).entries.map(threadKey)),
+  );
   /** What is stored on the device and will not be sent, for every environment. */
   const outboxNoticesAtom = Atom.make((get) => outboxNotices(get(storedAtom)));
   /** How long the device keeps the changes that wait. */
@@ -239,6 +244,7 @@ export function createOptimisticThreadLifecycle<R, E>(
     snapshotAtom,
     pendingThreadIdsAtom,
     pendingSyncAtom,
+    storedThreadKeysAtom,
     outboxNoticesAtom,
     outboxKeepingAtom,
     discardStored,

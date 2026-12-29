@@ -42,11 +42,17 @@ const EXTRA_OWNERS = [
     /^apps\/mobile\/modules\/t3-preview-tunnel\/ios\/T3SocksListener\.swift$/,
     ["@t3tools/mobile-nitro"],
   ],
+  [
+    /^apps\/mobile\/modules\/t3-native-controls\/ios\/T3RequestBlock\.swift$/,
+    ["@t3tools/mobile-nitro"],
+  ],
 ];
 const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 
 // These tests read other packages without declaring dependencies.
 const TEST_ONLY_DEPS = {
+  // Server stories connect the clients' own runtime to a real server.
+  t3: ["@t3tools/client-runtime"],
   // benchmarks/directConnection.benchmark.ts runs the client against real servers.
   "@t3tools/client-runtime": ["t3"],
   // Evals import the server's source to test its real model-facing text, and each client's search

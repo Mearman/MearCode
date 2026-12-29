@@ -380,7 +380,7 @@ describe("thread execution presentation", () => {
   ])("decides whether Resume can start with $name", ({ requests, runId, held, expected }) => {
     expect(
       canResumeThread(
-        { runtimeRequests: requests },
+        { ...v2Projection, runtimeRequests: requests },
         runId === null ? null : RunId.make(runId),
         held,
       ),

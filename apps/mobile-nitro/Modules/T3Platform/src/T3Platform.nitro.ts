@@ -160,6 +160,13 @@ export declare class T3Platform extends HybridObject {
   /** Calls `listener` with each network path change, including interface moves; `undefined` removes it. */
   setNetworkPathListener(listener: ((path: NetworkPath) => void) | undefined): void;
 
+  /**
+   * What on this device stopped a request to `address` that got no answer: `certificate`,
+   * `local-network`, or `undefined` when it is something else. `localNetwork` says that the address
+   * may be on this device's own network. Settles within about a second.
+   */
+  readRequestBlock(address: string, localNetwork: boolean): Promise<string | undefined>;
+
   /** Opens `url` with the system (Safari or the app that claims it); resolves whether it opened. */
   openURL(url: string): Promise<boolean>;
 

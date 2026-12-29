@@ -89,4 +89,54 @@ describe("compileClaudeModelSelection", () => {
       expect(unconfigured.settings).toEqual({});
     },
   );
+
+  it("compiles Mythos 5.2, Mythos 5.1, and custom mythos alias selections", () => {
+    expect(
+      compileClaudeModelSelection(
+        selection("mythos", [
+          { id: "fastMode", value: true },
+          { id: "ultracode", value: true },
+        ]),
+      ),
+    ).toMatchObject({
+      apiModelId: "claude-mythos-5-2",
+      effort: "medium",
+      settings: { fastMode: true, ultracode: true },
+      pinnedAlias: undefined,
+    });
+    expect(
+      compileClaudeModelSelection(
+        selection("claude-mythos-5-2", [{ id: "effort", value: "ultrathink" }]),
+      ),
+    ).toMatchObject({
+      apiModelId: "claude-mythos-5-2",
+      effort: "medium",
+      promptEffort: "ultrathink",
+      settings: { fastMode: false },
+    });
+    expect(
+      compileClaudeModelSelection(
+        selection("claude-mythos-5-1", [{ id: "ultracode", value: true }]),
+      ),
+    ).toMatchObject({
+      apiModelId: "claude-mythos-5-1",
+      effort: "high",
+      settings: { ultracode: true },
+    });
+    const customMythos = compileClaudeModelSelection(selection("mythos", []), {
+      models: [
+        {
+          model: {
+            slug: "mythos",
+            name: "Custom Mythos",
+            isCustom: true,
+            capabilities: { optionDescriptors: [] },
+          },
+          runtime: {},
+          compatibility: {},
+        },
+      ],
+    });
+    expect(customMythos.pinnedAlias).toBe("mythos");
+  });
 });
