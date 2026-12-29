@@ -1,4 +1,5 @@
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderModelProgramBadge } from "@t3tools/contracts/server";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
@@ -32,6 +33,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
   showInstanceBadge: boolean;
   providerBadgeText?: string | undefined;
   showNewBadge?: boolean;
+  programBadge?: ServerProviderModelProgramBadge | undefined;
   unavailable?: boolean;
   notice?: string | undefined;
   jumpLabel?: string | null;
@@ -99,6 +101,11 @@ export const ModelListRow = memo(function ModelListRow(props: {
             >
               {gt({ context: "badge on a newly added model" })`New`}
             </span>
+          ) : null}
+          {props.programBadge ? (
+            <Badge variant="outline" size="sm" data-model-program-badge="">
+              {props.programBadge.label}
+            </Badge>
           ) : null}
           {props.unavailable ? (
             <Badge variant="outline" size="sm">

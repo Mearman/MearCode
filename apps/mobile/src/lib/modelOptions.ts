@@ -12,7 +12,10 @@ import type { ModelCapabilities } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { ServerConfig as T3ServerConfig } from "@t3tools/contracts/server";
+import type {
+  ServerConfig as T3ServerConfig,
+  ServerProviderModelProgramBadge,
+} from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
 import { withStoredModelOptions } from "@t3tools/client-runtime/model-option-memory";
@@ -47,6 +50,7 @@ export type ModelOption = {
   };
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
+  readonly programBadge?: ServerProviderModelProgramBadge;
   readonly notice?: string;
   readonly isUnavailable?: boolean;
   readonly isRetired?: boolean;
@@ -498,6 +502,7 @@ function computeModelOptions(
         isHidden: !model.isCustom && hiddenModels.has(model.slug),
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
+        ...(model.programBadge ? { programBadge: model.programBadge } : {}),
         ...(model.notice ? { notice: model.notice } : {}),
         ...(updateRequired ? { providerUpdateRequired: updateRequired } : {}),
         ...(provider.subProviders?.length ? { providerSubProviders: provider.subProviders } : {}),
@@ -560,6 +565,7 @@ function computeModelOptions(
         providerBadge,
         isDefault: false,
         isLegacy: model?.isLegacy === true,
+        ...(model?.programBadge ? { programBadge: model.programBadge } : {}),
         ...(model?.notice ? { notice: model.notice } : {}),
         isRetired: !model && provider?.installed === true && provider.models.length > 0,
         ...(isModelSelectionUnavailable(config, fallbackModelSelection, projectId) ||

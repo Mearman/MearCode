@@ -469,4 +469,23 @@ describe("usage pricing", () => {
     expect(lookupRate(table, "fable")).toBeNull();
     expect(lookupRate(table, "claude-mythos-5-2")).not.toBeNull();
   });
+
+  it("prices gateway CVP and non-CVP route suffixes at the base Claude model rate", () => {
+    const table = parseRateTable({
+      "claude-sonnet-5-6": rate(3e-6, 3e-7),
+    });
+
+    expect(lookupRate(table, "claude-sonnet-5-6-cvp")).toEqual(
+      lookupRate(table, "claude-sonnet-5-6"),
+    );
+    expect(lookupRate(table, "claude-sonnet-5-6-non-cvp")).toEqual(
+      lookupRate(table, "claude-sonnet-5-6"),
+    );
+    expect(lookupRate(table, "claude-sonnet-5-6-cvp[1m]")).toEqual(
+      lookupRate(table, "claude-sonnet-5-6"),
+    );
+    expect(lookupRate(table, "claude-sonnet-5-6-non-cvp[1m]")).toEqual(
+      lookupRate(table, "claude-sonnet-5-6"),
+    );
+  });
 });

@@ -91,4 +91,35 @@ describe("buildModelOptions", () => {
       ["codex", null],
     ]);
   });
+
+  it("propagates model programBadge metadata on options", () => {
+    const badge = { label: "CVP: Defense Access", shortLabel: "CVP" };
+    const config = {
+      providers: [
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          displayName: "Claude",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [
+            {
+              slug: "claude-sonnet-5-6",
+              name: "Claude Sonnet 5.6",
+              isCustom: false,
+              programBadge: badge,
+            },
+          ],
+        },
+      ],
+      settings: {
+        providerInstances: {},
+        projectSettingsOverrides: {},
+        providerModelPreferences: {},
+      },
+    } as unknown as ServerConfig;
+
+    expect(buildModelOptions(config, null, null)[0]?.programBadge).toEqual(badge);
+  });
 });

@@ -35,6 +35,7 @@ import {
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
+import * as ClaudeProgramBadges from "../claudeProgramBadges.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import { makeClaudeSessionMove } from "../ClaudeSessionMove.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
@@ -344,6 +345,31 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                   Effect.provideService(HttpClient.HttpClient, httpClient),
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
+                ),
+              (input) =>
+                usageAccess.pipe(
+                  Effect.flatMap((allowed) =>
+                    ClaudeProgramBadges.readClaudeProgramBadges({
+                      configDir,
+                      isCustomConfigDir: Boolean(
+                        effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR?.trim(),
+                      ),
+                      version: input.version,
+                      endpointBaseUrl: input.isCustomEndpoint
+                        ? (normalizeClaudeGatewayBaseUrl(input.baseUrl) ??
+                          "https://api.anthropic.com")
+                        : "https://api.anthropic.com",
+                      isCustomEndpoint: input.isCustomEndpoint,
+                      authToken: input.authToken,
+                      apiKey: input.apiKey,
+                      oauthToken: input.oauthToken,
+                      allowSavedOAuthRead: allowed,
+                    }),
+                  ),
+                  Effect.provideService(HttpClient.HttpClient, httpClient),
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 ),
             ),
           ),

@@ -46,6 +46,7 @@ export function ModelRowContent(
       <Pressable
         accessibilityLabel={[
           props.option.label,
+          props.option.programBadge?.label,
           props.showProvider ? props.option.providerLabel : null,
           props.option.subtitle,
           props.option.notice,
@@ -106,6 +107,13 @@ export function ModelRowContent(
               <View className="rounded-md bg-foreground/[0.05] px-1.5 py-0.5">
                 <Text className="text-3xs font-t3-medium text-foreground-muted">
                   {gt({ context: "badge on an older model" })`Legacy`}
+                </Text>
+              </View>
+            ) : null}
+            {props.option.programBadge ? (
+              <View className="rounded-md bg-foreground/[0.07] px-1.5 py-0.5">
+                <Text className="text-3xs font-t3-semibold text-foreground-muted">
+                  {props.option.programBadge.label}
                 </Text>
               </View>
             ) : null}
