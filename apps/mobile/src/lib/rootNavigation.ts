@@ -25,6 +25,17 @@ export function attachRootNavigation(
   };
 }
 
+/** The thread whose page or sheet is in front, or null when none is. */
+export function shownThreadKey(): string | null {
+  if (!rootNavigationRef.isReady()) return null;
+  const params = rootNavigationRef.getCurrentRoute()?.params as
+    | { readonly environmentId?: unknown; readonly threadId?: unknown }
+    | undefined;
+  return typeof params?.environmentId === "string" && typeof params.threadId === "string"
+    ? `${params.environmentId}:${params.threadId}`
+    : null;
+}
+
 const pendingUntilReady: Array<() => void> = [];
 
 /** Runs `navigate` now if the container is ready, otherwise once it becomes ready. */

@@ -18,6 +18,7 @@ import { useScaledTextRole } from "../../features/settings/appearance/useScaledT
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 import { themeColorWithContrast } from "../../lib/mobileTheme";
+import { shownThreadKey } from "../../lib/rootNavigation";
 import type { Alert, AlertButton } from "react-native";
 import type { ConfirmDialogRequest, TextInputDialogRequest } from "./Dialog.types";
 
@@ -36,7 +37,8 @@ type DialogRequest =
   | { readonly kind: "confirm"; readonly request: ConfirmDialogRequest }
   | { readonly kind: "text-input"; readonly request: TextInputDialogRequest };
 
-type PresentedDialog = DialogRequest & { readonly id: number };
+/** `over` is the thread on screen when it opened. */
+type PresentedDialog = DialogRequest & { readonly id: number; readonly over: string | null };
 
 // App services raise dialogs before the root mounts, so the request lives in
 // the module and the Host renders whatever is current. One dialog shows at a
@@ -52,7 +54,7 @@ function setPresented(next: PresentedDialog | null) {
 
 function submitRequest(dialog: DialogRequest) {
   const replaced = presented;
-  setPresented({ ...dialog, id: ++nextPresentationId });
+  setPresented({ ...dialog, id: ++nextPresentationId, over: shownThreadKey() });
   // A replaced dialog closed without an answer, which its owner hears as a dismissal.
   if (replaced) closeUnanswered(replaced);
 }
@@ -60,6 +62,15 @@ function submitRequest(dialog: DialogRequest) {
 function closeUnanswered(dialog: DialogRequest) {
   if (dialog.kind === "alert") dialog.request.options?.onDismiss?.();
   else dialog.request.onCancel?.();
+}
+
+/** Closes a question, unanswered, once the thread it was asked over is not on screen. */
+export function closeQuestionOfLeftThread(): void {
+  const dialog = presented;
+  if (dialog === null || dialog.over === shownThreadKey()) return;
+  if (dialog.kind === "alert" && !dialog.request.choiceList) return;
+  setPresented(null);
+  closeUnanswered(dialog);
 }
 
 /** Closes the dialog only if it is still the one the action came from. */
