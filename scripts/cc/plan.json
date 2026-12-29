@@ -1,18 +1,19 @@
 {
-  "android": [],
-  "web": [
+  "android": [
     {
-      "name": "desktop4",
-      "dist": "",
-      "only": "^(339 waiting|300)",
-      "desktop": true
+      "app": "nitro",
+      "name": "405e",
+      "only": "^405 provisional",
+      "build": "52411677740"
     },
     {
-      "name": "339m",
-      "dist": "now",
-      "only": "339 model"
+      "app": "expo",
+      "name": "405e",
+      "only": "^405 provisional",
+      "build": "52411677740"
     }
   ],
+  "web": [],
   "dist": [],
   "ios": []
 }
