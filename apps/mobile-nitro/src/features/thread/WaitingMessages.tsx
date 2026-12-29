@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { CommandOutboxEntry } from "@t3tools/client-runtime/platform";
-import { outboxFailureText } from "@t3tools/client-runtime/state/outbox-notices";
+import { outboxFailureText, waitingChangeText } from "@t3tools/client-runtime/state/outbox-notices";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
@@ -29,6 +29,7 @@ export function WaitingMessages({ threadRef }: { readonly threadRef: ScopedThrea
   const theme = useTheme();
   const m = useMessages();
   const entries = useAtomValue(threadEnvironment.waitingMessagesAtom(threadRef));
+  const keeping = useAtomValue(threadEnvironment.outboxKeepingAtom);
   if (entries.length === 0) return null;
   return (
     <View layout={{ gap: 8 }}>
@@ -39,7 +40,9 @@ export function WaitingMessages({ threadRef }: { readonly threadRef: ScopedThrea
           ? m(outboxFailureText(failure))
           : entry.state === "attempted"
             ? m(msg("Checking whether it arrived"))
-            : m(msg("Waiting on this device"));
+            : keeping === "kept"
+              ? m(msg("Waiting on this device"))
+              : waitingChangeText(keeping, m).detail;
         const run = (command: typeof threadEnvironment.sendAnyway) =>
           void runAtomCommand(appAtomRegistry, command, commandId);
         return (

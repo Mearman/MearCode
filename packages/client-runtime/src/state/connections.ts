@@ -176,9 +176,10 @@ export function createEnvironmentCatalogAtoms<R, E>(
     label: "environment-catalog:remove-relay-environments",
     scheduler: commandScheduler,
     concurrency: serial,
-    execute: (_input: void) =>
+    /** The account that signed out, or undefined where it is not known. */
+    execute: (account: string | undefined) =>
       EnvironmentRegistry.EnvironmentRegistry.pipe(
-        Effect.flatMap((registry) => registry.removeRelayEnvironments()),
+        Effect.flatMap((registry) => registry.removeRelayEnvironments(account)),
       ),
   });
   const setEnabled = createRuntimeCommand(runtime, {

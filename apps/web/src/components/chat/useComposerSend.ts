@@ -152,7 +152,11 @@ import {
   fileAttachmentCapabilityBlockReason,
 } from "./composerAttachmentFiles";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
+import {
+  readEnvironmentScope,
+  readEnvironmentScopeDenied,
+  readPreparedConnection,
+} from "../../state/session";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
@@ -578,7 +582,12 @@ export function useComposerSend(input: ComposerSendInput) {
       (draftAtPress === null ||
         (draftAtPress.images.length === 0 && draftAtPress.files.length === 0));
     if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+        !(
+          canWaitOnDevice &&
+          activeEnvironmentUnavailable &&
+          !readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope)
+        )) ||
       !activeThread ||
       // Saving a queued edit is fine; steering or restarting with it starts a turn.
       (input.workspaceMissing &&

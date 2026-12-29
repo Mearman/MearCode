@@ -185,8 +185,10 @@ export function createOptimisticThreadLifecycle<R, E>(
     label: "environment-data:commands:thread:close-outbox-notice",
     run: (registry, { about, answer }) =>
       ThreadCommandQueue.use((queue) =>
-        about.type === "failed"
-          ? Effect.asVoid(queue.dismiss(about.commandId))
+        about.type !== "unreadable"
+          ? about.type === "set-aside" && answer !== "delete"
+            ? Effect.void
+            : Effect.asVoid(queue.dismiss(about.commandId))
           : queue.settleUnreadable(about.ids, answer === "delete" ? "delete" : "keep"),
       ).pipe(provideAtomRuntime(registry, runtime)),
   };

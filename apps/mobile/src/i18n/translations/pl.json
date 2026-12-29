@@ -4500,6 +4500,7 @@
   "9ac2f9a486251112": "Wątek nie został uśpiony",
   "d6a1aa0fc131f430": ["Wątek „", ["thread"], "” nie został uśpiony"],
   "e5b2930581e7109b": "Zapisana czynność nie została wysłana",
+  "f13196520f079036": ["Wiadomość do wątku „", ["thread"], "” nie została wysłana, ponieważ usunięto ", ["machine"]],
   "45a7caa9e7f712d9": "Nie można odczytać niektórych zapisanych zmian",
   "dd3ef166dae18478": [
     [

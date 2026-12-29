@@ -163,6 +163,18 @@ export const CommandOutboxEntry = Schema.Struct({
    * the entry does not give up on it before that.
    */
   inFlightUntil: Schema.optionalKey(Schema.Number),
+  /**
+   * A message whose machine left the list. It is `failed`, so that no version sends it, whatever
+   * machine has its environment id by then.
+   */
+  setAside: Schema.optionalKey(
+    Schema.Struct({
+      machine: Schema.String,
+      /** Signed out of. The message waits for this account, and nobody else is told of it. */
+      account: Schema.optionalKey(Schema.String),
+      state: Schema.Literals(["waiting", "attempted", "failed"]),
+    }),
+  ),
   /** Took the place of an attempted entry of the same kind, which may have reached the server. */
   replacedAttempted: Schema.optionalKey(Schema.Literal(true)),
   /**

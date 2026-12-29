@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { CommandOutboxEntry } from "@t3tools/client-runtime/platform";
-import { outboxFailureText } from "@t3tools/client-runtime/state/outbox-notices";
+import type { CommandOutboxEntry, OutboxKeeping } from "@t3tools/client-runtime/platform";
+import { outboxFailureText, waitingChangeText } from "@t3tools/client-runtime/state/outbox-notices";
 import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
@@ -57,6 +57,7 @@ export function WaitingMessages({
   const composerIsEmpty = useComposerDraftStore(
     (state) => !composerDraftHasUserContent(state.getComposerDraft(target)),
   );
+  const keeping = useAtomValue(threadEnvironment.outboxKeepingAtom);
   const sendAnyway = useAtomCommand(threadEnvironment.sendAnyway);
   const sendTheRest = useAtomCommand(threadEnvironment.sendTheRest);
   const takeBack = useAtomCommand(threadEnvironment.takeBack);
@@ -67,6 +68,7 @@ export function WaitingMessages({
   return (
     <WaitingMessageList
       entries={entries}
+      keeping={keeping}
       canRestore={composerIsEmpty}
       onSendAnyway={(commandId) => void sendAnyway(commandId)}
       onSendTheRest={(commandId) => void sendTheRest(commandId)}
@@ -77,12 +79,14 @@ export function WaitingMessages({
 
 export function WaitingMessageList({
   entries,
+  keeping,
   canRestore,
   onSendAnyway,
   onSendTheRest,
   onRestore,
 }: {
   readonly entries: ReadonlyArray<CommandOutboxEntry>;
+  readonly keeping: OutboxKeeping;
   /** Only into an empty composer: the text would replace what is there. */
   readonly canRestore: boolean;
   readonly onSendAnyway: (commandId: CommandId) => void;
@@ -101,7 +105,9 @@ export function WaitingMessageList({
           ? m(outboxFailureText(failure))
           : entry.state === "attempted"
             ? gt`Checking whether it arrived`
-            : gt`Waiting on this device`;
+            : keeping === "kept"
+              ? gt`Waiting on this device`
+              : waitingChangeText(keeping, m).detail;
         return (
           <li key={commandId} className="flex w-full flex-col items-end gap-1">
             <p className="max-w-[80%] rounded-2xl border border-dashed px-3 py-2 text-sm break-words whitespace-pre-wrap">

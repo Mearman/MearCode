@@ -1105,6 +1105,7 @@
   "9ac2f9a486251112": "Un fil n’a pas été reporté",
   "d6a1aa0fc131f430": ["« ", ["thread"], " » n’a pas été reporté"],
   "e5b2930581e7109b": "Une action enregistrée n’a pas été envoyée",
+  "f13196520f079036": ["Un message pour « ", ["thread"], " » n’a pas été envoyé, car ", ["machine"], " a été retiré"],
   "45a7caa9e7f712d9": "Certaines modifications enregistrées sont illisibles",
   "dd3ef166dae18478": [
     [

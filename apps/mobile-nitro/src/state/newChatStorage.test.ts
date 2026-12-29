@@ -171,7 +171,7 @@ it.effect("leaves the other entries of the shared outbox alone", () =>
       .pipe(Effect.map(({ entries }) => entries.map(({ commandId }) => commandId)));
     expect(yield* ids).toEqual(["settle", "command-first"]);
     // The app deletes a removed environment's chats itself, with their files.
-    yield* store.clearEnvironment(settle.environmentId);
+    yield* store.clearEnvironment(settle.environmentId, { machine: "Test" });
     expect(yield* ids).toEqual(["command-first"]);
   }),
 );

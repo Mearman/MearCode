@@ -66,6 +66,7 @@ import {
   stockObjection,
   targetIsActive,
   waitsBehindAnother,
+  withRenamedCommand,
 } from "./storedMessages.ts";
 import type { ThreadShellUpdate } from "./threadCommandQueue.ts";
 import * as ThreadShellUpdates from "./threadShellUpdates.ts";
@@ -470,7 +471,9 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   const asOrdinary = Effect.fnUntraced(function* (entry: CommandOutboxEntry) {
     const next = asQueuedMessage(entry, CommandId.make(yield* random.uuidV4()));
     yield* update((stored) =>
-      stored.map((other) => (other.commandId === entry.commandId ? next : other)),
+      withRenamedCommand(stored, entry.commandId, next.commandId).map((other) =>
+        other.commandId === entry.commandId ? next : other,
+      ),
     );
     attempts.delete(entry.commandId);
     return "later" as const;
@@ -540,19 +543,30 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
         command.interactionMode !== thread.interactionMode
       );
     });
+    // The first attempt set the mode, or somebody changed it since. The id stays, so that a server
+    // which has the message answers with that if the person sends it anyway.
+    if (entry.state === "attempted" && modes.length > 0) {
+      return yield* giveUp(entry, "history-lost");
+    }
+    let modesTaken = false;
     return yield* attemptSend(
       entry,
       { session, storedCommands, reached },
       (current) =>
-        Effect.forEach(modes, (command) => dispatchInSession(current, command), {
-          discard: true,
-        }).pipe(Effect.andThen(dispatchInSession(current, message)), Effect.timeout(SEND_TIMEOUT)),
+        Effect.forEach(
+          modes,
+          (command) =>
+            dispatchInSession(current, command).pipe(
+              Effect.tap(() => Effect.sync(() => (modesTaken = true))),
+            ),
+          { discard: true },
+        ).pipe(Effect.andThen(dispatchInSession(current, message)), Effect.timeout(SEND_TIMEOUT)),
       (failure) =>
         isTargeted && endedByItself(failure.reason)
           ? asOrdinary(entry)
           : fail(commandId, {
               ...failure,
-              ...(modes.length === 0
+              ...(!modesTaken
                 ? {}
                 : {
                     modesBefore: {
@@ -1099,7 +1113,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     const nextId =
       failure?.reason === "history-lost" ? commandId : CommandId.make(yield* random.uuidV4());
     yield* update((stored) =>
-      stored.map((entry) => {
+      withRenamedCommand(stored, commandId, nextId).map((entry) => {
         if (entry.commandId !== commandId || !isMessageEntry(entry)) return entry;
         const {
           failure: _failure,

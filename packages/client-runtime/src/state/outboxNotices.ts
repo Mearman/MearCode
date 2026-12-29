@@ -18,6 +18,8 @@ export interface OutboxNotice {
   readonly description: Marked;
   readonly about:
     | { readonly type: "failed"; readonly commandId: CommandId }
+    /** The text of a message whose machine was removed. It stays until the person deletes it. */
+    | { readonly type: "set-aside"; readonly commandId: CommandId }
     /** These can be deleted, and otherwise stay for a version that can read them. */
     | { readonly type: "unreadable"; readonly ids: ReadonlyArray<string> };
 }
@@ -114,11 +116,24 @@ export const outboxNotices = ({
   const ids = unreadable.every(({ kept }) => kept) ? [] : unreadable.map(({ id }) => id);
   const count = ids.length;
   return [
+    ...entries.flatMap(({ commandId, action, shown, setAside }) =>
+      setAside === undefined || setAside.account !== undefined || !("text" in action)
+        ? []
+        : [
+            {
+              id: commandId,
+              title: msg`A message for “${{ thread: shown.title ?? setAside.machine }}” was not sent, because ${{ machine: setAside.machine }} was removed`,
+              description: action.text,
+              about: { type: "set-aside" as const, commandId },
+            },
+          ],
+    ),
     ...entries.flatMap((entry) =>
       // A message is shown where it was written. Answering a notice would delete its text.
       entry.state !== "failed" ||
       entry.failure === undefined ||
       entry.local !== undefined ||
+      entry.setAside !== undefined ||
       isMessageEntry(entry)
         ? []
         : [

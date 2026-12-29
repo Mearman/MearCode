@@ -1,8 +1,15 @@
 import { expect, it } from "@effect/vitest";
-import { CommandId, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { outboxNotices } from "../state/outboxNotices.ts";
 import { fileCommandOutboxStorage, makeCommandOutboxStore } from "./commandOutboxStore.ts";
 import type { CommandOutboxEntry } from "./storedAction.ts";
 
@@ -110,7 +117,7 @@ it.effect("imports what the version before stored, once, and keeps what it canno
     expect(files.has(LEGACY)).toBe(false);
 
     // What cannot be read outlives every change, the removal of its environment included.
-    yield* store.clearEnvironment(ENVIRONMENT);
+    yield* store.clearEnvironment(ENVIRONMENT, { machine: "Laptop" });
     expect(yield* read(start())).toEqual({
       entries: [],
       unreadable: [{ id: "odd", kept: false }],
@@ -158,6 +165,44 @@ it.effect(
       yield* strict.settleUnreadable(["b"], "delete");
       expect(files.get(OUTBOX)).not.toContain("from another version");
     }),
+);
+
+it.effect("keeps a message when its machine leaves, and gives it back only to its account", () =>
+  Effect.gen(function* () {
+    const { start } = device();
+    const message = (id: string) =>
+      entry(id, {
+        action: {
+          type: "message",
+          messageId: MessageId.make(id),
+          text: id,
+          attachments: [],
+          creationSource: "web",
+        },
+      });
+    const store = start();
+    yield* store.update(() => [message("removed"), entry("settle")]);
+    yield* store.clearEnvironment(ENVIRONMENT, { machine: "Laptop" });
+    yield* store.update((stored) => [...stored, message("signed out")]);
+    yield* store.clearEnvironment(ENVIRONMENT, { machine: "Laptop", account: "a" });
+    const states = read(start()).pipe(
+      Effect.map(({ entries }) => entries.map(({ commandId, state }) => [commandId, state])),
+    );
+    expect(yield* states).toEqual([
+      ["removed", "failed"],
+      ["signed out", "failed"],
+    ]);
+    const notices = read(start()).pipe(Effect.map(outboxNotices));
+    // The text that nobody was asked about is told of, and another account's is not.
+    expect((yield* notices).map(({ description }) => description)).toEqual(["removed"]);
+
+    yield* start().restoreAccount("b");
+    yield* start().restoreAccount("a");
+    expect(yield* states).toEqual([
+      ["removed", "failed"],
+      ["signed out", "waiting"],
+    ]);
+  }),
 );
 
 it.effect("imports an entry once, also when one import has it twice", () =>

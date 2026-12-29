@@ -20,6 +20,7 @@ type MessageEntry = CommandOutboxEntry & {
 /** Whether this outbox delivers the entry as a message. One with `local` is its app's to send. */
 export const isMessageEntry = (entry: CommandOutboxEntry): entry is MessageEntry =>
   entry.local === undefined &&
+  entry.setAside === undefined &&
   (entry.action.type === "message" ||
     entry.action.type === "queued-message" ||
     entry.action.type === "steer" ||
@@ -152,6 +153,21 @@ export const asQueuedMessage = (
     cursors: [],
   };
 };
+
+/** The entries after `oldId` became `newId`, which later messages have to name as this device's. */
+export const withRenamedCommand = (
+  entries: CommandOutboxEntries,
+  oldId: CommandId,
+  newId: CommandId,
+): CommandOutboxEntries =>
+  entries.map((entry) => {
+    // The content of an attempted entry never changes.
+    if (entry.state !== "waiting" || !isMessageEntry(entry)) return entry;
+    const { action } = entry;
+    if (action.seen?.ownCommandIds.includes(oldId) !== true) return entry;
+    const ownCommandIds = action.seen.ownCommandIds.map((id) => (id === oldId ? newId : id));
+    return { ...entry, action: { ...action, seen: { ...action.seen, ownCommandIds } } };
+  });
 
 /** The refusals after which a steer or restart goes on as an ordinary message without a question. */
 export const endedByItself = (reason: string | undefined) =>

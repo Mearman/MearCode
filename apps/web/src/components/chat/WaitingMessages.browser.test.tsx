@@ -37,6 +37,7 @@ it("says what waits and why a message was not sent, and offers what can be done"
         entry("two"),
         entry("three", { state: "attempted" }),
       ]}
+      keeping="kept"
       canRestore
       onSendAnyway={press("anyway")}
       onSendTheRest={press("rest")}

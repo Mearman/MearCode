@@ -1115,6 +1115,7 @@
   "9ac2f9a486251112": "En tråd snoozades inte",
   "d6a1aa0fc131f430": ["”", ["thread"], "” snoozades inte"],
   "e5b2930581e7109b": "En sparad åtgärd skickades inte",
+  "f13196520f079036": ["Ett meddelande för ”", ["thread"], "” skickades inte eftersom ", ["machine"], " togs bort"],
   "45a7caa9e7f712d9": "Vissa sparade ändringar kan inte läsas",
   "dd3ef166dae18478": [
     [

@@ -490,6 +490,39 @@ describe("what a message was written against", () => {
       }),
   );
 
+  it.effect("a message sent again under a new id still counts as this device's own", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ replies: { one: [{ refuse: "stopped-or-held" }] } });
+      yield* h.send("one", { runtimeMode: "full-access" });
+      yield* h.send("two");
+      yield* h.show({});
+      const { entries } = yield* h.store.update((all) => all);
+      yield* h.sent;
+      yield* h.outbox.sendAnyway(entries[0]!.commandId);
+      yield* h.settle;
+      const [one, two] = yield* h.sent;
+      expect(one!.commandId).not.toBe(entries[0]!.commandId);
+      // The server refuses the second for the first one's mode unless that is named as seen.
+      expect(two).toMatchObject({ text: "two", seen: { ownCommandIds: [one!.commandId] } });
+    }),
+  );
+
+  it.effect("raises no mode on stock when it repeats a message whose reply was lost", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({
+        stock: true,
+        replies: { "thread.runtime-mode.set": ["lose"] },
+      });
+      yield* h.send("one", { runtimeMode: "full-access" });
+      yield* h.show({}, "live", { settle: false });
+      const { entries } = yield* h.store.update((all) => all);
+      yield* h.outbox.sendAnyway(entries[0]!.commandId);
+      yield* h.settle;
+      expect(texts(yield* h.sent)).toEqual(["thread.runtime-mode.set"]);
+      expect(yield* h.stored).toEqual([["one", "failed", "history-lost"]]);
+    }),
+  );
+
   it.effect("asks on stock after a Stop or a change of mode elsewhere, and sends nothing", () =>
     Effect.gen(function* () {
       const stopped = yield* makeHarness({ stock: true, row: working });

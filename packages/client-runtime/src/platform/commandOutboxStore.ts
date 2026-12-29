@@ -74,11 +74,15 @@ export interface CommandOutboxStoreShape {
   ) => Effect.Effect<void, CommandOutboxStorageError>;
   /**
    * For an environment that a person removed. Entries that cannot be read stay, and so do those
-   * with `local`: their app removes them, with the files they own.
+   * with `local`: their app removes them, with the files they own. Messages are set aside with
+   * their text, for `account` if the machine left because that account signed out.
    */
   readonly clearEnvironment: (
     environmentId: EnvironmentId,
+    left: { readonly machine: string; readonly account?: string | undefined },
   ) => Effect.Effect<void, CommandOutboxStorageError>;
+  /** Puts back what waited when the account signed out. */
+  readonly restoreAccount: (account: string) => Effect.Effect<void, CommandOutboxStorageError>;
   /** Emits when another writer, such as another tab, changed what is stored. */
   readonly changes: Stream.Stream<void>;
   /** Emits after a change of the store that bypasses the outbox. */
@@ -468,12 +472,34 @@ export function makeCommandOutboxStore(
           }),
         )
         .pipe(Effect.andThen(announceRewrite)),
-    clearEnvironment: (environmentId) =>
+    clearEnvironment: (environmentId, { machine, account }) =>
       update((entries) => {
         const isCleared = (entry: CommandOutboxEntry) =>
-          entry.environmentId === environmentId && entry.local === undefined;
-        return entries.some(isCleared) ? entries.filter((entry) => !isCleared(entry)) : entries;
+          entry.environmentId === environmentId &&
+          entry.local === undefined &&
+          entry.setAside === undefined;
+        if (!entries.some(isCleared)) return entries;
+        return entries.flatMap((entry): CommandOutboxEntries => {
+          if (!isCleared(entry)) return [entry];
+          if (!("text" in entry.action)) return [];
+          const setAside = {
+            machine,
+            state: entry.state,
+            ...(account === undefined ? {} : { account }),
+          };
+          return [{ ...entry, state: "failed", setAside }];
+        });
       }).pipe(Effect.andThen(announceRewrite)),
+    restoreAccount: (account) =>
+      update((entries) =>
+        entries.some((entry) => entry.setAside?.account === account)
+          ? entries.map((entry) => {
+              if (entry.setAside?.account !== account) return entry;
+              const { setAside, ...rest } = entry;
+              return { ...rest, state: setAside.state };
+            })
+          : entries,
+      ).pipe(Effect.andThen(announceRewrite)),
     newestReached: (environmentId) => newest.get(environmentId),
     recordReached,
   };

@@ -35,6 +35,7 @@ import { connectionAtomRuntime, relayAtomRuntime } from "../connection/runtime.t
 import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { markStartupPhase } from "../platform/startupTrace.ts";
 import { environmentCatalog } from "./environments.ts";
+import { nitroCommandOutboxStore } from "./commandOutboxStore.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { forgetRelayAccount, rememberRelayAccount } from "./relaySessionRestore.ts";
 
@@ -158,6 +159,8 @@ function activate(): void {
     },
   );
   appAtomRegistry.set(cloudAccountAtom, { userId: user.id, email: user.primaryEmail ?? null });
+  // Its messages stay stored if this fails, and the next start tries again.
+  void Effect.runPromise(Effect.ignore(nitroCommandOutboxStore.restoreAccount(user.id)));
 }
 
 function deactivate(): void {
@@ -223,11 +226,16 @@ const resetRelayTokenCache = createRuntimeCommand(connectionAtomRuntime, {
 export async function signOutOfConnect(): Promise<void> {
   // Before the session ends, so the relay stops pushing to this device.
   await unregisterPushDevice(readRelayClerkToken).catch(() => undefined);
+  const accountId = appAtomRegistry.get(cloudAccountAtom)?.userId;
   deactivate();
-  for (const command of [environmentCatalog.removeRelayEnvironments, resetRelayTokenCache]) {
-    const result = await runAtomCommand(appAtomRegistry, command, undefined);
-    if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-  }
+  const removed = await runAtomCommand(
+    appAtomRegistry,
+    environmentCatalog.removeRelayEnvironments,
+    accountId,
+  );
+  if (removed._tag !== "Success") throw squashAtomCommandFailure(removed);
+  const reset = await runAtomCommand(appAtomRegistry, resetRelayTokenCache, undefined);
+  if (reset._tag !== "Success") throw squashAtomCommandFailure(reset);
   await nativeClerk().signOut();
 }
 
