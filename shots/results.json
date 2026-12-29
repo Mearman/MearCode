@@ -1,0 +1,22 @@
+[
+  {
+    "name": "405 expo/iOS: a thread set to open at the last user message shows the newest message held back, then opens at that message",
+    "ok": true,
+    "detail": "{\"mine\":[138.66658560434962,50],\"height\":1144.3332316080728}"
+  },
+  {
+    "name": "405 expo/iOS: with the machine offline, a thread that was never opened shows its title and newest message",
+    "ok": true,
+    "detail": "[\"Done · Retrying connection…\",\"Copy message link\"]"
+  },
+  {
+    "name": "405 expo/iOS: a message link to the newest reply lands on it",
+    "ok": true,
+    "detail": "[647.3333740234375,74,874]"
+  },
+  {
+    "name": "405 expo/iOS: selected text in the provisional row offers no quoting",
+    "ok": true,
+    "detail": "{\"held\":[\"Copy message link\",\"Copy\",\"Copy\",\"Copy as Markdown\",\"Copy as Markdown\"],\"loaded\":[\"Copy message\",\"Copy message link\",\"Copy message\",\"Copy message link\",\"Share response\",\"Copy message\",\"Copy message link\",\"Copy message\",\"Copy message link\",\"Share response\",\"Copy message\",\"Copy message link\",\"Copy message\",\"Copy message link\",\"Share response\",\"Copy\",\"Copy\",\"Copy as Markdown\",\"Copy as Markdown\"]}"
+  }
+]

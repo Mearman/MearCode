@@ -1,0 +1,37 @@
+Application | T3 Code |  | 0,0,402,874 | 
+Button | Settings |  | 16,62,44,44 | 
+Heading | Chat |  | 180,73,43,22 | 
+StaticText | While the agent is running |  | 25,130,173,19 | 
+StaticText | While the agent is running |  | 25,130,173,19 | 
+GenericElement | Queue | radio button, unchecked | 18,156,367,86 | 
+GenericElement | Steer | radio button, checked | 18,243,367,87 | 
+StaticText | Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending. |  | 18,340,367,57 | 
+StaticText | Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending. |  | 18,340,367,57 | 
+StaticText | Opening threads |  | 25,419,110,19 | 
+StaticText | Opening threads |  | 25,419,110,19 | 
+StaticText | Open threads at your last message |  | 32,456,252,23 | 
+StaticText | Open threads at your last message |  | 32,456,252,23 | 
+StaticText | Show your last message at the top with the reply below it, instead of jumping to the end. |  | 32,482,266,57 | 
+StaticText | Show your last message at the top with the reply below it, instead of jumping to the end. |  | 32,482,266,57 | 
+CheckBox | Open threads at your last message | 1 | 308,483,63,28 | 
+StaticText | Save threads before you open them |  | 32,561,258,23 | 
+StaticText | Save threads before you open them |  | 32,561,258,23 | 
+StaticText | Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data. |  | 32,588,266,76 | 
+StaticText | Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data. |  | 32,588,266,76 | 
+CheckBox | Save threads before you open them | 0 | 308,598,63,28 | 
+StaticText | Attachments |  | 25,695,85,19 | 
+StaticText | Attachments |  | 25,695,85,19 | 
+StaticText | Resize image attachments |  | 32,732,191,23 | 
+StaticText | Resize image attachments |  | 32,732,191,23 | 
+StaticText | Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. |  | 32,759,266,95 | 
+StaticText | Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. |  | 32,759,266,95 | 
+CheckBox | Resize image attachments | 1 | 308,779,63,28 | 
+StaticText | Feedback |  | 25,886,65,19 | 
+StaticText | Feedback |  | 25,886,65,19 | 
+StaticText | Streaming haptics |  | 32,923,131,23 | 
+StaticText | Streaming haptics |  | 32,923,131,23 | 
+CheckBox | Streaming haptics | 0 | 308,931,63,28 | 
+StaticText | Vibrate while replies stream in. |  | 32,949,266,19 | 
+StaticText | Vibrate while replies stream in. |  | 32,949,266,19 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 

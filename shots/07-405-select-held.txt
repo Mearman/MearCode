@@ -1,0 +1,30 @@
+Application | T3 Code |  | 0,0,402,874 | 
+Button | Chats |  | 16,62,44,44 | 
+Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+Button | Terminal |  | 223,66,45,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Open files |  | 338,66,44,36 | 
+StaticText | Done · Loading messages… |  | 72,88,114,14 | 
+GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 18,548,367,96 | 
+GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,648,367,73 | 
+Button | Copy message link |  | 20,723,28,28 | 
+StaticText | 7:53 PM |  | 51,728,51,17 | 
+StaticText | 7:53 PM |  | 51,728,51,17 | 
+Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+Button | Add attachment |  | 12,788,44,44 | 
+TextArea | Ask anything |  | 60,792,217,36 | 
+Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+Button | Send |  | 346,788,44,44 | disabled
+GenericElement | Copy |  | 25,613,68,44 | 
+StaticText | Copy |  | 41,626,36,18 | 
+GenericElement | Copy as Markdown |  | 93,613,163,44 | 
+StaticText | Copy as Markdown |  | 109,626,131,18 | 
+GenericElement | Look Up |  | 255,613,89,44 | 
+StaticText | Look Up |  | 271,626,57,18 | 
+Button | Back |  | -10,617,36,36 | 
+Button | Forward |  | 342,617,36,36 | 

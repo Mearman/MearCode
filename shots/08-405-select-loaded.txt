@@ -1,0 +1,73 @@
+Application | T3 Code |  | 0,0,402,874 | 
+Button | Chats |  | 16,62,44,44 | 
+Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+Button | Terminal |  | 223,66,45,36 | 
+Button | Git controls |  | 283,66,39,36 | 
+Button | Open files |  | 338,66,44,36 | 
+StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+GenericElement | OLDER-AWAY what does the parser do? [[eval:stream:200:0]] |  | 82,-1531,294,50 | 
+StaticText | 7:53 PM |  | 271,-1466,51,17 | 
+StaticText | 7:53 PM |  | 271,-1466,51,17 | 
+GenericElement | Copy message |  | 325,-1471,28,28 | 
+Button | Copy message link |  | 356,-1471,28,28 | 
+Heading | Part 1 |  | 18,-1430,367,30 | 
+GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module. |  | 18,-1397,367,166 | 
+GenericElement | it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed. |  | 18,-1228,367,166 | 
+GenericElement | the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the. |  | 18,-1059,367,166 | 
+GenericElement | before what safe edits test of is then focused summary change file the short the the runs a why reads. |  | 18,-890,367,74 | 
+Button | Copy message |  | 20,-815,28,28 | 
+Button | Copy message link |  | 51,-815,28,28 | 
+Button | Share response |  | 83,-813,24,24 | 
+Button | Fork from this response |  | 111,-813,24,24 | 
+StaticText | 7:53 PM |  | 139,-809,51,17 | 
+StaticText | 7:53 PM |  | 139,-809,51,17 | 
+GenericElement | Question 2 of AWAY. [[eval:stream:200:0]] |  | 82,-763,294,50 | 
+StaticText | 7:53 PM |  | 271,-697,51,17 | 
+StaticText | 7:53 PM |  | 271,-697,51,17 | 
+GenericElement | Copy message |  | 325,-702,28,28 | 
+Button | Copy message link |  | 356,-702,28,28 | 
+Heading | Part 1 |  | 18,-661,367,30 | 
+GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 18,-628,367,166 | 
+GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and. |  | 18,-459,367,166 | 
+GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module. |  | 18,-290,367,166 | 
+GenericElement | it changed the the before what safe edits test of is then focused summary change file the short the the. |  | 18,-121,367,74 | 
+Button | Copy message |  | 20,-46,28,28 | 
+Button | Copy message link |  | 51,-46,28,28 | 
+Button | Share response |  | 83,-44,24,24 | 
+Button | Fork from this response |  | 111,-44,24,24 | 
+StaticText | 7:53 PM |  | 139,-41,51,17 | 
+StaticText | 7:53 PM |  | 139,-41,51,17 | 
+GenericElement | Question 3 of AWAY. [[eval:stream:200:0]] |  | 82,6,294,50 | 
+StaticText | 7:53 PM |  | 271,72,51,17 | 
+StaticText | 7:53 PM |  | 271,72,51,17 | 
+GenericElement | Copy message |  | 325,66,28,28 | 
+Button | Copy message link |  | 356,66,28,28 | 
+Heading | Part 1 |  | 18,107,367,30 | 
+GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs. |  | 18,140,367,166 | 
+GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why. |  | 18,309,367,166 | 
+GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 18,478,367,166 | 
+GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,647,367,74 | 
+Button | Copy message |  | 20,723,28,28 | 
+Button | Copy message link |  | 51,723,28,28 | 
+Button | Share response |  | 83,724,24,24 | 
+Button | Fork from this response |  | 111,724,24,24 | 
+StaticText | 7:53 PM |  | 139,728,51,17 | 
+StaticText | 7:53 PM |  | 139,728,51,17 | 
+Slider | Vertical scroll bar, 4 pages | 100% | 369,232,30,580 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+Slider | Vertical scroll bar, 4 pages | 100% | 369,232,30,580 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+Button | Add attachment |  | 12,788,44,44 | 
+TextArea | Ask anything |  | 60,792,217,36 | 
+Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+Button | Send |  | 346,788,44,44 | disabled
+GenericElement | Cite |  | 39,613,60,44 | 
+StaticText | Cite |  | 55,626,28,18 | 
+GenericElement | Copy |  | 99,613,68,44 | 
+StaticText | Copy |  | 115,626,36,18 | 
+GenericElement | Copy as Markdown |  | 167,613,163,44 | 
+StaticText | Copy as Markdown |  | 183,626,131,18 | 
+Button | Back |  | 4,617,36,36 | 
+Button | Forward |  | 328,617,36,36 | 

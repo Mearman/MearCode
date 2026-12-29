@@ -1,0 +1,381 @@
+SIMULATOR iPhone 17 Pro com.apple.CoreSimulator.SimRuntime.iOS-26-5
+SERVER ready
+
+##### 405 at the last user message
+AXE tap 1 Error: The input was refused. No input was sent.
+AXE tap 2 Error: The input was refused. No input was sent.
+AXE tap 3 Error: The input was refused. No input was sent.
+AXE tap 4 Error: The input was refused. No input was sent.
+AXE tap 5 Error: The input was refused. No input was sent.
+AXE tap 6 Error: The input was refused. No input was sent.
+AXE tap 7 Error: The input was refused. No input was sent.
+AXE tap 8 Error: The input was refused. No input was sent.
+AXE tap 9 Error: The input was refused. No input was sent.
+AXE tap 10 Error: The input was refused. No input was sent.
+AXE tap 1 Error: The input was refused. No input was sent.
+AXE tap 2 Error: The input was refused. No input was sent.
+== 01-405-last-message-setting
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Settings |  | 16,62,44,44 | 
+   Heading | Chat |  | 180,73,43,22 | 
+   StaticText | While the agent is running |  | 25,130,173,19 | 
+   StaticText | While the agent is running |  | 25,130,173,19 | 
+   GenericElement | Queue | radio button, unchecked | 18,156,367,86 | 
+   GenericElement | Steer | radio button, checked | 18,243,367,87 | 
+   StaticText | Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending. |  | 18,340,367,57 | 
+   StaticText | Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending. |  | 18,340,367,57 | 
+   StaticText | Opening threads |  | 25,419,110,19 | 
+   StaticText | Opening threads |  | 25,419,110,19 | 
+   StaticText | Open threads at your last message |  | 32,456,252,23 | 
+   StaticText | Open threads at your last message |  | 32,456,252,23 | 
+   StaticText | Show your last message at the top with the reply below it, instead of jumping to the end. |  | 32,482,266,57 | 
+   StaticText | Show your last message at the top with the reply below it, instead of jumping to the end. |  | 32,482,266,57 | 
+   CheckBox | Open threads at your last message | 1 | 308,483,63,28 | 
+   StaticText | Save threads before you open them |  | 32,561,258,23 | 
+   StaticText | Save threads before you open them |  | 32,561,258,23 | 
+   StaticText | Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data. |  | 32,588,266,76 | 
+   StaticText | Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data. |  | 32,588,266,76 | 
+   CheckBox | Save threads before you open them | 0 | 308,598,63,28 | 
+   StaticText | Attachments |  | 25,695,85,19 | 
+   StaticText | Attachments |  | 25,695,85,19 | 
+   StaticText | Resize image attachments |  | 32,732,191,23 | 
+   StaticText | Resize image attachments |  | 32,732,191,23 | 
+   StaticText | Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. |  | 32,759,266,95 |
+   StaticText | Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. |  | 32,759,266,95 |
+   CheckBox | Resize image attachments | 1 | 308,779,63,28 | 
+   StaticText | Feedback |  | 25,886,65,19 | 
+   StaticText | Feedback |  | 25,886,65,19 | 
+   StaticText | Streaming haptics |  | 32,923,131,23 | 
+   StaticText | Streaming haptics |  | 32,923,131,23 | 
+   CheckBox | Streaming haptics | 0 | 308,931,63,28 | 
+   StaticText | Vibrate while replies stream in. |  | 32,949,266,19 | 
+   StaticText | Vibrate while replies stream in. |  | 32,949,266,19 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,841,278,30 | 
+== 02-405-mine-held
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Opens at my message, Actions Menu |  | 72,66,97,22 | 
+   Button | Terminal |  | 223,66,45,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | Done · Loading messages… |  | 72,88,114,14 | 
+   GenericElement | …it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what sa
+   Button | Copy message link |  | 20,723,28,28 | 
+   StaticText | 7:47 PM |  | 51,728,51,17 | 
+   StaticText | 7:47 PM |  | 51,728,51,17 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Send |  | 346,788,44,44 | disabled
+== 03-405-mine-loaded
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Opens at my message, Actions Menu |  | 72,66,97,22 | 
+   Button | Terminal |  | 223,66,45,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+   Heading | Part 1 |  | 18,-1819,367,30 | 
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed
+   GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the be
+   GenericElement | it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what saf
+   GenericElement | the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits tes
+   Button | Copy message |  | 20,-943,28,28 | 
+   Button | Copy message link |  | 51,-943,28,28 | 
+   Button | Share response |  | 83,-941,24,24 | 
+   Button | Fork from this response |  | 111,-941,24,24 | 
+   StaticText | 7:47 PM |  | 139,-938,51,17 | 
+   StaticText | 7:47 PM |  | 139,-938,51,17 | 
+   GenericElement | Question 3 of MINE. [[eval:stream:300:0]] |  | 82,-891,294,50 | 
+   StaticText | 7:47 PM |  | 271,-825,51,17 | 
+   StaticText | 7:47 PM |  | 271,-825,51,17 | 
+   GenericElement | Copy message |  | 325,-831,28,28 | 
+   Button | Copy message link |  | 356,-831,28,28 | 
+   Heading | Part 1 |  | 18,-790,367,30 | 
+   GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes an
+   GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent m
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed
+   GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the be
+   Button | Copy message |  | 20,87,28,28 | 
+   Button | Copy message link |  | 51,87,28,28 | 
+   Button | Share response |  | 83,88,24,24 | 
+   Button | Fork from this response |  | 111,88,24,24 | 
+   StaticText | 7:47 PM |  | 139,92,51,17 | 
+   StaticText | 7:47 PM |  | 139,92,51,17 | 
+   GenericElement | Question 4 of MINE. [[eval:stream:300:0]] |  | 82,139,294,50 | 
+   StaticText | 7:47 PM |  | 271,204,51,17 | 
+   StaticText | 7:47 PM |  | 271,204,51,17 | 
+   GenericElement | Copy message |  | 325,199,28,28 | 
+   Button | Copy message link |  | 356,199,28,28 | 
+   Heading | Part 1 |  | 18,240,367,30 | 
+   GenericElement | file the short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why 
+   GenericElement | short the the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and
+   GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes an
+   GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent m
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   Button | Copy message |  | 20,1116,28,28 | 
+   Button | Copy message link |  | 51,1116,28,28 | 
+   Button | Share response |  | 83,1118,24,24 | 
+   Button | Fork from this response |  | 111,1118,24,24 | 
+   StaticText | 7:47 PM |  | 139,1122,51,17 | 
+   StaticText | 7:47 PM |  | 139,1122,51,17 | 
+   Slider | Vertical scroll bar, 6 pages | 86% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 6 pages | 86% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Scroll to end |  | 182,732,39,39 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Send |  | 346,788,44,44 | disabled
+PASS 405 expo/iOS: a thread set to open at the last user message shows the newest message held back, then opens at that message | {"mine":[138.66658560434962,50],"height":1144.3332316080728}
+
+##### 405 offline, links and quoting
+== 04-405-offline
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,140,22 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | Done · Retrying connection… |  | 72,88,157,14 | 
+   GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 18,548,367,
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,648,367,73 | 
+   Button | Copy message link |  | 20,723,28,28 | 
+   StaticText | 7:53 PM |  | 51,728,51,17 | 
+   StaticText | 7:53 PM |  | 51,728,51,17 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Queue |  | 346,788,44,44 | disabled
+PASS 405 expo/iOS: with the machine offline, a thread that was never opened shows its title and newest message | ["Done · Retrying connection…","Copy message link"]
+== 05-405-link-held
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Terminal |  | 223,66,45,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | Done · Loading messages… |  | 72,88,114,14 | 
+   GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 18,548,367,
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,648,367,73 | 
+   Button | Copy message link |  | 20,723,28,28 | 
+   StaticText | 7:53 PM |  | 51,728,51,17 | 
+   StaticText | 7:53 PM |  | 51,728,51,17 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Send |  | 346,788,44,44 | disabled
+== 06-405-link-loaded
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Terminal |  | 223,66,45,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+   GenericElement | OLDER-AWAY what does the parser do? [[eval:stream:200:0]] |  | 82,-1531,294,50 | 
+   StaticText | 7:53 PM |  | 271,-1466,51,17 | 
+   StaticText | 7:53 PM |  | 271,-1466,51,17 | 
+   GenericElement | Copy message |  | 325,-1471,28,28 | 
+   Button | Copy message link |  | 356,-1471,28,28 | 
+   Heading | Part 1 |  | 18,-1430,367,30 | 
+   GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the be
+   GenericElement | it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what saf
+   GenericElement | the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits tes
+   GenericElement | before what safe edits test of is then focused summary change file the short the the runs a why reads. |  | 18,-890,367,74 | 
+   Button | Copy message |  | 20,-815,28,28 | 
+   Button | Copy message link |  | 51,-815,28,28 | 
+   Button | Share response |  | 83,-813,24,24 | 
+   Button | Fork from this response |  | 111,-813,24,24 | 
+   StaticText | 7:53 PM |  | 139,-809,51,17 | 
+   StaticText | 7:53 PM |  | 139,-809,51,17 | 
+   GenericElement | Question 2 of AWAY. [[eval:stream:200:0]] |  | 82,-763,294,50 | 
+   StaticText | 7:53 PM |  | 271,-697,51,17 | 
+   StaticText | 7:53 PM |  | 271,-697,51,17 | 
+   GenericElement | Copy message |  | 325,-702,28,28 | 
+   Button | Copy message link |  | 356,-702,28,28 | 
+   Heading | Part 1 |  | 18,-661,367,30 | 
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed
+   GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the be
+   GenericElement | it changed the the before what safe edits test of is then focused summary change file the short the the. |  | 18,-121,367,74 | 
+   Button | Copy message |  | 20,-46,28,28 | 
+   Button | Copy message link |  | 51,-46,28,28 | 
+   Button | Share response |  | 83,-44,24,24 | 
+   Button | Fork from this response |  | 111,-44,24,24 | 
+   StaticText | 7:53 PM |  | 139,-41,51,17 | 
+   StaticText | 7:53 PM |  | 139,-41,51,17 | 
+   GenericElement | Question 3 of AWAY. [[eval:stream:200:0]] |  | 82,6,294,50 | 
+   StaticText | 7:53 PM |  | 271,72,51,17 | 
+   StaticText | 7:53 PM |  | 271,72,51,17 | 
+   GenericElement | Copy message |  | 325,66,28,28 | 
+   Button | Copy message link |  | 356,66,28,28 | 
+   Heading | Part 1 |  | 18,107,367,30 | 
+   GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes an
+   GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent m
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,647,367,74 | 
+   Button | Copy message |  | 20,723,28,28 | 
+   Button | Copy message link |  | 51,723,28,28 | 
+   Button | Share response |  | 83,724,24,24 | 
+   Button | Fork from this response |  | 111,724,24,24 | 
+   StaticText | 7:53 PM |  | 139,728,51,17 | 
+   StaticText | 7:53 PM |  | 139,728,51,17 | 
+   Slider | Vertical scroll bar, 4 pages | 100% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 4 pages | 100% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Send |  | 346,788,44,44 | disabled
+PASS 405 expo/iOS: a message link to the newest reply lands on it | [647.3333740234375,74,874]
+AXE touch 1 Error: The input was refused. No input was sent.
+AXE touch 2 Error: The input was refused. No input was sent.
+AXE touch 3 Error: The input was refused. No input was sent.
+AXE touch 4 Error: The input was refused. No input was sent.
+AXE touch 5 Error: The input was refused. No input was sent.
+== 07-405-select-held
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Terminal |  | 223,66,45,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | Done · Loading messages… |  | 72,88,114,14 | 
+   GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 18,548,367,
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,648,367,73 | 
+   Button | Copy message link |  | 20,723,28,28 | 
+   StaticText | 7:53 PM |  | 51,728,51,17 | 
+   StaticText | 7:53 PM |  | 51,728,51,17 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Send |  | 346,788,44,44 | disabled
+   GenericElement | Copy |  | 25,613,68,44 | 
+   StaticText | Copy |  | 41,626,36,18 | 
+   GenericElement | Copy as Markdown |  | 93,613,163,44 | 
+   StaticText | Copy as Markdown |  | 109,626,131,18 | 
+   GenericElement | Look Up |  | 255,613,89,44 | 
+   StaticText | Look Up |  | 271,626,57,18 | 
+   Button | Back |  | -10,617,36,36 | 
+   Button | Forward |  | 342,617,36,36 | 
+AXE touch 1 Error: The input was refused. No input was sent.
+AXE touch 2 Error: The input was refused. No input was sent.
+AXE touch 3 Error: The input was refused. No input was sent.
+AXE touch 4 Error: The input was refused. No input was sent.
+AXE touch 5 Error: The input was refused. No input was sent.
+AXE touch 6 Error: The input was refused. No input was sent.
+AXE touch 7 Error: The input was refused. No input was sent.
+AXE touch 8 Error: The input was refused. No input was sent.
+AXE touch 9 Error: The input was refused. No input was sent.
+AXE touch 10 Error: The input was refused. No input was sent.
+AXE touch 11 Error: Input stopped. Some input may have been sent; it was not repeated. Read the screen before trying again.
+== 08-405-select-loaded
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Terminal |  | 223,66,45,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | acme-app · Machine A |  | 72,88,120,14 | 
+   GenericElement | OLDER-AWAY what does the parser do? [[eval:stream:200:0]] |  | 82,-1531,294,50 | 
+   StaticText | 7:53 PM |  | 271,-1466,51,17 | 
+   StaticText | 7:53 PM |  | 271,-1466,51,17 | 
+   GenericElement | Copy message |  | 325,-1471,28,28 | 
+   Button | Copy message link |  | 356,-1471,28,28 | 
+   Heading | Part 1 |  | 18,-1430,367,30 | 
+   GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the be
+   GenericElement | it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what saf
+   GenericElement | the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the before what safe edits tes
+   GenericElement | before what safe edits test of is then focused summary change file the short the the runs a why reads. |  | 18,-890,367,74 | 
+   Button | Copy message |  | 20,-815,28,28 | 
+   Button | Copy message link |  | 51,-815,28,28 | 
+   Button | Share response |  | 83,-813,24,24 | 
+   Button | Fork from this response |  | 111,-813,24,24 | 
+   StaticText | 7:53 PM |  | 139,-809,51,17 | 
+   StaticText | 7:53 PM |  | 139,-809,51,17 | 
+   GenericElement | Question 2 of AWAY. [[eval:stream:200:0]] |  | 82,-763,294,50 | 
+   StaticText | 7:53 PM |  | 271,-697,51,17 | 
+   StaticText | 7:53 PM |  | 271,-697,51,17 | 
+   GenericElement | Copy message |  | 325,-702,28,28 | 
+   Button | Copy message link |  | 356,-702,28,28 | 
+   Heading | Part 1 |  | 18,-661,367,30 | 
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed
+   GenericElement | agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module it changed the the be
+   GenericElement | it changed the the before what safe edits test of is then focused summary change file the short the the. |  | 18,-121,367,74 | 
+   Button | Copy message |  | 20,-46,28,28 | 
+   Button | Copy message link |  | 51,-46,28,28 | 
+   Button | Share response |  | 83,-44,24,24 | 
+   Button | Fork from this response |  | 111,-44,24,24 | 
+   StaticText | 7:53 PM |  | 139,-41,51,17 | 
+   StaticText | 7:53 PM |  | 139,-41,51,17 | 
+   GenericElement | Question 3 of AWAY. [[eval:stream:200:0]] |  | 82,6,294,50 | 
+   StaticText | 7:53 PM |  | 271,72,51,17 | 
+   StaticText | 7:53 PM |  | 271,72,51,17 | 
+   GenericElement | Copy message |  | 325,66,28,28 | 
+   Button | Copy message link |  | 356,66,28,28 | 
+   Heading | Part 1 |  | 18,107,367,30 | 
+   GenericElement | the runs a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes an
+   GenericElement | a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent m
+   GenericElement | reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and writes and agent module 
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,647,367,74 | 
+   Button | Copy message |  | 20,723,28,28 | 
+   Button | Copy message link |  | 51,723,28,28 | 
+   Button | Share response |  | 83,724,24,24 | 
+   Button | Fork from this response |  | 111,724,24,24 | 
+   StaticText | 7:53 PM |  | 139,728,51,17 | 
+   StaticText | 7:53 PM |  | 139,728,51,17 | 
+   Slider | Vertical scroll bar, 4 pages | 100% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 4 pages | 100% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Send |  | 346,788,44,44 | disabled
+   GenericElement | Cite |  | 39,613,60,44 | 
+   StaticText | Cite |  | 55,626,28,18 | 
+   GenericElement | Copy |  | 99,613,68,44 | 
+   StaticText | Copy |  | 115,626,36,18 | 
+   GenericElement | Copy as Markdown |  | 167,613,163,44 | 
+   StaticText | Copy as Markdown |  | 183,626,131,18 | 
+   Button | Back |  | 4,617,36,36 | 
+   Button | Forward |  | 328,617,36,36 | 
+PASS 405 expo/iOS: selected text in the provisional row offers no quoting | {"held":["Copy message link","Copy","Copy","Copy as Markdown","Copy as Markdown"],"loaded":["Copy message","Copy message link","Copy message","Copy message link","Share response","Copy message","Copy message link","Copy message","Copy message link","Share response","Copy message","Copy message link","Copy message","Copy message link","Share response","Copy","Copy","Copy as Markdown","Copy as Markdown"]}
+
+===== 4 passed, 0 failed
