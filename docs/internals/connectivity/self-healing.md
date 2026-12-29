@@ -92,7 +92,7 @@ The original goes into a fork table (#155) in the same transaction as the change
 - **Only finished records come back.** An original that is running, queued, pending or open stays a copy to read, and so do provider sessions, provider threads and anything that SR2 renumbered. A run comes back with its finished records, or not at all. So putting back starts and resumes nothing. A turn that was set aside does not come back once the thread is rewound past it, by a person or by the agent, since only the turns still in the thread are marked as rolled back.
 - **The agent still remembers a turn that was set aside.** So a rewind or a fork to a point before it also counts the turns set aside, from what their originals still tell, when it finds where to cut the agent's conversation. If the place of one of them cannot be read, the agent's adapter is told that the turn is there but not where, and it alone decides, since most can cut by the turn that is kept. One that cannot must refuse, or the agent would keep the turn. A refused rewind changes no file, and a refused fork starts from the stored history.
 - **The user can still go back to a turn that was set aside,** as long as its run is there. The thread no longer holds the turn, so the heal names it on its attempt. That tells a client that the agent has such a turn, and in which conversation, before it offers the rewind. An attempt that names no turn never had one.
-- Each build tries an original once. The try counts only after it is saved.
+- Each build tries an original once. A build is named by its version and the source it was made from, so another build of the same version tries again. The try counts only after it is saved.
 
 ### Report
 
