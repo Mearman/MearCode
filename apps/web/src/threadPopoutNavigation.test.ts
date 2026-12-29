@@ -7,8 +7,10 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
+import { createElement, Fragment } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
+import { __setClientSettingsForTests } from "./hooks/useSettings";
 import { installThreadPopoutNavigation } from "./threadPopoutNavigation";
 import { type ThreadPopout, useThreadPopoutStore } from "./threadPopoutStore";
 
@@ -18,14 +20,9 @@ const threadRef = {
 };
 const detachedPath = "/home/detached";
 const reveal = vi.fn<(name: string) => Promise<boolean>>();
-let settings = DEFAULT_CLIENT_SETTINGS;
-
-vi.mock("./hooks/useSettings", () => ({ getClientSettings: () => settings }));
-vi.mock("./lib/assistantCitationNavigation", () => ({ assistantCitationFromLocation: () => null }));
-vi.mock("./components/promptLinks/linkedPrompt", () => ({ openThreadLinkPrompt: vi.fn() }));
 
 beforeEach(() => {
-  settings = DEFAULT_CLIENT_SETTINGS;
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   reveal.mockReset().mockResolvedValue(true);
   vi.stubGlobal("window", { desktopBridge: { revealThreadPopout: reveal } });
   useThreadPopoutStore.setState({
@@ -39,7 +36,7 @@ beforeEach(() => {
         chat: {} as HTMLElement,
         popups: {} as HTMLElement,
         ChatView: () => null,
-        LinkedThread: () => null,
+        LinkedThread: () => createElement(Fragment),
         stopMirroringStyles: () => {},
       } satisfies ThreadPopout,
     ],
@@ -80,7 +77,7 @@ it.each([
   "loads the requested thread when focus is disabled or refused ($enabled, $focusResult)",
   async ({ enabled, focusResult, revealCalls }) => {
     reveal.mockResolvedValue(focusResult);
-    settings = { ...DEFAULT_CLIENT_SETTINGS, focusPoppedOutThreads: enabled };
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, focusPoppedOutThreads: enabled });
     const router = navigationRouter(["/"]);
 
     await router.navigate({ to: "/$environmentId/$threadId", params: threadRef });
