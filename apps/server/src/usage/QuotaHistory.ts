@@ -98,13 +98,13 @@ export const recordQuota = Effect.fn("QuotaHistory.record")(function* (
         FROM fork_quota_history
         WINDOW w AS (PARTITION BY account, window_id, resets ORDER BY observed)
       )
-      SELECT account, id, ${hour} * MAX(
-        SUM(consumed) / SUM(duration),
-        COALESCE(SUM(consumed) FILTER (WHERE observed >= ${now - day}) /
+      SELECT account, id, MAX(
+        ${hour} * SUM(consumed) / SUM(duration),
+        COALESCE(${hour} * SUM(consumed) FILTER (WHERE observed >= ${now - day}) /
           SUM(duration) FILTER (WHERE observed >= ${now - day}), 0),
-        COALESCE(SUM(consumed) FILTER (WHERE observed >= ${now - hour}) /
+        COALESCE(${hour} * SUM(consumed) FILTER (WHERE observed >= ${now - hour}) /
           SUM(duration) FILTER (WHERE observed >= ${now - hour}), 0),
-        COALESCE(SUM(consumed) FILTER (WHERE strftime('%w%H', observed/1000, 'unixepoch') = strftime('%w%H', ${now}/1000, 'unixepoch')) /
+        COALESCE(${hour} * SUM(consumed) FILTER (WHERE strftime('%w%H', observed/1000, 'unixepoch') = strftime('%w%H', ${now}/1000, 'unixepoch')) /
           SUM(duration) FILTER (WHERE strftime('%w%H', observed/1000, 'unixepoch') = strftime('%w%H', ${now}/1000, 'unixepoch')), 0)
       ) AS rate
       FROM deltas WHERE duration > 0 AND consumed >= 0 GROUP BY account, id
