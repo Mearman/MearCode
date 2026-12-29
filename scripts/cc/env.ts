@@ -93,6 +93,8 @@ export class Server {
   release(name: string) { return this.link(`release?name=${encodeURIComponent(name)}`); }
   /** Holds back everything that asks for this thread's detail. */
   holdThread(id: string) { return this.hold(id, `(orchestration\\.(subscribeThread|getThread(Projection|Family))|/api/orchestration/threads/).*${id}`); }
+  /** Holds the thread itself back and lets a client read the newest page for its waiting requests, all a stock server offers. */
+  holdSync(id: string) { return this.hold(id, `(orchestration\\.(subscribeThread|getThread(Projection|Family)) ${id}|/threads/${id}/bounded.*historyGap)`); }
   requests(since = 0): Array<{ at: number; what: string; held?: boolean }> { return FS.existsSync(this.log) ? FS.readFileSync(this.log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.at >= since) : []; }
   pages(id: string, since = 0) { return this.requests(since).filter(({ what }) => what.includes(id) && /subscribeThread|\/threads\//.test(what)); }
   pairingUrl = (base = `http://${HOST}:${this.proxyPort}`) => /Pair URL:\s*(\S+)/.exec(this.cli("auth", "pairing", "create", "--base-dir", this.base, "--base-url", base, "--ttl", "30m", "--label", "check"))![1]!;

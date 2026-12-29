@@ -48,8 +48,8 @@ await section("419 load order", async () => {
 });
 let B: Server | null = null; const second = async () => (B ??= await new Server("b").create());
 await section("419 a machine that keeps its list back", async () => {
-  const b = await second(); await fresh([A.pairingUrl, b.pairingUrl]); await sleep(5000); await cap("419-two-machines");
-  D.stop(); await b.hold("list", "subscribeShell|/api/orchestration/shell"); await D.launch(); await sleep(3000);
+  const b = await second(); await b.hold("list", "subscribeShell|/api/orchestration/shell"); await fresh([A.pairingUrl, b.pairingUrl]); await sleep(5000); await cap("419-two-machines");
+  D.stop(); await D.launch(); await sleep(3000);
   const link = `${scheme}://new?prompt=${encodeURIComponent("Fix the build PROMPT-LINK")}&repo=${encodeURIComponent("example/acme-app")}`;
   const since = Date.now(); await openUrl(link); const told = await seen(/^Prompt from a link$|PROMPT-LINK/, 40_000); const seconds = Math.round((Date.now() - since) / 1000); if (has(await nodes(), /^Prompt from a link$/)) { await cap("419-prompt-told"); await tap(/^OK$/i); await sleep(1500); } const opened = told && await seen(/PROMPT-LINK/, 10_000); await cap("419-prompt-link");
   const held = b.requests(since - 60_000).filter((entry) => entry.held).length;

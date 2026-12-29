@@ -86,6 +86,7 @@ const provisional = async (name: string, id: string, title: string, mark: RegExp
   const status = say(before, LOADING);
   check(`405 ${APPNAME} ${name}: held back, the title, the state and the newest message are on screen`, has(before, new RegExp(`^${title}`)) && status.length > 0 && one !== undefined, { status, message: one && [one.x, one.y, one.w, one.h] });
   await A.release(id);
+  if (/streaming/.test(name)) for (let n = 0; n < 12; n++) { D.shoot(`405-${name}-frame-${String(n).padStart(2, "0")}`); await sleep(250); }
   await gone(BUSY, 30_000); await sleep(5000);
   const after = await cap(`405-${name}-loaded`); const two = find(after, mark); const count = after.filter((node) => node.label === two?.label && node.type === two.type).length;
   const moved = one && two ? Math.round(two.y + two.h - (one.y + one.h)) : null;
@@ -104,8 +105,10 @@ await section("405 provisional row", async () => {
   await provisional("short", small, "Short thread", endOf((await newestText(small)).text), px);
   const settled = await thread("Settled thread", "DONE", 4, "stream:200:0"); await A.command({ type: "thread.settle", threadId: settled });
   await provisional("settled", settled, "Settled thread", endOf((await newestText(settled)).text), px);
-  const attach = await A.launch("With attachments", "Send me the chart. [[chk:attach]]"); const view = await A.view(attach);
-  console.log("ATTACH", JSON.stringify(view.messages.map((m: any) => [m.role, m.text.slice(0, 300), m.attachments?.length])));
+  // The agent holds its next reply, so the message that carries the image stays the newest.
+  const attach = await A.launch("With attachments", "Send me the chart. [[chk:attach]]", { wait: false }); await until(async () => (await A.view(attach)).messages.some((m: any) => /MARK-ATTACH/.test(m.text) && m.attachments?.length), 60_000);
+  console.log("ATTACH", JSON.stringify((await A.view(attach)).messages.map((m: any) => [m.role, m.text.slice(0, 60), m.attachments?.length])));
+  await provisional("attachments", attach, "With attachments", /MARK-ATTACH/, px);
 });
 await section("405 while the thread runs", async () => {
   const px = ios ? 2 : 8;
@@ -158,7 +161,7 @@ const LINE = /Position \d/;
 const showQueue = async (server: Server, id: string, title: string, name: string) => { D.stop(); await D.launch(); await openThread(server.environmentId, id, title); await sleep(5000); let list = await cap(name); if (!has(list, LINE)) {
     const PILL = /queued$|^Open queue/i; const box = find(list, /^Ask anything$/);
     if (has(list, PILL)) await press(PILL, async () => has(await nodes(), LINE), 1);
-    else if (box) { console.log(`PILL not in the accessibility tree: ${name}`); await tapAt(box.x < 200 ? 540 : box.x, box.y - 107); await sleep(2500); }
+    else if (box) { console.log(`PILL not in the accessibility tree: ${name}`); D.rawTree(name); await tapAt(box.x < 200 ? 540 : box.x, box.y - 107); await sleep(2500); }
     list = await cap(`${name}-open`);
   } return list; };
 await section("300 queue line", async () => {

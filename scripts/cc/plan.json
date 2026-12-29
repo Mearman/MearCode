@@ -2,30 +2,65 @@
   "android": [
     {
       "app": "nitro",
-      "name": "400b",
-      "only": "^400",
+      "name": "405b",
+      "only": "^405 (at|while)",
       "build": "52411677740"
     },
     {
       "app": "expo",
-      "name": "400b",
-      "only": "^400",
+      "name": "405b",
+      "only": "^405 (at|while)",
       "build": "52411677740"
     },
     {
       "app": "nitro",
-      "name": "419b",
+      "name": "405c",
+      "only": "^405 provisional",
+      "build": "52411677740"
+    },
+    {
+      "app": "expo",
+      "name": "405c",
+      "only": "^405 provisional",
+      "build": "52411677740"
+    },
+    {
+      "app": "nitro",
+      "name": "419c",
       "only": "^419 a machine",
       "build": "52411677740"
     },
     {
       "app": "expo",
-      "name": "419b",
+      "name": "419c",
       "only": "^419 a machine",
+      "build": "52411677740"
+    },
+    {
+      "app": "expo",
+      "name": "300b",
+      "only": "^300",
       "build": "52411677740"
     }
   ],
-  "ios": [],
+  "web": [
+    {
+      "name": "339b",
+      "dist": "now",
+      "only": "^339 (the rest|model|stock)"
+    },
+    {
+      "name": "419b",
+      "dist": "now",
+      "only": "^419"
+    },
+    {
+      "name": "desktop",
+      "dist": "",
+      "only": "^339",
+      "desktop": true
+    }
+  ],
   "dist": [],
-  "web": []
+  "ios": []
 }

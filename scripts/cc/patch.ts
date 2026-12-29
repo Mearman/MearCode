@@ -185,6 +185,12 @@ async function runCheck(sessionId: string, wanted: string, turn: number): Promis
     }
     case "link":
       return callTool(sessionId, "t3_environment_link", { hint: "build box", reason: "To run the build there." });
+    case "later": {
+      const choice = elicit(sessionId, "Which option should I use?");
+      await waitForRelease(sessionId, "later");
+      const [answer, secret] = await Promise.all([choice, askSecret(sessionId)]);
+      return { answer, secret: secret.status };
+    }
     case "both": {
       const [choice, secret] = await Promise.all([elicit(sessionId, "Which option should I use?"), askSecret(sessionId)]);
       return { choice, secret: secret.status };
@@ -281,7 +287,7 @@ patch("scripts/mobile-behavior/fake-fx.ts", [
       const target = made.uploadUrl ?? made.relativeUrl;
       const sent = target === undefined ? null : await fetch(target, { method: "POST", body: png }).then((r) => r.status, String);
       const id2 = made.attachmentId ?? made.id;
-      return { made: Object.keys(made), sent, told: await callTool(sessionId, "t3_thread_send_attachments", { message: "The chart is attached MARK-ATTACH.", attachments: [{ type: "image", id: id2, attachmentId: id2, name: "chart.png", mimeType: "image/png", sizeBytes: png.length }] }) };
+      return { made: Object.keys(made), sent, told: await callTool(sessionId, "t3_thread_send_attachments", { message: "The chart is attached MARK-ATTACH. [[eval:hold:attach]]", attachments: [{ type: "image", id: id2, attachmentId: id2, name: "chart.png", mimeType: "image/png", sizeBytes: png.length }] }) };
     }
 `,
   ],

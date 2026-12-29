@@ -36,7 +36,7 @@ export const maestroNodes = (): Node[] => {
     if (box) {
       const [x1, y1, x2, y2] = box.slice(1).map(Number) as [number, number, number, number];
       for (const label of new Set([read("text"), read("accessibilityText"), read("hintText")].filter(Boolean)))
-        found.push({ label, value: "", type: read("class").split(".").at(-1)!, x: x1, y: y1, w: x2 - x1, h: y2 - y1, off: node.enabled === false || read("enabled") === "false" });
+        found.push({ label, value: /Switch|CheckBox/.test(read("class")) ? (read("checked") === "true" ? "1" : "0") : "", type: read("class").split(".").at(-1)!, x: x1, y: y1, w: x2 - x1, h: y2 - y1, off: node.enabled === false || read("enabled") === "false" });
     }
     node.children?.forEach(walk);
   };
@@ -71,12 +71,19 @@ export const cap = async (name: string) => {
   const file = Path.join(OUT, `${String(++step).padStart(2, "0")}-${name}`);
   if (ios) simctl("io", udid, "screenshot", `${file}.png`);
   else FS.writeFileSync(`${file}.png`, CP.execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1 << 28 }));
-  const seen = await nodes();
+  const seen = await nodes(); if (!ios) console.log(`read by ${maestroOnly ? "Maestro" : "uiautomator"}`);
   const lines = seen.map((node) => [node.type, node.label.replace(/\s+/g, " "), node.value, [node.x, node.y, node.w, node.h].map(Math.round).join(","), node.off ? "disabled" : ""].join(" | "));
   FS.writeFileSync(`${file}.txt`, lines.join("\n"));
   console.log(`== ${Path.basename(file)}\n${lines.map((line) => `   ${line.slice(0, 200)}`).join("\n")}`);
   return seen;
 };
+export const shoot = (name: string) => { const file = Path.join(OUT, `${name}.png`); if (ios) simctl("io", udid, "screenshot", file); else FS.writeFileSync(file, CP.execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1 << 28 })); };
+/** Both readers' full trees, to settle whether something drawn is missing from accessibility. */
+export const rawTree = (name: string) => {
+  try { FS.writeFileSync(path2(name, "maestro.json"), run(process.env.MAESTRO!, ["hierarchy"], 120_000)); } catch (error) { console.log("maestro", String(error).slice(0, 200)); }
+  try { adb("shell", "uiautomator", "dump", "/sdcard/raw.xml"); FS.writeFileSync(path2(name, "uiautomator.xml"), adb("exec-out", "cat", "/sdcard/raw.xml")); } catch (error) { console.log("uiautomator", String(error).slice(0, 200)); }
+};
+const path2 = (name: string, end: string) => Path.join(OUT, `tree-${name}-${end}`);
 export const waitFor = async (match: RegExp, ms = 60_000) => {
   const end = Date.now() + ms;
   for (;;) { const found = find(await nodes(), match); if (found) return found; if (Date.now() > end) throw new Error(`Nothing on screen matches ${match}`); await sleep(1500); }
@@ -129,7 +136,7 @@ export const boot = async (model = "iPhone 17 Pro") => {
 };
 /** The app as after a first install, paired with each of `links`. */
 export const fresh = async (links: ReadonlyArray<() => string>, file = APPS.now) => {
-  uninstall(); install(file);
+  maestroOnly = false; uninstall(); install(file);
   if (ios) simctl("spawn", udid, "defaults", "write", "com.apple.launchservices.schemeapproval", `com.apple.CoreSimulator.CoreSimulatorBridge-->${scheme}`, bundle);
   await launch(); await sleep(8000);
   for (const link of links) await pair(link());
