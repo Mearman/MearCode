@@ -334,7 +334,7 @@ export function startThreadNotifications(
           children: m(msg("Open thread")),
           onClick: async () => {
             toastManager.close(toastId);
-            if (await revealThreadPopout(threadRef)) return;
+            if (isThreadPoppedOut(threadRef) && (await revealThreadPopout(threadRef))) return;
             openThread();
           },
         },
@@ -364,7 +364,7 @@ export function startThreadNotifications(
       notification.addEventListener("click", async () => {
         notification.close();
         forgetNotification(tag, notification);
-        if (await revealThreadPopout(threadRef)) return;
+        if (isThreadPoppedOut(threadRef) && (await revealThreadPopout(threadRef))) return;
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
         openThread();
