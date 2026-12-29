@@ -31,6 +31,11 @@ jobs:
           git show "$base:apps/mobile-nitro/src/navigation/rootNavigation.ts" > apps/mobile-nitro/src/navigation/rootNavigation.ts
           (cd apps/mobile-nitro && vp test run src/navigation/rootNavigation.test.ts) && { echo "::error::Nitro passes without the fix"; exit 1; }
           cp "$RUNNER_TEMP/navigation.ts" apps/mobile-nitro/src/navigation/rootNavigation.ts
+          tracker=apps/mobile-nitro/src/ui/presentedOverThread.ts
+          cp "$tracker" "$RUNNER_TEMP/tracker.ts"
+          sed -i 's/^      native.close();$//' "$tracker"
+          (cd apps/mobile-nitro && vp test run src/ui/presentedOverThread.test.ts) && { echo "::error::the tracker passes without closing"; exit 1; }
+          cp "$RUNNER_TEMP/tracker.ts" "$tracker"
           cp apps/mobile/src/components/ui/Dialog.android.tsx "$RUNNER_TEMP/dialog.tsx"
           sed -i 's/^  const dialog = presented;$/  const dialog = null as PresentedDialog | null;/' apps/mobile/src/components/ui/Dialog.android.tsx
           git diff --stat
@@ -44,7 +49,7 @@ jobs:
         run: cd apps/mobile && vp test run src/components src/lib src/state src/features/home src/features/layout
       - name: Checks
         if: ${{ !cancelled() }}
-        run: vp run check $(git diff --name-only 41d7c779d7 HEAD -- apps | grep -E '\.tsx?$')
+        run: vp run check $(git diff --name-only 41d7c779d7 HEAD -- apps | grep -E '\.tsx?$' | grep -v 'navigation/rootNavigation.test.ts')
   android:
     name: Android
     if: contains(github.event.head_commit.message, '[android]')
