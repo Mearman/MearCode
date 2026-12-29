@@ -1119,7 +1119,10 @@ export default function ChatView(props: ChatViewProps) {
         now: draftModelNowMs,
       })
     : null;
-  const draftFallback = draftModelResolution?.fallback ? draftModelResolution : null;
+  const draftFallback =
+    draftModelResolution && (draftModelResolution.fallback || "balanced" in draftModelResolution)
+      ? draftModelResolution
+      : null;
   const localDraftThread = draftThread
     ? buildLocalDraftThread(
         threadId,

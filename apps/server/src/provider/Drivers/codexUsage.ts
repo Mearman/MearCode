@@ -1,3 +1,4 @@
+import { usageRepo } from "../../usage/workload.ts";
 import { ServerConfig } from "../../config.ts";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import type { CodexSettings } from "@t3tools/contracts/settings";
@@ -153,6 +154,7 @@ export const CodexScanState = Schema.Struct({
   malformedRecordTimestamps: Schema.mutableKey(
     Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Finite))),
   ),
+  repo: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   sawSessionMeta: Schema.mutableKey(Schema.Boolean),
   modelProvider: Schema.mutableKey(Schema.String),
   turnId: Schema.mutableKey(Schema.String),
@@ -232,6 +234,8 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
     // Only the first meta identifies this session; copied ancestor metas would misattribute later records.
     if (state.sawSessionMeta) return [];
     state.sawSessionMeta = true;
+    const repo = usageRepo(payloadRecord["cwd"]);
+    if (repo !== undefined) state.repo = repo;
     const id = payloadRecord["id"] ?? payloadRecord["session_id"];
     if (typeof id === "string") state.sessionId = id;
     if (typeof payloadRecord["model_provider"] === "string") {
@@ -470,6 +474,7 @@ function codexRequestRecord(
     timestampMs,
     model,
     sessionId: state.sessionId,
+    repo: state.repo,
     totals,
     reportedCostUsd: null,
     speed,
@@ -498,6 +503,7 @@ export const codexUsageFormat: TranscriptUsageFormat<CodexScanState> = {
       type: true,
       id: true,
       session_id: true,
+      cwd: true,
       model_provider: true,
       turn_id: true,
       response_id: true,

@@ -153,6 +153,61 @@ export function exhaustedUsageWindow(
   }
 }
 
+const HOUR_MS = 60 * MINUTE;
+const MAX_READING_AGE = 15 * MINUTE;
+
+function forecastScore(
+  provider: ServerProvider,
+  model: string,
+  now: number,
+  settings: ServerSettings,
+  projectId: ProjectId | null,
+): number | undefined {
+  const config = settings.providerInstances[provider.instanceId]?.quota;
+  const limits = provider.usageLimits;
+  if (!config || !limits || limits.unavailable) return undefined;
+  const borrowing = config.dedicated_for !== undefined && config.dedicated_for !== projectId;
+  const policy = config.borrow_policy;
+  if (
+    borrowing &&
+    (!projectId ||
+      !policy?.enabled ||
+      config.reserveOwner !== "instance" ||
+      !policy.projects.includes(projectId))
+  )
+    return undefined;
+  let weekly = false;
+  let session = false;
+  let score = Number.POSITIVE_INFINITY;
+  for (const window of limits.windows) {
+    if (window.kind !== "session" && window.kind !== "weekly") continue;
+    if (window.modelIds && !window.modelIds.includes(model)) continue;
+    if (!windowLimitsModel(window, model)) continue;
+    const age = now - Date.parse(window.observedAt ?? limits.checkedAt);
+    if (!(age >= 0 && age <= MAX_READING_AGE) || !window.resetsAt) return undefined;
+    const hours = (Date.parse(window.resetsAt) - now) / HOUR_MS;
+    if (!(hours > 0)) return undefined;
+    const remaining = 100 - window.usedPercent;
+    const demand = (window.burnPerHour ?? 0) * hours;
+    if (borrowing && policy) {
+      if (window.reserveOwner === "proxy") return undefined;
+      if (window.kind === "session" && window.usedPercent >= policy.ceiling_5h_percent)
+        return undefined;
+      if (
+        window.kind === "weekly" &&
+        (window.burnPerHour === undefined || remaining <= demand + policy.reserve_7d_percent)
+      )
+        return undefined;
+    }
+    if (!window.modelIds && !window.id.startsWith("seven_day_") && !window.id.includes("/")) {
+      weekly ||= window.kind === "weekly";
+      session ||= window.kind === "session";
+    }
+    score = Math.min(score, (remaining - demand) / hours);
+  }
+  return weekly && session ? score : undefined;
+}
+
 export function resolveNewThreadModelSelection(input: {
   readonly defaultSelection: ModelSelection | null;
   readonly explicitSelection?: ModelSelection | null;
@@ -164,9 +219,49 @@ export function resolveNewThreadModelSelection(input: {
 }) {
   const selection = input.explicitSelection ?? input.defaultSelection;
   const unchanged = { selection, fallback: null };
-  if (input.explicitSelection || !selection || !input.fallbackSelection) return unchanged;
+  if (input.explicitSelection || !selection) return unchanged;
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
   const window = exhaustedUsageWindow(provider, input.now, selection.model);
+  const settings = input.settings;
+  const projectId = input.projectId ?? null;
+  const quota = settings?.providerInstances[selection.instanceId]?.quota;
+  if (quota && provider && settings && (window || quota.dedicated_for !== projectId)) {
+    let best = window
+      ? Number.NEGATIVE_INFINITY
+      : forecastScore(provider, selection.model, input.now, settings, projectId);
+    let chosen = provider;
+    for (const candidate of input.providers) {
+      const policy = settings.providerInstances[candidate.instanceId]?.quota;
+      if (
+        candidate === provider ||
+        candidate.driver !== provider.driver ||
+        policy?.group !== quota.group ||
+        !candidate.enabled ||
+        !candidate.installed ||
+        candidate.auth.status === "unauthenticated" ||
+        !isProviderAvailable(candidate) ||
+        !resolveProjectProviderInstanceEnabled(settings, projectId, candidate.instanceId) ||
+        !candidate.models.some((model) => model.slug === selection.model) ||
+        exhaustedUsageWindow(candidate, input.now, selection.model)
+      )
+        continue;
+      const score = forecastScore(candidate, selection.model, input.now, settings, projectId);
+      if (score === undefined) continue;
+      if (policy.dedicated_for === projectId || (best !== undefined && score > best)) {
+        chosen = candidate;
+        best = score;
+        if (policy.dedicated_for === projectId) break;
+      }
+    }
+    if (chosen !== provider) {
+      return {
+        balanced: true,
+        selection: { ...selection, instanceId: chosen.instanceId },
+        fallback: window ? { provider, resetsAt: window.resetsAt ?? null } : null,
+      };
+    }
+  }
+  if (!input.fallbackSelection) return unchanged;
   const fallback = input.providers.find(
     (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
   );
@@ -174,6 +269,9 @@ export function resolveNewThreadModelSelection(input: {
     !provider ||
     !window ||
     !fallback?.enabled ||
+    (settings?.providerInstances[fallback.instanceId]?.quota?.dedicated_for !== undefined &&
+      forecastScore(fallback, input.fallbackSelection.model, input.now, settings, projectId) ===
+        undefined) ||
     !fallback.installed ||
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||

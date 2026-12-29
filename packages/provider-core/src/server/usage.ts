@@ -12,6 +12,7 @@ import type * as Schema from "effect/Schema";
 export type UsageSpeed = "standard" | "fast" | "ultrafast";
 
 export interface UsageRecord {
+  readonly repo?: string | undefined;
   readonly provider: UsageProviderKind;
   readonly timestampMs: number;
   readonly model: string;

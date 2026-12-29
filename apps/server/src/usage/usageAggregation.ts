@@ -98,7 +98,7 @@ const MAX_DATE_MS = 8_640_000_000_000_000;
 const QUARTER_HOUR_MS = 15 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
-interface MutableBucket {
+interface MutableBucket extends Workload {
   totals: { -readonly [K in keyof UsageTokenTotals]: number };
   costUsd: number;
   t3CostUsd: number;
@@ -115,7 +115,13 @@ interface MutableBucket {
   sessions: Set<string>;
 }
 
+interface Workload {
+  readonly projectId?: string | undefined;
+  readonly repo?: string | undefined;
+}
+
 export interface AggregateOptions {
+  readonly workloads?: ReadonlyMap<string, Workload>;
   readonly timeZone: string;
   readonly sinceDay: string;
   readonly untilDay: string;
@@ -206,7 +212,7 @@ export function canonicalModelFilter(
   };
 }
 
-export interface PreAggregatedDayBucket {
+export interface PreAggregatedDayBucket extends Workload {
   readonly day: UsageDay;
   readonly provider: UsageRecord["provider"];
   readonly model: string;
@@ -249,6 +255,7 @@ export function preAggregateFileRecords(
   const buckets = new Map<
     string,
     {
+      readonly repo: string | undefined;
       readonly day: UsageDay;
       readonly provider: UsageRecord["provider"];
       readonly model: string;
@@ -278,14 +285,16 @@ export function preAggregateFileRecords(
     let entry = previous;
     if (
       entry === undefined ||
+      entry.repo !== record.repo ||
       entry.day !== day ||
       entry.provider !== record.provider ||
       entry.model !== record.model
     ) {
-      const key = `${day}\u0000${record.provider}\u0000${record.model}`;
+      const key = JSON.stringify([day, record.provider, record.model, record.repo]);
       entry = buckets.get(key);
       if (entry === undefined) {
         entry = {
+          repo: record.repo,
           day: day as UsageDay,
           provider: record.provider,
           model: record.model,
@@ -315,8 +324,9 @@ export function preAggregateFileRecords(
     if (sessionId.length > 0) entry.bucket.sessions.add(sessionId);
   }
   const result: PreAggregatedDayBucket[] = [];
-  for (const { day, provider, model, bucket } of buckets.values()) {
+  for (const { day, provider, model, repo, bucket } of buckets.values()) {
     result.push({
+      ...(repo === undefined ? {} : { repo }),
       day,
       provider,
       model,
@@ -482,14 +492,16 @@ export class UsageAggregator {
   readonly #toDay: (timestampMs: number) => string | null;
   readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
   readonly #options: AggregateOptions;
-  #lastBucket: {
-    readonly day: string;
-    readonly hourIndex: number;
-    readonly provider: string;
-    readonly model: string;
-    readonly source: string;
-    readonly bucket: MutableBucket;
-  } | null = null;
+  #lastBucket:
+    | (Workload & {
+        readonly day: string;
+        readonly hourIndex: number;
+        readonly provider: string;
+        readonly model: string;
+        readonly source: string;
+        readonly bucket: MutableBucket;
+      })
+    | null = null;
 
   constructor(options: AggregateOptions) {
     this.#options = options;
@@ -524,7 +536,7 @@ export class UsageAggregator {
       }
     }
 
-    const bucket = this.#placeInWindow(record, sourcePath ?? "");
+    const bucket = this.#placeInWindow(record, sourcePath ?? "", sessionId);
     if (record.dedupeKey !== null) {
       this.#seen.set(record.dedupeKey, { record, bucket, ranByT3: this.#ranByT3(sessionId) });
     }
@@ -549,7 +561,14 @@ export class UsageAggregator {
     ) {
       return false;
     }
-    const bucket = this.#bucketFor(entry.day, -1, entry.provider, entry.model, sourcePath ?? "");
+    const bucket = this.#bucketFor(
+      entry.day,
+      -1,
+      entry.provider,
+      entry.model,
+      sourcePath ?? "",
+      this.#options.workloads?.get(entry.sessionIds[0] ?? "") ?? { repo: entry.repo },
+    );
     const totals = bucket.totals;
     totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
     totals.cachedInputTokens += entry.totals.cachedInputTokens;
@@ -587,7 +606,7 @@ export class UsageAggregator {
     return true;
   }
 
-  #placeInWindow(record: UsageRecord, source: string): MutableBucket | null {
+  #placeInWindow(record: UsageRecord, source: string, sessionId: string): MutableBucket | null {
     if (
       this.#hourlyWindow !== null &&
       (record.timestampMs < this.#hourlyWindow.sinceTimeMs ||
@@ -609,7 +628,14 @@ export class UsageAggregator {
       this.#hourlyWindow === null
         ? -1
         : Math.floor((record.timestampMs - this.#hourlyWindow.sinceTimeMs) / HOUR_MS);
-    return this.#bucketFor(day, hourIndex, record.provider, record.model, source);
+    return this.#bucketFor(
+      day,
+      hourIndex,
+      record.provider,
+      record.model,
+      source,
+      this.#options.workloads?.get(sessionId) ?? { repo: record.repo },
+    );
   }
 
   #ranByT3(sessionId: string): boolean {
@@ -641,6 +667,7 @@ export class UsageAggregator {
     provider: string,
     model: string,
     source: string,
+    { projectId, repo }: Workload,
   ): MutableBucket {
     const last = this.#lastBucket;
     if (
@@ -649,6 +676,8 @@ export class UsageAggregator {
       last.hourIndex === hourIndex &&
       last.provider === provider &&
       last.model === model &&
+      last.projectId === projectId &&
+      last.repo === repo &&
       last.source === source
     ) {
       return last.bucket;
@@ -656,10 +685,12 @@ export class UsageAggregator {
     const window = this.#hourlyWindow;
     const hourStart =
       window === null ? "" : new Date(window.sinceTimeMs + hourIndex * HOUR_MS).toISOString();
-    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}`;
+    const key = `${JSON.stringify([projectId, repo])}\u0000${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
       bucket = {
+        repo,
+        projectId,
         totals: { ...EMPTY_TOTALS },
         costUsd: 0,
         t3CostUsd: 0,
@@ -677,7 +708,7 @@ export class UsageAggregator {
       };
       this.#buckets.set(key, bucket);
     }
-    this.#lastBucket = { day, hourIndex, provider, model, source, bucket };
+    this.#lastBucket = { day, hourIndex, provider, model, source, projectId, repo, bucket };
     return bucket;
   }
 
@@ -687,7 +718,8 @@ export class UsageAggregator {
     }
     this.#seen.clear();
     const buckets: UsageBucket[] = [];
-    for (const [key, bucket] of this.#buckets) {
+    for (const [identity, bucket] of this.#buckets) {
+      const key = identity.slice(identity.indexOf("\u0000") + 1);
       const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
       const modelStart = day.length + hourStart.length + provider.length + 3;
       const sourceSeparator = key.lastIndexOf("\u0000");
@@ -703,6 +735,8 @@ export class UsageAggregator {
         ...(hourStart === "" ? {} : { hourStart }),
         provider: provider as UsageBucket["provider"],
         model,
+        ...(bucket.projectId === undefined ? {} : { projectId: bucket.projectId }),
+        ...(bucket.repo === undefined ? {} : { repo: bucket.repo }),
         ...(sourcePath === "" ? {} : { sourcePath }),
         totals: { ...bucket.totals },
         costUsd: bucket.costUsd,

@@ -265,3 +265,24 @@ it("counts a forked session's shared usage once, as T3 Code's when it ran either
   expect(bucket?.records).toBe(2);
   expect(bucket?.t3CostUsd).toBeCloseTo(bucket!.costUsd / 2);
 });
+
+it("keeps project and repo attribution on raw and cached usage without multiplying copies", () => {
+  const options = {
+    timeZone: "UTC",
+    sinceDay: "2026-08-01",
+    untilDay: "2026-08-31",
+    rates,
+    workloads: new Map([["session-a", { projectId: "project", repo: "org/one" }]]),
+  };
+  const aggregator = new UsageAggregator(options);
+  aggregator.add(record({ repo: "other", dedupeKey: "request" }));
+  aggregator.add(record({ repo: "other", dedupeKey: "request" }));
+  const cached = preAggregateFileRecords([record({ sessionId: "b", repo: "org/two" })], options);
+  for (const bucket of cached.buckets) aggregator.addPreAggregated(bucket);
+  expect(aggregator.finish().buckets).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ projectId: "project", repo: "org/one", records: 1 }),
+      expect.objectContaining({ repo: "org/two", records: 1 }),
+    ]),
+  );
+});

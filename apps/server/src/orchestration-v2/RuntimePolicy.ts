@@ -178,7 +178,13 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const instanceConfig = yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.providerInstances[input.modelSelection.instanceId]),
+          Effect.orElseSucceed(() => undefined),
+        );
+        const target = instanceConfig?.workloadHeaders;
         const policy = {
+          ...(target ? { workload: { target, projectId: input.thread.projectId } } : {}),
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
@@ -200,17 +206,12 @@ export const layerFromProjectStore: Layer.Layer<
             ),
           );
         // A GitHub token set on the provider instance itself names who that agent is.
-        const readEnvironment = serverSettings.getSettings.pipe(
-          Effect.map((settings) =>
-            (settings.providerInstances[input.modelSelection.instanceId]?.environment ?? []).some(
-              (variable) => variable.name === "GH_TOKEN" || variable.name === "GITHUB_TOKEN",
-            ),
-          ),
-          Effect.orElseSucceed(() => false),
-          Effect.flatMap((instanceSetsToken) =>
-            instanceSetsToken ? Effect.succeed({}) : agentEnvironment.forCheckout(cwd),
-          ),
+        const instanceSetsToken = instanceConfig?.environment?.some(
+          (variable) => variable.name === "GH_TOKEN" || variable.name === "GITHUB_TOKEN",
         );
+        const readEnvironment = instanceSetsToken
+          ? Effect.succeed({})
+          : agentEnvironment.forCheckout(cwd);
         const [workspace, environment] = yield* Effect.all([readWorkspace, readEnvironment], {
           concurrency: 2,
         });
