@@ -155,12 +155,17 @@ const queued = async (server: Server, title: string) => {
   await server.send(id, "Add a test for the parser"); await server.send(id, "Then update the README"); await sleep(1500); return id;
 };
 const LINE = /Position \d/;
-const showQueue = async (server: Server, id: string, title: string, name: string) => { D.stop(); await D.launch(); await openThread(server.environmentId, id, title); await sleep(5000); let list = await cap(name); if (!has(list, LINE)) { await press(/queued|^\d+ (messages?|in the queue)/i, async () => has(await nodes(), LINE), 1); list = await cap(`${name}-open`); } return list; };
+const showQueue = async (server: Server, id: string, title: string, name: string) => { D.stop(); await D.launch(); await openThread(server.environmentId, id, title); await sleep(5000); let list = await cap(name); if (!has(list, LINE)) {
+    const PILL = /queued$|^Open queue/i; const box = find(list, /^Ask anything$/);
+    if (has(list, PILL)) await press(PILL, async () => has(await nodes(), LINE), 1);
+    else if (box) { console.log(`PILL not in the accessibility tree: ${name}`); await tapAt(box.x < 200 ? 540 : box.x, box.y - 107); await sleep(2500); }
+    list = await cap(`${name}-open`);
+  } return list; };
 await section("300 queue line", async () => {
   await fresh([A.pairingUrl]);
   const busy = await queued(A, "Busy with a queue"); let list = await showQueue(A, busy, "Busy with a queue", "300-active");
   check(`300 ${APPNAME}: queued messages show their position and what they wait for`, has(list, /Position 1 · Waiting for the current turn/) && has(list, /Position 2 · Waiting for/), say(list, LINE));
-  await A.interrupt(busy, { holdQueue: true }); await sleep(5000); list = await cap("300-stopped");
+  await A.interrupt(busy, { holdQueue: true }); await sleep(5000); list = await cap("300-stopped"); if (!has(list, LINE)) list = await showQueue(A, busy, "Busy with a queue", "300-stopped-again");
   check(`300 ${APPNAME}: after Stop they say so`, has(list, /Position 1 · Held after Stop/), { line: say(list, LINE), runs: await A.runs(busy) });
   const work = await queued(A, "Held by work"); await A.interrupt(work, { holdQueue: true }); await sleep(2500);
   // The scripted agent has no background work of its own, so the cause that the server stores is written for it.
@@ -177,7 +182,7 @@ await section("300 queue line", async () => {
 await section("300 stock server", async () => {
   if (!process.env.STOCK) return check(`300 ${APPNAME}: a stock server`, false, "no stock build");
   const S = await new Server("stock", { program: [process.env.STOCK] }).create();
-  await fresh([S.pairingUrl]); const id = await queued(S, "On a stock server"); D.stop(); await D.launch(); await openThread(S.environmentId, id, "On a stock server"); await sleep(6000); const list = await cap("300-stock");
+  await fresh([S.pairingUrl]); const id = await queued(S, "On a stock server"); D.stop(); await D.launch(); await openThread(S.environmentId, id, "On a stock server"); await sleep(6000); await cap("300-stock"); const list = await showQueue(S, id, "On a stock server", "300-stock-queue");
   check(`300 ${APPNAME}: against stock T3 Code the queued messages show and nothing new is claimed`, has(list, /Add a test for the parser|queued/i) && !list.some((node) => LINE.test(node.label)), { queued: say(list, /parser|README|queue/i), runs: await S.runs(id) });
 });
 
