@@ -1436,6 +1436,22 @@ describe("new thread quota groups", () => {
     now,
     providers: [candidate(primary, 70, 1), candidate(spare, 20, 0.1)],
   };
+  it("limits exhaustion to the model named by the gateway window", () => {
+    const scoped = {
+      ...window,
+      kind: "weekly" as const,
+      id: "weekly/Opus 4",
+      scope: "Opus 4",
+      usedPercent: 100,
+    };
+    const account = provider({
+      usageLimits: { checkedAt: "2026-09-03T12:00:00.000Z", windows: [scoped] },
+    });
+    expect(exhaustedUsageWindow(account, now, "claude-opus-4")).toBe(scoped);
+    expect(exhaustedUsageWindow(account, now, "claude-sonnet-4")).toBeUndefined();
+    expect(exhaustedUsageWindow(account, now, null)).toBeUndefined();
+  });
+
   it("ranks forecast capacity on a new thread and preserves an explicit choice", () => {
     expect(resolveNewThreadModelSelection(defaults).selection?.instanceId).toBe(spare);
     expect(
@@ -1472,6 +1488,26 @@ describe("new thread quota groups", () => {
     expect(canStart(fresh, now + 16 * 60_000)).toBe(false);
     expect(canStart(candidate(spare, 45, 0.1))).toBe(false);
     expect(canStart(candidate(spare, 20, 3))).toBe(false);
+    // A quiet recent hour must not erase the gateway's larger weekly forecast.
+    expect(
+      canStart({
+        ...fresh,
+        usageLimits: {
+          checkedAt: "2026-09-03T12:00:00.000Z",
+          windows: [
+            { ...window, usedPercent: 20 },
+            {
+              ...window,
+              kind: "weekly",
+              id: "week",
+              usedPercent: 20,
+              burnPerHour: 0,
+              forecastDemand: 60,
+            },
+          ],
+        },
+      }),
+    ).toBe(false);
     expect(
       canStart({
         ...fresh,

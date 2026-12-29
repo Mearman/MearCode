@@ -141,10 +141,24 @@ it.effect("keeps malformed source URLs encodable for config subscribers", () =>
   ),
 );
 
-it.effect("publishes validated HTTP quotas as display-only accounts", () => {
-  const window = { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 };
+it.effect("keeps scopes and forecasts on validated HTTP quotas", () => {
+  const window = {
+    id: "weekly/opus",
+    kind: "weekly",
+    scope: "opus",
+    label: "Weekly",
+    usedPercent: 35,
+    burnPerHour: 0,
+    forecastDemand: 42,
+    hasTrend: true,
+  };
   const accounts = [
-    { id: "account", label: "External plan", providerInstanceId: "work-codex", windows: [window] },
+    {
+      id: "account",
+      label: "External plan",
+      providerInstanceId: "work-codex",
+      windows: [window],
+    },
   ];
   let usedPercent = 35;
   let oversized = false;
@@ -184,7 +198,10 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
     usedPercent = 101;
     yield* sources.refresh;
     const [failed] = yield* sources.current;
-    expect(failed).toMatchObject({ accounts: [], error: "Could not read the HTTP quota source." });
+    expect(failed).toMatchObject({
+      accounts: [],
+      error: "Could not read the HTTP quota source.",
+    });
     expect(failed?.quotaAccounts).toBeUndefined();
     usedPercent = 35;
     oversized = true;
