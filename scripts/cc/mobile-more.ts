@@ -121,7 +121,8 @@ await section("400 cut turns", async () => {
   const touch = async (instance: string, value: string) => setProviders({ ...C.settings.providerInstances, [instance]: { ...C.settings.providerInstances[instance], environment: [...C.settings.providerInstances[instance].environment, { name: "CHECK_EXTRA", value, sensitive: false }] } });
   const notices = async (id: string) => (await C.view(id)).turnItems.filter((item: any) => /system_notice|error/.test(item.type)).map((item: any) => `${item.type}: ${(item.message ?? item.text ?? item.failure?.message ?? item.title ?? "").slice(0, 160)}`);
   // Nitro asks before it stops a turn.
-  const confirm = async () => { if (has(await nodes(), /^Stop agent\?$/)) { const b = (await nodes()).findLast((n) => /^(Stop|Stop agent)$/.test(n.label)); if (b) await D.tapAt(b.x + b.w / 2, b.y + b.h / 2); } };
+  const agree = async (): Promise<number> => { let n = 0; for (; n < 4; n++) { const list = await nodes(); if (!has(list, /^Stop agent\?$/)) break; const b = list.findLast((node) => /^(Stop|Stop agent)$/.test(node.label)); if (b) await D.tapAt(b.x + b.w / 2, b.y + b.h / 2); } console.log("STOP DIALOGS", n); return n; };
+  const confirm = agree;
   const halt = async () => { await tap(STOP).catch(() => {}); await confirm(); };
   const STOP = /^Stop( agent)?$/; const YOU = /You stopped/;
   await fresh([C.pairingUrl]);
@@ -160,5 +161,17 @@ await section("400 cut turns", async () => {
   const retry = await steps("Retried until stopped"); await openThread(C.environmentId, retry, "Retried until stopped"); C.put("fail-load"); await touch("evalbot", "4"); await sleep(12_000); await cap("400-retrying"); const pending = await C.view(retry); console.log("RETRYING", JSON.stringify([pending.runs.map((r: any) => [r.status, r.restartRetryPending]), pending.thread.runtime?.status, await notices(retry)]));
   if (has(await nodes(), STOP)) { await halt(); await until(async () => (await notices(retry)).some((line: string) => /it was stopped/.test(line)), 30_000); } await sleep(3000); list = await cap("400-retry-stopped"); C.take("fail-load");
   check(`400 ${APPNAME}: after Stop ends a pending retry nothing advises retrying`, (await notices(retry)).some((line: string) => /it was stopped/.test(line)) && !list.some((node) => /retry the turn|try again|send .*again/i.test(node.label)), { notices: await notices(retry), shown: say(list, /retry|again|stopped/i) });
+});
+
+await section("401 stop dialog", async () => {
+  const id = await A.launch("Stopped once", "Take the steps. [[chk:long-steps]]", { wait: false }); await A.running(id); await fresh([A.pairingUrl]); await openThread(A.environmentId, id, "Stopped once"); await sleep(3000);
+  const counts: number[] = [];
+  for (let round = 0; round < 4; round++) {
+    await tap(/^Stop( agent)?$/); await sleep(1500); await cap(`401-round-${round}-asked`); let n = 0;
+    for (; n < 5; n++) { const list = await nodes(); if (!has(list, /^Stop agent\?$/)) break; await tap(/^Cancel$/); await cap(`401-round-${round}-cancelled-${n}`); }
+    counts.push(n); await sleep(1500);
+  }
+  check(`401 ${APPNAME}: one press of Stop asks once`, counts.every((n) => n === 1), { dialogsPerPress: counts, runs: await A.runs(id) });
+  await A.interrupt(id).catch(() => {});
 });
 };

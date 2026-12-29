@@ -105,10 +105,14 @@ await section("405 provisional row", async () => {
   await provisional("short", small, "Short thread", endOf((await newestText(small)).text), px);
   const settled = await thread("Settled thread", "DONE", 4, "stream:200:0"); await A.command({ type: "thread.settle", threadId: settled });
   await provisional("settled", settled, "Settled thread", endOf((await newestText(settled)).text), px);
-  // The agent holds its next reply, so the message that carries the image stays the newest.
-  const attach = await A.launch("With attachments", "Send me the chart. [[chk:attach]]", { wait: false }); await until(async () => (await A.view(attach)).messages.some((m: any) => /MARK-ATTACH/.test(m.text) && m.attachments?.length), 60_000);
+  // The scripted agent cannot attach to a reply, so the image it sent is written onto its last reply.
+  const attach = await A.launch("With attachments", "Send me the chart. [[chk:attach]]", { wait: false }); await until(async () => { const v = await A.view(attach); return v.messages.at(-1)?.role === "assistant" && v.messages.some((m: any) => m.attachments?.length) && !v.runs.some((r: any) => /running|queued|starting/.test(r.status)); }, 90_000);
+  const last = await newestText(attach); const image = (await A.view(attach)).messages.find((m: any) => m.attachments?.length)?.attachments;
+  await A.stop();
+  A.db((db) => { for (const table of ["messages", "turn_items"]) for (const row of db.prepare(`SELECT rowid, payload_json FROM orchestration_v2_projection_${table} WHERE thread_id = ?`).all(attach) as any[]) { const value = JSON.parse(row.payload_json); if ((table === "messages" ? value.id : value.messageId) !== last.id) continue; db.prepare(`UPDATE orchestration_v2_projection_${table} SET payload_json = ? WHERE rowid = ?`).run(JSON.stringify({ ...value, attachments: image }), row.rowid); console.log("ATTACHED", table); } });
+  await A.start(); await sleep(3000);
   console.log("ATTACH", JSON.stringify((await A.view(attach)).messages.map((m: any) => [m.role, m.text.slice(0, 60), m.attachments?.length])));
-  await provisional("attachments", attach, "With attachments", /MARK-ATTACH/, px);
+  await provisional("attachments", attach, "With attachments", endOf(last.text), px);
 });
 await section("405 while the thread runs", async () => {
   const px = ios ? 2 : 8;
