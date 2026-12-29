@@ -191,9 +191,9 @@ vi.mock("./use-composer-drafts", async () => {
     replaceComposerDraftAttachments: vi.fn(),
     scheduleUnusedComposerAttachmentCleanup: vi.fn(),
     setFreshSessionPending: vi.fn(),
-    undoComposerDraftMerge: vi.fn(),
+    undoComposerDraftMerge: vi.fn(async () => {}),
     updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
