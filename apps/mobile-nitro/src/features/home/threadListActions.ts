@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-order";
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
+import { settleBusyOffer, settleQuestion } from "@t3tools/client-runtime/state/thread-settle";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import * as Cause from "effect/Cause";
@@ -39,7 +40,15 @@ import {
   steadyShellsHoldingEnvironmentIdsAtom,
   threadEnvironment,
 } from "../../state/threads.ts";
-import { alert, chooseOption, confirm, impactHaptic, pickDate, prompt } from "../../ui/uikit.ts";
+import {
+  alert,
+  chooseOption,
+  confirm,
+  impactHaptic,
+  pickDate,
+  prompt,
+  showAlert,
+} from "../../ui/uikit.ts";
 import { showThreadUndoNotice } from "./threadUndoNotice.ts";
 
 // apps/mobile's useThreadListActions, as plain functions: Nitro's list rows call them from
@@ -120,6 +129,49 @@ function liveThread(thread: Thread): Thread {
   );
 }
 
+/** Asks a server to settle a busy thread later, or cancels that. */
+export async function setSettleWhenFinished(
+  thread: Thread,
+  input: { readonly enabled: boolean; readonly stop?: boolean },
+): Promise<boolean> {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.setSettleWhenFinished,
+    { environmentId: thread.environmentId, input: { threadId: thread.id, ...input } },
+    { reportFailure: false },
+  );
+  if (result._tag === "Success") return true;
+  alert(
+    input.enabled ? m(ACTION_FAILURE_TITLES.settle) : m(msg("Could not cancel settling")),
+    failureText(result.cause, m(msg("Try again."))),
+  );
+  return false;
+}
+
+/** Says why a settle failed and, for a thread at work, offers to wait for it or stop it. */
+async function offerSettleBusy(
+  thread: Thread,
+  title: string,
+  message: string,
+  cause: Cause.Cause<unknown>,
+) {
+  const offer = settleBusyOffer(
+    Cause.squash(cause),
+    appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)?.environment
+      .capabilities,
+    m,
+  );
+  if (offer === null) return alert(title, message);
+  const choice = await showAlert(title, `${message} ${offer.note}`, [
+    { title: offer.labels.finish },
+    { title: offer.labels.stop, style: "destructive" },
+    { title: m(msg("Cancel")), style: "cancel" },
+  ]);
+  if (choice === 0 || choice === 1) {
+    await setSettleWhenFinished(thread, { enabled: true, stop: choice === 1 });
+  }
+}
+
 const pendingActions = new Map<string, ListAction>();
 
 async function executeAction(
@@ -181,7 +233,9 @@ async function executeAction(
             { reportFailure: false },
           );
     if (result._tag === "Failure") {
-      alert(title, failureText(result.cause, m(ACTION_FAILURES[action])));
+      const message = failureText(result.cause, m(ACTION_FAILURES[action]));
+      if (action === "settle") void offerSettleBusy(thread, title, message, result.cause);
+      else alert(title, message);
       return false;
     }
     options.onSucceeded?.(result.value);
@@ -357,8 +411,22 @@ export async function confirmDeleteThread(thread: Thread) {
   return confirmed && executeAction("delete", live);
 }
 
+/** Asks before a settle ends running work. */
+async function confirmSettle(threads: ReadonlyArray<Thread>): Promise<boolean> {
+  const question = settleQuestion(threads, m);
+  return (
+    question === null ||
+    confirm({
+      ...question,
+      confirmText: m(msg({ context: "verb, confirms settling a thread" })`Settle`),
+      destructive: true,
+    })
+  );
+}
+
 export async function settleThread(input: Thread) {
   const thread = liveThread(input);
+  if (!(await confirmSettle([thread]))) return false;
   const key = threadKey(thread);
   const plan = ThreadUndo.planThreadUndo("settle", thread);
   const sequence = ThreadUndo.nextSequence();
@@ -936,6 +1004,7 @@ export async function settleThreads(inputThreads: ReadonlyArray<Thread>): Promis
     }
     eligible.push(thread);
   }
+  if (!(await confirmSettle(eligible))) return 0;
   if (eligible.length > 0) impactHaptic();
   const sequence = ThreadUndo.nextSequence();
   const succeeded: {
