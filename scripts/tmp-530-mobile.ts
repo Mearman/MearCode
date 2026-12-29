@@ -106,10 +106,15 @@ const openUrl = async (url: string) => {
 };
 /** Each iOS app passed every other section already. */
 const ONLY = process.env.ONLY ?? "";
+const relaunch = async () => {
+  if (ios) simctl("launch", "--terminate-running-process", udid, bundle);
+  else { adb("shell", "am", "force-stop", bundle); adb("shell", "monkey", "-p", bundle, "-c", "android.intent.category.LAUNCHER", "1"); }
+  await sleep(12_000);
+};
 const section = async (name: string, body: () => Promise<void>) => {
   if (ONLY && !new RegExp(ONLY).test(name)) return;
   console.log(`\n##### ${name}`);
-  try { await body(); } catch (error) { check(`${name}: ran to its end`, false, String(error).slice(0, 400)); await cap(`error-${name.replace(/\W+/g, "-")}`).catch(() => {}); }
+  try { await relaunch(); await body(); } catch (error) { check(`${name}: ran to its end`, false, String(error).slice(0, 400)); await cap(`error-${name.replace(/\W+/g, "-")}`).catch(() => {}); }
 };
 
 process.on("uncaughtException", async (error) => { console.error(error); await stopServer(); process.exit(1); });
@@ -175,15 +180,22 @@ await section("queue sheet, same thread", async () => {
   check("a link to the same thread leaves its queue sheet open", has(await cap("queue-same-thread"), QUEUED));
 });
 await section("queue sheet, git link", async () => {
+  // What the Git sheet of the linked thread shows by itself.
+  const GIT = /^(Refresh repository status|Pull latest|Review changes|Branches & worktrees)/;
+  await openUrl(thread("stopSend", "/git"));
+  await sleep(8000);
+  const alone = (await cap("git-alone")).filter((n) => GIT.test(n.label)).map((n) => n.label);
+  if (alone.length === 0) throw new Error("The Git sheet shows none of the expected rows");
+  await relaunch();
   await openQueue();
   await openUrl(thread("stopCancel", "/git"));
-  await sleep(6000);
+  await sleep(8000);
   const seen = await cap("queue-then-git-link");
-  check("a link to another thread's Git sheet replaces the queue sheet with it", !has(seen, QUEUED) && has(seen, /^(Commit|Branch|Branches|Review changes|Pull|Changes|No changes)/i), seen.slice(-12).map((n) => n.label));
+  check("a link to another thread's Git sheet shows it in place of the queue sheet", !has(seen, QUEUED) && has(seen, GIT) && (!ios || has(seen, SHEET)), { alone, queue: has(seen, QUEUED), sheet: has(seen, SHEET) });
   await openUrl(thread("stopSend"));
   await sleep(4000);
   const after = await cap("git-then-link");
-  check("and a link from there closes the Git sheet", has(after, TITLES.stopSend!) && !has(after, SHEET), { sheet: has(after, SHEET) });
+  check("and a link from there closes the Git sheet", has(after, TITLES.stopSend!) && !has(after, SHEET) && !has(after, QUEUED), { sheet: has(after, SHEET), queue: has(after, QUEUED) });
 });
 await section("model picker", async () => {
   await show("stopResume");
@@ -222,6 +234,16 @@ await section("a sheet in another tab", async () => {
   await sleep(5000);
   const seen = await cap("settings-sheet-then-link");
   check("a link to a thread closes the sheet open in the tab it leaves", has(seen, TITLES.stopCancel!) && !has(seen, SHEET), { sheet: has(seen, SHEET) });
+});
+await section("files sheet", async () => {
+  await show("stopResume");
+  await tap(/^(Open files|Files)$/);
+  await sleep(3000);
+  console.log("INFO files opened as a sheet:", has(await cap("files"), SHEET));
+  await openUrl(thread("stopCancel"));
+  await sleep(4000);
+  const seen = await cap("files-then-link");
+  check("a link to another thread closes the files sheet", has(seen, TITLES.stopCancel!) && !has(seen, SHEET), { sheet: has(seen, SHEET) });
 });
 if (EXPECT_BUG) console.log("INFO this is the app before the fix, so failures above show the fault");
 FS.writeFileSync(Path.join(OUT, "results.json"), JSON.stringify(results, null, 2));

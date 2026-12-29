@@ -20,21 +20,31 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 8
       - uses: ./.github/actions/setup-ci-deps
         with:
           save-pnpm-store: false
-      - name: The test without the fix in rootNavigation.ts
+      - name: The tests without the fix
         run: |
-          cp apps/mobile-nitro/src/navigation/rootNavigation.ts "$RUNNER_TEMP/fixed.ts"
-          git show HEAD~2:apps/mobile-nitro/src/navigation/rootNavigation.ts > apps/mobile-nitro/src/navigation/rootNavigation.ts
-          (cd apps/mobile-nitro && vp test run src/navigation/rootNavigation.test.ts) && { echo "::error::passes without the fix"; exit 1; }
-          cp "$RUNNER_TEMP/fixed.ts" apps/mobile-nitro/src/navigation/rootNavigation.ts
-      - name: With it
+          base=41d7c779d7
+          cp apps/mobile-nitro/src/navigation/rootNavigation.ts "$RUNNER_TEMP/navigation.ts"
+          git show "$base:apps/mobile-nitro/src/navigation/rootNavigation.ts" > apps/mobile-nitro/src/navigation/rootNavigation.ts
+          (cd apps/mobile-nitro && vp test run src/navigation/rootNavigation.test.ts) && { echo "::error::Nitro passes without the fix"; exit 1; }
+          cp "$RUNNER_TEMP/navigation.ts" apps/mobile-nitro/src/navigation/rootNavigation.ts
+          cp apps/mobile/src/components/ui/Dialog.android.tsx "$RUNNER_TEMP/dialog.tsx"
+          sed -i 's/^  const dialog = presented;$/  const dialog = null as PresentedDialog | null;/' apps/mobile/src/components/ui/Dialog.android.tsx
+          git diff --stat
+          (cd apps/mobile && vp test run src/components/ui/Dialog.android.test.tsx) && { echo "::error::apps/mobile passes without the fix"; exit 1; }
+          cp "$RUNNER_TEMP/dialog.tsx" apps/mobile/src/components/ui/Dialog.android.tsx
+          git diff --exit-code
+      - name: Nitro's tests with it
         run: cd apps/mobile-nitro && vp test run
+      - name: apps/mobile's tests with it
+        if: ${{ !cancelled() }}
+        run: cd apps/mobile && vp test run src/components/ui src/lib src/features/home src/features/layout
       - name: Checks
         if: ${{ !cancelled() }}
-        run: vp run check $(git diff --name-only HEAD~2 HEAD~1 | grep -E '\.tsx?$')
+        run: vp run check $(git diff --name-only 41d7c779d7 HEAD -- apps | grep -E '\.tsx?$')
   android:
     name: Android
     if: contains(github.event.head_commit.message, '[android]')
