@@ -79,7 +79,7 @@ const messageCalls = (
     ...(action.context === undefined ? {} : { context: action.context }),
     attachments: action.attachments,
     ...(action.modelSelection === undefined ? {} : { modelSelection: action.modelSelection }),
-    ...(storedCommands ? { ...modes, seen } : {}),
+    ...(storedCommands ? { ...modes, ...(seen === undefined ? {} : { seen }) } : {}),
     dispatchMode,
   });
   if (storedCommands) return [message];
@@ -161,6 +161,11 @@ const KINDS: StoredActionKinds = {
     calls: ({ commandId, threadId, action }) => [
       { type: "launch", input: { ...action.launch, commandId, threadId } },
     ],
+  },
+  "new-thread-draft": {
+    startsWork: true,
+    // The app launches it, once it has worked out how.
+    calls: () => [],
   },
   answer: {
     startsWork: ({ responseCapability }) => responseCapability.type === "message",

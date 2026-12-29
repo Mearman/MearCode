@@ -21,14 +21,16 @@ const harness = vi.hoisted(() => ({
 
 vi.mock("./thread-outbox", async () => {
   const { createThreadOutboxManager } = await import("./thread-outbox-manager");
+  const { createThreadOutboxStorage } = await import("./thread-outbox-storage");
+  const { makeCommandOutboxStore, memoryCommandOutboxStorage } =
+    await import("@t3tools/client-runtime/platform");
   const { appAtomRegistry } = await import("./atom-registry");
   harness.manager = createThreadOutboxManager({
     registry: appAtomRegistry,
-    storage: {
-      load: async () => ({ messages: [], errors: [] }),
-      write: async () => undefined,
-      remove: async () => undefined,
-    },
+    storage: createThreadOutboxStorage(
+      makeCommandOutboxStore(memoryCommandOutboxStorage()),
+      async () => [],
+    ),
   });
   return { threadOutboxManager: harness.manager };
 });

@@ -90,6 +90,9 @@ function seenState(thread: OrchestrationV2ThreadShell, withOrder = true) {
 }
 
 const isPending = (entry: CommandOutboxEntry) => entry.state !== "failed";
+/** Whether this outbox delivers the entry. Every other kind needs checks of its own first. */
+const isDeliverable = (entry: CommandOutboxEntry) =>
+  isPending(entry) && triageOf(entry.action) !== undefined;
 const isOnThread = (thread: ScopedThreadRef) => (entry: CommandOutboxEntry) =>
   entry.environmentId === thread.environmentId && entry.threadId === thread.threadId;
 const mayHaveRun = (entry: CommandOutboxEntry) =>
@@ -349,7 +352,6 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     shell: EnvironmentShellState,
   ) {
     const triage = triageOf(entry.action);
-    // Every other kind needs checks of its own before it may go.
     if (triage === undefined) return "done" as const;
     const { commandId, environmentId, threadId } = entry;
     // Also what is left of one that was accepted and whose reply was lost.
@@ -455,7 +457,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   // left that this session may still deliver. Untraced: it runs on every shell status of every
   // environment, mostly to read an empty store, and a traced call captures a stack each time.
   const replayOnce = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
-    const pending = (yield* read).filter(isPending);
+    const pending = (yield* read).filter(isDeliverable);
     replayed.set(environmentId, new Set(pending.map((entry) => entry.commandId)));
     let next: "done" | "later" = "done";
     for (const entry of pending) {
@@ -488,7 +490,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
         Effect.gen(function* () {
           // Read again inside the lane: undo or another tab may have cancelled or replaced it.
           const stored = (yield* read).find((current) => current.commandId === commandId);
-          if (stored === undefined || !isPending(stored)) return "done" as const;
+          if (stored === undefined || !isDeliverable(stored)) return "done" as const;
           const shell = yield* shellState(environmentId);
           const current = Option.getOrNull(shell.snapshot);
           // A shell past the host's read may have changed or removed the row: replay with a new read.
@@ -592,7 +594,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
             stored
               .filter(
                 (entry) =>
-                  isPending(entry) &&
+                  isDeliverable(entry) &&
                   replayed.get(entry.environmentId)?.has(entry.commandId) === false,
               )
               .map((entry) => [entry.environmentId, entry.commandId]),
@@ -606,7 +608,8 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
   ).pipe(Effect.forkScoped);
 
   // Removing an environment clears its entries in the store alone, and their notices go with them.
-  yield* Stream.runForEach(store.clears, () => Effect.ignore(read)).pipe(Effect.forkScoped);
+  // What an app moves there from a queue of its own can bring a notice.
+  yield* Stream.runForEach(store.rewrites, () => Effect.ignore(read)).pipe(Effect.forkScoped);
 
   const queue = Effect.fn("CommandOutbox.queue")(function* (
     entry: Omit<CommandOutboxEntry, "replacedAttempted" | "failure">,
@@ -721,7 +724,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
     });
     const cancelledOnDevice = removed && attempted.length === 0;
     const isPrior = (entry: CommandOutboxEntry) =>
-      isPending(entry) && isOnThread(thread)(entry) && triageOf(entry.action) !== undefined;
+      isDeliverable(entry) && isOnThread(thread)(entry);
     const putBack =
       attempted.length === 0
         ? Effect.void
@@ -778,10 +781,7 @@ export const makeCommandOutbox = Effect.fn("CommandOutbox.make")(function* (inpu
         SubscriptionRef.changes(contents).pipe(
           Stream.map(({ entries }) =>
             entries.filter(
-              (entry) =>
-                entry.environmentId === environmentId &&
-                isPending(entry) &&
-                triageOf(entry.action) !== undefined,
+              (entry) => entry.environmentId === environmentId && isDeliverable(entry),
             ),
           ),
           Stream.changesWith(sameEntries),

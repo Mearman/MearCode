@@ -11,34 +11,26 @@ import {
   threadOutboxRetryDelayMs,
 } from "@t3tools/client-runtime/state/thread-outbox";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import {
-  CommandId,
-  EnvironmentId,
-  MessageId,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
-import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { OutboxPairings } from "../connection/storage.ts";
 import { m as mNow } from "../i18n/messages.ts";
+import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { t3Platform } from "../platform/native.ts";
-import { discardAttachmentFiles, SavedDraftAttachment } from "./attachmentCache.ts";
+import { discardAttachmentFiles } from "./attachmentCache.ts";
+import { cacheOutboxFiles } from "./commandOutboxFiles.ts";
+import { nitroCommandOutboxStore } from "./commandOutboxStore.ts";
 import { unsentAttachmentsAtom, uploadAttachmentsForSend } from "./composerAttachments.ts";
 import { environmentShell } from "./environments.ts";
-import { alert } from "../ui/uikit.ts";
+import { alert, showAlert } from "../ui/uikit.ts";
+import { createNewChatStorage, type QueuedNewChat } from "./newChatStorage.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, serverEnvironment, sessionHasScope } from "./server.ts";
 import { workspaceConnections } from "./threadList.ts";
@@ -54,50 +46,11 @@ import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.
 /**
  * apps/mobile's thread outbox, for new threads only: a new thread is saved here first and sent
  * once its environment is connected, its thread list live and this session may operate it, so a
- * task typed offline starts when the machine is back. apps/mobile keeps one file per message with
- * Expo's file system; the trial keeps one file beside its caches, as it does its preferences.
+ * task typed offline starts when the machine is back.
  */
-const OUTBOX_FILE = "thread-outbox.json";
+const storage = createNewChatStorage(nitroCommandOutboxStore, cacheOutboxFiles(t3Platform));
 
-const QueuedNewChat = Schema.Struct({
-  environmentId: EnvironmentId,
-  pairingId: Schema.optional(Schema.String),
-  threadId: ThreadId,
-  messageId: MessageId,
-  commandId: CommandId,
-  text: Schema.String,
-  attachments: Schema.Array(SavedDraftAttachment),
-  title: Schema.String,
-  modelSelection: ModelSelection,
-  runtimeMode: RuntimeMode,
-  interactionMode: ProviderInteractionMode,
-  projectId: ProjectId,
-  projectTitle: Schema.String,
-  projectCwd: Schema.String,
-  workspaceMode: Schema.Literals(["local", "worktree"]),
-  /** The checkout's branch, or a new worktree's base; null takes HEAD. */
-  branch: Schema.NullOr(Schema.String),
-  startFromOrigin: Schema.Boolean,
-  /** Tracked repositories a new worktree takes, by path; absent leaves the choice to the server. */
-  repositories: Schema.optional(Schema.Array(Schema.String)),
-  /** A pull request whose worktree the thread runs in, checked out at its head first. */
-  pullRequestReference: Schema.optional(Schema.String),
-  /** The group the thread starts in, under the group's name when it is sent. */
-  group: Schema.optional(ThreadGroup),
-  /** Context chips the first message carries, such as the pull request it is about. */
-  context: Schema.optional(OrchestrationMessageContext),
-  createdAt: Schema.String,
-  /** Why the server refused it; it then waits for Retry or Delete. */
-  failure: Schema.optional(Schema.String),
-});
-export type QueuedNewChat = typeof QueuedNewChat.Type;
-
-const OutboxFile = Schema.Struct({ chats: Schema.Array(Schema.Unknown) });
-const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxFile));
-const isQueuedNewChat = Schema.is(QueuedNewChat);
-const encodeFile = Schema.encodeSync(
-  Schema.fromJsonString(Schema.Struct({ chats: Schema.Array(QueuedNewChat) })),
-);
+export type { QueuedNewChat };
 
 export const threadOutboxAtom = Atom.make<ReadonlyArray<QueuedNewChat>>([]).pipe(
   Atom.keepAlive,
@@ -234,7 +187,7 @@ function publishOutbox(chats: ReadonlyArray<QueuedNewChat>) {
 }
 
 async function writeOutbox(chats: ReadonlyArray<QueuedNewChat>): Promise<void> {
-  await t3Platform().writeCacheFile(OUTBOX_FILE, encodeFile({ chats }));
+  await storage.save(chats);
   if (pendingDiskCleanup) {
     discardAttachmentFiles(pendingDiskCleanup);
     pendingDiskCleanup = undefined;
@@ -512,48 +465,74 @@ function readPairings() {
   ).catch(() => null);
 }
 
+/** Lists what `load` returns; false when that fails or the pairings cannot be read. */
+async function restoreSavedChats(load: typeof storage.load): Promise<boolean> {
+  const loaded = await load().catch(() => null);
+  if (loaded === null) return false;
+  const { chats, held } = loaded;
+  if (chats.length > 0) {
+    const pairings = await readPairings();
+    if (pairings === null) return false;
+    const outbox = readOutbox();
+    const ids = new Set(outbox.map((chat) => chat.messageId));
+    const restored = [...outbox];
+    for (const chat of chats) {
+      if (pairings.get(chat.environmentId) !== (chat.pairingId ?? null)) {
+        (pendingDiskCleanup ??= []).push(...chat.attachments);
+      } else if (!ids.has(chat.messageId)) restored.push(chat);
+    }
+    if (pendingDiskCleanup) await writeOutbox(restored).catch(() => undefined);
+    if (restored.length > outbox.length) publishOutbox(restored);
+  }
+  if (held) void reportHeldChats();
+  return true;
+}
+
+/** Says that chats are held back by their old file. New ones are sent meanwhile. */
+async function reportHeldChats() {
+  const answer = await showAlert(
+    mNow(msg("Some queued messages could not be loaded")),
+    mNow(
+      msg(
+        "Unreadable records and attachment files are still saved. Other messages can still be sent.",
+      ),
+    ),
+    [{ title: mNow(msg("Dismiss")), style: "cancel" }, { title: mNow(msg("Retry")) }],
+  );
+  if (answer === 1) {
+    // Unreadable pairings would lose the chats once their file has released them.
+    const restored = await runSerialized(
+      async () => (await readPairings()) !== null && (await restoreSavedChats(storage.loadHeld)),
+    );
+    if (!restored) await reportHeldChats();
+  } else if (answer === -1) {
+    // Nothing was on screen to show it on.
+    const stop = onAppStateChange((state) => {
+      if (state !== "active") return;
+      stop();
+      void reportHeldChats();
+    });
+  }
+}
+
 /**
  * Reads the saved outbox and sends whatever can go. Call once at app start. A failed read
- * resolves false and is retried by the next send, so the saved file is never overwritten unread.
+ * resolves false and is retried by the next send, so saved chats are never overwritten unread.
  */
 export function startThreadOutbox(): Promise<boolean> {
-  started ??= t3Platform()
-    .readCacheFile(OUTBOX_FILE)
-    .then(
-      async (raw) => {
-        const saved = raw === undefined ? Option.none() : decodeFile(raw);
-        // One unreadable chat drops only itself.
-        const chats = Option.isSome(saved) ? saved.value.chats.filter(isQueuedNewChat) : [];
-        if (chats.length > 0) {
-          const pairings = await readPairings();
-          if (pairings === null) {
-            started = undefined;
-            return false;
-          }
-          const outbox = readOutbox();
-          const ids = new Set(outbox.map((chat) => chat.messageId));
-          const restored = [...outbox];
-          for (const chat of chats) {
-            if (pairings.get(chat.environmentId) !== (chat.pairingId ?? null)) {
-              (pendingDiskCleanup ??= []).push(...chat.attachments);
-            } else if (!ids.has(chat.messageId)) restored.push(chat);
-          }
-          if (pendingDiskCleanup) await writeOutbox(restored).catch(() => undefined);
-          if (restored.length > outbox.length) publishOutbox(restored);
-        }
-        appAtomRegistry.subscribe(
-          sendableChatsAtom,
-          (chats) => appAtomRegistry.set(unsentAttachmentsAtom, chats),
-          { immediate: true },
-        );
-        appAtomRegistry.subscribe(launchingChatsAtom, drain, { immediate: true });
-        return true;
-      },
-      () => {
-        started = undefined;
-        return false;
-      },
+  started ??= restoreSavedChats(storage.load).then((restored) => {
+    if (!restored) {
+      started = undefined;
+      return false;
+    }
+    appAtomRegistry.subscribe(
+      sendableChatsAtom,
+      (chats) => appAtomRegistry.set(unsentAttachmentsAtom, chats),
+      { immediate: true },
     );
+    appAtomRegistry.subscribe(launchingChatsAtom, drain, { immediate: true });
+    return true;
+  });
   return started;
 }
 
@@ -642,7 +621,7 @@ export async function removeQueuedChat(messageId: MessageId): Promise<boolean> {
 clearWhenEnvironmentRemoved(async (environmentId) => {
   removalControllers.get(environmentId)?.abort();
   removalControllers.delete(environmentId);
-  // An outbox that could not be read is never written, so its file is not overwritten unread.
+  // An outbox that could not be read is never written, so its chats are not overwritten unread.
   if (!(await startThreadOutbox())) return;
   await settleChats((chat) => chat.environmentId === environmentId);
 });
