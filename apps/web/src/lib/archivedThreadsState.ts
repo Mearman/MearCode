@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import {
   presentThreadShell,
   scopeProject,
@@ -26,13 +27,22 @@ function archivedSnapshotAtom(environmentId: EnvironmentId) {
   });
 }
 
-const archivedSnapshotsAtom = createArchivedThreadSnapshotsAtomFamily({
-  getSnapshotAtom: archivedSnapshotAtom,
+const snapshotSources = {
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
   liveThreadRefsAtom: environmentThreadShells.threadRefsAtom,
   anyEnvironmentHidingAtom: environmentThreadShells.anyEnvironmentHidingAtom,
+};
+const archivedSnapshotsAtom = createArchivedThreadSnapshotsAtomFamily({
+  ...snapshotSources,
+  getSnapshotAtom: archivedSnapshotAtom,
   labelPrefix: "web:archived-thread-snapshots",
+});
+const unaskedArchivedSnapshotsAtom = createArchivedThreadSnapshotsAtomFamily({
+  ...snapshotSources,
+  getSnapshotAtom: (environmentId) =>
+    inBackground(environmentId, archivedSnapshotAtom(environmentId)),
+  labelPrefix: "web:unasked-archived-thread-snapshots",
 });
 
 export function refreshArchivedThreadsForEnvironment(environmentId: EnvironmentId): void {
@@ -74,14 +84,20 @@ export function readArchivedProjects(
   return snapshot ? snapshot.projects.map((project) => scopeProject(environmentId, project)) : [];
 }
 
-export function useArchivedThreadSnapshots(environmentIds: ReadonlyArray<EnvironmentId>): {
+/** `unasked` is for a view that nobody opened to see archived threads. */
+export function useArchivedThreadSnapshots(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  unasked = false,
+): {
   readonly snapshots: ReadonlyArray<ArchivedSnapshotEntry>;
   readonly error: string | null;
   readonly isLoading: boolean;
   readonly refresh: () => void;
 } {
   const environmentKey = makeArchivedThreadsEnvironmentKey(environmentIds);
-  const result = useAtomValue(archivedSnapshotsAtom(environmentKey));
+  const result = useAtomValue(
+    (unasked ? unaskedArchivedSnapshotsAtom : archivedSnapshotsAtom)(environmentKey),
+  );
   const refresh = () => {
     for (const environmentId of environmentIds) {
       appAtomRegistry.refresh(archivedSnapshotAtom(environmentId));
