@@ -71,7 +71,9 @@ const make = Effect.gen(function* () {
 
   return DesktopNetworkCost.of({
     readMetered,
-    isMetered: () => Effect.map(readMetered(), (metered) => metered === true),
+    isMetered: Effect.fn("DesktopNetworkCost.isMetered")(function* () {
+      return (yield* readMetered()) === true;
+    }),
   });
 });
 

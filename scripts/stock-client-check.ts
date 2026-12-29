@@ -51,6 +51,8 @@ interface Run {
 }
 
 const CLIENT_SETTINGS_KEY = "t3code:client-settings:v1";
+const encodeClientSettings = (settings: Record<string, unknown>) => JSON.stringify(settings);
+const decodeClientSettings = (stored: string | null): unknown => JSON.parse(stored ?? "{}");
 
 /** One client, served by its own server, against the other product's server. */
 const driveClient = Effect.fn("driveClient")(function* (
@@ -86,7 +88,7 @@ const driveClient = Effect.fn("driveClient")(function* (
         ([key, settings]) => {
           if (localStorage.getItem(key) === null) localStorage.setItem(key, settings);
         },
-        [CLIENT_SETTINGS_KEY, JSON.stringify(features.clientSettings)] as const,
+        [CLIENT_SETTINGS_KEY, encodeClientSettings(features.clientSettings)] as const,
       ),
     );
   }
@@ -119,8 +121,8 @@ const driveClient = Effect.fn("driveClient")(function* (
         },
       });
       step = "keep the client's settings";
-      const kept: unknown = JSON.parse(
-        (await page.evaluate((key) => localStorage.getItem(key), CLIENT_SETTINGS_KEY)) ?? "{}",
+      const kept: unknown = decodeClientSettings(
+        await page.evaluate((key) => localStorage.getItem(key), CLIENT_SETTINGS_KEY),
       );
       for (const [name, value] of clientSettings) {
         const now = valueAt(kept, [name]);

@@ -345,8 +345,12 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     ),
     Layer.provide(
       Layer.succeed(DesktopNetworkCost.DesktopNetworkCost, {
-        isMetered: () => Effect.succeed(options.metered === true),
-        readMetered: () => Effect.succeed(options.metered ?? null),
+        isMetered: Effect.fn("DesktopNetworkCost.isMetered")(function* () {
+          return yield* Effect.succeed(options.metered === true);
+        }),
+        readMetered: Effect.fn("DesktopNetworkCost.readMetered")(function* () {
+          return yield* Effect.succeed(options.metered ?? null);
+        }),
       }),
     ),
     Layer.provideMerge(layerUpdater),

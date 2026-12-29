@@ -1,4 +1,3 @@
-// oxlint-disable effecttsgo/global-timers -- The network is asked about from an atom, outside an Effect runtime.
 import {
   createLowDataModeAtom,
   type Metered,
