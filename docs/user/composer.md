@@ -68,7 +68,7 @@ Only the actions that can work are shown.
 
 ## Write without a connection
 
-You can send a message to an existing thread while its environment is not connected. It waits on this device and goes out once the environment is back, also after you restart the app. On web and desktop, messages with files need a connection. On mobile, new threads and messages with files can wait too.
+You can send a message to an existing thread while its environment is not connected. It waits on this device and goes out once the environment is back, also after you restart the app. On web and desktop, messages with files need a connection. On mobile, new threads and messages with files can wait too. Their uploads resume once the environment is back, and drafts and waiting messages of the MearCode app for iOS and Android survive a T3 Connect sign-out until you sign in to the same account again.
 
 - A message that waited never joins or stops a turn that somebody started in the meantime. It waits its turn.
 - If the thread was stopped or its permission mode changed after you wrote the message, it is not sent. On web and desktop, choose **Send anyway** or **Put back in the composer**.
