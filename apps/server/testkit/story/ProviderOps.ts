@@ -229,7 +229,13 @@ export const steerDeclined =
 
 /** `cause` may be the native error, such as a request the provider rejected. */
 export const startError =
-  (cause: unknown, options: { readonly refusedBeforePrompt?: boolean } = {}) =>
+  (
+    cause: unknown,
+    options: {
+      readonly refusedBeforePrompt?: boolean;
+      readonly usageLimit?: ProviderAdapter.ProviderAdapterTurnStartError["usageLimit"];
+    } = {},
+  ) =>
   (
     call: StartTurnCallView | CompactThreadCallView,
   ): ProviderAdapter.ProviderAdapterTurnStartError =>
@@ -242,6 +248,7 @@ export const startError =
       ...(options.refusedBeforePrompt === undefined
         ? {}
         : { refusedBeforePrompt: options.refusedBeforePrompt }),
+      ...(options.usageLimit === undefined ? {} : { usageLimit: options.usageLimit }),
     });
 
 export const interruptError =

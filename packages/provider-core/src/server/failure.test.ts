@@ -223,6 +223,21 @@ it("explains ACP sign-in and MCP startup failures without exposing agent details
   );
 });
 
+it("classes a start that a usage limit refused by that limit, whatever its caller says", () => {
+  const resetAt = "2026-12-29T12:00:00.000Z";
+  const cause = new ProviderAdapter.ProviderAdapterTurnStartError({
+    driver: ProviderDriverKind.make("codex"),
+    threadId: ThreadId.make("thread:start-limited"),
+    providerThreadId: ProviderThreadId.make("provider-thread:start-limited"),
+    runId: RunId.make("run:start-limited"),
+    usageLimit: { resetAt },
+    cause: new Error("private detail"),
+  });
+  const failure = makeProviderFailure({ cause: Cause.fail(cause), class: "provider_error" });
+  assert.deepInclude(failure, { class: "usage_limit", resetAt });
+  assert.notInclude(failure.message, "private detail");
+});
+
 it("surfaces Codex managed requirements rejections for simple and compound policy variants", () => {
   const codexRejection = (message: string) =>
     new ProviderAdapter.ProviderAdapterTurnStartError({

@@ -2783,6 +2783,33 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each([
+    { reason: "usageLimitExceeded", usageLimit: { resetAt: null } },
+    { reason: "badRequest", usageLimit: undefined },
+  ])("a compaction Codex refuses with $reason says whether a limit did", ({ reason, usageLimit }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* openCodexHarness({
+        scenario: "refused-compaction",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "thread/compact/start"
+              ? Effect.fail(
+                  new CodexError.CodexAppServerRequestError({
+                    code: -32600,
+                    errorMessage: "refused",
+                    data: { message: "refused", codexErrorInfo: reason },
+                  }),
+                )
+              : fallback(),
+        },
+      });
+      const error = yield* thread.compact("/compact").pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterTurnStartError");
+      if (error._tag === "ProviderAdapterTurnStartError")
+        assert.deepEqual(error.usageLimit, usageLimit);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("compacts Codex with the native RPC and completes the compaction turn", () =>
     Effect.gen(function* () {
       const { harness, thread } = yield* openCodexHarness({

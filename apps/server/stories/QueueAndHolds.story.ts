@@ -834,6 +834,26 @@ describe("Spec: Queue and Holds", () => {
         );
       });
 
+      it.effect("the message waits for the reset of a limit that refused the start", () => {
+        const t1 = Thread.ref("compaction-start-limited");
+        return story(
+          ...sent(t1),
+          Story.when(Thread.queue(t1, "go on")),
+          Story.fail(
+            Provider.compactThread,
+            Provider.startError("limit reached", {
+              usageLimit: { resetAt: "2099-01-01T00:00:00.000Z" },
+            }),
+          ),
+          Story.resumeQueuedRuns(),
+          Story.runs(t1, ["completed", "failed", "queued"]),
+          Story.projection(t1, (p) => {
+            const error = p.turnItems.find((item) => item.type === "error");
+            assert.equal(error?.type === "error" ? error.failure.class : undefined, "usage_limit");
+          }),
+        );
+      });
+
       it.effect("the message waits until a turn left by a refused start was stopped", () => {
         const t1 = Thread.ref("compaction-refused-while-running");
         return story(
@@ -1010,6 +1030,40 @@ describe("Spec: Queue and Holds", () => {
       Story.turnStarts(t1, /b8sleep180/),
       Story.emit(Provider.turnCompleted(t1)),
       Story.turnStarts(t1, "go on"),
+      Story.emit(Provider.turnCompleted(t1)),
+    );
+  });
+
+  it.effect("a self-sent compaction that failed releases no message held before it", () => {
+    const story = Story.make({ name: "queue-held-before-idle-compaction" });
+    const t1 = Thread.ref("held-before-compaction");
+    const agent = { createdBy: "agent", creationSource: "server" } as const;
+    const compact = [
+      Story.when(Thread.send(t1, "/compact", { ...agent, idleCompaction: "onReturn" })),
+      Story.call(Provider.compactThread, { threadId: t1, text: "/compact" }),
+    ];
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "agent-issue", agent)),
+      Story.emit(Provider.turnFailed(t1, { message: "transient 502" })),
+      Story.runs(t1, ["failed", "queued:held"]),
+
+      ...compact,
+      Story.fail(Provider.compactThread, Provider.startError("session busy")),
+      Story.runs(t1, ["failed", "queued:held", "completed"]),
+
+      ...compact,
+      Story.succeed(Provider.compactThread),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.emit(Provider.turnFailed(t1, { message: "network", runEndsAs: "completed" })),
+      Story.runs(t1, ["failed", "queued:held", "completed", "completed"]),
+
+      // One that worked shows that the provider does again.
+      ...compact,
+      Story.succeed(Provider.compactThread),
+      Story.emit(Provider.turnRunning(t1)),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "agent-issue"),
       Story.emit(Provider.turnCompleted(t1)),
     );
   });
