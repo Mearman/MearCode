@@ -991,12 +991,24 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
     const key = `${name}-${met.split(" ")[0]}`;
     const parent = Thread.ref(`wake-healed-${key}-parent`);
     const child = Thread.ref(`wake-healed-${key}-child`);
-    const healedStory = Story.make({ name: `delegated-wake-healed-${key}` });
+    const healedStory = Story.make({
+      name: `delegated-wake-healed-${key}`,
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        },
+      },
+    });
+    let conversation: string | null = null;
     return healedStory(
       Story.runningTurn(parent, "Delegate work"),
       Story.when(Thread.delegate(parent, "Run checks", { as: child, completionWake: "always" })),
       Story.turnStarts(child, /Run checks/),
       Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        conversation = p.runs[0]!.providerThreadId;
+      }),
       Story.damage(parent, name),
       ...(met === "before the task ends" ? [Story.projection(parent, () => {})] : []),
       Story.emit(Provider.assistantMessage(child, "CHECKS_PASSED")),
@@ -1005,6 +1017,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       Story.emit(Provider.turnCompleted(parent)),
       Story.runs(parent, ["completed", "completed"]),
       Story.projection(parent, (p) => {
+        assert.isFalse(p.providerThreads.some(({ id }) => id === conversation));
         assert.equal(p.subagents[0]?.completionDelivery?.state, "delivered");
       }),
     );

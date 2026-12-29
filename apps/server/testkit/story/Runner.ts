@@ -710,10 +710,24 @@ const run = Effect.fn("Story.run")(function* (
         return;
       }
       case "Damage": {
-        yield* sql`
+        const threadId = resolve(step.threadId);
+        // A session's row names only the last thread that it was attached to.
+        const damaged = yield* sql`
           UPDATE ${sql(storedRecordSqlName(step.name))} SET payload_json = '{}'
-          WHERE thread_id = ${resolve(step.threadId)}
+          WHERE ${
+            step.name === "provider_sessions"
+              ? sql`provider_session_id IN (
+                  SELECT provider_session_id
+                  FROM orchestration_v2_projection_provider_session_bindings
+                  WHERE thread_id = ${threadId}
+                )`
+              : sql`thread_id = ${threadId}`
+          }
+          RETURNING 1
         `.pipe(Effect.orDie);
+        if (damaged.length === 0) {
+          return yield* new StepFailed({ message: `${threadId} has no ${step.name} to damage` });
+        }
         return;
       }
       case "Advance": {
