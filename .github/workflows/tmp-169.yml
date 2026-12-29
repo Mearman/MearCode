@@ -1,0 +1,46 @@
+name: Temporary message outbox check
+on:
+  push:
+    branches: [tmp/n169-check]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-169
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: false
+      - name: Tests of 517, without and with the fix
+        if: ${{ !cancelled() }}
+        run: |
+          run() {
+            (cd apps/mobile-nitro && vp test run src/state/newChatStorage.test.ts)
+            a=$?
+            (cd packages/client-runtime && vp test run src/platform/commandOutboxStore.test.ts)
+            echo "== $1: nitro $a, store $?"
+          }
+          set +e
+          git checkout -q ae7da6b056 -- apps/mobile-nitro/src packages/client-runtime/src/platform
+          run before > before.log 2>&1
+          git checkout -q d9e9a4e94c -- apps/mobile-nitro/src packages/client-runtime/src/platform
+          run after > after.log 2>&1
+          git checkout -q HEAD -- apps/mobile-nitro/src packages/client-runtime/src/platform
+          tail -60 before.log; echo ==========; tail -30 after.log
+          grep -q "nitro 1, store 1" before.log && grep -q "nitro 0, store 0" after.log
+      - name: Tests of the message outbox
+        if: ${{ !cancelled() }}
+        working-directory: packages/client-runtime
+        run: vp test run src/state/messageOutbox.test.ts src/state/threadCommands.test.ts src/state/storedActionKinds.test.ts src/state/outboxNotices.test.ts src/platform/commandOutboxStore.test.ts
+      - name: Types and lint
+        if: ${{ !cancelled() }}
+        run: vp run check packages/client-runtime apps/mobile-nitro
