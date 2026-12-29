@@ -1,6 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- the helper process is an external runtime boundary.
-import * as NodeChildProcess from "node:child_process";
-import * as NodeURL from "node:url";
+import type * as NodeChildProcess from "node:child_process";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -23,6 +22,7 @@ import {
   type PlaceState,
   stateOfCode,
 } from "../process/blockedPaths.ts";
+import { spawnFileHelper } from "../process/isolatedFiles.ts";
 import {
   decodeInfo,
   type encodeInfo,
@@ -150,10 +150,6 @@ export const makeHelperClient = (host: {
   readonly blockedPaths: BlockedPaths;
   readonly startDeadlineMs: number;
 }) => {
-  // In a bundle import.meta.url is bin.mjs; development and tests use this source module.
-  const entry = NodeURL.fileURLToPath(
-    new URL(import.meta.url.endsWith(".ts") ? "../bin.ts" : "./bin.mjs", import.meta.url),
-  );
   let helper: Helper | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let unreaped = 0;
@@ -163,16 +159,7 @@ export const makeHelperClient = (host: {
   const stalledPaths = new Map<string, number>();
 
   const start = (extraEnvironment: NodeJS.ProcessEnv = {}): Helper => {
-    const child = NodeChildProcess.spawn(
-      host.executable,
-      [...(host.isExecutable ? [] : [entry]), "__scanner-files"],
-      {
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        serialization: "advanced",
-        windowsHide: true,
-        env: { ...host.environment, ...extraEnvironment, ELECTRON_RUN_AS_NODE: "1" },
-      },
-    );
+    const child = spawnFileHelper(host, extraEnvironment);
     const asked: Helper["asked"] = new Map();
     const ready = Promise.withResolvers<boolean>();
     const startTimer = setTimeout(() => ready.resolve(false), host.startDeadlineMs);

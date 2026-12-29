@@ -9,6 +9,8 @@ import * as Scope from "effect/Scope";
 import * as Cause from "effect/Cause";
 import * as ByteSize from "effect/ByteSize";
 
+import { HostCallError, hostFiles, type HostFiles, isHostCallError } from "../process/hostFiles.ts";
+import type { Lookup } from "../process/isolatedFiles.ts";
 import { queryRows } from "./sqliteRows.ts";
 
 export type ScannerFileRequest =
@@ -16,6 +18,13 @@ export type ScannerFileRequest =
   | { readonly op: "readDirectory" | "readFileString" | "open"; readonly path: string }
   | { readonly op: "fstat" | "close"; readonly handle: number }
   | { readonly op: "read"; readonly handle: number; readonly offset: bigint; readonly size: number }
+  /** One call of the process's own `FileSystem`, or of `hostFiles`. */
+  | {
+      readonly op: "lookup";
+      readonly method: Lookup;
+      readonly args: readonly [string, ...unknown[]];
+    }
+  | { readonly op: "host"; readonly method: keyof HostFiles; readonly args: ReadonlyArray<unknown> }
   /** Answers once the path can be read at all: lists a folder, reads a byte of a file. */
   | { readonly op: "touch"; readonly path: string }
   | {
@@ -30,6 +39,8 @@ export interface ScannerFileError {
   readonly method: string;
   readonly message: string;
   readonly code?: string;
+  /** Which part of a `hostFiles` read failed. */
+  readonly step?: string;
 }
 
 export type ScannerFileReply =
@@ -73,7 +84,8 @@ export const decodeInfo = (info: ReturnType<typeof encodeInfo>): FileSystem.File
 });
 
 const encodeError = (cause: Cause.Cause<unknown>): ScannerFileError => {
-  const error = Cause.squash(cause);
+  const failure = Cause.squash(cause);
+  const error = isHostCallError(failure) ? failure.cause : failure;
   return error instanceof PlatformError.PlatformError
     ? {
         tag: error.reason._tag as PlatformError.SystemErrorTag,
@@ -84,7 +96,17 @@ const encodeError = (cause: Cause.Cause<unknown>): ScannerFileError => {
           ? { code: error.reason.cause.code }
           : {}),
       }
-    : { tag: "Unknown", method: "scannerFiles", message: String(error) };
+    : {
+        tag: "Unknown",
+        method: "scannerFiles",
+        message: error instanceof Error ? error.message : String(error),
+        ...(Predicate.hasProperty(error, "code") && typeof error.code === "string"
+          ? { code: error.code }
+          : {}),
+        ...(Predicate.hasProperty(error, "step") && typeof error.step === "string"
+          ? { step: error.step }
+          : {}),
+      };
 };
 
 /**
@@ -120,6 +142,24 @@ export function runScannerFilesWorker(): void {
         return yield* fileSystem.readDirectory(request.path);
       case "readFileString":
         return yield* fileSystem.readFileString(request.path);
+      case "lookup": {
+        const lookup = fileSystem[request.method] as (
+          ...args: ReadonlyArray<unknown>
+        ) => Effect.Effect<unknown, PlatformError.PlatformError>;
+        const value = yield* lookup(...request.args);
+        return request.method === "stat" || request.method === "lstat"
+          ? encodeInfo(value as FileSystem.File.Info)
+          : value;
+      }
+      case "host": {
+        const call = hostFiles[request.method] as (
+          ...args: ReadonlyArray<unknown>
+        ) => Promise<unknown>;
+        return yield* Effect.tryPromise({
+          try: () => call(...request.args),
+          catch: (cause) => new HostCallError({ path: String(request.args[0]), cause }),
+        });
+      }
       case "touch":
         if ((yield* fileSystem.stat(request.path)).type === "Directory") {
           yield* fileSystem.readDirectory(request.path);
