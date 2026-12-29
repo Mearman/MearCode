@@ -35,6 +35,7 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
+import { canStartOnReserve } from "@t3tools/shared/usageLimits";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -1904,6 +1905,42 @@ export const layer: Layer.Layer<
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
       if (yield* refuseDisabledContinuation()) return;
+      // Check a new loan against the server's readings. A later reading never displaces a live binding.
+      if (
+        opensFreshSession ||
+        (providerThread.nativeThreadRef === null &&
+          !hasDeliveredTurn &&
+          !(yield* providerSessions.isLive(providerSessionId)))
+      ) {
+        const current = yield* serverSettings.getSettings.pipe(Effect.orDie);
+        const owner = current.providerInstances[run.providerInstanceId]?.quota?.dedicated_for;
+        if (owner !== undefined && owner !== projection.thread.projectId) {
+          const providers = Option.isSome(providerRegistry)
+            ? yield* providerRegistry.value.getProviders
+            : [];
+          const provider = providers.find(
+            (candidate) => candidate.instanceId === run.providerInstanceId,
+          );
+          if (
+            !canStartOnReserve(
+              current,
+              projection.thread.projectId,
+              run.modelSelection,
+              provider,
+              DateTime.toEpochMillis(yield* DateTime.now),
+            )
+          ) {
+            yield* settleStartFailure({
+              signal: "reserve-unavailable",
+              title: "Dedicated provider unavailable",
+              error: new Error(
+                "This project cannot start a session on the dedicated provider with its current quota.",
+              ),
+            });
+            return;
+          }
+        }
+      }
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
