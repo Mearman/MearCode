@@ -305,17 +305,17 @@ export const startMeasuredClient = Effect.fn("DirectConnection.startMeasuredClie
     );
 
     const release = [
+      startLowDataMode(
+        registry,
+        createLowDataModeAtom({
+          runtime,
+          modeAtom: Atom.make(lowData ? "on" : "off"),
+          meteredAtom: Atom.make(null),
+          presentationsAtom: atoms.presentations.presentationsAtom,
+        }),
+      ),
       ...(lowData
         ? [
-            startLowDataMode(
-              registry,
-              createLowDataModeAtom({
-                runtime,
-                modeAtom: Atom.make("on" as const),
-                meteredAtom: Atom.make(null),
-                presentationsAtom: atoms.presentations.presentationsAtom,
-              }),
-            ),
             registry.mount(
               createThreadPageSaverAtom({
                 runtime,

@@ -13,6 +13,8 @@ export interface FirstScreenRead {
    * client-runtime does that for every app.
    */
   readonly waits?: "app" | "client-runtime";
+  /** For a read that `waits`: the open thread needs it too, so its own machine is still asked. */
+  readonly openThreadNeedsIt?: true;
   /** Files of `everyMachineFiles` that use it, but not for what the benchmark seeds. */
   readonly laterIn?: ReadonlyArray<string>;
 }
@@ -68,6 +70,8 @@ export const WEB_READS: AppReads = {
       read: "terminalEnvironment.metadata",
       sends: "subscribeTerminalMetadata",
       everyMachine: true,
+      waits: "app",
+      openThreadNeedsIt: true,
     },
     {
       file: "components/chat/usePromptSuggestion.ts",
@@ -217,6 +221,7 @@ export const MOBILE_READS: AppReads = {
       file: "state/use-selected-thread-git-state.ts",
       read: "sourceControlEnvironment.discovery",
       sends: "server.discoverSourceControl",
+      waits: "app",
     },
     {
       file: "state/queries.ts",
@@ -224,6 +229,7 @@ export const MOBILE_READS: AppReads = {
       sends: "vcs.listRefs",
       // For the row of a draft whose branch has to be looked up.
       laterIn: ["features/threads/thread-list-items.tsx"],
+      waits: "app",
     },
   ],
   everyMachineFiles: [

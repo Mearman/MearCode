@@ -27,7 +27,7 @@ import {
 } from "./directConnection/firstScreenReads.ts";
 import * as FirstScreens from "./directConnection/firstScreens.ts";
 import { startMeasuredClient } from "./directConnection/measuredClient.ts";
-import type { LoggedRequest } from "./directConnection/requestLog.ts";
+import { type LoggedRequest, SILENT_SUBSCRIPTION } from "./directConnection/requestLog.ts";
 import {
   type ConnectBudget,
   countsOf,
@@ -313,7 +313,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
 
         const lowData = askedWhenIdle[CLIENTS.length + index]!;
         const waits = reads.firstScreen.filter((read) => read.waits !== undefined);
-        const stays = reads.firstScreen.filter((read) => read.waits === undefined);
+        const stays = reads.firstScreen.flatMap(({ everyMachine, ...read }) =>
+          read.waits === undefined
+            ? [{ ...read, ...(everyMachine === undefined ? {} : { everyMachine }) }]
+            : read.openThreadNeedsIt === true
+              ? [read]
+              : [],
+        );
         assert.deepStrictEqual(inOrder(lowData.screen), sent(stays), `${name}, low-data mode`);
         assert.deepStrictEqual(lowData.pages, [], `${name} saved threads ahead`);
         assert.deepStrictEqual(
@@ -326,7 +332,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
         // Asked to sync, it loads all that waited: what the screen left out, and the pages.
         const synced = new Set(lowData.afterSync);
         assert.deepStrictEqual(
-          sent(waits).filter((request) => !synced.has(request)),
+          sent(waits.filter(({ sends }) => sends !== SILENT_SUBSCRIPTION)).filter(
+            (request) => !synced.has(request) && !lowData.screen.includes(request),
+          ),
           [],
           `${name}, asked to sync`,
         );

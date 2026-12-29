@@ -71,7 +71,7 @@ interface Attempts {
 }
 
 /** Says nothing until a preview opens. */
-const SILENT_SUBSCRIPTION = "subscribePreviewEvents";
+export const SILENT_SUBSCRIPTION = "subscribePreviewEvents";
 
 const BODYLESS_STATUS = new Set([204, 205, 304]);
 
