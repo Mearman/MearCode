@@ -10,6 +10,7 @@ export function makeCopyFeedback(show: (copied: string | null) => void): (copied
   return (copied) => {
     clearTimeout(timer);
     show(copied);
+    // oxlint-disable-next-line effecttsgo/global-timers -- Press handlers call this outside an Effect runtime.
     timer = setTimeout(() => show(null), COPY_FEEDBACK_MS);
   };
 }
