@@ -196,6 +196,24 @@ describe("inBackground", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("a sync waits for the answer behind a saved one", () =>
+    Effect.gen(function* () {
+      const { registry, sync } = yield* makeReader();
+      const query = Atom.make((get) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => Promise.resolve());
+          get.setSelf(AsyncResult.success("saved", { waiting: true }));
+          yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)));
+          return "asked";
+        }),
+      );
+      const reader = inBackground(machineA, query, { settles: true });
+      registry.mount(reader);
+      yield* sync;
+      expect(registry.get(reader)).toMatchObject({ _tag: "Success", value: "asked" });
+    }).pipe(Effect.scoped),
+  );
+
   it.live("what a person opens is read at once", () =>
     Effect.gen(function* () {
       const { registry, source, settled, runs } = yield* makeReader();

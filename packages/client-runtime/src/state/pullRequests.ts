@@ -1430,7 +1430,8 @@ export function createLinkedPullRequestSummaryAtomFamily<R, E>(
   });
   return actionPatchedQuery(
     // Rows show it unasked, beside the snapshot that the thread list carries.
-    (target: Parameters<typeof summary>[0]) => inBackground(target.environmentId, summary(target)),
+    (target: Parameters<typeof summary>[0]) =>
+      inBackground(target.environmentId, summary(target), { settles: true }),
     {
       label,
       persistence,

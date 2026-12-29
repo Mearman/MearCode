@@ -380,7 +380,6 @@ export function createProjectFaviconUrlAtomFamily<R, E>(input: {
         Stream.unwrap(
           Effect.map(ProjectFaviconUrls.ProjectFaviconUrls, (urls) => urls.changes(target)),
         ),
-        { initialValue: null },
       ),
     );
     // A cloned project exists before its files do, and the server reports its

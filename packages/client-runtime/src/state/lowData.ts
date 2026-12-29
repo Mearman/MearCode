@@ -216,10 +216,12 @@ interface Waiting {
 const isAnswer = (
   result: AsyncResult.AsyncResult<unknown, unknown>,
   before: AsyncResult.AsyncResult<unknown, unknown>,
+  settles: boolean,
 ) =>
   !AsyncResult.isInitial(result) &&
   (!result.waiting ||
-    (AsyncResult.isSuccess(result) &&
+    (!settles &&
+      AsyncResult.isSuccess(result) &&
       !(AsyncResult.isSuccess(before) && Object.is(result.value, before.value))));
 
 const backgroundAtoms = new WeakMap<object, Atom.Atom<unknown>>();
@@ -235,12 +237,15 @@ export function inBackground<A, E>(
   options: {
     /** For a stream that says nothing until something happens: a sync would hold it open. */
     readonly skipsSync?: boolean;
+    /** For a query that shows a saved answer while it asks, so only a settled one is new. */
+    readonly settles?: boolean;
   } = {},
 ): Atom.Atom<AsyncResult.AsyncResult<A, E>> {
   type Result = AsyncResult.AsyncResult<A, E>;
   // The map is keyed by the source, which fixes the type of what was made from it.
   const existing = backgroundAtoms.get(source) as Atom.Atom<Result> | undefined;
   if (existing !== undefined) return existing;
+  const { skipsSync = false, settles = false } = options;
   const waitingAtom = lowDataAtom(environmentId);
   // Beside the node, whose value is what readers see.
   const waits = new WeakMap<AtomRegistry.AtomRegistry, Waiting>();
@@ -260,27 +265,37 @@ export function inBackground<A, E>(
         syncs,
         loading: undefined,
       };
-      const isAsked = state.syncs !== syncs && options.skipsSync !== true;
+      const isAsked = state.syncs !== syncs && !skipsSync;
       if (!isAsked) {
         if (state.loading === undefined) {
           waits.set(registry, state);
           return last;
         }
         const result = get.once(source);
-        if (isAnswer(result, state.loading.before)) {
+        if (isAnswer(result, state.loading.before, settles)) {
           waits.set(registry, { syncs, loading: undefined });
           return result;
         }
       }
       const isHeld = registry.getNodes().has(source);
       const current = get.once(source);
-      const before = isAsked || state.loading === undefined ? current : state.loading.before;
+      // One that was just built is asking already, and may hold its answer.
+      const isNew = !isHeld && current.waiting;
+      const before =
+        !isAsked && state.loading !== undefined
+          ? state.loading.before
+          : isNew
+            ? AsyncResult.initial<A, E>(true)
+            : current;
+      if (isNew && isAnswer(current, before, settles)) {
+        waits.set(registry, { syncs, loading: undefined });
+        return current;
+      }
       waits.set(registry, { syncs, loading: { before } });
       get.subscribe(source, (result) => {
-        if (isAnswer(result, before)) get.refreshSelf();
+        if (isAnswer(result, before, settles)) get.refreshSelf();
       });
-      // One that was just built is asking already.
-      if (isAsked && (isHeld || !current.waiting)) get.refresh(source);
+      if (isAsked && !isNew) get.refresh(source);
       return last;
     },
     { initialValueTarget: source },
