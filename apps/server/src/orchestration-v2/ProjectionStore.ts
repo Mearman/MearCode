@@ -1152,6 +1152,10 @@ export interface ProjectionStoreV2Shape {
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
+  readonly getThreadsToSettleWhenFinished: Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionStoreV2Error
+  >;
   readonly getLimitRecoveryCandidates: (options: {
     readonly threadId?: ThreadId;
     readonly includePendingResumes?: boolean;
@@ -3121,6 +3125,7 @@ export function threadShellFromProjection(
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
     limitRecovery: projection.thread.limitRecovery ?? null,
+    settleWhenFinished: projection.thread.settleWhenFinished ?? null,
     deletedAt: projection.thread.deletedAt,
   };
 }
@@ -3400,6 +3405,7 @@ function shellFromState(input: {
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
     limitRecovery: input.state.thread.limitRecovery ?? null,
+    settleWhenFinished: input.state.thread.settleWhenFinished ?? null,
     deletedAt: input.state.thread.deletedAt,
   };
 }
@@ -8364,6 +8370,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           LIMIT 1
         ), 0)`;
     };
+
+    const getThreadsToSettleWhenFinished = sql<{ readonly thread_id: string }>`
+      SELECT thread_id FROM orchestration_v2_projection_threads
+      WHERE deleted_at IS NULL AND archived_at IS NULL
+        AND json_extract(payload_json, '$.settleWhenFinished.requestedAt') IS NOT NULL
+    `.pipe(
+      Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
+      Effect.mapError(
+        (cause) => new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause }),
+      ),
+      Effect.withSpan("ProjectionStore.getThreadsToSettleWhenFinished"),
+    );
 
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
@@ -16878,6 +16896,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
+      getThreadsToSettleWhenFinished: getThreadsToSettleWhenFinished.pipe(
+        NodeSqliteClient.readOnly,
+      ),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       endDeletedThreadProviderWork,

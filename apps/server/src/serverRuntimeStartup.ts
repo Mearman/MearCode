@@ -817,6 +817,12 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* options?.activate ?? Effect.void;
     yield* Effect.logDebug("Accepting commands");
     yield* commandGate.signalCommandReady;
+    const threadManagement = yield* ThreadManagement.ThreadManagementService;
+    yield* threadManagement.resumeSettlesWhenFinished.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("settles waiting for a thread to finish were not resumed", { cause }),
+      ),
+    );
     yield* Effect.logDebug("startup phase: publishing ready event");
     yield* runStartupPhase(
       "ready.publish",
