@@ -333,6 +333,7 @@ type TestClaudeCapabilities = {
   readonly apiProvider: string | undefined;
   readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
   readonly models?: ReadonlyArray<ModelInfo>;
+  readonly gatewayModelsCacheBaseUrl?: string;
 };
 
 function claudeCapabilities(overrides: Partial<TestClaudeCapabilities> = {}) {
@@ -4007,6 +4008,80 @@ it.layer(
           }),
         ),
       ),
+    );
+
+    it.effect(
+      "exposes Mythos when reported on a custom endpoint and tracks gateway cache completeness",
+      () =>
+        Effect.gen(function* () {
+          const environment = { ANTHROPIC_BASE_URL: "http://127.0.0.1:8317" };
+          const withMythos = yield* checkClaudeProviderStatus(
+            defaultClaudeSettings,
+            claudeCapabilities({
+              tokenSource: "apiKeyHelper",
+              apiKeySource: "apiKeyHelper",
+              apiProvider: "firstParty",
+              models: [
+                {
+                  value: "claude-mythos-5-2",
+                  resolvedModel: "claude-mythos-5-2",
+                  displayName: "Claude Mythos 5.2",
+                  description: "",
+                },
+                {
+                  value: "claude-mythos-5-1",
+                  resolvedModel: "claude-mythos-5-1",
+                  displayName: "Claude Mythos 5.1",
+                  description: "",
+                },
+              ],
+            }),
+            environment,
+          );
+          const mythos52 = withMythos.models.find((m) => m.slug === "claude-mythos-5-2");
+          const mythos51 = withMythos.models.find((m) => m.slug === "claude-mythos-5-1");
+          assert.isDefined(mythos52);
+          assert.isDefined(mythos51);
+          assert.isUndefined(mythos52?.isLegacy);
+          assert.isTrue(mythos51?.isLegacy);
+          assert.strictEqual(withMythos.modelsIncomplete, undefined);
+
+          const matchedCache = yield* checkClaudeProviderStatus(
+            defaultClaudeSettings,
+            claudeCapabilities({
+              tokenSource: "apiKeyHelper",
+              apiKeySource: "apiKeyHelper",
+              apiProvider: "firstParty",
+              gatewayModelsCacheBaseUrl: "http://127.0.0.1:8317/",
+              models: [],
+            }),
+            environment,
+          );
+          assert.isUndefined(matchedCache.models.find((m) => m.slug === "claude-mythos-5-2"));
+          assert.isUndefined(matchedCache.models.find((m) => m.slug === "claude-mythos-5-1"));
+          assert.strictEqual(matchedCache.modelsIncomplete, undefined);
+
+          const mismatchedCache = yield* checkClaudeProviderStatus(
+            defaultClaudeSettings,
+            claudeCapabilities({
+              tokenSource: "apiKeyHelper",
+              apiKeySource: "apiKeyHelper",
+              apiProvider: "firstParty",
+              gatewayModelsCacheBaseUrl: "http://127.0.0.1:9999",
+              models: [],
+            }),
+            environment,
+          );
+          assert.strictEqual(mismatchedCache.modelsIncomplete, true);
+        }).pipe(
+          Effect.provide(
+            layerMockSpawner((args) => {
+              const joined = args.join(" ");
+              if (joined === "--version") return { stdout: "2.1.355\n", stderr: "", code: 0 };
+              throw new Error(`Unexpected args: ${joined}`);
+            }),
+          ),
+        ),
     );
   });
 });

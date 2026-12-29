@@ -4529,6 +4529,96 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
   };
   const allowanceResetAt = "2033-05-19T07:20:00.000Z";
 
+  it.effect("a compaction refused for a limit does not wait for a stalled account read", () =>
+    Effect.gen(function* () {
+      const reading = yield* Deferred.make<void>();
+      let refused = false;
+      const { thread } = yield* openCodexHarness({
+        scenario: "refused-compaction-stalled-read",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "thread/compact/start"
+              ? Effect.fail(
+                  new CodexError.CodexAppServerRequestError({
+                    code: -32600,
+                    errorMessage: "refused",
+                    data: { message: "refused", codexErrorInfo: "usageLimitExceeded" },
+                  }),
+                )
+              : method === "account/rateLimits/read"
+                ? Deferred.succeed(reading, undefined).pipe(Effect.andThen(Effect.never))
+                : fallback(),
+        },
+      });
+      const compaction = yield* thread
+        .compact("/compact", {
+          onStartRefused: Effect.sync(() => {
+            refused = true;
+          }),
+        })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(reading);
+      assert.isTrue(refused);
+      yield* TestClock.adjust("10 seconds");
+      const error = yield* Fiber.join(compaction);
+      assert.equal(error._tag, "ProviderAdapterTurnStartError");
+      if (error._tag === "ProviderAdapterTurnStartError")
+        assert.deepEqual(error.usageLimit, { resetAt: null });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    {
+      name: "a limit without a known reset",
+      data: { message: "refused", codexErrorInfo: "usageLimitExceeded" },
+      usageLimit: { resetAt: null },
+    },
+    {
+      name: "a limit whose reset the account knows",
+      data: { message: "refused", codexErrorInfo: "usageLimitExceeded" },
+      account: exhaustedAllowance,
+      usageLimit: { resetAt: allowanceResetAt },
+    },
+    {
+      name: "a sharing limit",
+      data: { message: "The owner has reached their Subscription Sharing usage limit." },
+      account: exhaustedAllowance,
+      usageLimit: {
+        resetAt: null,
+        code: "subscription_sharing_usage_limit_exceeded",
+        message:
+          "Your ChatGPT usage limit was reached. Check ChatGPT Usage settings for your available allowance.",
+      },
+    },
+    { name: "another reason", data: { message: "refused", codexErrorInfo: "badRequest" } },
+  ])("a compaction that Codex refuses for $name", ({ data, account, usageLimit }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* openCodexHarness({
+        scenario: "refused-compaction",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "thread/compact/start"
+              ? Effect.fail(
+                  new CodexError.CodexAppServerRequestError({
+                    code: -32600,
+                    errorMessage: "refused",
+                    data,
+                  }),
+                )
+              : method === "account/rateLimits/read"
+                ? account === undefined
+                  ? Effect.fail(codexRpcError(method, -32600, "Not signed in."))
+                  : Effect.succeed({ rateLimits: account })
+                : fallback(),
+        },
+      });
+      const error = yield* thread.compact("/compact").pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterTurnStartError");
+      if (error._tag === "ProviderAdapterTurnStartError")
+        assert.deepEqual(error.usageLimit, usageLimit);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { name: "account-unavailable", account: null, expectedClass: "provider_error" as const },
     {

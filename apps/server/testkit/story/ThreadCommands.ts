@@ -13,6 +13,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Command,
+  OrchestrationV2IdleCompaction,
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
   OrchestrationV2RemoteTaskChild,
@@ -142,6 +143,7 @@ interface SendOptions {
   readonly notification?: OrchestrationV2Notification;
   readonly explicitQueue?: true;
   readonly outputSchema?: OrchestrationV2Run["outputSchema"];
+  readonly idleCompaction?: OrchestrationV2IdleCompaction;
 }
 
 const dispatchMessage = (
@@ -170,6 +172,7 @@ const dispatchMessage = (
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
   ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
+  ...(options.idleCompaction === undefined ? {} : { idleCompaction: options.idleCompaction }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",
   creationSource: options.creationSource ?? "web",

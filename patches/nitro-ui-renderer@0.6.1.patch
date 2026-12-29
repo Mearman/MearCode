@@ -778,7 +778,7 @@ index cc7d74d95406bdfcf3ea792f859fa3802947307c..86207f572efa52e786c30ceb7ec08578
    }
  }
 diff --git a/Sources/NitroUIRenderer/Components/List/NativeListCell.swift b/Sources/NitroUIRenderer/Components/List/NativeListCell.swift
-index 7a200d3d72630a7b0c61063fe0391c5630e8ee88..6d091eecbb207aa358b17ccd8c5845a1deee4415 100644
+index 7a200d3d72630a7b0c61063fe0391c5630e8ee88..7e59edd813a13b6702164b6854a19b067ca49ea3 100644
 --- a/Sources/NitroUIRenderer/Components/List/NativeListCell.swift
 +++ b/Sources/NitroUIRenderer/Components/List/NativeListCell.swift
 @@ -6,6 +6,9 @@ final class NativeListCell: UICollectionViewCell {
@@ -791,7 +791,16 @@ index 7a200d3d72630a7b0c61063fe0391c5630e8ee88..6d091eecbb207aa358b17ccd8c5845a1
  
    override init(frame: CGRect) {
      let contentHost = NativeListContentView()
-@@ -20,6 +23,12 @@ final class NativeListCell: UICollectionViewCell {
+@@ -13,6 +16,8 @@ final class NativeListCell: UICollectionViewCell {
+     super.init(frame: frame)
+     contentHost.cell = self
+     contentView.addSubview(contentHost)
++    // Without this, UIKit keeps the elements it first reads in a cell and misses views React adds later.
++    contentView.accessibilityElements = [contentHost]
+   }
+ 
+   required init?(coder: NSCoder) {
+@@ -20,6 +25,12 @@ final class NativeListCell: UICollectionViewCell {
    }
  
    func setLayoutConstraints(width: Double?, height: Double?) {
@@ -804,7 +813,7 @@ index 7a200d3d72630a7b0c61063fe0391c5630e8ee88..6d091eecbb207aa358b17ccd8c5845a1
      let node = container.layoutNode.ref
      var size = container.view.bounds.size
      if let width {
-@@ -37,7 +46,9 @@ final class NativeListCell: UICollectionViewCell {
+@@ -37,7 +48,9 @@ final class NativeListCell: UICollectionViewCell {
        NLSetHeight(node, .nan, NLPoint)
      }
      let frame = CGRect(origin: .zero, size: size)
@@ -815,7 +824,7 @@ index 7a200d3d72630a7b0c61063fe0391c5630e8ee88..6d091eecbb207aa358b17ccd8c5845a1
    }
  
    override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-@@ -48,6 +59,9 @@ final class NativeListCell: UICollectionViewCell {
+@@ -48,6 +61,9 @@ final class NativeListCell: UICollectionViewCell {
        size.height = collectionView.crossAxisSize
      }
      attributes.size = size

@@ -174,12 +174,55 @@ function stripClaudeContextWindowSuffix(value: string): string {
   return value.replace(/\[[^\]]*\]$/, "").trim();
 }
 
+export function defaultClaudeCatalogModels(
+  catalog: ClaudeModelCatalog,
+): ReadonlyArray<ServerProviderModel> {
+  return catalog.models
+    .filter((entry) => !entry.compatibility.requireReported)
+    .map((entry) => entry.model);
+}
+
+function reportedClaudeCatalogModelSlugs(
+  catalog: ClaudeModelCatalog,
+  reported: ReadonlyArray<Pick<ClaudeModelInfo, "value" | "resolvedModel">> | undefined,
+): ReadonlySet<string> {
+  const slugs = new Set<string>();
+  if (!reported?.length) return slugs;
+  for (const info of reported) {
+    const value = info.value.trim();
+    const candidates = [value && value !== "default" ? value : "", info.resolvedModel ?? ""];
+    for (const raw of candidates) {
+      const stripped = stripClaudeContextWindowSuffix(raw);
+      if (!stripped) continue;
+      const undecorated = stripClaudeBackendDecoration(stripped);
+      const undated = undecorated.replace(/-\d{8}$/, "");
+      const entry =
+        resolveClaudeCatalogModel(catalog, stripped) ??
+        resolveClaudeCatalogModel(catalog, undecorated) ??
+        resolveClaudeCatalogModel(catalog, undated) ??
+        resolveClaudeCatalogModel(catalog, undated.replaceAll(".", "-"));
+      if (entry) slugs.add(entry.model.slug);
+    }
+  }
+  return slugs;
+}
+
 export function claudeReportedModels(
   catalog: ClaudeModelCatalog,
   customModels: ReadonlyArray<CustomModelSetting>,
   reported: ReadonlyArray<ClaudeModelInfo> | undefined,
-): { models: ReadonlyArray<ServerProviderModel>; hasNonCatalogModels: boolean } {
-  if (!reported?.length) return { models: [], hasNonCatalogModels: false };
+): {
+  models: ReadonlyArray<ServerProviderModel>;
+  hasNonCatalogModels: boolean;
+  hasReportedGatedModels: boolean;
+} {
+  if (!reported?.length) {
+    return { models: [], hasNonCatalogModels: false, hasReportedGatedModels: false };
+  }
+  const reportedCatalogSlugs = reportedClaudeCatalogModelSlugs(catalog, reported);
+  const hasReportedGatedModels = catalog.models.some(
+    (entry) => entry.compatibility.requireReported && reportedCatalogSlugs.has(entry.model.slug),
+  );
   const catalogIds = new Set(
     catalog.models
       .flatMap(({ model }) => [model.slug, ...(model.aliases ?? [])])
@@ -255,7 +298,7 @@ export function claudeReportedModels(
       },
     });
   }
-  return { models, hasNonCatalogModels };
+  return { models, hasNonCatalogModels, hasReportedGatedModels };
 }
 
 export function resolveClaudeCatalogModel(
@@ -352,9 +395,15 @@ function isVersionSupported(
 export function resolveClaudeModelsForVersion(
   catalog: ClaudeModelCatalog,
   version: string | null | undefined,
+  reportedModels?: ReadonlyArray<Pick<ClaudeModelInfo, "value" | "resolvedModel">>,
 ): ReadonlyArray<ClaudeCatalogModel["model"]> {
+  const reportedSlugs = reportedClaudeCatalogModelSlugs(catalog, reportedModels);
   return catalog.models
-    .filter((entry) => isVersionSupported(entry.compatibility, version))
+    .filter(
+      (entry) =>
+        isVersionSupported(entry.compatibility, version) &&
+        (!entry.compatibility.requireReported || reportedSlugs.has(entry.model.slug)),
+    )
     .map((entry) => entry.model);
 }
 
@@ -365,7 +414,12 @@ export function resolveClaudeUpdateRequiredModels(
   if (!version) return [];
   return catalog.models.flatMap(({ model, compatibility }) => {
     const minVersion = compatibility.minVersion;
-    if (model.isLegacy || !minVersion || compareSemverVersions(version, minVersion) >= 0) {
+    if (
+      model.isLegacy ||
+      compatibility.requireReported ||
+      !minVersion ||
+      compareSemverVersions(version, minVersion) >= 0
+    ) {
       return [];
     }
     return [
@@ -392,6 +446,7 @@ export function formatClaudeVersionUpgradeMessage(
   const unavailable = catalog.models
     .filter(
       (entry) =>
+        !entry.compatibility.requireReported &&
         entry.compatibility.minVersion &&
         (!version || compareSemverVersions(version, entry.compatibility.minVersion) < 0),
     )
@@ -454,6 +509,7 @@ const CLAUDE_CODE_FAMILY_ALIASES: ReadonlySet<string> = new Set([
   "sonnet",
   "haiku",
   "fable",
+  "mythos",
 ]);
 
 /**

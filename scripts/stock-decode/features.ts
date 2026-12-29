@@ -75,6 +75,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.projectProviderInstanceOverrides": flag,
   "capabilities.threadSnooze": flag,
   "capabilities.threadForceStop": flag,
+  "capabilities.threadSettleWhenFinished": flag,
   "capabilities.pendingRequestsRead": flag,
   "capabilities.storedCommands": flag,
   "capabilities.hostPressure": flag,
