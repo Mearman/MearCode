@@ -70,6 +70,29 @@ describe("closed literals", () => {
     ]);
   });
 
+  it("keeps dependent fields together when a literal requires both", () => {
+    const schema = Schema.Struct({
+      owner: Schema.Literals(["proxy", "instance"]),
+      project: Schema.optionalKey(Schema.String),
+      enabled: Schema.Boolean,
+    }).check(
+      Schema.makeFilter(
+        (value) =>
+          !value.enabled ||
+          (value.owner === "instance" && value.project !== undefined) ||
+          "An enabled instance needs a project.",
+      ),
+    );
+
+    const values = variants(SchemaAST.toType(schema.ast));
+
+    expect(values.every(Schema.is(schema))).toBe(true);
+    expect(values).toContainEqual(
+      expect.objectContaining({ enabled: true, owner: "instance", project: expect.any(String) }),
+    );
+    expect(values).toContainEqual(expect.objectContaining({ enabled: false, owner: "proxy" }));
+  });
+
   it("uses every literal and union member", () => {
     const schema = Schema.Struct({
       first: Schema.Literals(["a", "b", "c"]),
