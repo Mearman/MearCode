@@ -1020,9 +1020,11 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
       sessionMove: {
         ...move,
         exportSession: (input) =>
-          move
-            .exportSession(input)
-            .pipe(
+          // Only a rewound thread has a head here, and the export is told that it was rewound.
+          (input.headId !== undefined && input.rewound !== true
+            ? Effect.fail(new ProviderAdapter.ProviderSessionMoveError({ reason: "Not told." }))
+            : move.exportSession(input)
+          ).pipe(
               Effect.map((file) =>
                 input.headId === undefined ? file : { ...file, headId: `sent:${input.headId}` },
               ),
