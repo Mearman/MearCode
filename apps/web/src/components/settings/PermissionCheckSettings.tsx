@@ -63,7 +63,7 @@ export function PermissionCheckSettings() {
       }
     >
       {rows.length === 0 ? null : (
-        <div role="status" className="mt-3 grid gap-3">
+        <div role="status" className="mt-3 grid gap-3 pb-3">
           {rows.map((row) => (
             <section key={row.key} aria-label={row.label} className="grid gap-1">
               <h3 className="wrap-anywhere text-xs font-medium text-foreground">{row.label}</h3>
