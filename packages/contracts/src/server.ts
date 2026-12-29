@@ -92,6 +92,12 @@ export const ServerProviderAuth = Schema.Struct({
 });
 export type ServerProviderAuth = typeof ServerProviderAuth.Type;
 
+export const ServerProviderModelProgramBadge = Schema.Struct({
+  label: TrimmedNonEmptyString,
+  shortLabel: Schema.optional(TrimmedNonEmptyString),
+});
+export type ServerProviderModelProgramBadge = typeof ServerProviderModelProgramBadge.Type;
+
 export const ServerProviderModel = Schema.Struct({
   slug: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
@@ -99,6 +105,7 @@ export const ServerProviderModel = Schema.Struct({
   subProvider: Schema.optional(TrimmedNonEmptyString),
   aliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   badge: Schema.optional(Schema.Literal("new")),
+  programBadge: Schema.optional(ServerProviderModelProgramBadge),
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),
   isLegacy: Schema.optional(Schema.Boolean),

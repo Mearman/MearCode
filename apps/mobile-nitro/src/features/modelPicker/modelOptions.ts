@@ -6,7 +6,7 @@ import type { ModelCapabilities, ProviderOptionSelection } from "@t3tools/contra
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type { ServerConfig } from "@t3tools/contracts/server";
+import type { ServerConfig, ServerProviderModelProgramBadge } from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 
@@ -20,6 +20,7 @@ export type ModelOption = {
   readonly driver: string;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
+  readonly programBadge?: ServerProviderModelProgramBadge;
   readonly notice?: string;
   readonly supportsAudioInput?: boolean;
   readonly capabilities: ModelCapabilities | null;
@@ -164,6 +165,7 @@ function computeModelOptions(
         driver: provider.driver,
         isDefault: model.isDefault === true,
         isLegacy: model.isLegacy === true,
+        ...(model.programBadge ? { programBadge: model.programBadge } : {}),
         ...(model.notice ? { notice: model.notice } : {}),
         supportsAudioInput: model.supportsAudioInput === true,
         capabilities: model.capabilities,

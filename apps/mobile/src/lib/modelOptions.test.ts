@@ -499,4 +499,34 @@ describe("synchronized mobile model visibility", () => {
       });
     });
   });
+
+  it("propagates model programBadge metadata without altering routing", () => {
+    const badge = { label: "CVP: Defense Access", shortLabel: "CVP" };
+    const config = {
+      providers: [
+        {
+          instanceId: "claudeAgent",
+          driver: "claudeAgent",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          models: [
+            {
+              slug: "claude-sonnet-5-6",
+              name: "Claude Sonnet 5.6",
+              isCustom: false,
+              programBadge: badge,
+              capabilities: null,
+            },
+          ],
+        },
+      ],
+    } as unknown as ServerConfig;
+    const options = buildModelOptions(config, null, undefined, null);
+    expect(options[0]?.programBadge).toEqual(badge);
+    expect(options[0]?.selection).toEqual({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-sonnet-5-6",
+    });
+  });
 });

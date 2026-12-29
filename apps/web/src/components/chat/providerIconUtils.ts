@@ -1,4 +1,5 @@
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderModelProgramBadge } from "@t3tools/contracts/server";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 
 export type ModelEsque = {
@@ -9,6 +10,7 @@ export type ModelEsque = {
   aliases?: ReadonlyArray<string> | undefined;
   isDefault?: boolean | undefined;
   badge?: "new" | undefined;
+  programBadge?: ServerProviderModelProgramBadge | undefined;
   isLegacy?: boolean | undefined;
   notice?: string | undefined;
   isUnavailable?: boolean | undefined;

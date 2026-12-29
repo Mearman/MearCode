@@ -297,6 +297,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     : undefined;
   const triggerTooltipContent = [
     props.triggerLabel ?? allModelNames ?? triggerLabel,
+    !selectedEntries && props.triggerLabel === undefined
+      ? selectedModel?.programBadge?.label
+      : undefined,
     props.triggerDetail,
     shortcutLabel,
   ]
@@ -384,6 +387,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             ref={triggerRef}
             aria-label={[
               props.triggerAriaLabel ?? props.triggerLabel ?? allModelNames ?? triggerLabel,
+              !selectedEntries && props.triggerLabel === undefined
+                ? selectedModel?.programBadge?.label
+                : undefined,
               props.triggerDetail,
             ]
               .filter(Boolean)
@@ -473,6 +479,16 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             </SharedTooltipTrigger>
           )}
           {props.triggerSuffix}
+          {selectedModel?.programBadge && !selectedEntries && props.triggerLabel === undefined ? (
+            <Badge
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              data-chat-provider-model-picker-program-badge=""
+            >
+              {selectedModel.programBadge.shortLabel ?? selectedModel.programBadge.label}
+            </Badge>
+          ) : null}
           {selectedModel?.isUnavailable && !selectedEntries && props.triggerLabel === undefined ? (
             <Badge variant="outline" size="sm">
               <T context="badge on a model that cannot be selected">Unavailable</T>

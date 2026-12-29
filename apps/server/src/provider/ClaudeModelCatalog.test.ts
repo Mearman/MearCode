@@ -6,6 +6,7 @@ import { resolveProviderCatalog, type ModelManifestData } from "./ModelManifest.
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   type ClaudeModelCatalog,
+  applyClaudeProgramBadges,
   capClaudeCatalogEffort,
   claudeReportedModels,
   defaultClaudeCatalogModels,
@@ -21,6 +22,7 @@ import {
   resolveClaudeUpdateRequiredModels,
   scopeClaudeModelCatalog,
   scopeClaudeUpgradeMessageToChannel,
+  stripClaudeCvpSuffix,
   withClaudeCodeModelRoutes,
 } from "./ClaudeModelCatalog.ts";
 
@@ -563,5 +565,114 @@ describe("Claude model catalog", () => {
         : undefined,
       "Max (capped to High)",
     );
+  });
+
+  it("inherits capabilities and pricing routes for CVP suffixes while keeping wire slugs verbatim", () => {
+    assert.deepStrictEqual(stripClaudeCvpSuffix("claude-sonnet-5-6-cvp"), {
+      base: "claude-sonnet-5-6",
+      variant: "cvp",
+    });
+    assert.deepStrictEqual(stripClaudeCvpSuffix("claude-sonnet-5-6-non-cvp[1m]"), {
+      base: "claude-sonnet-5-6[1m]",
+      variant: "non-cvp",
+    });
+    assert.deepStrictEqual(stripClaudeCvpSuffix("-non-cvp"), {
+      base: "-non-cvp",
+      variant: undefined,
+    });
+    assert.deepStrictEqual(stripClaudeCvpSuffix("claude-sonnet-5-6"), {
+      base: "claude-sonnet-5-6",
+      variant: undefined,
+    });
+
+    const source = manifest();
+    const profile = source.providers!.claudeAgent!.profiles.synthetic!;
+    const catalog = catalogFromManifest({
+      ...source,
+      providers: {
+        claudeAgent: {
+          ...source.providers!.claudeAgent!,
+          profiles: {
+            synthetic: {
+              ...profile,
+              adapter: {
+                claudeCode: {
+                  effortMap: { extreme: "high" },
+                  contextWindowTokens: { large: 1_000_000, small: 32_000 },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const cvpSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-synthetic-next-cvp",
+    };
+    const nonCvpSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-synthetic-next-non-cvp",
+    };
+
+    assert.strictEqual(resolveClaudeCatalogApiModelId(catalog, cvpSelection), cvpSelection.model);
+    assert.strictEqual(
+      resolveClaudeCatalogApiModelId(catalog, nonCvpSelection),
+      nonCvpSelection.model,
+    );
+    assert.strictEqual(
+      resolveClaudeCatalogEffort(catalog, cvpSelection.model, "extreme"),
+      "extreme",
+    );
+    assert.strictEqual(
+      normalizeClaudeCatalogEffort(catalog, "extreme", nonCvpSelection.model),
+      "high",
+    );
+    assert.strictEqual(resolveClaudeCatalogContextWindowTokens(catalog, cvpSelection), 1_000_000);
+    assert.strictEqual(
+      resolveClaudeCatalogContextWindowTokens(catalog, nonCvpSelection),
+      1_000_000,
+    );
+
+    const reportedInput = [
+      {
+        value: "claude-synthetic-next-cvp",
+        resolvedModel: "claude-synthetic-next",
+        displayName: "",
+        description: "",
+      },
+      {
+        value: "claude-synthetic-next-non-cvp",
+        resolvedModel: "claude-synthetic-next",
+        displayName: "",
+        description: "",
+      },
+    ];
+    const reported = claudeReportedModels(catalog, [], reportedInput);
+    assert.isTrue(reported.hasNonCatalogModels);
+    assert.deepStrictEqual(
+      reported.models.map((m) => [m.slug, m.name]),
+      [
+        ["claude-synthetic-next-cvp", "Claude Synthetic Next (CVP)"],
+        ["claude-synthetic-next-non-cvp", "Claude Synthetic Next (Non-CVP)"],
+      ],
+    );
+    const baseModel = catalog.models[0]!.model;
+    assert.deepStrictEqual(reported.models[0]?.capabilities, baseModel.capabilities);
+
+    const badged = applyClaudeProgramBadges(
+      catalog,
+      [baseModel, ...reported.models],
+      new Map([["claude-synthetic-next", { label: "CVP: Defense Access", shortLabel: "CVP" }]]),
+    );
+    assert.deepStrictEqual(badged[0]?.programBadge, {
+      label: "CVP: Defense Access",
+      shortLabel: "CVP",
+    });
+    assert.deepStrictEqual(badged[1]?.programBadge, {
+      label: "CVP: Defense Access",
+      shortLabel: "CVP",
+    });
+    assert.isUndefined(badged[2]?.programBadge);
   });
 });

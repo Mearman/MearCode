@@ -4,6 +4,7 @@ import type { ServerProviderResetCredits } from "@t3tools/contracts/providerUsag
 import type {
   ServerProvider,
   ServerProviderModel,
+  ServerProviderModelProgramBadge,
   ServerProviderSlashCommand,
 } from "@t3tools/contracts/server";
 import type { ClaudeSettings } from "@t3tools/contracts/settings";
@@ -76,6 +77,7 @@ import {
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   CLAUDE_EFFORT_LEVELS,
+  applyClaudeProgramBadges,
   capClaudeCatalogEffort,
   type ClaudeEffortCapSource,
   type ClaudeEffortLevel,
@@ -917,6 +919,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
   scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>,
   resolveResetCredits?: (version: string) => Effect.Effect<ServerProviderResetCredits | undefined>,
+  resolveProgramBadges?: (input: {
+    readonly version: string | null;
+    readonly baseUrl: string | undefined;
+    readonly isCustomEndpoint: boolean;
+    readonly authToken: string | undefined;
+    readonly apiKey: string | undefined;
+    readonly oauthToken: string | undefined;
+  }) => Effect.Effect<ReadonlyMap<string, ServerProviderModelProgramBadge> | undefined>,
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
@@ -1098,9 +1108,12 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   }
 
   // First-party account fields cannot verify custom endpoint credentials.
+  const settingsEnv = yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment);
+  const { probeEnv: launchProbeEnv } = yield* readClaudeLaunchArgProbeSettings(claudeSettings, cwd);
   const baseUrl =
     capabilities.settingsBaseUrl ??
-    (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
+    launchProbeEnv.ANTHROPIC_BASE_URL ??
+    settingsEnv.ANTHROPIC_BASE_URL ??
     resolvedEnvironment.ANTHROPIC_BASE_URL;
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
@@ -1162,11 +1175,32 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
+  const authToken =
+    launchProbeEnv.ANTHROPIC_AUTH_TOKEN ??
+    settingsEnv.ANTHROPIC_AUTH_TOKEN ??
+    resolvedEnvironment.ANTHROPIC_AUTH_TOKEN;
+  const apiKey =
+    launchProbeEnv.ANTHROPIC_API_KEY ??
+    settingsEnv.ANTHROPIC_API_KEY ??
+    resolvedEnvironment.ANTHROPIC_API_KEY;
+  const oauthToken =
+    settingsEnv.CLAUDE_CODE_OAUTH_TOKEN ?? resolvedEnvironment.CLAUDE_CODE_OAUTH_TOKEN;
+  const programBadges = resolveProgramBadges
+    ? yield* resolveProgramBadges({
+        version: parsedVersion,
+        baseUrl,
+        isCustomEndpoint: customApiEndpoint,
+        authToken,
+        apiKey,
+        oauthToken,
+      })
+    : undefined;
+  const badgedModels = applyClaudeProgramBadges(modelCatalog, models, programBadges);
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,
     enabled: claudeSettings.enabled,
     checkedAt,
-    models,
+    models: badgedModels,
     updateRequiredModels,
     slashCommands: dedupedSlashCommands,
     skills,

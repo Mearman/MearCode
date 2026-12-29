@@ -449,10 +449,21 @@ function bedrockBaseModelName(key: string): string {
   return key.startsWith("anthropic.") ? key.slice("anthropic.".length) : key;
 }
 
-// Price Claude's bracketed context variants at the base tier, the only name the rate table knows.
+// Price Claude's bracketed context and gateway CVP route variants at the base tier.
 function stripVariantSuffix(key: string): string {
   const bracket = key.indexOf("[");
-  return bracket === -1 ? key : key.slice(0, bracket);
+  const withoutContext = bracket === -1 ? key : key.slice(0, bracket);
+  if (withoutContext.endsWith("-non-cvp")) {
+    return withoutContext.length <= "-non-cvp".length
+      ? withoutContext
+      : withoutContext.slice(0, -"-non-cvp".length);
+  }
+  if (withoutContext.endsWith("-cvp")) {
+    return withoutContext.length <= "-cvp".length
+      ? withoutContext
+      : withoutContext.slice(0, -"-cvp".length);
+  }
+  return withoutContext;
 }
 
 // Synthetic messages are unbilled; bare family names are generation-ambiguous and remain unpriced.

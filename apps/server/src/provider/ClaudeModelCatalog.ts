@@ -3,6 +3,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type {
   ServerProviderModel,
+  ServerProviderModelProgramBadge,
   ServerProviderUpdateRequiredModel,
 } from "@t3tools/contracts/server";
 import type { ModelInfo as ClaudeModelInfo } from "@anthropic-ai/claude-agent-sdk";
@@ -170,6 +171,39 @@ const CLAUDE_EFFORT_LABELS: Readonly<Record<string, string>> = {
   max: "Max",
 };
 
+const CLAUDE_CVP_SUFFIX = "-cvp";
+const CLAUDE_NON_CVP_SUFFIX = "-non-cvp";
+
+export function stripClaudeCvpSuffix(model: string): {
+  readonly base: string;
+  readonly variant: "cvp" | "non-cvp" | undefined;
+} {
+  const trimmed = model.trim();
+  const contextMatch = /\[[^\]]*\]$/.exec(trimmed);
+  const contextSuffix = contextMatch?.[0] ?? "";
+  const core = contextSuffix ? trimmed.slice(0, -contextSuffix.length) : trimmed;
+  const lowerCore = core.toLowerCase();
+  if (lowerCore.endsWith(CLAUDE_NON_CVP_SUFFIX)) {
+    if (core.length <= CLAUDE_NON_CVP_SUFFIX.length) {
+      return { base: trimmed, variant: undefined };
+    }
+    return {
+      base: `${core.slice(0, -CLAUDE_NON_CVP_SUFFIX.length)}${contextSuffix}`,
+      variant: "non-cvp",
+    };
+  }
+  if (lowerCore.endsWith(CLAUDE_CVP_SUFFIX)) {
+    if (core.length <= CLAUDE_CVP_SUFFIX.length) {
+      return { base: trimmed, variant: undefined };
+    }
+    return {
+      base: `${core.slice(0, -CLAUDE_CVP_SUFFIX.length)}${contextSuffix}`,
+      variant: "cvp",
+    };
+  }
+  return { base: trimmed, variant: undefined };
+}
+
 function stripClaudeContextWindowSuffix(value: string): string {
   return value.replace(/\[[^\]]*\]$/, "").trim();
 }
@@ -252,14 +286,18 @@ export function claudeReportedModels(
     const valueId = stripClaudeContextWindowSuffix(slug).toLowerCase();
     const resolvedId = stripClaudeContextWindowSuffix(info.resolvedModel ?? "").toLowerCase();
     const ids = [valueId, resolvedId].filter((id) => id.length > 0);
+    const route = stripClaudeCvpSuffix(slug);
     const gatewayValue = !catalogIds.has(valueId);
     // Claude Code can report family routes from environment settings even on a gateway cache miss.
-    const reportsGatewayModel = gatewayValue
-      ? customIds.has(valueId) || !catalogIds.has(resolvedId)
-      : resolvedId !== "" &&
-        (customIds.has(valueId) || customIds.has(resolvedId)) &&
-        !catalogIds.has(resolvedId) &&
-        !catalogIds.has(stripClaudeBackendDecoration(resolvedId));
+    const reportsGatewayModel =
+      route.variant !== undefined
+        ? true
+        : gatewayValue
+          ? customIds.has(valueId) || !catalogIds.has(resolvedId)
+          : resolvedId !== "" &&
+            (customIds.has(valueId) || customIds.has(resolvedId)) &&
+            !catalogIds.has(resolvedId) &&
+            !catalogIds.has(stripClaudeBackendDecoration(resolvedId));
     if (reportsGatewayModel && !CLAUDE_CODE_FAMILY_ALIASES.has(valueId)) {
       hasNonCatalogModels = true;
     }
@@ -272,30 +310,51 @@ export function claudeReportedModels(
       !catalogIds.has(resolvedId.replace(/-\d{8}$/, ""))
         ? stripClaudeContextWindowSuffix(info.resolvedModel ?? "")
         : undefined;
-    const rowIds = routedModel ? [resolvedId] : ids;
+    const rowIds = routedModel ? [resolvedId] : route.variant !== undefined ? [valueId] : ids;
     if (rowIds.some((id) => known.has(id))) continue;
     for (const id of rowIds) known.add(id);
+    const finalRoute = stripClaudeCvpSuffix(routedModel ?? slug);
+    const baseEntry =
+      finalRoute.variant !== undefined
+        ? resolveClaudeCatalogModel(catalog, stripClaudeContextWindowSuffix(finalRoute.base))
+        : undefined;
+    const defaultLabel = baseEntry
+      ? `${baseEntry.model.name} (${finalRoute.variant === "cvp" ? "CVP" : "Non-CVP"})`
+      : (routedModel ?? slug);
+    const reportedLabel = info.displayName.trim();
     const efforts = info.supportsEffort ? (info.supportedEffortLevels ?? []) : [];
+    const fallbackCapabilities: ModelCapabilities = {
+      optionDescriptors: efforts.length
+        ? [
+            {
+              id: "effort",
+              label: "Reasoning",
+              type: "select",
+              // `default` is not an effort, so choosing it sends none and Claude Code picks.
+              options: [
+                { id: "default", label: "Default", isDefault: true },
+                ...efforts.map((id) => ({ id, label: CLAUDE_EFFORT_LABELS[id] ?? id })),
+              ],
+            },
+          ]
+        : [],
+    };
     models.push({
       slug: routedModel ?? slug,
-      name: routedModel ? (labels.get(resolvedId) ?? routedModel) : info.displayName.trim() || slug,
+      name: routedModel
+        ? (labels.get(resolvedId) ?? defaultLabel)
+        : reportedLabel && reportedLabel !== slug
+          ? reportedLabel
+          : defaultLabel,
+      ...(baseEntry?.model.supportsTextGeneration === false
+        ? { supportsTextGeneration: false }
+        : {}),
+      ...(baseEntry?.model.supportsAudioInput !== undefined
+        ? { supportsAudioInput: baseEntry.model.supportsAudioInput }
+        : {}),
+      ...(baseEntry?.model.isLegacy ? { isLegacy: true } : {}),
       isCustom: false,
-      capabilities: {
-        optionDescriptors: efforts.length
-          ? [
-              {
-                id: "effort",
-                label: "Reasoning",
-                type: "select",
-                // `default` is not an effort, so choosing it sends none and Claude Code picks.
-                options: [
-                  { id: "default", label: "Default", isDefault: true },
-                  ...efforts.map((id) => ({ id, label: CLAUDE_EFFORT_LABELS[id] ?? id })),
-                ],
-              },
-            ]
-          : [],
-      },
+      capabilities: baseEntry?.model.capabilities ?? fallbackCapabilities,
     });
   }
   return { models, hasNonCatalogModels, hasReportedGatedModels };
@@ -307,12 +366,45 @@ export function resolveClaudeCatalogModel(
 ): ClaudeCatalogModel | undefined {
   const value = slugOrAlias?.trim();
   if (!value) return undefined;
-  return (
-    catalog.models.find((entry) => entry.model.slug === value) ??
+  const findDirect = (candidate: string) =>
+    catalog.models.find((entry) => entry.model.slug === candidate) ??
     catalog.models.find((entry) =>
-      entry.model.aliases?.some((alias) => alias.toLowerCase() === value.toLowerCase()),
-    )
-  );
+      entry.model.aliases?.some((alias) => alias.toLowerCase() === candidate.toLowerCase()),
+    );
+  const direct = findDirect(value);
+  if (direct) return direct;
+  const { base, variant } = stripClaudeCvpSuffix(value);
+  if (variant !== undefined) {
+    return findDirect(base) ?? findDirect(stripClaudeContextWindowSuffix(base));
+  }
+  return undefined;
+}
+
+/** Attaches server-advertised programme badges; `*-non-cvp` never inherits its base model badge. */
+export function applyClaudeProgramBadges(
+  catalog: ClaudeModelCatalog,
+  models: ReadonlyArray<ServerProviderModel>,
+  badges: ReadonlyMap<string, ServerProviderModelProgramBadge> | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  if (!badges || badges.size === 0) return models;
+  return models.map((model) => {
+    const exactKey = model.slug.trim().toLowerCase();
+    const { base, variant } = stripClaudeCvpSuffix(model.slug);
+    let programBadge = badges.get(exactKey);
+    if (!programBadge && variant !== "non-cvp") {
+      const normalized = stripClaudeContextWindowSuffix(model.slug).toLowerCase();
+      const baseNormalized = stripClaudeContextWindowSuffix(base).toLowerCase();
+      const entry = resolveClaudeCatalogModel(catalog, baseNormalized);
+      programBadge =
+        badges.get(normalized) ??
+        badges.get(baseNormalized) ??
+        (entry?.apiModel
+          ? badges.get(stripClaudeContextWindowSuffix(entry.apiModel).toLowerCase())
+          : undefined) ??
+        (entry ? badges.get(entry.model.slug.trim().toLowerCase()) : undefined);
+    }
+    return programBadge ? { ...model, programBadge } : model;
+  });
 }
 
 // Cloud backends decorate first-party ids: Bedrock adds a region prefix and a
@@ -674,7 +766,11 @@ export function resolveClaudeCatalogApiModelId(
   modelSelection: ModelSelection,
 ): string {
   const entry = resolveClaudeCatalogModel(catalog, modelSelection.model);
-  const slug = entry?.apiModel ?? entry?.model.slug ?? modelSelection.model;
+  const { variant } = stripClaudeCvpSuffix(modelSelection.model);
+  const slug =
+    variant !== undefined
+      ? modelSelection.model.trim()
+      : (entry?.apiModel ?? entry?.model.slug ?? modelSelection.model);
   const descriptors = getProviderOptionDescriptors({
     caps: entry?.model.capabilities ?? EMPTY_CAPABILITIES,
     selections: modelSelection.options,
@@ -683,7 +779,9 @@ export function resolveClaudeCatalogApiModelId(
     const value = getProviderOptionCurrentValue(
       descriptors.find((descriptor) => descriptor.id === optionId),
     );
-    if (typeof value === "string" && suffixes[value]) return `${slug}${suffixes[value]}`;
+    if (typeof value === "string" && suffixes[value] && !slug.endsWith(suffixes[value])) {
+      return `${slug}${suffixes[value]}`;
+    }
   }
   return slug;
 }

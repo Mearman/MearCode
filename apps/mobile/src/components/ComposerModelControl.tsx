@@ -53,11 +53,14 @@ export function ComposerModelControl(props: {
       })
     : null;
   const shortLabel = props.modelOption?.shortName ?? label;
+  const programBadge = props.modelOption?.programBadge;
+  const compactProgramBadge = programBadge?.shortLabel ?? programBadge?.label;
   return (
     <ComposerInlineControl
       accessibilityLabel={[
         gt`Model and reasoning settings`,
         label,
+        programBadge?.label,
         badge?.showBadge ? badge.displayName : null,
         summary,
       ]
@@ -91,7 +94,7 @@ export function ComposerModelControl(props: {
       iconOnly={props.iconOnly}
       suffixWidth={providerNameLabel ? 96 : undefined}
       suffix={
-        providerNameLabel ? (
+        providerNameLabel || compactProgramBadge || summary ? (
           <Text
             className={
               props.size === "large"
@@ -100,19 +103,9 @@ export function ComposerModelControl(props: {
             }
             numberOfLines={1}
           >
-            {shortLabel}
-            {summary ? ` · ${summary}` : ""}
-          </Text>
-        ) : summary ? (
-          <Text
-            className={
-              props.size === "large"
-                ? "text-sm text-foreground-muted"
-                : "text-xs text-foreground-muted"
-            }
-            numberOfLines={1}
-          >
-            {summary}
+            {[providerNameLabel ? shortLabel : null, compactProgramBadge, summary]
+              .filter(Boolean)
+              .join(" · ")}
           </Text>
         ) : undefined
       }
