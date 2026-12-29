@@ -792,11 +792,15 @@ export function cutRequestsNote(
 ): string | undefined {
   const runIds = new Set<RunId>([source.id]);
   // A continuation whose prompt never arrived told the agent nothing, so its source is still due.
+  const delivered = (run: OrchestrationV2Run) =>
+    projection.providerTurns.some(
+      (turn) => turn.runAttemptId === run.activeAttemptId && isDeliveredProviderTurn(turn),
+    );
   for (
     let run: OrchestrationV2Run | undefined = source;
     run?.restartContinuationOfRunId !== undefined &&
     !runIds.has(run.restartContinuationOfRunId) &&
-    continuationFailedBeforePrompt(run, projection.providerTurns);
+    !delivered(run);
   ) {
     const previousId: RunId = run.restartContinuationOfRunId;
     runIds.add(previousId);
