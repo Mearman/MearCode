@@ -2,8 +2,14 @@
   "android": [
     {
       "app": "nitro",
-      "name": "403",
-      "only": "^403",
+      "name": "400f",
+      "only": "^400|^foldedonly",
+      "build": "52411677740"
+    },
+    {
+      "app": "expo",
+      "name": "400f",
+      "only": "^400|^foldedonly",
       "build": "52411677740"
     }
   ],

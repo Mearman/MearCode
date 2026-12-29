@@ -126,13 +126,17 @@ await section("400 cut turns", async () => {
   const halt = async () => { await tap(STOP).catch(() => {}); await confirm(); };
   const STOP = /^Stop( agent)?$/; const YOU = /You stopped/;
   await fresh([C.pairingUrl]);
+  const foldOnly = /folded/.test(process.env.ONLY ?? "");
+  let list: D.Node[] = [];
+  if (!foldOnly) {
   const changed = await steps("Settings changed"); await openThread(C.environmentId, changed, "Settings changed"); await sleep(3000); await cap("400-running"); await touch("evalbot", "1");
-  const went = await until(async () => (await C.view(changed)).messages.some((m: any) => /steps done/.test(m.text)), 120_000); await sleep(3000); let list = await cap("400-settings");
+  const went = await until(async () => (await C.view(changed)).messages.some((m: any) => /steps done/.test(m.text)), 120_000); await sleep(3000); list = await cap("400-settings");
   check(`400 ${APPNAME}: with a provider's settings changed mid-turn, the turn goes on and does not read as stopped`, went && (await C.runs(changed)).length > 1 && !has(list, YOU), { runs: await C.runs(changed), notices: await notices(changed), shown: say(list, /stopped|resum|continu|Cancel|exited/i) });
   const removed = await steps("Provider removed", "evalbot_two"); await openThread(C.environmentId, removed, "Provider removed"); C.put("hang-load"); C.put("hang-session"); await touch("evalbot_two", "2"); await sleep(9000);
   const { evalbot_two: _gone, ...rest } = C.settings.providerInstances; await setProviders(rest); await sleep(5000); C.take("hang-load"); C.take("hang-session"); const said = await seen(/Not continued/, 90_000); await sleep(2000); list = await cap("400-removed");
   check(`400 ${APPNAME}: with the provider removed while the turn was starting again, the thread says why`, said && list.some((node) => /turned off or gone/.test(node.label)) && !has(list, YOU), { shown: say(list, /Not continued|stopped/), notices: await notices(removed) });
   await setProviders(C.settings.providerInstances); await sleep(4000);
+  }
   // The server starts again and its vault stays locked.
   // The server gives a secret about half a minute, less than two reads of a busy screen take, so Stop is pressed where it was before the restart.
   const wait = await steps("Waits for its secret", "locked"); await openThread(C.environmentId, wait, "Waits for its secret"); await seen(STOP, 60_000); const spot = find(await nodes(), STOP)!;
@@ -142,6 +146,8 @@ await section("400 cut turns", async () => {
   const ended = await until(async () => (await notices(wait)).some((line: string) => /it was stopped/.test(line)), 60_000); await sleep(3000); list = await cap("400-secret-stopped");
   check(`400 ${APPNAME}: while a cut turn waits for a secret Stop stays offered, and ends the wait`, linked && ended && !noticed.some((line: string) => /Not continued/.test(line)), { linked, at, noticed, ended, notices: await notices(wait), shown: say(list, /stopped|interrupted|Not continued/i) });
   FS.rmSync(holdOp, { force: true }); await C.stop(); await C.start(); await sleep(8000);
+  await C.turn(wait, "Something else. [[eval:reply]]"); await openThread(C.environmentId, wait, "Waits for its secret"); await sleep(5000); const folded = await cap("400-folded");
+  check(`400 ${APPNAME}: the stopped turn reads "You stopped" once a newer one folds it`, has(folded, /You stopped/), { runs: await C.runs(wait), shown: say(folded, /stopped|interrupted|Worked/i) }); if (foldOnly) return;
   const back = await steps("Secret read late", "locked"); await openThread(C.environmentId, back, "Secret read late");
   FS.writeFileSync(holdOp, ""); await C.stop(); await C.start(); await sleep(14_000); D.shoot("400-secret-late-waiting"); const before = await notices(back); FS.rmSync(holdOp, { force: true });
   const late = await until(async () => (await C.view(back)).messages.some((m: any) => /steps done/.test(m.text)), 180_000); await sleep(3000); list = await cap("400-secret-late");
