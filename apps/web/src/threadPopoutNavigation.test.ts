@@ -23,7 +23,6 @@ let settings = DEFAULT_CLIENT_SETTINGS;
 vi.mock("./hooks/useSettings", () => ({ getClientSettings: () => settings }));
 vi.mock("./lib/assistantCitationNavigation", () => ({ assistantCitationFromLocation: () => null }));
 vi.mock("./components/promptLinks/linkedPrompt", () => ({ openThreadLinkPrompt: vi.fn() }));
-vi.mock("./i18n/runtime", () => ({ getMessages: vi.fn() }));
 
 beforeEach(() => {
   settings = DEFAULT_CLIENT_SETTINGS;
