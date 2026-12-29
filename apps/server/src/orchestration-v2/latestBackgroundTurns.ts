@@ -7,10 +7,9 @@ import type {
 
 /**
  * The latest turn with work in `items` on each provider thread but `exceptProviderThreadId`, whose
- * interrupt ends all of that thread's work. Goes by the item's provider turn: native subagent items
- * name the child thread but the parent turn, and interrupting the parent turn reaches the subagent.
- * A session can also work without an open item, on a scheduled wakeup for one: `busyTurns` holds the
- * latest turn of each such thread.
+ * interrupt ends all of that thread's work. Native subagent items name the child thread but the
+ * parent turn, which reaches the subagent too. `busyTurns` holds the latest turn of each thread
+ * that can work without an open item, such as on a scheduled wakeup.
  */
 export const latestBackgroundTurns = (input: {
   readonly items: ReadonlyArray<Pick<OrchestrationV2TurnItem, "providerTurnId" | "runId">>;
