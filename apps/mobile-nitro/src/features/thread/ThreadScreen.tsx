@@ -218,6 +218,7 @@ import {
   useThreadLifecycle,
 } from "./ThreadLifecycleRow.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
+import { WaitingMessages } from "./WaitingMessages.tsx";
 import { QueueHoldCard } from "./QueueHoldCard.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
@@ -1396,6 +1397,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           />
         ) : null}
         <QueueHoldCard key={`queue-hold:${threadRef.threadId}`} target={threadRef} />
+        <WaitingMessages key={`waiting:${threadRef.threadId}`} threadRef={threadRef} />
         <WaitingRequestCards threadRef={threadRef} />
         <ChildThreadApprovals threadRef={threadRef} />
         <RelayedQuestions threadRef={threadRef} />

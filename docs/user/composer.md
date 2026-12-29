@@ -66,9 +66,14 @@ Nothing is stopped, retried or moved for you, because a long build is quiet too.
 
 Only the actions that can work are shown.
 
-## Queue messages offline on mobile
+## Write without a connection
 
-Mobile keeps local copies of draft attachments so you can preview them and queue messages offline. Uploads resume on reconnect, and drafts/queued messages survive app restarts and T3 Connect sign-out (restored when signing back into the same account).
+You can send a message to an existing thread while its environment is not connected. It waits on this device and goes out once the environment is back, also after you restart the app. On web and desktop, messages with files need a connection. On mobile, new threads and messages with files can wait too. Their uploads resume once the environment is back, and drafts and waiting messages of the MearCode app for iOS and Android survive a T3 Connect sign-out until you sign in to the same account again.
+
+- A message that waited never joins or stops a turn that somebody started in the meantime. It waits its turn.
+- If the thread was stopped or its permission mode changed after you wrote the message, it is not sent. On web and desktop, choose **Send anyway** or **Put back in the composer**.
+- A message that was not sent holds back the ones after it until you choose **Send the ones after it**.
+- While a message waits, you cannot settle or snooze its thread from this device.
 
 ## Custom models and defaults
 

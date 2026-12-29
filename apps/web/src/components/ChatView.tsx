@@ -332,7 +332,7 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../termina
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
-import { useEnvironmentScope } from "~/state/session";
+import { useEnvironmentScope, useEnvironmentScopeDenied } from "~/state/session";
 import {
   primaryServerKeybindingsAtom,
   providersIgnoringCheckedAtAtom,
@@ -443,6 +443,7 @@ import {
   shouldShowThreadErrorBanner,
 } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
+import { WaitingMessages } from "./chat/WaitingMessages";
 import type { HeldProviderSettings } from "@t3tools/client-runtime/state/queue-hold";
 import { QueueHoldLine } from "./chat/QueueHoldLine";
 import { useHeldRunsBanner } from "./chat/useHeldRunsBanner";
@@ -1522,6 +1523,10 @@ export default function ChatView(props: ChatViewProps) {
   const activeEnvironmentUnavailable =
     activeEnvironment !== null && activeEnvironment.connection.phase !== "connected";
   const activeEnvironmentUnavailableLabel = activeEnvironment?.label ?? null;
+  const operateDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
+  // After a start without a link nobody has said what this session may do. The server decides once
+  // the message arrives.
+  const canWriteMessage = canOperateThread || (activeEnvironmentUnavailable && !operateDenied);
   const slowConnection = slowConnectionLabel(activeEnvironment?.connection.slow, messages);
   // A reconnect is often over before it can be read; an offline machine is named at once.
   const showsSavedCopy =
@@ -3959,6 +3964,7 @@ export default function ChatView(props: ChatViewProps) {
           onOpenThread={onOpenRelatedThreadStable}
           onImageExpand={onExpandDraftImage}
         />
+        <WaitingMessages environmentId={activeThread.environmentId} threadId={activeThread.id} />
       </>
     ) : null;
   const resendAfterWorkLocally = () => {
@@ -4646,7 +4652,7 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 onPromptEdit={prepareWorktreeOnEdit}
-                                canOperateThread={canOperateThread}
+                                canOperateThread={canWriteMessage}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}
                                 supportsMultipleModels={
@@ -4688,7 +4694,7 @@ export default function ChatView(props: ChatViewProps) {
                                 canResume={canResume && missingWorkspace === null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
                                 sendDisabledReason={
-                                  !canOperateThread
+                                  !canWriteMessage
                                     ? gt`This connection cannot change threads.`
                                     : ((missingWorkspace && !queuedRunEdit.isEditing
                                         ? gt`Workspace folder missing`
@@ -4702,7 +4708,7 @@ export default function ChatView(props: ChatViewProps) {
                                             ? gt`Sending feedback`
                                             : threadLoadError !== null
                                               ? gt`Could not load conversation`
-                                              : threadDetailLoading
+                                              : threadDetailLoading && !isServerThread
                                                 ? gt`Messages loading`
                                                 : worktreeSetupBlocksSend
                                                   ? gt`Preparing worktree`

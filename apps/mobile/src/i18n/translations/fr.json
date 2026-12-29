@@ -2658,6 +2658,13 @@
   "f10b3c4292c41962": "Réveiller maintenant",
   "f67f0123e3d54864": "Annuler",
   "ed41217140d59b44": "Reporter jusqu’à la réinitialisation",
+  "4b61dbff95d1e10f": "Vérification de son arrivée",
+  "22c324fe65ef7c7e": "En attente sur cet appareil",
+  "06c2be2fcbaead67": "L’environnement avait déjà changé le mode du fil pour lui.",
+  "d03310960f5d4b31": "Rétablir le mode",
+  "6613dec18998c6c2": "Envoyer quand même",
+  "13b0a45f2232ddc7": "Envoyer les suivants",
+  "03c636d81b6867a1": "Remettre dans la zone de saisie",
   "d168aa43f84324d6": "Vérifier le projet et la branche de base",
   "246f4ced8ab2303e": "Récupérer la branche de base",
   "3086508951da85a5": "Extraire les fichiers",
@@ -4026,6 +4033,8 @@
   "5906e2d9c2a37c35": ["« ", ["name"], " » dépasse la limite de ", ["size"], " par pièce jointe."],
   "2aabcddd7a2b2a6b": ["« ", ["name"], " » dépasse la limite de ", ["limit"], " Mo par pièce jointe via T3 Connect. Connectez-vous via le réseau local ou Tailscale pour joindre des fichiers jusqu’à ", ["directLimit"], " Go."],
   "41bbc658cf19dbe0": ["« ", ["name"], " » dépasse la limite de ", ["limit"], " Mo par pièce jointe sur cette connexion. Connectez-vous via le réseau local ou Tailscale pour joindre des fichiers jusqu’à ", ["directLimit"], " Go."],
+  "1c329a9e55066bb5": "Un message pour ce fil attend encore sur cet appareil.",
+  "abffd9a6ab8d4553": "Les fichiers ne peuvent être envoyés que lorsque l’environnement est connecté. Rien n’a été envoyé.",
   "b4761d662bed1fc9": "Impossible de créer un fork depuis la dernière réponse.",
   "7a852a806bf97a90": "Impossible de joindre cet environnement via T3 Connect avec ce compte.",
   "2cab5cc58b8bf952": "Les versions des outils d’appareil n’ont pas été vérifiées.",
@@ -4187,6 +4196,8 @@
   "9ac2f9a486251112": "Un fil n’a pas été reporté",
   "d6a1aa0fc131f430": ["« ", ["thread"], " » n’a pas été reporté"],
   "e5b2930581e7109b": "Une action enregistrée n’a pas été envoyée",
+  "612524c4829af47f": ["Texte non envoyé pour ", ["machine"], ", qui a été retiré"],
+  "f13196520f079036": ["Un message pour « ", ["thread"], " » n’a pas été envoyé, car ", ["machine"], " a été retiré"],
   "45a7caa9e7f712d9": "Certaines modifications enregistrées sont illisibles",
   "dd3ef166dae18478": [
     [
@@ -4196,6 +4207,17 @@
         "one": ["Cette version ne peut pas lire ", ["count"], " modification enregistrée sur cet appareil, elle n’a donc pas été envoyée. Une version ultérieure le pourra peut-être."],
         "many": ["Cette version ne peut pas lire ", ["count"], " modifications enregistrées sur cet appareil, elles n’ont donc pas été envoyées. Une version ultérieure le pourra peut-être."],
         "other": ["Cette version ne peut pas lire ", ["count"], " modifications enregistrées sur cet appareil, elles n’ont donc pas été envoyées. Une version ultérieure le pourra peut-être."]
+      }
+    ]
+  ],
+  "46e4db7d54fcf75a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Vous avez ", ["count"], " texte non envoyé pour lui. Il reste sur cet appareil, sans ses pièces jointes :"],
+        "many": ["Vous avez ", ["count"], " textes non envoyés pour lui. Ils restent sur cet appareil, sans leurs pièces jointes :"],
+        "other": ["Vous avez ", ["count"], " textes non envoyés pour lui. Ils restent sur cet appareil, sans leurs pièces jointes :"]
       }
     ]
   ],
@@ -6144,6 +6166,7 @@
   "7c2deafa0f649acf": ["Retirez des pièces jointes du brouillon avant de restaurer ce message. Un message peut contenir au maximum ", ["max"], " pièces jointes."],
   "4cbc877d12a5a1c1": "Le message non envoyé n’a pas pu être restauré.",
   "ef1c884368ed50a4": "Le message n’a pas pu être envoyé.",
+  "28846ef77c2a6f87": "Message non envoyé",
   "c47a7c5b9dbf582f": "Une pièce jointe n’a pas pu être envoyée.",
   "a4ef3b14c4cb1d21": [
     [

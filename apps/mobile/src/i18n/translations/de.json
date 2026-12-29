@@ -2686,6 +2686,13 @@
   "f10b3c4292c41962": "Jetzt wecken",
   "f67f0123e3d54864": "Abbrechen",
   "ed41217140d59b44": "Bis zur Zurücksetzung zurückstellen",
+  "4b61dbff95d1e10f": "Es wird geprüft, ob sie angekommen ist",
+  "22c324fe65ef7c7e": "Wartet auf diesem Gerät",
+  "06c2be2fcbaead67": "Die Umgebung hatte den Modus des Threads dafür bereits geändert.",
+  "d03310960f5d4b31": "Modus zurücksetzen",
+  "6613dec18998c6c2": "Trotzdem senden",
+  "13b0a45f2232ddc7": "Die folgenden senden",
+  "03c636d81b6867a1": "Zurück ins Eingabefeld",
   "d168aa43f84324d6": "Projekt und Basisbranch prüfen",
   "246f4ced8ab2303e": "Basis-Branch fetchen",
   "3086508951da85a5": "Dateien auschecken",
@@ -4061,6 +4068,8 @@
   "5906e2d9c2a37c35": ["„", ["name"], "“ überschreitet das Anhanglimit von ", ["size"], "."],
   "2aabcddd7a2b2a6b": ["„", ["name"], "“ überschreitet das Anhanglimit von ", ["limit"], " MB über T3 Connect. Verbinde dich über LAN oder Tailscale, um Dateien bis zu ", ["directLimit"], " GB anzuhängen."],
   "41bbc658cf19dbe0": ["„", ["name"], "“ überschreitet das Anhanglimit von ", ["limit"], " MB für diese Verbindung. Verbinde dich über LAN oder Tailscale, um Dateien bis zu ", ["directLimit"], " GB anzuhängen."],
+  "1c329a9e55066bb5": "Eine Nachricht für diesen Thread wartet noch auf diesem Gerät.",
+  "abffd9a6ab8d4553": "Dateien können nur gesendet werden, solange die Umgebung verbunden ist. Es wurde nichts gesendet.",
   "b4761d662bed1fc9": "Ab der letzten Antwort kann kein Fork erstellt werden.",
   "7a852a806bf97a90": "Diese Umgebung war mit diesem Konto über T3 Connect nicht erreichbar.",
   "2cab5cc58b8bf952": "Die Versionen der Geräte-Tools wurden nicht geprüft.",
@@ -4231,6 +4240,8 @@
   "9ac2f9a486251112": "Ein Thread wurde nicht zurückgestellt",
   "d6a1aa0fc131f430": ["„", ["thread"], "“ wurde nicht zurückgestellt"],
   "e5b2930581e7109b": "Eine gespeicherte Aktion wurde nicht gesendet",
+  "612524c4829af47f": ["Nicht gesendeter Text für ", ["machine"], ", das entfernt wurde"],
+  "f13196520f079036": ["Eine Nachricht für „", ["thread"], "“ wurde nicht gesendet, weil ", ["machine"], " entfernt wurde"],
   "45a7caa9e7f712d9": "Einige gespeicherte Änderungen können nicht gelesen werden",
   "dd3ef166dae18478": [
     [
@@ -4242,6 +4253,7 @@
       }
     ]
   ],
+  "46e4db7d54fcf75a": [["count", "plural", { "one": ["Du hast dafür ", ["count"], " nicht gesendeten Text. Er bleibt ohne seine Anhänge auf diesem Gerät:"], "other": ["Du hast dafür ", ["count"], " nicht gesendete Texte. Sie bleiben ohne ihre Anhänge auf diesem Gerät:"] }]],
   "62f63baa5c1beb19": "Wartet auf die Synchronisierung mit seiner Umgebung",
   "48827272758b9af4": "Wartet auf die Synchronisierung mit der Umgebung. Dieses Gerät kann die Änderung vorher löschen, und ein privates Fenster tut das beim Schließen.",
   "6624612c3a2fadc3": "Nicht gespeichert",
@@ -6259,6 +6271,7 @@
   "7c2deafa0f649acf": ["Entferne Anhänge aus dem Entwurf, bevor du diese Nachricht wiederherstellst. Nachrichten können höchstens ", ["max"], " Anhänge enthalten."],
   "4cbc877d12a5a1c1": "Die nicht gesendete Nachricht konnte nicht wiederhergestellt werden.",
   "ef1c884368ed50a4": "Die Nachricht konnte nicht gesendet werden.",
+  "28846ef77c2a6f87": "Nachricht nicht gesendet",
   "c47a7c5b9dbf582f": "Ein Anhang konnte nicht hochgeladen werden.",
   "a4ef3b14c4cb1d21": [
     [

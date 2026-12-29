@@ -7,6 +7,7 @@ import * as Cause from "effect/Cause";
 import { getMessages, useMessages, msg, type Msg, type M } from "gt-react-native";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { unsentRemovalNote } from "@t3tools/client-runtime/state/outbox-notices";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 
 import { hasCloudPublicConfig } from "../features/cloud/publicConfig";
@@ -202,13 +203,20 @@ export function useRemoteConnections() {
     updates: { readonly displayUrl: string },
   ) => controller.updateEnvironment(environmentId, updates);
 
-  const onRemoveEnvironmentPress = (environmentId: EnvironmentId) => {
+  const onRemoveEnvironmentPress = async (environmentId: EnvironmentId) => {
     const environment = connectedEnvironments.find(
       (candidate) => candidate.environmentId === environmentId,
     );
     if (!environment) {
       return;
     }
+    const unsent = await runAtomCommand(
+      appAtomRegistry,
+      environmentCatalog.readUnsent,
+      environmentId,
+    );
+    const note = unsent._tag === "Success" ? unsentRemovalNote(unsent.value, m) : null;
+    const withNote = (text: string) => (note === null ? text : `${text}\n\n${note}`);
     const remove = {
       text: m(msg("Remove")),
       style: "destructive",
@@ -228,9 +236,11 @@ export function useRemoteConnections() {
       const cancel = { text: m(msg("Cancel")), style: "cancel" } as const;
       Dialog.alert(
         m(msg("Remove from this device?")),
-        `${m(
-          msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device.`,
-        )}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+        withNote(
+          `${m(
+            msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device.`,
+          )}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+        ),
         registration === "unregistered" || !hasCloudPublicConfig()
           ? [cancel, remove]
           : [cancel, openAccount, remove],
@@ -239,8 +249,10 @@ export function useRemoteConnections() {
     }
     Dialog.alert(
       m(msg("Remove from this device?")),
-      m(
-        msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+      withNote(
+        m(
+          msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+        ),
       ),
       [{ text: m(msg("Cancel")), style: "cancel" }, remove],
     );
@@ -258,6 +270,7 @@ export function useRemoteConnections() {
     onSetEnvironmentEnabled,
     onSetEnvironmentPinned,
     onUpdateEnvironment,
-    onRemoveEnvironmentPress,
+    onRemoveEnvironmentPress: (environmentId: EnvironmentId) =>
+      void onRemoveEnvironmentPress(environmentId),
   };
 }

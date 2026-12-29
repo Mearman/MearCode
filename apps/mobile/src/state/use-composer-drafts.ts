@@ -2447,6 +2447,23 @@ export function findNewTaskDraftKeys(
     .map(([key]) => key);
 }
 
+/** The drafts and waiting messages of the environment, with the names of what they mention. */
+export async function unsentComposerTexts(
+  environmentId: EnvironmentId,
+): Promise<ReadonlyArray<string>> {
+  await waitForComposerDraftsLoaded();
+  await threadOutboxManager.load();
+  const drafts = appAtomRegistry.get(composerDraftsAtom);
+  const kept = removeComposerDraftsForEnvironment(drafts, environmentId);
+  const queued = Object.values(
+    appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+  ).flat();
+  return [
+    ...Object.entries(drafts).flatMap(([key, { text }]) => (kept[key] === undefined ? text : [])),
+    ...queued.flatMap((message) => (message.environmentId === environmentId ? message.text : [])),
+  ].map((text) => replaceComposerContextReferences(text, (reference) => reference.label));
+}
+
 export async function clearComposerDraftsEnvironment(environmentId: EnvironmentId): Promise<void> {
   ensureComposerDraftsLoaded();
   if (loadPromise !== null) {

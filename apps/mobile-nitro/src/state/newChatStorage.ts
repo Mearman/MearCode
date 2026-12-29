@@ -3,6 +3,7 @@ import {
   type CommandOutboxFiles,
   type CommandOutboxStoreShape,
   encodeUnsentMessage,
+  outboxIdentityOf,
   unsentMessageEntry,
   unsentMessageOf,
 } from "@t3tools/client-runtime/platform";
@@ -25,6 +26,8 @@ import { SavedDraftAttachment } from "./savedDraftAttachment.ts";
 
 /** Where versions before the shared outbox kept every chat. */
 const OLD_FILE = "thread-outbox.json";
+/** The ids of what was moved out of it, for as long as it cannot be removed. */
+const IMPORTED_FILE = "thread-outbox-imported.json";
 
 /** What the shared outbox has no field for and keeps as it is. */
 const localFields = {
@@ -70,7 +73,9 @@ const decodeOldFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ chats: Schema.Array(Schema.Unknown) })),
 );
 const decodeOldChat = Schema.decodeUnknownOption(QueuedNewChat);
-const isStoredEntry = Schema.is(Schema.Struct({ commandId: Schema.String }));
+const ImportedIds = Schema.fromJsonString(Schema.Array(Schema.String));
+const decodeImported = Schema.decodeUnknownOption(ImportedIds);
+const encodeImported = Schema.encodeSync(ImportedIds);
 
 const storedChat = (chat: QueuedNewChat) => ({
   type: "new-thread-draft" as const,
@@ -112,70 +117,57 @@ const readOldRecord = (raw: unknown): ReadonlyArray<unknown> | undefined =>
       : Option.map(entryOfOldChat(raw), (entry) => [entry]),
   );
 
-interface LoadedNewChats {
-  readonly chats: ReadonlyArray<QueuedNewChat>;
-  /** The old file could not be removed, so its chats are left out: it would bring them back. */
-  readonly held: boolean;
-}
-
 /** The unsent new chats among the entries of the outbox that all stored actions share. */
 export function createNewChatStorage(store: CommandOutboxStoreShape, files: CommandOutboxFiles) {
-  /** Entries that an old file still has. */
-  let held: ReadonlySet<string> = new Set();
-  const isHeld = ({ commandId }: CommandOutboxEntry) => held.has(commandId);
   /**
-   * Moves the old file into the outbox, once: it is removed only after its chats are stored. A chat
-   * that cannot be read is stored as it is. The outbox tells the person of it, and each start tries
-   * it again.
+   * Moves the old file into the outbox, once. What was moved is noted before anything is listed, so
+   * a file that cannot be removed brings nothing back that was sent or deleted since. A chat that
+   * cannot be read is stored as it is. The outbox tells the person of it, and each start tries it
+   * again.
    */
   const importOldFile = async () => {
     const text = await files.read(OLD_FILE);
-    if (text === null) {
-      held = new Set();
-      return;
+    if (text !== null) {
+      const imported = decodeImported((await files.read(IMPORTED_FILE)) ?? "[]").pipe(
+        Option.getOrElse((): ReadonlyArray<string> => []),
+      );
+      const known = new Set(imported);
+      const raws =
+        text.trim() === ""
+          ? []
+          : Option.getOrElse(chatsInOldFile(text), (): ReadonlyArray<unknown> => [text]);
+      const added = raws.filter((raw) => !known.has(outboxIdentityOf(raw)));
+      if (added.length > 0) {
+        await Effect.runPromise(store.importEntries(added));
+        await files.write(
+          IMPORTED_FILE,
+          encodeImported([...imported, ...added.map(outboxIdentityOf)]),
+        );
+      }
+      try {
+        await files.remove(OLD_FILE);
+      } catch {
+        // The next start tries again.
+        return;
+      }
     }
-    const raws =
-      text.trim() === ""
-        ? []
-        : Option.getOrElse(chatsInOldFile(text), (): ReadonlyArray<unknown> => [text]);
-    await Effect.runPromise(store.importEntries(raws));
-    try {
-      await files.remove(OLD_FILE);
-    } catch {
-      held = new Set(raws.flatMap((raw) => (isStoredEntry(raw) ? raw.commandId : [])));
-      return;
-    }
-    held = new Set();
+    // Only an old file needs the note. One that is left does no harm.
+    await files.remove(IMPORTED_FILE).catch(() => undefined);
   };
-
-  const read = () => Effect.runPromise(store.update((stored) => stored));
-  const loaded = (entries: ReadonlyArray<CommandOutboxEntry>): LoadedNewChats => ({
-    chats: entries.flatMap((entry) => (isHeld(entry) ? [] : (chatOfEntry(entry) ?? []))),
-    held: held.size > 0,
-  });
 
   return {
     /** Fails while the old file cannot be read or its chats cannot be stored. */
-    load: async (): Promise<LoadedNewChats> => {
+    load: async (): Promise<ReadonlyArray<QueuedNewChat>> => {
       await importOldFile();
       await Effect.runPromise(store.reviseUnreadable(readOldRecord));
-      return loaded((await read()).entries);
-    },
-    /** Tries the old file again, and returns the chats that it no longer holds back. */
-    loadHeld: async (): Promise<LoadedNewChats> => {
-      // Read first: once released, a chat that the caller does not get is dropped by its next save.
-      const waiting = (await read()).entries.filter(isHeld);
-      await importOldFile();
-      return loaded(waiting);
+      const { entries } = await Effect.runPromise(store.update((stored) => stored));
+      return entries.flatMap((entry) => chatOfEntry(entry) ?? []);
     },
     /** Replaces every chat that `load` returns with `chats`. */
     save: async (chats: ReadonlyArray<QueuedNewChat>): Promise<void> => {
       const next = chats.map((chat) => unsentMessageEntry(storedChat(chat)));
       await Effect.runPromise(
-        store.update((stored) => [
-          ...stored.filter((entry) => isHeld(entry) || !canReadNewChat(entry)),
-          ...next,
-        ]),
+        store.update((stored) => [...stored.filter((entry) => !canReadNewChat(entry)), ...next]),
       );
     },
   };

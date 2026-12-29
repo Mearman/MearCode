@@ -1,3 +1,4 @@
+import { unsentRemovalNote } from "@t3tools/client-runtime/state/outbox-notices";
 import { savedCopyLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { useNowMinuteMs } from "../usage/UsageLimits";
 import { environmentShell } from "../../state/environments";
@@ -99,6 +100,13 @@ export async function removeEnvironment(environmentId: EnvironmentId): Promise<b
   );
   if (presentation === null) return false;
   const name = presentation.entry.target.label;
+  const unsent = await runAtomCommand(
+    appAtomRegistry,
+    environmentCatalog.readUnsent,
+    environmentId,
+  );
+  const note = unsent._tag === "Success" ? unsentRemovalNote(unsent.value, mNow) : null;
+  const withNote = (text: string) => (note === null ? text : `${text}\n\n${note}`);
   let removeIndex = 1;
   let choice: number;
   if (hasRelayRoute(presentation.entry)) {
@@ -110,7 +118,9 @@ export async function removeEnvironment(environmentId: EnvironmentId): Promise<b
     removeIndex = withAccount ? 2 : 1;
     choice = await showAlert(
       mNow(msg("Remove from this device?")),
-      `${mNow(msg`Forget ${{ name }} and its cached threads on this device.`)}\n\n${mNow(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+      withNote(
+        `${mNow(msg`Forget ${{ name }} and its cached threads on this device.`)}\n\n${mNow(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
+      ),
       [
         { title: mNow(msg("Cancel")), style: "cancel" },
         ...(withAccount ? [{ title: mNow(msg`Open ${{ account: "T3 Account" }}`) }] : []),
@@ -124,8 +134,10 @@ export async function removeEnvironment(environmentId: EnvironmentId): Promise<b
   } else {
     choice = await showAlert(
       mNow(msg("Remove from this device?")),
-      mNow(
-        msg`Forget ${{ name }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+      withNote(
+        mNow(
+          msg`Forget ${{ name }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+        ),
       ),
       [
         { title: mNow(msg("Cancel")), style: "cancel" },

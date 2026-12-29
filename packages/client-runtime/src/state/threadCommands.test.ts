@@ -1212,7 +1212,7 @@ describe("settle and snooze while the environment is offline", () => {
       });
       yield* h.reconnect();
       yield* waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 1);
-      yield* h.store.clearEnvironment(ENVIRONMENT_ID);
+      yield* h.store.clearEnvironment(ENVIRONMENT_ID, { machine: "Test" });
       yield* waitFor(h.registry, h.commands.outboxNoticesAtom, (notices) => notices.length === 0);
     }),
   );

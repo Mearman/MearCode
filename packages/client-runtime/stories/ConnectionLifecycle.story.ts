@@ -507,10 +507,12 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
         }),
         Connection.expectStoredCursors(removable, []),
 
-        // A backend that one scan misses is a disconnected machine and gets its commands later.
+        // A backend that one scan misses is a disconnected machine. It keeps its saved copy and
+        // drafts, and gets its commands later.
+        Connection.seedServerConfigCache(box),
         Connection.unpublishPlatform(),
         Story.settle(4),
-        Connection.expectStorage(box, { ownedDataCleared: true }),
+        Connection.expectStorage(box, { hasServerConfigCache: true, ownedDataCleared: false }),
         Connection.expectStoredCursors(box, [[]]),
       );
     },

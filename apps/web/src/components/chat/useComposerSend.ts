@@ -152,7 +152,11 @@ import {
   fileAttachmentCapabilityBlockReason,
 } from "./composerAttachmentFiles";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
+import {
+  readEnvironmentScope,
+  readEnvironmentScopeDenied,
+  readPreparedConnection,
+} from "../../state/session";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
@@ -566,15 +570,31 @@ export function useComposerSend(input: ComposerSendInput) {
         }),
       );
     };
+    // Text for a thread that the server has can wait on this device. Files, edits and new threads
+    // need the link.
+    const draftAtPress = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+    const canWaitOnDevice =
+      isServerThread &&
+      !directAnnotation &&
+      !queuedRunEdit.isEditing &&
+      pendingApprovals.length === 0 &&
+      (sendCtx?.multipleModelSelections ?? null) === null &&
+      (draftAtPress === null ||
+        (draftAtPress.images.length === 0 && draftAtPress.files.length === 0));
     if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+        !(
+          canWaitOnDevice &&
+          activeEnvironmentUnavailable &&
+          !readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope)
+        )) ||
       !activeThread ||
       // Saving a queued edit is fine; steering or restarting with it starts a turn.
       (input.workspaceMissing &&
         (!queuedRunEdit.isEditing || dispatchMode === "steer" || dispatchMode === "restart")) ||
       isRevertingCheckpoint ||
       !clientSettingsHydrated ||
-      threadDetailLoading ||
+      (threadDetailLoading && !canWaitOnDevice) ||
       readPendingEnvironmentChange() !== null ||
       feedbackUploadsInFlightRef.current.has(routeThreadKey)
     ) {
@@ -618,7 +638,7 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       return;
     }
-    if (activeEnvironmentUnavailable) {
+    if (activeEnvironmentUnavailable && !canWaitOnDevice) {
       const toastSlot = environmentUnavailableSendToastSlotRef.current;
       environmentUnavailableSendToastSlotRef.current =
         (toastSlot + 1) % ENVIRONMENT_UNAVAILABLE_SEND_TOAST_TRAIL_SIZE;
@@ -1619,7 +1639,8 @@ export function useComposerSend(input: ComposerSendInput) {
 
     let failure: AtomCommandResult<unknown, unknown> | null = null;
 
-    if (failure === null && isServerThread) {
+    // Without a link, the modes go with the message.
+    if (failure === null && isServerThread && !activeEnvironmentUnavailable) {
       const settingsResult = await persistThreadSettingsForNextTurn({
         threadId: threadIdForSend,
         createdAt: messageCreatedAt,
@@ -1789,6 +1810,13 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if ("waits" in startResult.value) {
+          // Its row is drawn from what the device stores.
+          setOptimisticUserMessages((existing) =>
+            existing.filter((message) => message.id !== messageIdForSend),
+          );
+          if (isCurrentRouteThread()) resetLocalDispatch();
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

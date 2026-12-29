@@ -17,7 +17,7 @@ import {
   ModelSelection,
   type ModelSelection as ModelSelectionType,
 } from "@t3tools/contracts/modelSelection";
-import { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import { OrchestrationV2SeenThread, ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   ProviderInteractionMode,
@@ -31,7 +31,10 @@ import {
   type ThreadOutboxDeliveryAction,
 } from "@t3tools/client-runtime/state/thread-outbox";
 import type { CommandOutboxEntry, StoredUnsentMessage } from "@t3tools/client-runtime/platform";
-import { unsentMessageOf } from "@t3tools/client-runtime/platform";
+import {
+  CommandOutboxEntry as CommandOutboxEntrySchema,
+  unsentMessageOf,
+} from "@t3tools/client-runtime/platform";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import { normalizeQueuedCodexEffort } from "@t3tools/shared/model";
@@ -84,6 +87,8 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   interactionMode: Schema.optional(ProviderInteractionMode),
   creation: Schema.optional(QueuedThreadCreationSchema),
   sourceDraftKey: Schema.optional(Schema.String),
+  seen: Schema.optional(OrchestrationV2SeenThread),
+  shown: Schema.optional(CommandOutboxEntrySchema.fields.shown),
   createdAt: IsoDateTime,
 });
 
@@ -96,6 +101,8 @@ const LocalMessageSchema = QueuedThreadMessageSchema.mapFields(
     "freshContext",
     "creation",
     "sourceDraftKey",
+    "seen",
+    "shown",
   ]),
 );
 const decodeLocalMessage = Schema.decodeUnknownSync(LocalMessageSchema);
@@ -142,6 +149,9 @@ export interface QueuedThreadMessage {
   readonly creation?: QueuedThreadCreation;
   /** The new-task draft this was sent from, so a relaunch can drop a copy the kill left on disk. */
   readonly sourceDraftKey?: string;
+  /** The thread as it was on screen, compared if the message has to wait. */
+  readonly seen?: OrchestrationV2SeenThread;
+  readonly shown?: CommandOutboxEntry["shown"];
   readonly createdAt: string;
 }
 

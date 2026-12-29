@@ -25,6 +25,7 @@ import {
   OrchestrationV2DispatchCommandError,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2SeenThread,
   type OrchestrationV2GetThreadProjectionInput,
   type ThreadGroup,
   type ThreadRelayedQuestion,
@@ -241,6 +242,11 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
+  /**
+   * What the person saw as they wrote a message that waited, for a server with `storedCommands`. The
+   * modes then go with the message, and it is refused if somebody changed them or stopped the thread.
+   */
+  readonly seen?: OrchestrationV2SeenThread;
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
@@ -1073,6 +1079,17 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     return yield* resend ? resendAfterSocketLoss(launch) : launch;
   }
 
+  const { seen } = input;
+  const written =
+    seen === undefined
+      ? {}
+      : {
+          seen,
+          ...(input.runtimeMode === seen.runtimeMode ? {} : { runtimeMode: input.runtimeMode }),
+          ...(input.interactionMode === seen.interactionMode
+            ? {}
+            : { interactionMode: input.interactionMode }),
+        };
   const requestedMode = input.dispatchMode ?? "auto";
   if (requestedMode === "start") {
     return yield* dispatchMessage(
@@ -1103,6 +1120,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
         ...(input.freshContext ? { freshContext: true } : {}),
+        ...written,
         dispatchMode: { type: "start_immediately" },
       },
       resend,
@@ -1133,6 +1151,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
+      ...written,
       ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
       dispatchMode,
     },

@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import { useEffect, type ReactNode } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
+import { browserCommandOutboxStore } from "../connection/commandOutboxStore";
 import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
@@ -49,13 +50,18 @@ let restoredAccountId: string | null = null;
 export const isRestoredAccount = (accountId: string) => accountId === restoredAccountId;
 
 // A failed route removal fails the switch, so the next account never activates over the old routes.
-async function cleanUpManagedRelayAccount(): Promise<void> {
+async function cleanUpManagedRelayAccount(accountId: string | null): Promise<void> {
   restoredAccountId = null;
   const [removal, tokenReset] = await Promise.all([
-    runAtomCommand(appAtomRegistry, environmentCatalog.removeRelayEnvironments, undefined, {
-      reportFailure: false,
-      reportDefect: false,
-    }),
+    runAtomCommand(
+      appAtomRegistry,
+      environmentCatalog.removeRelayEnvironments,
+      accountId ?? undefined,
+      {
+        reportFailure: false,
+        reportDefect: false,
+      },
+    ),
     settleAsyncResult(() =>
       runtime.runPromiseExit(
         ManagedRelay.ManagedRelayClient.pipe(Effect.flatMap((client) => client.resetTokenCache)),
@@ -69,7 +75,17 @@ async function cleanUpManagedRelayAccount(): Promise<void> {
 const managedRelayAccountService = createCloudAccountService<ClerkInstance>({
   deactivate: deactivateManagedRelayAuthentication,
   detach: deactivateManagedRelayAuthentication,
-  cleanUp: cleanUpManagedRelayAccount,
+  cleanUp: ({ accountId }) => cleanUpManagedRelayAccount(accountId),
+  prepare: ({ accountId }) =>
+    runtime.runPromise(
+      browserCommandOutboxStore
+        .restoreAccount(accountId)
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not put back the messages of the account.", error.cause),
+          ),
+        ),
+    ),
   activate: ({ source, accountId }) =>
     activateManagedRelayAuthentication(accountId, clerkTokenReader(source)),
 });

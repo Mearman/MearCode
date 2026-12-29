@@ -53,6 +53,7 @@ import {
 import { mcpAppEnvironment } from "../../state/mcpApps";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
+import { seenForMessage } from "../../state/message-seen";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { loopbackUrlForDevice } from "../browser/browserTabs";
@@ -422,6 +423,10 @@ export function ThreadMcpApp(props: {
         await enqueueThreadOutboxMessage({
           environmentId: latest.current.props.environmentId,
           threadId: latest.current.props.conversationThreadId,
+          ...seenForMessage({
+            environmentId: latest.current.props.environmentId,
+            threadId: latest.current.props.conversationThreadId,
+          }),
           messageId: MessageId.make(uuidv4()),
           commandId: CommandId.make(uuidv4()),
           text,

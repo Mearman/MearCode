@@ -1,6 +1,13 @@
-import { CommandId, EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -74,11 +81,21 @@ export interface CommandOutboxStoreShape {
   ) => Effect.Effect<void, CommandOutboxStorageError>;
   /**
    * For an environment that a person removed. Entries that cannot be read stay, and so do those
-   * with `local`: their app removes them, with the files they own.
+   * with `local`: their app removes them, with the files they own. Messages are set aside with
+   * their text, for `account` if the machine left because that account signed out.
    */
   readonly clearEnvironment: (
     environmentId: EnvironmentId,
+    left: { readonly machine: string; readonly account?: string | undefined },
   ) => Effect.Effect<void, CommandOutboxStorageError>;
+  /** Keeps text that was written for a machine that leaves the list and never sent. */
+  readonly keepTexts: (
+    environmentId: EnvironmentId,
+    texts: ReadonlyArray<string>,
+    left: { readonly machine: string; readonly account?: string | undefined },
+  ) => Effect.Effect<void, CommandOutboxStorageError>;
+  /** Puts back what waited when the account signed out, and tells it of the text kept for it. */
+  readonly restoreAccount: (account: string) => Effect.Effect<void, CommandOutboxStorageError>;
   /** Emits when another writer, such as another tab, changed what is stored. */
   readonly changes: Stream.Stream<void>;
   /** Emits after a change of the store that bypasses the outbox. */
@@ -188,7 +205,8 @@ const importedEntry = (raw: unknown): unknown =>
 const hasLocal = Schema.is(Schema.Struct({ local: Schema.Unknown }));
 const hasCommandId = Schema.is(Schema.Struct({ commandId: Schema.String }));
 /** Tells whether an entry is already stored, also one that cannot be decoded. */
-const identityOf = (raw: unknown) => (hasCommandId(raw) ? raw.commandId : JSON.stringify(raw));
+export const outboxIdentityOf = (raw: unknown) =>
+  hasCommandId(raw) ? raw.commandId : JSON.stringify(raw);
 
 const storedCursors = (text: string | null): typeof StoredCursors.Type =>
   text === null ? {} : Option.getOrElse(decodeCursors(text), () => ({}));
@@ -244,8 +262,13 @@ export function makeCommandOutboxStore(
   const addRaws = (raws: ReadonlyArray<unknown>, entryOf: (raw: unknown) => unknown) =>
     storage.modify((stored) => {
       const held = documentOf(stored.entries);
-      const ids = new Set(held.entries.map(identityOf));
-      const added = raws.filter((raw) => !ids.has(identityOf(raw))).map(entryOf);
+      const ids = new Set(held.entries.map(outboxIdentityOf));
+      const added = raws
+        .filter((raw) => {
+          const id = outboxIdentityOf(raw);
+          return !ids.has(id) && ids.add(id);
+        })
+        .map(entryOf);
       return added.length === 0
         ? {}
         : { entries: encodeDocument({ ...held, entries: [...held.entries, ...added] }) };
@@ -292,7 +315,7 @@ export function makeCommandOutboxStore(
                 for (const raw of document.entries) {
                   const entry = readEntry(raw);
                   if (entry === undefined) {
-                    const id = identityOf(raw);
+                    const id = outboxIdentityOf(raw);
                     unreadable.set(
                       {
                         id,
@@ -331,7 +354,7 @@ export function makeCommandOutboxStore(
                       ...contents.unreadable.map(
                         (entry) =>
                           unreadable.get(entry) ??
-                          document.entries.find((raw) => identityOf(raw) === entry.id),
+                          document.entries.find((raw) => outboxIdentityOf(raw) === entry.id),
                       ),
                     ],
                     ...(kept.length === 0 ? {} : { kept }),
@@ -452,21 +475,79 @@ export function makeCommandOutboxStore(
             );
             if (revised.size === 0) return {};
             const ids = new Set(
-              held.entries.flatMap((raw) => (revised.has(raw) ? [] : identityOf(raw))),
+              held.entries.flatMap((raw) => (revised.has(raw) ? [] : outboxIdentityOf(raw))),
             );
             const entries = held.entries.flatMap(
-              (raw) => revised.get(raw)?.filter((next) => !ids.has(identityOf(next))) ?? [raw],
+              (raw) =>
+                revised.get(raw)?.filter((next) => !ids.has(outboxIdentityOf(next))) ?? [raw],
             );
             return { entries: encodeDocument({ ...held, entries }) };
           }),
         )
         .pipe(Effect.andThen(announceRewrite)),
-    clearEnvironment: (environmentId) =>
+    clearEnvironment: (environmentId, { machine, account }) =>
       update((entries) => {
         const isCleared = (entry: CommandOutboxEntry) =>
-          entry.environmentId === environmentId && entry.local === undefined;
-        return entries.some(isCleared) ? entries.filter((entry) => !isCleared(entry)) : entries;
+          entry.environmentId === environmentId &&
+          entry.local === undefined &&
+          entry.setAside === undefined;
+        if (!entries.some(isCleared)) return entries;
+        return entries.flatMap((entry): CommandOutboxEntries => {
+          if (!isCleared(entry)) return [entry];
+          if (!("text" in entry.action)) return [];
+          const setAside = {
+            machine,
+            state: entry.state,
+            ...(account === undefined ? {} : { account }),
+          };
+          return [{ ...entry, state: "failed", setAside }];
+        });
       }).pipe(Effect.andThen(announceRewrite)),
+    keepTexts: Effect.fnUntraced(function* (environmentId, texts, { machine, account }) {
+      const written = texts.filter((text) => text.trim() !== "");
+      if (written.length === 0) return;
+      const queuedAt = yield* DateTime.now;
+      const kept = written.map((text, index): CommandOutboxEntry => {
+        const id = `kept:${environmentId}:${DateTime.toEpochMillis(queuedAt)}:${index}`;
+        return {
+          commandId: CommandId.make(id),
+          environmentId,
+          threadId: ThreadId.make(id),
+          action: {
+            type: "message",
+            messageId: MessageId.make(id),
+            text,
+            attachments: [],
+            creationSource: "web",
+          },
+          queuedAt,
+          shown: { thread: null, latestRunId: null },
+          state: "failed",
+          cursors: [],
+          setAside: {
+            machine,
+            state: "failed",
+            draft: true,
+            ...(account === undefined ? {} : { account }),
+          },
+        };
+      });
+      yield* update((entries) => [...entries, ...kept]);
+      yield* announceRewrite;
+    }),
+    restoreAccount: (account) =>
+      update((entries) =>
+        entries.some((entry) => entry.setAside?.account === account)
+          ? entries.map((entry) => {
+              if (entry.setAside?.account !== account) return entry;
+              const { setAside, ...rest } = entry;
+              const { account: _account, ...kept } = setAside;
+              return setAside.draft === true
+                ? { ...rest, setAside: kept }
+                : { ...rest, state: setAside.state };
+            })
+          : entries,
+      ).pipe(Effect.andThen(announceRewrite)),
     newestReached: (environmentId) => newest.get(environmentId),
     recordReached,
   };

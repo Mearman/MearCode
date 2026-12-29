@@ -1,4 +1,5 @@
 import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -10,16 +11,23 @@ import type {
   CommandOutboxStorageError,
   OutboxKeeping,
 } from "../platform/commandOutboxStore.ts";
-import type { CommandOutboxEntries, TriageAction } from "../platform/storedAction.ts";
+import type {
+  CommandOutboxEntries,
+  CommandOutboxEntry,
+  TriageAction,
+} from "../platform/storedAction.ts";
+import type { StartThreadTurnInput } from "../operations/commands.ts";
 import {
   isBranchPullRequestLinkedElsewhere,
   shareBranchPullRequestLinks,
 } from "../threadPullRequests.ts";
 import { applyStoredTriage, queuedThreadIds } from "./commandOutbox.ts";
 import { threadKey } from "./entities.ts";
+import { messageActionOf } from "./messageActions.ts";
 import { type ClosedOutboxNotice, outboxNotices } from "./outboxNotices.ts";
 import { type AtomCommand, provideAtomRuntime } from "./runtime.ts";
 import { getShellArrayReplacementIndex, replaceShellArrayAt } from "./shellReducer.ts";
+import { isMessageEntry } from "./storedMessages.ts";
 import {
   applyPendingThreadUpdates,
   type PendingThreadUpdate,
@@ -177,8 +185,10 @@ export function createOptimisticThreadLifecycle<R, E>(
     label: "environment-data:commands:thread:close-outbox-notice",
     run: (registry, { about, answer }) =>
       ThreadCommandQueue.use((queue) =>
-        about.type === "failed"
-          ? Effect.asVoid(queue.dismiss(about.commandId))
+        about.type !== "unreadable"
+          ? about.type === "set-aside" && answer !== "delete"
+            ? Effect.void
+            : Effect.asVoid(queue.dismiss(about.commandId))
           : queue.settleUnreadable(about.ids, answer === "delete" ? "delete" : "keep"),
       ).pipe(provideAtomRuntime(registry, runtime)),
   };
@@ -240,7 +250,101 @@ export function createOptimisticThreadLifecycle<R, E>(
       queue.cancelQueued(threadOf(target), cancels, send(target)),
     );
 
+  /**
+   * Sends a message, or keeps it on the device until it can go. A first message, and one whose files
+   * are not uploaded, go straight to the server.
+   */
+  const sendMessage = <Input extends StartThreadTurnInput, A, CE>(
+    command: AtomCommand<Target<Input>, A, CE>,
+  ) =>
+    through(command, (queue, target, send) => {
+      const { input } = target;
+      const toAction = messageActionOf(input);
+      if (toAction === undefined) return send(target);
+      const { onSent, waitForSession: _waitForSession, ...rest } = input;
+      return queue.sendMessage(
+        threadOf(target),
+        {
+          toAction,
+          hasFiles: input.message.attachments.length > 0,
+          onStored: Effect.sync(() => onSent?.()),
+        },
+        (commandId) =>
+          send({
+            ...target,
+            input: { ...(rest as Input), commandId, resendAfterSocketLoss: false },
+          }),
+      );
+    });
+
+  const onStored = (
+    label: string,
+    run: (
+      queue: ThreadCommandQueue["Service"],
+      commandId: CommandId,
+    ) => Effect.Effect<void, CommandOutboxStorageError>,
+  ): AtomCommand<CommandId, void, CommandOutboxStorageError | E> => ({
+    label: `environment-data:commands:thread:${label}`,
+    run: (registry, commandId) =>
+      ThreadCommandQueue.use((queue) => run(queue, commandId)).pipe(
+        provideAtomRuntime(registry, runtime),
+      ),
+  });
+  /** Lets the messages behind a failed one go. */
+  const sendTheRest = onStored("send-the-rest", (queue, id) => queue.sendTheRest(id));
+  /** Sends a message that was refused or whose outcome is unknown, once the person chose to. */
+  const sendAnyway = onStored("send-anyway", (queue, id) => queue.sendAnyway(id));
+  /** Takes a message off the device and returns it, or undefined if the server may still take it. */
+  const takeBack: AtomCommand<
+    CommandId,
+    CommandOutboxEntry | undefined,
+    CommandOutboxStorageError | E
+  > = {
+    label: "environment-data:commands:thread:take-back",
+    run: (registry, commandId) =>
+      ThreadCommandQueue.use((queue) => queue.takeBack(commandId)).pipe(
+        provideAtomRuntime(registry, runtime),
+      ),
+  };
+  /** Sends a command under an id of this device, whose change counts as seen by later messages. */
+  const own = <
+    Input extends { readonly threadId: ThreadId; readonly commandId?: CommandId },
+    A,
+    CE,
+  >(
+    command: AtomCommand<Target<Input>, A, CE>,
+  ) =>
+    through(command, (queue, target, send) =>
+      queue
+        .ownCommandId(threadOf(target), target.input.commandId)
+        .pipe(
+          Effect.flatMap((commandId) => send({ ...target, input: { ...target.input, commandId } })),
+        ),
+    );
+  /** The thread's messages that wait or failed on this device, in the order they were written. */
+  const waitingMessagesByKeyAtom = Atom.family((key: string) => {
+    let previous: CommandOutboxEntries = EMPTY_QUEUED;
+    return Atom.make((get) => {
+      const next = get(storedAtom).entries.filter(
+        (entry) => isMessageEntry(entry) && threadKey(entry) === key,
+      );
+      const isSame =
+        next.length === previous.length && next.every((entry, index) => entry === previous[index]);
+      if (!isSame) previous = next;
+      return previous;
+    });
+  });
+
+  const waitingMessagesAtom = (thread: ScopedThreadRef) =>
+    waitingMessagesByKeyAtom(threadKey(thread));
+
   return {
+    sendMessage,
+    sendTheRest,
+    sendAnyway,
+    takeBack,
+    own,
+    waitingMessagesAtom,
     snapshotAtom,
     pendingThreadIdsAtom,
     pendingSyncAtom,

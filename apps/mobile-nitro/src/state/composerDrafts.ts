@@ -31,7 +31,10 @@ import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles } from "./attachmentCache.ts";
 import { SavedDraftAttachment } from "./savedDraftAttachment.ts";
 import { appAtomRegistry } from "./registry.ts";
-import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
+import {
+  clearWhenEnvironmentRemoved,
+  keepWhenEnvironmentRemoved,
+} from "../connection/environmentOwnedData.ts";
 
 /**
  * apps/mobile's composer drafts: each composer's unsent text and the context records its mention
@@ -353,6 +356,15 @@ export function moveComposerDraft(from: string, to: string): void {
 }
 
 // A removed environment's drafts go with it, its threads' and their queued edits'.
+keepWhenEnvironmentRemoved(async (environmentId) => {
+  await load();
+  return Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, { text }]) =>
+    key.startsWith(`${environmentId}:`)
+      ? replaceComposerContextReferences(text, (reference) => reference.label)
+      : [],
+  );
+});
+
 clearWhenEnvironmentRemoved(async (environmentId) => {
   await load();
   for (const message of unsentMessages) {

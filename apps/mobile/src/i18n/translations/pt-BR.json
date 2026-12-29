@@ -2658,6 +2658,13 @@
   "f10b3c4292c41962": "Despertar agora",
   "f67f0123e3d54864": "Cancelar",
   "ed41217140d59b44": "Adiar até a renovação",
+  "4b61dbff95d1e10f": "Verificando se chegou",
+  "22c324fe65ef7c7e": "Aguardando neste dispositivo",
+  "06c2be2fcbaead67": "O ambiente já havia mudado o modo da conversa para ela.",
+  "d03310960f5d4b31": "Restaurar o modo",
+  "6613dec18998c6c2": "Enviar mesmo assim",
+  "13b0a45f2232ddc7": "Enviar as seguintes",
+  "03c636d81b6867a1": "Devolver ao campo de texto",
   "d168aa43f84324d6": "Verificar o projeto e a branch base",
   "246f4ced8ab2303e": "Buscar o branch base",
   "3086508951da85a5": "Fazer checkout dos arquivos",
@@ -4033,6 +4040,8 @@
   "5906e2d9c2a37c35": ["'", ["name"], "' excede o limite de anexo de ", ["size"], "."],
   "2aabcddd7a2b2a6b": ["'", ["name"], "' excede o limite de anexo de ", ["limit"], " MB pelo T3 Connect. Conecte-se por LAN ou Tailscale para anexar arquivos de até ", ["directLimit"], " GB."],
   "41bbc658cf19dbe0": ["'", ["name"], "' excede o limite de anexo de ", ["limit"], " MB nesta conexão. Conecte-se por LAN ou Tailscale para anexar arquivos de até ", ["directLimit"], " GB."],
+  "1c329a9e55066bb5": "Uma mensagem para esta conversa ainda aguarda neste dispositivo.",
+  "abffd9a6ab8d4553": "Os arquivos só podem ser enviados enquanto o ambiente está conectado. Nada foi enviado.",
   "b4761d662bed1fc9": "Não é possível criar um fork a partir da última resposta.",
   "7a852a806bf97a90": "Não foi possível acessar esse ambiente pelo T3 Connect com esta conta.",
   "2cab5cc58b8bf952": "As versões das ferramentas de dispositivo não foram verificadas.",
@@ -4198,6 +4207,8 @@
   "9ac2f9a486251112": "Uma thread não foi adiada",
   "d6a1aa0fc131f430": ["“", ["thread"], "” não foi adiada"],
   "e5b2930581e7109b": "Uma ação salva não foi enviada",
+  "612524c4829af47f": ["Texto não enviado para ", ["machine"], ", que foi removido"],
+  "f13196520f079036": ["Uma mensagem para “", ["thread"], "” não foi enviada porque ", ["machine"], " foi removido"],
   "45a7caa9e7f712d9": "Não é possível ler algumas alterações salvas",
   "dd3ef166dae18478": [
     [
@@ -4207,6 +4218,17 @@
         "one": ["Esta versão não consegue ler ", ["count"], " alteração salva neste dispositivo, então ela não foi enviada. Talvez uma versão posterior consiga."],
         "many": ["Esta versão não consegue ler ", ["count"], " alterações salvas neste dispositivo, então elas não foram enviadas. Talvez uma versão posterior consiga."],
         "other": ["Esta versão não consegue ler ", ["count"], " alterações salvas neste dispositivo, então elas não foram enviadas. Talvez uma versão posterior consiga."]
+      }
+    ]
+  ],
+  "46e4db7d54fcf75a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Você tem ", ["count"], " texto não enviado para ele. O texto fica neste dispositivo, sem os anexos:"],
+        "many": ["Você tem ", ["count"], " textos não enviados para ele. Eles ficam neste dispositivo, sem os anexos:"],
+        "other": ["Você tem ", ["count"], " textos não enviados para ele. Eles ficam neste dispositivo, sem os anexos:"]
       }
     ]
   ],
@@ -6082,6 +6104,7 @@
   "7c2deafa0f649acf": ["Remova os anexos do rascunho antes de restaurar esta mensagem. As mensagens podem conter no máximo ", ["max"], " anexos."],
   "4cbc877d12a5a1c1": "Não foi possível restaurar a mensagem não enviada.",
   "ef1c884368ed50a4": "Não foi possível enviar a mensagem.",
+  "28846ef77c2a6f87": "Mensagem não enviada",
   "c47a7c5b9dbf582f": "Não foi possível enviar um anexo.",
   "a4ef3b14c4cb1d21": [
     [

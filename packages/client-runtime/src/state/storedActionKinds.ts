@@ -78,7 +78,10 @@ const messageCalls = (
     text: action.text,
     ...(action.context === undefined ? {} : { context: action.context }),
     attachments: action.attachments,
+    ...(action.titleSeed === undefined ? {} : { titleSeed: action.titleSeed }),
     ...(action.modelSelection === undefined ? {} : { modelSelection: action.modelSelection }),
+    ...(action.sourcePlanRef === undefined ? {} : { sourcePlanRef: action.sourcePlanRef }),
+    ...(action.freshContext === undefined ? {} : { freshContext: true }),
     ...(storedCommands ? { ...modes, ...(seen === undefined ? {} : { seen }) } : {}),
     dispatchMode,
   });
@@ -150,6 +153,7 @@ const KINDS: StoredActionKinds = {
               messageId: action.messageId,
               text: "/compact",
               attachments: [],
+              idleCompaction: "onReturn",
               ...(storedCommands ? { seen: action.seen } : {}),
               dispatchMode: { type: "queue_after_active" },
             }),

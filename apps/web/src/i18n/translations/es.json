@@ -929,6 +929,8 @@
   "5906e2d9c2a37c35": ["'", ["name"], "' supera el límite de adjuntos de ", ["size"], "."],
   "2aabcddd7a2b2a6b": ["'", ["name"], "' supera el límite de adjuntos de ", ["limit"], " MB a través de T3 Connect. Conéctate por LAN o Tailscale para adjuntar archivos de hasta ", ["directLimit"], " GB."],
   "41bbc658cf19dbe0": ["'", ["name"], "' supera el límite de adjuntos de ", ["limit"], " MB en esta conexión. Conéctate por LAN o Tailscale para adjuntar archivos de hasta ", ["directLimit"], " GB."],
+  "1c329a9e55066bb5": "Un mensaje de este hilo sigue esperando en este dispositivo.",
+  "abffd9a6ab8d4553": "Los archivos solo se pueden enviar mientras el entorno está conectado. No se envió nada.",
   "b4761d662bed1fc9": "No se puede bifurcar desde la última respuesta.",
   "7a852a806bf97a90": "No se pudo llegar a ese entorno a través de T3 Connect con esta cuenta.",
   "2cab5cc58b8bf952": "No se han comprobado las versiones de las herramientas del dispositivo.",
@@ -1100,6 +1102,8 @@
   "9ac2f9a486251112": "Un hilo no se pospuso",
   "d6a1aa0fc131f430": ["«", ["thread"], "» no se pospuso"],
   "e5b2930581e7109b": "No se envió una acción guardada",
+  "612524c4829af47f": ["Texto sin enviar para ", ["machine"], ", que se quitó"],
+  "f13196520f079036": ["No se envió un mensaje para «", ["thread"], "» porque se quitó ", ["machine"]],
   "45a7caa9e7f712d9": "No se pueden leer algunos cambios guardados",
   "dd3ef166dae18478": [
     [
@@ -1109,6 +1113,17 @@
         "one": ["Esta versión no puede leer ", ["count"], " cambio guardado en este dispositivo, así que no se envió. Quizá una versión posterior pueda."],
         "many": ["Esta versión no puede leer ", ["count"], " cambios guardados en este dispositivo, así que no se enviaron. Quizá una versión posterior pueda."],
         "other": ["Esta versión no puede leer ", ["count"], " cambios guardados en este dispositivo, así que no se enviaron. Quizá una versión posterior pueda."]
+      }
+    ]
+  ],
+  "46e4db7d54fcf75a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tienes ", ["count"], " texto sin enviar para él. Se queda en este dispositivo, sin sus adjuntos:"],
+        "many": ["Tienes ", ["count"], " textos sin enviar para él. Se quedan en este dispositivo, sin sus adjuntos:"],
+        "other": ["Tienes ", ["count"], " textos sin enviar para él. Se quedan en este dispositivo, sin sus adjuntos:"]
       }
     ]
   ],
@@ -5726,6 +5741,14 @@
   "877cb42d60a049ac": "Cancelar descarga",
   "664e063ad59d3538": "Ajustes de voz",
   "822ad2526e8f464c": "Empezar a dictar",
+  "a7ced42ef2d6819b": "Mensajes que esperan en este dispositivo",
+  "4b61dbff95d1e10f": "Comprobando si ha llegado",
+  "22c324fe65ef7c7e": "Esperando en este dispositivo",
+  "06c2be2fcbaead67": "El entorno ya había cambiado el modo del hilo para él.",
+  "d03310960f5d4b31": "Restablecer el modo",
+  "6613dec18998c6c2": "Enviar de todos modos",
+  "13b0a45f2232ddc7": "Enviar los siguientes",
+  "03c636d81b6867a1": "Devolver al cuadro de texto",
   "92e49aaf78e105ee": ["Flujo de trabajo iniciado: ", ["title"]],
   "fc1ade45e18cea7e": ["Fase ", ["title"]],
   "44ac2acedecb3119": "Mostrar el script completo",

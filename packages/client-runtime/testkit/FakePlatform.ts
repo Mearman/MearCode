@@ -548,6 +548,7 @@ export const makeInMemoryStorage = (): InMemoryStorage => {
       });
 
       const ownedDataCleanup = Layer.succeed(Persistence.EnvironmentOwnedDataCleanup, {
+        unsent: () => Effect.succeed([]),
         clear: (environmentId) =>
           Effect.sync(() => {
             ownedDataCleared.push(environmentId);

@@ -19,7 +19,10 @@ import {
 import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 
-import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.ts";
+import {
+  clearWhenEnvironmentRemoved,
+  keepWhenEnvironmentRemoved,
+} from "../connection/environmentOwnedData.ts";
 import { randomUUID, t3Platform } from "../platform/native.ts";
 import { appAtomRegistry } from "./registry.ts";
 
@@ -338,6 +341,13 @@ export function takeReviewComments(
     commit: finish,
   };
 }
+
+keepWhenEnvironmentRemoved(async (environmentId) => {
+  await load();
+  return Object.entries(appAtomRegistry.get(stateAtom)).flatMap(([key, comments]) =>
+    belongsToEnvironment(key, environmentId) ? comments.map(({ record }) => record.text) : [],
+  );
+});
 
 clearWhenEnvironmentRemoved(async (environmentId) => {
   await load();

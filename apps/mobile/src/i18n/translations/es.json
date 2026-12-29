@@ -2658,6 +2658,13 @@
   "f10b3c4292c41962": "Reactivar ahora",
   "f67f0123e3d54864": "Cancelar",
   "ed41217140d59b44": "Posponer hasta que se restablezca",
+  "4b61dbff95d1e10f": "Comprobando si ha llegado",
+  "22c324fe65ef7c7e": "Esperando en este dispositivo",
+  "06c2be2fcbaead67": "El entorno ya había cambiado el modo del hilo para él.",
+  "d03310960f5d4b31": "Restablecer el modo",
+  "6613dec18998c6c2": "Enviar de todos modos",
+  "13b0a45f2232ddc7": "Enviar los siguientes",
+  "03c636d81b6867a1": "Devolver al cuadro de texto",
   "d168aa43f84324d6": "Comprobar el proyecto y la rama base",
   "246f4ced8ab2303e": "Obtener la rama base",
   "3086508951da85a5": "Hacer checkout de archivos",
@@ -4023,6 +4030,8 @@
   "5906e2d9c2a37c35": ["'", ["name"], "' supera el límite de adjuntos de ", ["size"], "."],
   "2aabcddd7a2b2a6b": ["'", ["name"], "' supera el límite de adjuntos de ", ["limit"], " MB a través de T3 Connect. Conéctate por LAN o Tailscale para adjuntar archivos de hasta ", ["directLimit"], " GB."],
   "41bbc658cf19dbe0": ["'", ["name"], "' supera el límite de adjuntos de ", ["limit"], " MB en esta conexión. Conéctate por LAN o Tailscale para adjuntar archivos de hasta ", ["directLimit"], " GB."],
+  "1c329a9e55066bb5": "Un mensaje de este hilo sigue esperando en este dispositivo.",
+  "abffd9a6ab8d4553": "Los archivos solo se pueden enviar mientras el entorno está conectado. No se envió nada.",
   "b4761d662bed1fc9": "No se puede bifurcar desde la última respuesta.",
   "7a852a806bf97a90": "No se pudo llegar a ese entorno a través de T3 Connect con esta cuenta.",
   "2cab5cc58b8bf952": "No se han comprobado las versiones de las herramientas del dispositivo.",
@@ -4184,6 +4193,8 @@
   "9ac2f9a486251112": "Un hilo no se pospuso",
   "d6a1aa0fc131f430": ["«", ["thread"], "» no se pospuso"],
   "e5b2930581e7109b": "No se envió una acción guardada",
+  "612524c4829af47f": ["Texto sin enviar para ", ["machine"], ", que se quitó"],
+  "f13196520f079036": ["No se envió un mensaje para «", ["thread"], "» porque se quitó ", ["machine"]],
   "45a7caa9e7f712d9": "No se pueden leer algunos cambios guardados",
   "dd3ef166dae18478": [
     [
@@ -4193,6 +4204,17 @@
         "one": ["Esta versión no puede leer ", ["count"], " cambio guardado en este dispositivo, así que no se envió. Quizá una versión posterior pueda."],
         "many": ["Esta versión no puede leer ", ["count"], " cambios guardados en este dispositivo, así que no se enviaron. Quizá una versión posterior pueda."],
         "other": ["Esta versión no puede leer ", ["count"], " cambios guardados en este dispositivo, así que no se enviaron. Quizá una versión posterior pueda."]
+      }
+    ]
+  ],
+  "46e4db7d54fcf75a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tienes ", ["count"], " texto sin enviar para él. Se queda en este dispositivo, sin sus adjuntos:"],
+        "many": ["Tienes ", ["count"], " textos sin enviar para él. Se quedan en este dispositivo, sin sus adjuntos:"],
+        "other": ["Tienes ", ["count"], " textos sin enviar para él. Se quedan en este dispositivo, sin sus adjuntos:"]
       }
     ]
   ],
@@ -6118,6 +6140,7 @@
   "7c2deafa0f649acf": ["Quita adjuntos del borrador antes de restaurar este mensaje. Los mensajes pueden tener como máximo ", ["max"], " adjuntos."],
   "4cbc877d12a5a1c1": "No se pudo restaurar el mensaje sin enviar.",
   "ef1c884368ed50a4": "No se pudo enviar el mensaje.",
+  "28846ef77c2a6f87": "Mensaje no enviado",
   "c47a7c5b9dbf582f": "No se pudo subir un adjunto.",
   "a4ef3b14c4cb1d21": [
     [

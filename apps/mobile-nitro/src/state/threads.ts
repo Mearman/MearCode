@@ -414,13 +414,18 @@ export function sendMessage(
     readonly onSent?: () => void;
   },
 ) {
-  const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
+  // Before its history has loaded, the row in the list says enough to send.
+  const detail = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
+  const row = appAtomRegistry.get(environmentThreadShells.threadShellAtom(input));
+  const thread = detail?.projection.thread ?? row;
   if (thread === null) return Promise.resolve(null);
   const settings = appAtomRegistry.get(composerSettingsAtom(input));
   const pick = input.modelSelection ?? settings.modelSelection;
   const modelSelection =
-    pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
-  const running = thread.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status));
+    pick && !modelSelectionsEqual(pick, thread.modelSelection) ? pick : undefined;
+  const running =
+    detail?.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status)) ??
+    BUSY_THREAD_STATUSES.has(row?.runtime?.status ?? "");
   // Queued, since steering a running turn with a compaction is rejected.
   const dispatchMode = input.compactFirst
     ? ("queue" as const)
@@ -432,10 +437,10 @@ export function sendMessage(
           activeTurnDefault: readPreferences().followUpBehavior,
           ...(input.canSteer === undefined ? {} : { canSteer: input.canSteer }),
         });
-  const runtimeMode = settings.runtimeMode ?? thread.projection.thread.runtimeMode;
-  const interactionMode = thread.projection.thread.interactionMode;
+  const runtimeMode = settings.runtimeMode ?? thread.runtimeMode;
+  const interactionMode = thread.interactionMode;
   const compaction = input.compactFirst
-    ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+    ? runAtomCommand(appAtomRegistry, threadEnvironment.sendTurn, {
         environmentId: input.environmentId,
         input: {
           threadId: input.threadId,
@@ -455,7 +460,7 @@ export function sendMessage(
       })
     : null;
   const send = () =>
-    runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+    runAtomCommand(appAtomRegistry, threadEnvironment.sendTurn, {
       environmentId: input.environmentId,
       input: {
         threadId: input.threadId,

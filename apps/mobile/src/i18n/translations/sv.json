@@ -2658,6 +2658,13 @@
   "f10b3c4292c41962": "Väck nu",
   "f67f0123e3d54864": "Avbryt",
   "ed41217140d59b44": "Snooza till återställning",
+  "4b61dbff95d1e10f": "Kontrollerar om det kom fram",
+  "22c324fe65ef7c7e": "Väntar på den här enheten",
+  "06c2be2fcbaead67": "Miljön hade redan ändrat trådens läge för det.",
+  "d03310960f5d4b31": "Återställ läget",
+  "6613dec18998c6c2": "Skicka ändå",
+  "13b0a45f2232ddc7": "Skicka de efterföljande",
+  "03c636d81b6867a1": "Lägg tillbaka i meddelandefältet",
   "d168aa43f84324d6": "Kontrollera projekt och basgren",
   "246f4ced8ab2303e": "Hämta basgren",
   "3086508951da85a5": "Checka ut filer",
@@ -4027,6 +4034,8 @@
   "5906e2d9c2a37c35": ["”", ["name"], "” överskrider gränsen på ", ["size"], " för bilagor."],
   "2aabcddd7a2b2a6b": ["”", ["name"], "” överskrider gränsen på ", ["limit"], " MB för bilagor via T3 Connect. Anslut via LAN eller Tailscale för att bifoga filer på upp till ", ["directLimit"], " GB."],
   "41bbc658cf19dbe0": ["”", ["name"], "” överskrider gränsen på ", ["limit"], " MB för bilagor på den här anslutningen. Anslut via LAN eller Tailscale för att bifoga filer på upp till ", ["directLimit"], " GB."],
+  "1c329a9e55066bb5": "Ett meddelande för den här tråden väntar fortfarande på enheten.",
+  "abffd9a6ab8d4553": "Filer kan bara skickas medan miljön är ansluten. Inget skickades.",
   "b4761d662bed1fc9": "Det går inte att forka från det senaste svaret.",
   "7a852a806bf97a90": "Kunde inte nå den miljön via T3 Connect med det här kontot.",
   "2cab5cc58b8bf952": "Versionerna av enhetsverktygen har inte kontrollerats.",
@@ -4197,6 +4206,8 @@
   "9ac2f9a486251112": "En tråd snoozades inte",
   "d6a1aa0fc131f430": ["”", ["thread"], "” snoozades inte"],
   "e5b2930581e7109b": "En sparad åtgärd skickades inte",
+  "612524c4829af47f": ["Text som inte skickades till ", ["machine"], ", som togs bort"],
+  "f13196520f079036": ["Ett meddelande för ”", ["thread"], "” skickades inte eftersom ", ["machine"], " togs bort"],
   "45a7caa9e7f712d9": "Vissa sparade ändringar kan inte läsas",
   "dd3ef166dae18478": [
     [
@@ -4205,6 +4216,7 @@
       { "one": ["Den här versionen kan inte läsa ", ["count"], " ändring som sparats på enheten, så den skickades inte. En senare version kanske kan det."], "other": ["Den här versionen kan inte läsa ", ["count"], " ändringar som sparats på enheten, så de skickades inte. En senare version kanske kan det."] }
     ]
   ],
+  "46e4db7d54fcf75a": [["count", "plural", { "one": ["Du har ", ["count"], " text som inte skickats till den. Texten blir kvar på enheten, utan sina bilagor:"], "other": ["Du har ", ["count"], " texter som inte skickats till den. De blir kvar på enheten, utan sina bilagor:"] }]],
   "62f63baa5c1beb19": "Väntar på synkronisering med sin miljö",
   "48827272758b9af4": "Väntar på att synkroniseras med sin miljö. Enheten kan ta bort ändringen innan dess, och ett privat fönster gör det när det stängs.",
   "6624612c3a2fadc3": "Inte sparad",
@@ -5884,6 +5896,7 @@
   "7c2deafa0f649acf": ["Ta bort bilagor från utkastet innan du återställer meddelandet. Meddelanden kan innehålla högst ", ["max"], " bilagor."],
   "4cbc877d12a5a1c1": "Det ej skickade meddelandet kunde inte återställas.",
   "ef1c884368ed50a4": "Meddelandet kunde inte skickas.",
+  "28846ef77c2a6f87": "Meddelandet skickades inte",
   "c47a7c5b9dbf582f": "En bilaga kunde inte laddas upp.",
   "a4ef3b14c4cb1d21": [
     [

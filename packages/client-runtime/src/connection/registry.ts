@@ -184,7 +184,10 @@ export class EnvironmentRegistry extends Context.Service<
       Option.Option<ConnectionCatalogEntry>,
       Persistence.ConnectionPersistenceError
     >;
-    readonly removeRelayEnvironments: () => Effect.Effect<
+    /** For a sign-out of `account`, whose waiting messages are kept for it. */
+    readonly removeRelayEnvironments: (
+      account?: string,
+    ) => Effect.Effect<
       void,
       | Persistence.ConnectionPersistenceError
       | ConnectionAttemptError
@@ -943,6 +946,10 @@ export const make = Effect.gen(function* () {
 
   // Its stored commands stay: a backend missing from one scan, such as WSL while it restarts, is a
   // disconnected machine and gets them when it returns.
+  /**
+   * For a backend that the desktop app stopped finding, such as WSL while it restarts. It is a
+   * disconnected machine: its saved copy, drafts and stored actions stay until it is back.
+   */
   const removePlatformEnvironment = Effect.fn("EnvironmentRegistry.removePlatformEnvironment")(
     function* (environmentId: EnvironmentId) {
       return yield* withLeaseLock(
@@ -983,20 +990,6 @@ export const make = Effect.gen(function* () {
               ),
             );
           }
-          yield* Effect.all(
-            [
-              cache.clear(environmentId).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("Could not clear cached environment data after removal.", {
-                    environmentId,
-                    error,
-                  }),
-                ),
-              ),
-              ownedDataCleanup.clear(environmentId),
-            ],
-            { concurrency: "unbounded", discard: true },
-          );
           return true;
         }),
       );
@@ -1037,6 +1030,7 @@ export const make = Effect.gen(function* () {
   /** Callers hold its lease lock. */
   const removeLocked = Effect.fn("EnvironmentRegistry.removeLocked")(function* (
     environmentId: EnvironmentId,
+    signedOutAccount?: string,
   ) {
     if ((yield* Ref.get(platformEnvironmentIds)).has(environmentId)) {
       return yield* new PlatformEnvironmentRemovalError({
@@ -1075,15 +1069,35 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
-        ownedDataCleanup.clear(environmentId),
-        outbox.clearEnvironment(environmentId).pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("Could not clear stored commands after removal.", {
+        // Nothing is dropped that could not be kept.
+        ownedDataCleanup.unsent(environmentId, { signedOut: signedOutAccount !== undefined }).pipe(
+          Effect.flatMap((texts) =>
+            outbox.keepTexts(environmentId, texts, {
+              machine: entry.target.label,
+              account: signedOutAccount,
+            }),
+          ),
+          Effect.andThen(ownedDataCleanup.clear(environmentId)),
+          Effect.catchCause((error) =>
+            Effect.logWarning("Could not keep the unsent text of a removed environment.", {
               environmentId,
               error,
             }),
           ),
         ),
+        outbox
+          .clearEnvironment(environmentId, {
+            machine: entry.target.label,
+            account: signedOutAccount,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not clear stored commands after removal.", {
+                environmentId,
+                error,
+              }),
+            ),
+          ),
       ],
       { concurrency: "unbounded", discard: true },
     );
@@ -1273,7 +1287,7 @@ export const make = Effect.gen(function* () {
   });
 
   const removeRelayEnvironments = Effect.fn("EnvironmentRegistry.removeRelayEnvironments")(
-    function* () {
+    function* (account?: string) {
       yield* Ref.update(relayGeneration, (current) => current + 1);
       const relayEnvironmentIds = [...(yield* SubscriptionRef.get(entries)).values()]
         .filter((entry) => {
@@ -1290,7 +1304,7 @@ export const make = Effect.gen(function* () {
             Effect.gen(function* () {
               const entry = yield* userEntry(environmentId);
               const remaining = routesAfterSignOut(connectionRoutes(entry));
-              if (remaining.length === 0) return yield* removeLocked(environmentId);
+              if (remaining.length === 0) return yield* removeLocked(environmentId, account);
               yield* replaceRoutesLocked(entry, remaining);
             }),
           ).pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void })),

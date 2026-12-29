@@ -13,7 +13,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 import {
   decodeQueuedThreadMessage,
   threadOutboxRetryDelayMs,
@@ -64,10 +64,15 @@ const state = vi.hoisted(() => ({
     interactionMode: "default",
     session: null,
   },
+  /** The thread as the server describes it, for what the device compares itself. */
+  row: {} as object,
+  /** What the store knows of an earlier attempt at the message. */
+  attempt: undefined as ReadonlyArray<object> | undefined,
+  resolve: vi.fn(),
   config: {
     shellThreadFamilies: false,
     providers: [{ instanceId: "codex", driver: "codex", models: [] }],
-    environment: { capabilities: {} },
+    environment: { capabilities: {} as { storedCommands?: boolean } },
   },
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -114,6 +119,7 @@ vi.mock("./threads", async () => {
     threadEnvironment: {
       startTurn: state.command(Effect, state.start),
       updateMetadata: state.command(Effect, state.metadata),
+      resolveCommand: state.command(Effect, state.resolve),
       setRuntimeMode: state.command(Effect, state.runtime),
       setInteractionMode: state.command(Effect, state.interaction),
     },
@@ -124,6 +130,14 @@ vi.mock("./threads", async () => {
       refresh: vi.fn(),
     },
     environmentThreadDetails: { stateAtom: () => Atom.make(null) },
+  };
+});
+vi.mock("./message-seen", () => ({ readThreadRow: () => state.row }));
+vi.mock("./queued-attempt", async () => {
+  const Effect = await import("effect/Effect");
+  return {
+    readQueuedAttempt: () => Effect.sync(() => state.attempt),
+    markQueuedAttempt: () => Effect.void,
   };
 });
 vi.mock("./git", async () => ({
@@ -188,9 +202,9 @@ vi.mock("./use-composer-drafts", async () => {
     replaceComposerDraftAttachments: vi.fn(),
     scheduleUnusedComposerAttachmentCleanup: vi.fn(),
     setFreshSessionPending: vi.fn(),
-    undoComposerDraftMerge: vi.fn(),
+    undoComposerDraftMerge: vi.fn(async () => {}),
     updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
@@ -577,6 +591,141 @@ describe("messages stored by an earlier version", () => {
       expect.objectContaining({ commandId: "command", dispatchMode: sent }),
     ]);
     expect(remaining()).toEqual([]);
+  });
+});
+
+describe("a message that could not go as it was pressed", () => {
+  it("goes at once with its mode, and after a wait as an ordinary message", async () => {
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(message({ dispatchMode: "auto" }));
+    await runDrain();
+    setOperateGrant("secondary", false);
+    await state.manager.enqueue(message({ dispatchMode: "auto" }));
+    await state.manager.enqueue(
+      message({
+        dispatchMode: "steer",
+        messageId: MessageId.make("steer"),
+        commandId: CommandId.make("steer"),
+        createdAt: "2026-09-05T00:00:01.000Z",
+      }),
+    );
+    setOperateGrant("secondary", true);
+    await vi.waitFor(() => expect(remaining()).toEqual([]));
+    expect(state.start.mock.calls.map(([call]) => call.input.dispatchMode)).toEqual([
+      "auto",
+      "start",
+      "queue",
+    ]);
+  });
+});
+
+it("two quick sends on a live link both go with the mode they were pressed with", async () => {
+  setOperateGrant("secondary", true);
+  startDelivery();
+  await Promise.all([
+    state.manager.enqueue(message({ dispatchMode: "auto" })),
+    state.manager.enqueue(
+      message({
+        dispatchMode: "steer",
+        messageId: MessageId.make("second"),
+        commandId: CommandId.make("second"),
+        createdAt: "2026-09-05T00:00:01.000Z",
+      }),
+    ),
+  ]);
+  await vi.waitFor(() => expect(remaining()).toEqual([]));
+  expect(state.start.mock.calls.map(([call]) => call.input.dispatchMode)).toEqual([
+    "auto",
+    "steer",
+  ]);
+});
+
+describe("a message that waited, against what was on screen", () => {
+  const seen = {
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    latestRunId: null,
+    holdCauses: [],
+    ownCommandIds: [],
+  } as const;
+  const shown = {
+    thread: null,
+    latestRunId: null,
+    run: { requestedAt: null, stopRequested: false },
+  };
+  const row = {
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    latestRunId: null,
+    activeRunId: null,
+  };
+  const wait = async (more: Partial<QueuedThreadMessage> = {}) => {
+    startDelivery();
+    await state.manager.enqueue(message({ seen, shown, ...more }));
+    setOperateGrant("secondary", true);
+    await vi.waitFor(() => expect(remaining()).toEqual([]));
+  };
+
+  it("lets a MearCode server take the modes with the message, or refuse both", async () => {
+    state.config.environment.capabilities = { storedCommands: true };
+    onTestFinished(() => {
+      state.config.environment.capabilities = {};
+    });
+    await wait({ runtimeMode: "approval-required" });
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(state.start.mock.calls.map(([call]) => call.input)).toEqual([
+      expect.objectContaining({ seen, runtimeMode: "approval-required" }),
+    ]);
+  });
+
+  it.each([
+    ["the mode was lowered", { ...row, runtimeMode: "approval-required" }, "full-access"],
+    ["someone stopped the thread", { ...row, latestRunStopRequested: true }, "approval-required"],
+  ] as const)("gives the text back on stock when %s", async (_name, now, runtimeMode) => {
+    state.row = now;
+    await wait({ seen: { ...seen, runtimeMode }, runtimeMode });
+    expect(state.runtime).not.toHaveBeenCalled();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.draftText).toContain("Keep this queued");
+  });
+
+  it("gives back the first message of a thread that somebody has used since", async () => {
+    state.config.environment.capabilities = { storedCommands: true };
+    onTestFinished(() => {
+      state.config.environment.capabilities = {};
+    });
+    state.row = { ...row, itemCount: 2, latestRunId: "run" };
+    await wait({ shown: { ...shown, isEmpty: true } });
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.draftText).toContain("Keep this queued");
+  });
+
+  it.each([
+    ["unknown-history", 0],
+    ["not-seen", 1],
+    ["accepted", 1],
+  ])("after a lost reply that the server calls %s, sends it %i times", async (outcome, sends) => {
+    state.config.environment.capabilities = { storedCommands: true };
+    state.attempt = [{ eventLogId: "log", sequence: 7 }];
+    onTestFinished(() => {
+      state.config.environment.capabilities = {};
+      state.attempt = undefined;
+    });
+    state.resolve.mockResolvedValue(AsyncResult.success({ outcome }));
+    await wait();
+    expect(state.resolve.mock.calls[0]?.[0].input).toMatchObject({
+      commandId: "command",
+      cursors: [{ eventLogId: "log", sequence: 7 }],
+    });
+    expect(state.start).toHaveBeenCalledTimes(sends);
+    expect(state.draftText.includes("Keep this queued")).toBe(sends === 0);
+  });
+
+  it("goes on stock when nothing changed", async () => {
+    state.row = row;
+    await wait({ runtimeMode: "approval-required" });
+    expect(state.start).toHaveBeenCalledOnce();
+    expect(state.start.mock.calls[0]?.[0].input).not.toHaveProperty("seen");
   });
 });
 
