@@ -1513,6 +1513,27 @@ function codexUsageLimitError(
   );
 }
 
+const decodeCodexRefusal = Schema.decodeUnknownOption(CodexSchema.V2TurnError);
+
+/** The limit that made Codex refuse a request, which it names in the error's data as in a turn's. */
+function codexRefusedByUsageLimit(
+  error: unknown,
+  snapshot: CodexRateLimitSnapshot | undefined,
+  now: DateTime.Utc,
+  zone: DateTime.TimeZone,
+): ProviderAdapter.ProviderAdapterTurnStartError["usageLimit"] {
+  if (!isCodexAppServerRequestError(error)) return undefined;
+  if (classifyCodexManagedError(error.data)?.usageLimit === true) return { resetAt: null };
+  const errorInfo = Option.getOrUndefined(decodeCodexRefusal(error.data))?.codexErrorInfo;
+  return codexUsageLimitError(codexErrorInfoCode(errorInfo), errorInfo)
+    ? {
+        resetAt:
+          activeCodexUsageLimit(snapshot, now)?.resetAt ??
+          codexMessageResetAt(error.errorMessage, now, zone),
+      }
+    : undefined;
+}
+
 function codexTerminalFailureClass(
   errorInfo: CodexErrorInfo | null | undefined,
   code: string | null,
@@ -6489,6 +6510,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie),
         );
 
+        const refuseTurnStart = (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
+          Effect.fnUntraced(function* (cause: unknown) {
+            const usageLimit = codexRefusedByUsageLimit(
+              cause,
+              yield* Ref.get(rateLimitSnapshot),
+              yield* DateTime.now,
+              codexZone,
+            );
+            return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver: CODEX_PROVIDER,
+              threadId: turnInput.threadId,
+              providerThreadId: turnInput.providerThread.id,
+              runId: turnInput.runId,
+              cause,
+              ...(usageLimit === undefined ? {} : { usageLimit }),
+            });
+          });
+
         // A run's first request can 429 before Codex pushes a codex snapshot.
         const readUsageLimitReset = Effect.gen(function* () {
           const sent = yield* Ref.get(rateLimitSnapshot);
@@ -9969,16 +10008,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     : releaseGoalUpdates(threadId);
                 }),
               ),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: CODEX_PROVIDER,
-                    threadId: turnInput.threadId,
-                    providerThreadId: turnInput.providerThread.id,
-                    runId: turnInput.runId,
-                    cause,
-                  }),
-              ),
+              Effect.catch(refuseTurnStart(turnInput)),
             ),
         );
 
@@ -10413,19 +10443,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ),
               );
             },
-            (effect, turnInput) =>
-              effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterTurnStartError({
-                      driver: CODEX_PROVIDER,
-                      threadId: turnInput.threadId,
-                      providerThreadId: turnInput.providerThread.id,
-                      runId: turnInput.runId,
-                      cause,
-                    }),
-                ),
-              ),
+            (effect, turnInput) => effect.pipe(Effect.catch(refuseTurnStart(turnInput))),
           ),
           injectHistory: Effect.fn("CodexAdapter.injectHistory")(
             function* (input) {
@@ -10530,16 +10548,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   if (nativeThreadId != null) restartLoads.delete(nativeThreadId);
                 }),
               ),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterTurnStartError({
-                    driver: CODEX_PROVIDER,
-                    threadId: turnInput.threadId,
-                    providerThreadId: turnInput.providerThread.id,
-                    runId: turnInput.runId,
-                    cause,
-                  }),
-              ),
+              Effect.catch(refuseTurnStart(turnInput)),
             );
           },
           steerTurn: Effect.fn("CodexAdapter.steerTurn")(

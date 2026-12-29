@@ -24,7 +24,10 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 
 import * as IdAllocator from "./IdAllocator.ts";
-import type { ProviderAdapterFailureReason } from "./ProviderAdapter.ts";
+import type {
+  ProviderAdapterFailureReason,
+  ProviderAdapterTurnStartError,
+} from "./ProviderAdapter.ts";
 import * as Schema from "effect/Schema";
 
 export class ContextHandoffBudgetError extends Schema.TaggedError<ContextHandoffBudgetError>()(
@@ -157,6 +160,7 @@ function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
   readonly code?: string;
+  readonly usageLimit?: ProviderAdapterTurnStartError["usageLimit"];
 } {
   const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
@@ -177,6 +181,15 @@ function curatedCauseMessages(cause: unknown): {
       if (typeof cause !== "object") break;
       const tag = (cause as Record<string, unknown>)._tag;
       switch (tag) {
+        case "ProviderAdapterTurnStartError": {
+          const { usageLimit } = cause as ProviderAdapterTurnStartError;
+          if (usageLimit === undefined) break;
+          return {
+            known: "The provider's usage limit is reached, so it did not start this turn.",
+            category: categoryMessage(),
+            usageLimit,
+          };
+        }
         case "ContextHandoffBudgetError":
           return { known: new ContextHandoffBudgetError().message, category: categoryMessage() };
         case "ContextHandoffBackgroundWorkError":
@@ -475,7 +488,9 @@ export function makeProviderFailure(input: {
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));
-  const failureClass = input.class ?? "unknown";
+  const failureClass =
+    curated.usageLimit === undefined ? (input.class ?? "unknown") : "usage_limit";
+  const resetAt = input.resetAt ?? curated.usageLimit?.resetAt;
   const kind =
     // An adapter can pass on this message after having it worded here.
     rawMessage === REQUEST_TOO_LARGE_MESSAGE
@@ -493,10 +508,8 @@ export function makeProviderFailure(input: {
     message: message || DEFAULT_PROVIDER_FAILURE_MESSAGE,
     code,
     retryable: requestTooLarge ? false : (input.retryable ?? null),
-    ...(input.class === "usage_limit" &&
-    input.resetAt != null &&
-    Number.isFinite(Date.parse(input.resetAt))
-      ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(input.resetAt)) }
+    ...(failureClass === "usage_limit" && resetAt != null && Number.isFinite(Date.parse(resetAt))
+      ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(resetAt)) }
       : {}),
     ...(verificationUrl === undefined ? {} : { verificationUrl }),
   };
