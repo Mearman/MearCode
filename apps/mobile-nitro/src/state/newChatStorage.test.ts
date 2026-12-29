@@ -26,7 +26,8 @@ const device = (stored: Record<string, string>) => {
     },
     removeCacheFiles: async (name) => {
       if (failing.has("remove")) throw new Error("not permitted");
-      if (failing.has("ignore-remove")) return;
+      // Only the old file: what the app can remove, it removes.
+      if (failing.has("ignore-remove") && name === OLD_FILE) return;
       disk.delete(name);
     },
   }));
