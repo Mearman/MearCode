@@ -2001,8 +2001,10 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         const found = yield* runShared(
           { home },
           `for KEY in ${records.map(({ key }) => key).join(" ")}; do
-          find_server "$HOME/.t3/ssh-launch/$KEY"
-          printf '%s %s\\n' "$KEY" "$RECORD_SERVERS"
+          mark_stopping "$HOME/.t3/ssh-launch/$KEY"
+          printf '%s ' "$KEY"
+          for PID in $STOPPING; do stopping_running "$PID" && printf '%s ' "$PID"; done
+          echo
         done`,
         );
         const servers = found.split("\n").map((line) => {
@@ -2032,7 +2034,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
       const server = yield* recordServer("answered", "on its own");
       yield* runShared(
         server,
-        `STOPPING_ID=1-1\nSTOPPING_COMMAND=""\nsignal_servers KILL ${server.serverPid}\nsleep 0.2`,
+        `STOPPING_ID=1-1\nSTOPPING_TARGET=""\nsignal_servers KILL ${server.serverPid}\nsleep 0.2`,
       );
       assert.isTrue(yield* isRunning(server.serverPid));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
