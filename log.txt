@@ -1,0 +1,120 @@
+SIMULATOR iPhone 17 Pro com.apple.CoreSimulator.SimRuntime.iOS-26-5
+SERVER ready
+
+##### 405 at the last user message
+AXE tap 1 Error: The input was refused. No input was sent.
+AXE tap 2 Error: The input was refused. No input was sent.
+AXE tap 3 Error: The input was refused. No input was sent.
+AXE tap 4 Error: The input was refused. No input was sent.
+AXE tap 5 Error: The input was refused. No input was sent.
+AXE tap 6 Error: The input was refused. No input was sent.
+AXE tap 7 Error: The input was refused. No input was sent.
+AXE tap 8 Error: The input was refused. No input was sent.
+FAIL 405 at the last user message: ran to its end | Error: Command failed: axe tap -x 339 -y 497 --udid 8060E8D6-ADAF-40E7-B4A5-AB3667C76B6F
+Error: The input was refused. No input was sent.
+
+== 01-error-405-at-the-last-user-message
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Settings |  | 16,62,44,44 | 
+   Heading | Chat |  | 180,73,43,22 | 
+   StaticText | While the agent is running |  | 25,130,173,19 | 
+   StaticText | While the agent is running |  | 25,130,173,19 | 
+   GenericElement | Queue | radio button, unchecked | 18,156,367,86 | 
+   GenericElement | Steer | radio button, checked | 18,243,367,87 | 
+   StaticText | Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending. |  | 18,340,367,57 | 
+   StaticText | Long-press the send button to use the other option for a single message. With a hardware keyboard, hold Command while sending. |  | 18,340,367,57 | 
+   StaticText | Opening threads |  | 25,419,110,19 | 
+   StaticText | Opening threads |  | 25,419,110,19 | 
+   StaticText | Open threads at your last message |  | 32,456,252,23 | 
+   StaticText | Open threads at your last message |  | 32,456,252,23 | 
+   StaticText | Show your last message at the top with the reply below it, instead of jumping to the end. |  | 32,482,266,57 | 
+   StaticText | Show your last message at the top with the reply below it, instead of jumping to the end. |  | 32,482,266,57 | 
+   CheckBox | Open threads at your last message | 0 | 308,483,63,28 | 
+   StaticText | Save threads before you open them |  | 32,561,258,23 | 
+   StaticText | Save threads before you open them |  | 32,561,258,23 | 
+   StaticText | Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data. |  | 32,588,266,76 | 
+   StaticText | Keep recent, unread and waiting threads on this device, so that they open at once and can be read without a connection. Uses more data. |  | 32,588,266,76 | 
+   CheckBox | Save threads before you open them | 0 | 308,598,63,28 | 
+   StaticText | Attachments |  | 25,695,85,19 | 
+   StaticText | Attachments |  | 25,695,85,19 | 
+   StaticText | Resize image attachments |  | 32,732,191,23 | 
+   StaticText | Resize image attachments |  | 32,732,191,23 | 
+   StaticText | Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. |  | 32,759,266,95 |
+   StaticText | Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. |  | 32,759,266,95 |
+   CheckBox | Resize image attachments | 1 | 308,779,63,28 | 
+   StaticText | Feedback |  | 25,886,65,19 | 
+   StaticText | Feedback |  | 25,886,65,19 | 
+   StaticText | Streaming haptics |  | 32,923,131,23 | 
+   StaticText | Streaming haptics |  | 32,923,131,23 | 
+   CheckBox | Streaming haptics | 0 | 308,931,63,28 | 
+   StaticText | Vibrate while replies stream in. |  | 32,949,266,19 | 
+   StaticText | Vibrate while replies stream in. |  | 32,949,266,19 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+
+##### 405 offline, links and quoting
+== 02-405-offline
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,140,22 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | Done · Retrying connection… |  | 72,88,157,14 | 
+   GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 18,548,367,
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,648,367,73 | 
+   Button | Copy message link |  | 20,723,28,28 | 
+   StaticText | 11:40 AM |  | 51,728,60,17 | 
+   StaticText | 11:40 AM |  | 51,728,60,17 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Queue |  | 346,788,44,44 | disabled
+PASS 405 expo/iOS: with the machine offline, a thread that was never opened shows its title and newest message | ["Done · Retrying connection…","Copy message link"]
+AXE touch 1 Error: The input was refused. No input was sent.
+AXE touch 2 Error: The input was refused. No input was sent.
+AXE touch 3 Error: The input was refused. No input was sent.
+AXE touch 4 Error: The input was refused. No input was sent.
+AXE touch 5 Error: The input was refused. No input was sent.
+AXE touch 6 Error: The input was refused. No input was sent.
+AXE touch 7 Error: The input was refused. No input was sent.
+AXE touch 8 Error: The input was refused. No input was sent.
+FAIL 405 offline, links and quoting: ran to its end | Error: Command failed: axe touch -x 201 -y 691 --down --up --delay 1.2 --udid 8060E8D6-ADAF-40E7-B4A5-AB3667C76B6F
+Error: The input was refused. No input was sent.
+
+== 03-error-405-offline-links-and-quoting
+   Application | T3 Code |  | 0,0,402,874 | 
+   Button | Chats |  | 16,62,44,44 | 
+   Button | Off the network, Actions Menu |  | 72,66,80,22 | 
+   Button | Terminal |  | 223,66,45,36 | 
+   Button | Git controls |  | 283,66,39,36 | 
+   Button | Open files |  | 338,66,44,36 | 
+   StaticText | Done · Loading messages… |  | 72,88,114,14 | 
+   GenericElement | …a why reads and writes and agent module it changed the the before what safe edits test of is then focused summary change file the short the the runs a why reads and. |  | 18,548,367,
+   GenericElement | writes and agent module it changed the the before what safe edits test of is then focused summary change file. |  | 18,648,367,73 | 
+   Button | Copy message link |  | 20,723,28,28 | 
+   StaticText | 11:40 AM |  | 51,728,60,17 | 
+   StaticText | 11:40 AM |  | 51,728,60,17 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 369,232,30,580 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,278,30 | 
+   Button | Add attachment |  | 12,788,44,44 | 
+   TextArea | Ask anything |  | 60,792,217,36 | 
+   Slider | Vertical scroll bar, 1 page | 0% | 244,792,30,36 | 
+   Slider | Horizontal scroll bar, 1 page | 0% | 62,807,215,18 | 
+   Button | Model and reasoning settings, eval/scripted, Eval Bot |  | 281,788,65,44 | 
+   Button | Send |  | 346,788,44,44 | disabled
+
+===== 1 passed, 2 failed
+FAILED 405 at the last user message: ran to its end | Error: Command failed: axe tap -x 339 -y 497 --udid 8060E8D6-ADAF-40E7-B4A5-AB3667C76B6F
+Error: The input was refused. No input was sent.
+
+FAILED 405 offline, links and quoting: ran to its end | Error: Command failed: axe touch -x 201 -y 691 --down --up --delay 1.2 --udid 8060E8D6-ADAF-40E7-B4A5-AB3667C76B6F
+Error: The input was refused. No input was sent.
+

@@ -1,0 +1,17 @@
+[
+  {
+    "name": "405 at the last user message: ran to its end",
+    "ok": false,
+    "detail": "Error: Command failed: axe tap -x 339 -y 497 --udid 8060E8D6-ADAF-40E7-B4A5-AB3667C76B6F\nError: The input was refused. No input was sent.\n"
+  },
+  {
+    "name": "405 expo/iOS: with the machine offline, a thread that was never opened shows its title and newest message",
+    "ok": true,
+    "detail": "[\"Done · Retrying connection…\",\"Copy message link\"]"
+  },
+  {
+    "name": "405 offline, links and quoting: ran to its end",
+    "ok": false,
+    "detail": "Error: Command failed: axe touch -x 201 -y 691 --down --up --delay 1.2 --udid 8060E8D6-ADAF-40E7-B4A5-AB3667C76B6F\nError: The input was refused. No input was sent.\n"
+  }
+]
