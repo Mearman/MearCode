@@ -220,6 +220,8 @@ patch("apps/server/src/ws.ts", [
   ],
 ]);
 patch("scripts/mobile-behavior/fake-fx.ts", [
+  ['select("model", "model", MODEL, [MODEL])', 'select("model", "model", MODEL, [MODEL, "eval/second"])'],
+  ["ids: [MODEL]", 'ids: [MODEL, "eval/second"]'],
   ["  const messageId = `${sessionId}-m${turn}`;\n", "  const messageId = `${sessionId}-m${process.pid}-${turn}`;\n"],
   ["  const id = `${sessionId}-check-${turn}`;\n", "  const id = `${sessionId}-check-${process.pid}-${turn}`;\n"],
   ['    case "session/new": {\n', '    case "session/new": {\n      await whileHeld("hang-session");\n      if (refused()) return send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "Check: no session can be opened." } });\n'],

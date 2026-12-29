@@ -1,19 +1,12 @@
 {
-  "android": [
+  "android": [],
+  "web": [
     {
-      "app": "expo",
-      "name": "400e",
-      "only": "^400",
-      "build": "52411677740"
-    },
-    {
-      "app": "nitro",
-      "name": "400e",
-      "only": "^400",
-      "build": "52411677740"
+      "name": "339m",
+      "dist": "now",
+      "only": "339 model"
     }
   ],
-  "web": [],
   "dist": [],
   "ios": []
 }
