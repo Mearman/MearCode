@@ -54,13 +54,9 @@ const make = Effect.gen(function* () {
         const [costType, roaming, overDataLimit] = (yield* spawner.string(windowsCostQuery))
           .trim()
           .split(" ");
-        if (costType === "" || costType === "Unknown") return null;
-        return (
-          costType === "Fixed" ||
-          costType === "Variable" ||
-          roaming === "True" ||
-          overDataLimit === "True"
-        );
+        if (costType === "Fixed" || costType === "Variable") return true;
+        if (roaming === "True" || overDataLimit === "True") return true;
+        return costType === "Unrestricted" ? false : null;
       }
       if (platform === "linux") {
         const metered = (yield* spawner.string(networkManagerMeteredQuery)).trim();
