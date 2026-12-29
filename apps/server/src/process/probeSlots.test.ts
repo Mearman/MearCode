@@ -32,6 +32,7 @@ import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import { checkPermissions } from "../environment/permissionCheck.ts";
 import * as BlockedPaths from "./blockedPaths.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
@@ -168,6 +169,31 @@ it.effect.each([
     Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
     Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
     Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+  );
+});
+
+it.effect("a permission check ends without an answer from a place that hangs, and says so", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  for (const [path, ask] of [
+    ["/srv/hangs", () => Effect.never],
+    ["/srv/back", (clear: () => void) => Effect.sync(clear)],
+  ] as const) {
+    const listing = blockedPaths.report({ path, operation: "find-sessions", cause: "stalled" });
+    listing.claimRechecks("device", ask(listing.clear));
+  }
+  return Effect.gen(function* () {
+    const check = yield* Effect.forkChild(
+      checkPermissions({ checkFoldersNow: () => Effect.succeed(true) }),
+      { startImmediately: true },
+    );
+    yield* TestClock.adjust("1 second");
+    const { complete, blocked } = yield* Fiber.join(check);
+    expect(complete).toBe(false);
+    expect(blocked.map(({ path }) => path)).toEqual(["/srv/hangs"]);
+  }).pipe(
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
   );
 });
 

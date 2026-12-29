@@ -320,7 +320,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         Effect.isSuccess,
       );
       // A folder that hangs must not hold up a caller that compares machines. The check goes on.
-      yield* checkPermissions(yield* Project.ProjectService).pipe(
+      yield* checkPermissions(yield* Project.ProjectService, { onlyIfDue: true }).pipe(
         Effect.forkDetach,
         Effect.flatMap(Fiber.join),
         Effect.timeoutOption("1 second"),

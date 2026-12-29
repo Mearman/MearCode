@@ -42,8 +42,11 @@ export interface BlockedPaths {
   /** Drops what was read or started in the folders that `matches` accepts, once unused. */
   readonly forgetFolders: (matches: (path: string) => boolean) => void;
   readonly setServerStart: (start: ServerStart) => void;
-  /** Asks every listed place again now. One that does not answer stays listed. */
-  readonly askAgain: Effect.Effect<void>;
+  /**
+   * Asks every listed place again now, and is false when not all of them had answered by `deadline`.
+   * A place without an answer stays listed.
+   */
+  readonly askAgain: (deadline: Effect.Effect<void>) => Effect.Effect<boolean>;
   /** Oldest first, and the same array until something changes. */
   readonly current: () => ReadonlyArray<BlockedPath>;
   /** Calls `listener` after each change, until the returned function is called. */
@@ -140,13 +143,18 @@ export const makeBlockedPaths = (): BlockedPaths => {
       serverStart = start;
       if (places.size > 0) changed();
     },
-    askAgain: Effect.suspend(() =>
-      Effect.forEach(
-        [...places.values()].flatMap(({ rechecks }) => [...rechecks.values()]),
-        ({ ask }) => ask,
-        { discard: true },
+    askAgain: (deadline) =>
+      Effect.raceFirst(
+        Effect.suspend(() =>
+          Effect.forEach(
+            [...places.values()].flatMap(({ rechecks }) => [...rechecks.values()]),
+            ({ ask }) => ask,
+            // Side by side, so that one that hangs does not keep the others from being asked.
+            { discard: true, concurrency: "unbounded" },
+          ),
+        ).pipe(Effect.as(true)),
+        deadline.pipe(Effect.as(false)),
       ),
-    ),
     current: () => listed,
     listen: (listener) => {
       listeners.add(listener);

@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 
 import { type BlockedPath, BlockedPaths } from "../process/blockedPaths.ts";
-import { ProbeSlots } from "../process/probeSlots.ts";
+import { ProbeDeadline, ProbeSlots } from "../process/probeSlots.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
 
 export interface PermissionCheck {
@@ -17,11 +17,12 @@ export interface PermissionCheck {
  */
 export const checkPermissions = Effect.fn("environment.checkPermissions")(function* (
   projects: Pick<ProjectService.ProjectService["Service"], "checkFoldersNow">,
+  options?: { readonly onlyIfDue: true },
 ): Effect.fn.Return<PermissionCheck> {
   const blockedPaths = yield* BlockedPaths;
-  yield* blockedPaths.askAgain;
-  const complete = yield* projects.checkFoldersNow;
+  const allAnswered = yield* blockedPaths.askAgain(yield* ProbeDeadline);
+  const allLookedInto = yield* projects.checkFoldersNow(options);
   // While a call hangs, no listed place is asked again.
   const hangs = (yield* ProbeSlots).anyOverdue();
-  return { complete: complete && !hangs, blocked: blockedPaths.current() };
+  return { complete: allAnswered && allLookedInto && !hangs, blocked: blockedPaths.current() };
 });

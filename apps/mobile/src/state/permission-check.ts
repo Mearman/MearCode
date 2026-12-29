@@ -14,10 +14,11 @@ import { readNativeRequestBlock } from "../native/requestBlock";
 import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
 
+// Android says "denied" of notifications that were never asked for too, but can still ask then.
 // A permission that cannot be read is not known to be denied.
-const isDenied = (read: Promise<{ readonly status: string }>) =>
+const isDenied = (read: Promise<{ readonly status: string; readonly canAskAgain: boolean }>) =>
   read.then(
-    ({ status }) => status === "denied",
+    ({ status, canAskAgain }) => status === "denied" && !canAskAgain,
     () => false,
   );
 
