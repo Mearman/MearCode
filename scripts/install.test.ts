@@ -87,6 +87,92 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
   });
 });
 
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("installer on a Mac", () => {
+  it.each([
+    ["the newest release with a macOS archive", false, "1.2.3"],
+    ["the latest release once its archive is there", true, "1.3.0"],
+  ])("installs %s", async (_name, published, expected) => {
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-mac-"));
+    const archives = new Map<string, Buffer>();
+    for (const version of ["1.2.3", "1.3.0"]) {
+      const stem = `t3-${version}-darwin-arm64`;
+      await NodeFSP.mkdir(NodePath.join(root, stem));
+      const executable = `#!/bin/sh\necho 't3 v${version}'\n`;
+      await NodeFSP.writeFile(NodePath.join(root, stem, "t3"), executable, { mode: 0o755 });
+      const args = ["-czf", `${stem}.tar.gz`, stem];
+      NodeChildProcess.execFileSync("tar", args, { cwd: root });
+      archives.set(version, await NodeFSP.readFile(NodePath.join(root, `${stem}.tar.gz`)));
+    }
+    const names = (version: string) => [
+      `t3-${version}-linux-x64.tar.gz`,
+      ...(version === "1.3.0" && !published ? [] : [`t3-${version}-darwin-arm64.tar.gz`]),
+    ];
+    const server = NodeHttp.createServer((request, response) => {
+      const { pathname } = new URL(request.url ?? "/", "http://fixture");
+      const [, version = "", file] = /^\/v([\d.]+)\/(.+)$/.exec(pathname) ?? [];
+      const archive = archives.get(version);
+      if (pathname === "/pingdotgg/t3code/releases/latest") {
+        response.end(JSON.stringify({ id: 1, tag_name: "v1.3.0" }));
+      } else if (pathname === "/repos/pingdotgg/t3code/releases") {
+        const releases = ["1.3.0", "1.2.3"].map((each) => ({
+          tag_name: `v${each}`,
+          assets: names(each).map((name) => ({ name })),
+        }));
+        response.end(JSON.stringify(releases));
+      } else if (archive !== undefined && file === "SHA256SUMS") {
+        const digest = NodeCrypto.createHash("sha256").update(archive).digest("hex");
+        response.end(
+          names(version)
+            .map((name) => `${digest}  ${name}\n`)
+            .join(""),
+        );
+      } else if (archive !== undefined && file !== undefined && names(version).includes(file)) {
+        response.end(archive);
+      } else {
+        response.writeHead(404).end();
+      }
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const source = await NodeFSP.readFile(
+        NodePath.resolve(import.meta.dirname, "install.sh"),
+        "utf8",
+      );
+      const installer = NodePath.join(root, "install.sh");
+      await NodeFSP.writeFile(installer, source.replace(/https:\/\/(api\.)?github\.com/g, origin));
+      await NodeFSP.mkdir(NodePath.join(root, "tools"));
+      await NodeFSP.writeFile(
+        NodePath.join(root, "tools/uname"),
+        '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n',
+        { mode: 0o755 },
+      );
+      const child = NodeChildProcess.spawn("sh", [installer], {
+        env: {
+          PATH: `${NodePath.join(root, "tools")}:${process.env.PATH}`,
+          HOME: root,
+          T3CODE_HOME: NodePath.join(root, "home"),
+          T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
+          T3CODE_RELEASE_BASE_URL: origin,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+      child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+      const code = await new Promise((resolve) => child.on("close", resolve));
+      expect(code, output).toBe(0);
+      expect(output).toContain(`Installed T3 Code ${expected}`);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer repository", () => {
   it("looks up releases in T3CODE_RELEASE_REPOSITORY", async () => {
     const version = "1.2.4-nightly.20261020.7";

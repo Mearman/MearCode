@@ -7,7 +7,10 @@ import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/enviro
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   cliChannelPointerUrl,
+  checksumsListArchive,
+  type CliArchivePlatformKey,
   cliReleaseChannelOf,
+  cliReleaseChecksumsUrl,
   cliReleaseIndexPageUrl,
   cliReleasesPageUrl,
   isUpstreamReleaseRepository,
@@ -52,6 +55,7 @@ export function canUpdateEnvironmentProvider(provider: ServerProvider) {
 const Release = Schema.Struct({
   tag_name: Schema.String,
   draft: Schema.optionalKey(Schema.Boolean),
+  assets: Schema.optionalKey(Schema.Array(Schema.Struct({ name: Schema.String }))),
 });
 const decodeRelease = Schema.decodeUnknownSync(Release);
 const decodeReleases = Schema.decodeUnknownSync(Schema.Array(Release));
@@ -95,16 +99,39 @@ async function readChannelReleases(
   );
 }
 
-/** The newest release of `repository` on `currentVersion`'s channel, when newer than it. */
+async function publishesArchive(
+  version: string,
+  repository: string,
+  archive: CliArchivePlatformKey,
+  signal: AbortSignal,
+) {
+  const response = await fetch(cliReleaseChecksumsUrl(version, repository), { signal });
+  if (response.status === 404) return false;
+  if (!response.ok) throw await releaseCheckFailed(response.status);
+  return checksumsListArchive(await response.text(), version, archive);
+}
+
+/**
+ * The newest release of `repository` on `currentVersion`'s channel, when newer than it. `archive`
+ * is the one the server installs, which a new release can still be waiting for.
+ */
 export async function findEnvironmentUpdate(
   currentVersion: string,
   repository: string,
+  archive: CliArchivePlatformKey | undefined,
   signal: AbortSignal,
 ) {
   const channel = cliReleaseChannelOf(currentVersion);
   // Public release pages avoid the anonymous API quota shared by devices on the same network.
   const releases = await readChannelReleases(channel, repository, signal);
   let version = newestCliReleaseVersion(releases, channel);
+  if (
+    version !== undefined &&
+    archive !== undefined &&
+    compareSemverVersions(version, currentVersion) > 0 &&
+    !(await publishesArchive(version, repository, archive, signal))
+  )
+    version = undefined;
   // A pointer offering nothing newer may lag its newest release (a failed workflow step).
   const pointerMayLag =
     channel !== "stable" &&
@@ -121,7 +148,7 @@ export async function findEnvironmentUpdate(
         signal,
       );
       const releases = decodeReleases(await response.json());
-      const listed = newestCliReleaseVersion(releases, channel);
+      const listed = newestCliReleaseVersion(releases, channel, { archive });
       if (
         listed !== undefined &&
         (version === undefined || compareSemverVersions(listed, version) > 0)

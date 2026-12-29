@@ -42,6 +42,10 @@ const EXTRA_OWNERS = [
     /^apps\/mobile\/modules\/t3-preview-tunnel\/ios\/T3SocksListener\.swift$/,
     ["@t3tools/mobile-nitro"],
   ],
+  [
+    /^apps\/mobile\/modules\/t3-native-controls\/ios\/T3RequestBlock\.swift$/,
+    ["@t3tools/mobile-nitro"],
+  ],
 ];
 const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 

@@ -34,6 +34,7 @@ import {
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { serverArchivePlatformKey } from "@t3tools/shared/cliRelease";
 import * as Option from "effect/Option";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
@@ -266,6 +267,7 @@ export function ServerUpdateSection(props: {
     setError(null);
     setNotice(null);
     let fromVersion = version;
+    let platform = config?.environment.platform;
     if (props.outdated || fromVersion === null) {
       const described = await runAtomCommand(
         appAtomRegistry,
@@ -278,8 +280,12 @@ export function ServerUpdateSection(props: {
         return;
       }
       fromVersion = described.value.serverVersion;
+      platform = described.value.platform;
     }
-    const result = await runAtomCommand(appAtomRegistry, checkEnvironmentUpdate, fromVersion);
+    const result = await runAtomCommand(appAtomRegistry, checkEnvironmentUpdate, {
+      version: fromVersion,
+      archive: platform && serverArchivePlatformKey(platform),
+    });
     setBusy(null);
     if (result._tag === "Success") setCheck({ fromVersion, targetVersion: result.value });
     else setError(failureText(result, mNow));

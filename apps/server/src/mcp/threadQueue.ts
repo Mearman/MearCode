@@ -5,6 +5,7 @@ import type {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpThreadSendResult } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   describeQueue,
   instanceDisabledForProject,
@@ -33,7 +34,10 @@ type QueueThreads = Pick<
   "getMessagesById" | "getProjectThreadRecords"
 >;
 
-/** Every queued run in delivery order with why it waits, and the messages that say so. */
+/**
+ * Every queued run in delivery order with why it waits, the messages that say so, and the
+ * thread's own rule for a disabled provider.
+ */
 export const describeThreadQueue = Effect.fn("mcp.describeThreadQueue")(function* (
   threads: QueueThreads,
   stored: Pick<
@@ -59,17 +63,18 @@ export const describeThreadQueue = Effect.fn("mcp.describeThreadQueue")(function
     : queuedMessages;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const settings = yield* serverSettings.getSettings;
+  const isProviderDisabled = (instanceId: ProviderInstanceId) =>
+    instanceDisabledForProject(settings, stored.thread.projectId, instanceId);
   const entries = describeQueue(
     { ...stored, messages },
     {
       now: yield* DateTime.now,
       runtimeModeCeiling: serverSettings.managedPolicy?.limits?.maxRuntimeMode,
-      isProviderDisabled: (instanceId) =>
-        instanceDisabledForProject(settings, stored.thread.projectId, instanceId),
+      isProviderDisabled,
       pullRequests: { threadPullRequestsOf, threadPullRequestKeysEqual },
     },
   );
-  return { entries, messages };
+  return { entries, messages, isProviderDisabled };
 });
 
 export const queuePlace = ({ position, wait }: Pick<QueueEntry, "position" | "wait">) => ({

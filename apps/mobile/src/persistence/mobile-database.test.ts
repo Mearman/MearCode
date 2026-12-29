@@ -40,6 +40,26 @@ describe("offline pull request cache", () => {
     return sqlite;
   }
 
+  it.effect("lists saved threads with their sizes and notes, and nothing beside them", () =>
+    Effect.gen(function* () {
+      yield* Effect.promise(sqliteDatabase);
+      const database = yield* MobileDatabase.make;
+      const save = (key: string, payload: string | Uint8Array, on = environmentId) =>
+        database.saveCache(on, "thread", key, 1, payload);
+      yield* save("a", new Uint8Array(300));
+      yield* save("a:note", "note of a");
+      yield* save("a:stamp", "stamp of a");
+      yield* save("b", "text");
+      yield* save("c", "elsewhere", otherEnvironment);
+      yield* database.saveCache(environmentId, "shell", "snapshot", 1, "list");
+      const rows = yield* database.listThreadCache(environmentId);
+      expect(rows.map((row) => ({ ...row }))).toEqual([
+        { cacheKey: "a", payloadBytes: 300, note: "note of a" },
+        { cacheKey: "b", payloadBytes: 4, note: null },
+      ]);
+    }),
+  );
+
   it.effect("restores saved records and clears them with the environment", () =>
     Effect.gen(function* () {
       yield* Effect.promise(sqliteDatabase);

@@ -185,6 +185,11 @@ else
   fail "sha256sum or shasum is required"
 fi
 
+# Whether release $1's checksums, read into $2, list this machine's archive.
+lists_archive() {
+  fetch "${base_url}/v$1/SHA256SUMS" "$2" && grep -q " \*\{0,1\}t3-$1-${platform}-${arch}.tar.gz\$" "$2"
+}
+
 channel="${T3CODE_CHANNEL:-stable}"
 version="${T3CODE_VERSION:-}"
 if [ -z "$version" ]; then
@@ -199,6 +204,20 @@ if [ -z "$version" ]; then
     # page, so it is not cut off by a page of newer nightlies or the API quota.
     fetch "https://github.com/${repo}/releases/latest" "$tmp_index" application/json
     version="$(sed -n "s/.*\"tag_name\": *\"${tag_pattern}\".*/\1/p" "$tmp_index" | head -n 1)"
+    # macOS archives can be added after a release is published, so a Mac takes the newest release
+    # that lists one. None found keeps the latest version, which fails below by name.
+    if [ -n "$version" ] && [ "$platform" = darwin ] && ! lists_archive "$version" "$tmp_index" &&
+      fetch "https://api.github.com/repos/${repo}/releases?per_page=100" "$tmp_index"; then
+      candidates="$(tr ',' '\n' < "$tmp_index" | sed -n "s/.*\"name\": *\"t3-\([0-9][0-9.]*\)-${platform}-${arch}\.tar\.gz\".*/\1/p")"
+      for candidate in $candidates; do
+        if lists_archive "$candidate" "$tmp_index"; then
+          if "$interactive"; then printf '\r\033[2K' >&2; fi
+          printf '  %s has no macOS build yet, so this installs %s.\n' "$version" "$candidate" >&2
+          version="$candidate"
+          break
+        fi
+      done
+    fi
   else
     page=1
     while [ -z "$version" ] && [ "$page" -le 10 ]; do
