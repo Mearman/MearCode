@@ -57,6 +57,7 @@ import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
+import { describeQueueHold } from "@t3tools/shared/queueHold";
 import { describeQueue } from "@t3tools/shared/queueWait";
 import {
   threadPullRequestKeysEqual,
@@ -5127,6 +5128,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           workspaceStrategy: { type: "worktree", baseRef: "main" },
         },
       });
+      // A person's message, queued before the restart, waits for the same worktree.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("follow-up"),
+        threadId,
+        messageId: MessageId.make("follow-up"),
+        text: "And then this",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "queue_after_active" },
+      });
       yield* recovery.recover;
       yield* orchestrator.dispatch({
         type: "message.dispatch",
@@ -5141,7 +5154,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         dispatchMode: { type: "start_immediately" },
         deliveryIntent: "auto",
       });
-      const { thread, runs, visibleTurnItems } = yield* orchestrator.getThreadProjection(threadId);
+      const stopped = yield* orchestrator.getThreadProjection(threadId);
+      const { thread, runs, visibleTurnItems } = stopped;
       assert.isNull(thread.worktreePath);
       assert.isTrue(
         visibleTurnItems.some(
@@ -5149,9 +5163,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         ),
         "clients show Retry on this row",
       );
-      assert.equal(runs[1]?.status, "queued");
-      assert.isTrue(runs[1]?.queueHeld);
-      assert.equal(runs[1]?.queueHoldCause, "worktree_missing");
+      assert.include(runs[1], {
+        userMessageId: MessageId.make("follow-up"),
+        status: "queued",
+        queueHeld: true,
+        queueHoldCause: "restart",
+      });
+      assert.include(runs[2], {
+        status: "queued",
+        queueHeld: true,
+        queueHoldCause: "worktree_missing",
+      });
+      assert.deepEqual(describeQueueHold(stopped, { now: yield* DateTime.now }), {
+        reason: "held",
+        cause: "restart",
+        messageCount: 2,
+        step: { kind: "retry_worktree", runId: runs[0]!.id },
+      });
       yield* orchestrator.dispatch({
         type: "prepared-run.retry",
         commandId: CommandId.make("retry-setup"),
@@ -5161,6 +5189,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const retried = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(retried.runs[0]?.status, "preparing");
       assert.include(retried.runs[1], { status: "queued", queueHeld: false });
+      assert.include(retried.runs[2], { status: "queued", queueHeld: false });
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
@@ -7499,6 +7528,13 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
             "a refused resume re-holds the queue instead of leaving it looking resumable",
           );
           assert.equal(resumedQueuedRun?.queueHoldCause, "provider_disabled");
+          const shown = (disabled: boolean) =>
+            describeQueueHold(resumed, { now, isProviderDisabled: () => disabled })?.step;
+          assert.deepEqual(shown(true), {
+            kind: "enable_provider",
+            providerInstanceId: alternateInstanceId,
+          });
+          assert.deepEqual(shown(false), { kind: "resume" });
         }),
     );
 

@@ -112,6 +112,7 @@ export const Connection = {
       readonly failSocketOpen?: boolean;
       readonly suppressPong?: boolean;
       readonly httpSilent?: boolean;
+      readonly httpNetworkError?: boolean;
       readonly socketSilent?: boolean;
     },
   ): StoryStep {
@@ -686,8 +687,10 @@ export const Connection = {
               entry.profile.value.httpBaseUrl,
           ).toBe(expected.profileHttpBaseUrl);
         }
-        if (expected.unsupported !== undefined)
+        if (expected.unsupported !== undefined) {
           expect(entry.unsupportedReason !== undefined).toBe(expected.unsupported);
+          expect(entry.unsupportedFailure?.i18nMessage !== undefined).toBe(expected.unsupported);
+        }
         if (expected.alternateRouteCount !== undefined) {
           expect(entry.alternateRoutes ?? []).toHaveLength(expected.alternateRouteCount);
         }

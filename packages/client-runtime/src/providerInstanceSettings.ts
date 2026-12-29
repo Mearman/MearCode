@@ -218,6 +218,32 @@ export interface ProviderInstanceEnablement {
 }
 
 /**
+ * The project group that a provider page shows, null for the machine's settings. A page follows the
+ * project that Settings has selected, unless it was opened for one project, or for the machine with
+ * a null `projectId`. A project this client does not know gives a key without members, so its page
+ * never falls back to the machine's settings.
+ */
+export function providerPageProjectKey(
+  groups: Parameters<typeof selectedProjectIds>[0],
+  selectedProjectKey: string | null,
+  page: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId?: ProjectId | null | undefined;
+  },
+): string | null {
+  const { environmentId, projectId } = page;
+  if (projectId === undefined) return selectedProjectKey;
+  if (projectId === null) return null;
+  return (
+    groups.find((group) =>
+      group.members.some(
+        ({ project }) => project.id === projectId && project.environmentId === environmentId,
+      ),
+    )?.key ?? projectId
+  );
+}
+
+/**
  * The selected project's checkouts on an environment, or null without a selected project. A
  * selected project with none here, or no longer known, gives an empty list.
  */

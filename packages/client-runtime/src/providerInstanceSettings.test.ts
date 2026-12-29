@@ -1,5 +1,5 @@
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerSettings } from "@t3tools/contracts/settings";
@@ -9,8 +9,10 @@ import {
   buildProviderInstanceOverridePatch,
   managedInstanceLocks,
   canWriteProviderOverride,
+  providerPageProjectKey,
   resolveProviderInstanceEnablement,
   resolveRemoteOperateAccess,
+  selectedProjectIds,
 } from "./providerInstanceSettings.ts";
 
 describe("buildProviderInstanceOverridePatch", () => {
@@ -92,6 +94,33 @@ describe("project scoped enablement", () => {
       projectSettingsOverrides: { [first]: { defaultProjectScripts: [] } },
     };
     expect(canWriteProviderOverride(session, withScripts, [first], instanceId)).toBe(false);
+  });
+});
+
+describe("the project of a provider page", () => {
+  const environmentId = EnvironmentId.make("environment");
+  const projectId = ProjectId.make("held");
+  const group = (key: string, id: string) => ({
+    key,
+    members: [{ project: { id: ProjectId.make(id), environmentId } }],
+  });
+  const groups = [group("group-a", "selected"), group("group-b", "held")];
+
+  it("follows the Settings selection unless the page was opened for a project", () => {
+    expect(providerPageProjectKey(groups, "group-a", { environmentId })).toBe("group-a");
+    expect(providerPageProjectKey(groups, null, { environmentId })).toBeNull();
+    expect(providerPageProjectKey(groups, "group-a", { environmentId, projectId })).toBe("group-b");
+  });
+
+  it("shows the machine's settings when asked to, whatever Settings has selected", () => {
+    expect(
+      providerPageProjectKey(groups, "group-a", { environmentId, projectId: null }),
+    ).toBeNull();
+  });
+
+  it("never falls back to the machine for a project that is not known here", () => {
+    const key = providerPageProjectKey([], null, { environmentId, projectId });
+    expect(selectedProjectIds([], key, environmentId)).toEqual([]);
   });
 });
 

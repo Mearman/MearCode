@@ -520,7 +520,7 @@ describe("Spec: Provider Switch & Context Handoff", () => {
                 supportsMultipleProviderThreadsPerSession: false,
               },
             },
-            hasPendingBackgroundWork: Effect.sync(() => claudeBusy),
+            hasPendingBackgroundWork: () => Effect.sync(() => claudeBusy),
           },
           codex: { driver: "codex" },
         },

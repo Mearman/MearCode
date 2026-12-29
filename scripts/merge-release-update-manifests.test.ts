@@ -46,6 +46,23 @@ it.layer(NodeServices.layer)("merge release update manifests", (it) => {
     }),
   );
 
+  it.effect("merges Windows alone for a release that publishes no macOS feed", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const releaseAssetsDir = yield* fs.makeTempDirectoryScoped({
+        prefix: "merge-release-update-manifests-windows-",
+      });
+      yield* Effect.forEach(["latest-win-arm64.yml", "latest-win-x64.yml"], (fileName) =>
+        fs.writeFileString(path.join(releaseAssetsDir, fileName), manifest(fileName)),
+      );
+
+      yield* mergeReleaseUpdateManifestFiles(releaseAssetsDir, ["win"]);
+
+      assert.deepStrictEqual(yield* fs.readDirectory(releaseAssetsDir), ["latest.yml"]);
+    }),
+  );
+
   it.effect.each([
     {
       platform: "macOS",

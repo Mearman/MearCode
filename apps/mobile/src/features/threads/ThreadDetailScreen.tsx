@@ -32,6 +32,7 @@ import {
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { ContextFailureCard } from "./ContextFailureCard";
+import { QueueHoldCard } from "./QueueHoldCard";
 import { RunLivenessCard } from "./RunLivenessCard";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
@@ -2151,7 +2152,13 @@ function ThreadDetailBody(
                       draftKey={selectedThreadKey}
                     />
                     {props.selectedThreadDetailRef ? (
-                      <WaitingRequestCards threadRef={props.selectedThreadDetailRef} />
+                      <>
+                        <QueueHoldCard
+                          key={props.selectedThreadDetailRef.threadId}
+                          target={props.selectedThreadDetailRef}
+                        />
+                        <WaitingRequestCards threadRef={props.selectedThreadDetailRef} />
+                      </>
                     ) : null}
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}

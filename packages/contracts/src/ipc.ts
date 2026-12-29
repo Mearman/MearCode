@@ -1146,6 +1146,21 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   pcm: Schema.Uint8Array,
 });
 
+/** A request from a client that failed without an answer. */
+export const DesktopRequestBlockInputSchema = Schema.Struct({
+  /** The origin that was asked. */
+  address: Schema.String,
+  /** The address may be on this device's own network. */
+  localNetwork: Schema.Boolean,
+});
+export type DesktopRequestBlockInput = typeof DesktopRequestBlockInputSchema.Type;
+
+/** What on this computer stopped a request; null when it is something else, or cannot be told. */
+export const DesktopRequestBlockSchema = Schema.NullOr(
+  Schema.Literals(["certificate", "local-network"]),
+);
+export type DesktopRequestBlock = typeof DesktopRequestBlockSchema.Type;
+
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
@@ -1280,6 +1295,8 @@ export interface DesktopBridge {
   takeWslImagePaste?: () => Promise<Uint8Array | null>;
   openSystemSettings: (pane: SystemSettingsPane) => Promise<boolean>;
   checkSystemPermission: (pane: SystemSettingsPane) => Promise<boolean>;
+  /** Why a request got no answer, which the page cannot see; absent in versions without it. */
+  readRequestBlock?: (input: DesktopRequestBlockInput) => Promise<DesktopRequestBlock>;
   probeRemoteEditors: () => Promise<readonly EditorId[]>;
   /**
    * Pastes the clipboard in the focused page of the main window, or of the thread pop-out

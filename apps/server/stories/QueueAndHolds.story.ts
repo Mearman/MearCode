@@ -1,20 +1,84 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import {
+  type ProviderThreadId,
+  ScheduledTaskId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+  QueueHoldCause,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  describeQueueHold,
+  type QueueHoldFacts,
+  type QueueReleaseStep,
+} from "@t3tools/shared/queueHold";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 
+import type { ProviderEventBuilder } from "../testkit/story/ProviderEvents.ts";
+import type { Step } from "../testkit/story/Step.ts";
+import type { StoryProviderConfig } from "../testkit/story/StubAdapter.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 const altModel = { instanceId: ProviderInstanceId.make("codex_alt"), model: "gpt-5.5" };
 const claudeModel = { instanceId: ProviderInstanceId.make("claude"), model: "claude-sonnet-4-6" };
 
+/** What every client shows for the thread's queue while nothing runs in it. */
+const holdShows = (
+  threadId: ThreadId,
+  expected: {
+    readonly cause: QueueHoldCause | null;
+    readonly messageCount: number;
+    readonly step: QueueReleaseStep["kind"];
+  },
+  facts: Omit<QueueHoldFacts, "now"> = {},
+): Step =>
+  Story.projection(threadId, (p) => {
+    const hold = describeQueueHold(p, { now: DateTime.nowUnsafe(), ...facts });
+    assert.deepEqual(
+      hold && { cause: hold.cause, messageCount: hold.messageCount, step: hold.step.kind },
+      expected,
+    );
+  });
+
+/** A question whose turn cannot go on without the answer, and that can still be answered later. */
+const blockingQuestion = (threadId: ThreadId): ProviderEventBuilder => {
+  const request = Provider.userInputRequest(threadId, { id: "kept", responseMode: "message" });
+  const questions = [{ id: "q", header: "Clean up", question: "Delete these?", options: [] }];
+  return {
+    ...request,
+    build: (turn, ctx) =>
+      Effect.map(request.build(turn, ctx), (built) => ({
+        ...built,
+        events: built.events.map((event) => {
+          if (event.type === "runtime_request.updated") {
+            const responseCapability = {
+              type: "live" as const,
+              providerSessionId: turn.providerSessionId,
+            };
+            return { ...event, runtimeRequest: { ...event.runtimeRequest, responseCapability } };
+          }
+          return event.type === "turn_item.updated" && event.turnItem.type === "user_input_request"
+            ? { ...event, turnItem: { ...event.turnItem, questions } }
+            : event;
+        }),
+      })),
+  };
+};
+
 describe("Spec: Queue and Holds", () => {
   it.effect.each(["provider_error", "usage_limit"] as const)(
     "holds a queued message after a %s failure until resumed or reset passes",
     (failureClass) => {
-      const story = Story.make({ name: `queue-hold-${failureClass}` });
+      const story = Story.make({
+        name: `queue-hold-${failureClass}`,
+        providers: { codex: { supportsResumeTurn: true } },
+      });
       const t1 = Thread.ref(`queue-hold-${failureClass}`);
       return story(
         Story.runningTurn(t1, "active"),
@@ -30,6 +94,7 @@ describe("Spec: Queue and Holds", () => {
         ...(failureClass === "provider_error"
           ? [
               Story.runs(t1, ["failed", "queued:held"]),
+              holdShows(t1, { cause: "provider_failed", messageCount: 1, step: "resume" }),
               Story.when(Thread.resumeQueue(t1)),
               Story.turnStarts(t1, "queued"),
               Story.emit(Provider.turnCompleted(t1)),
@@ -44,10 +109,613 @@ describe("Spec: Queue and Holds", () => {
               Story.when(Thread.resumeQueue(t1)),
               Story.rejected("OrchestratorDispatchError", /Continue the limited thread/),
               Story.runs(t1, ["failed", "queued"]),
+              holdShows(t1, { cause: null, messageCount: 1, step: "continue_limited_run" }),
+
+              // Continuing the thread is the way out, and the queue then goes on by itself.
+              Story.when(Thread.continue(t1)),
+              Story.call(Provider.resumeTurn, { threadId: t1 }),
+              Story.succeed(Provider.resumeTurn),
+              Story.emit(Provider.turnRunning(t1)),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.turnStarts(t1, "queued"),
+              Story.emit(Provider.turnCompleted(t1)),
+              Story.projection(t1, (p) => {
+                assert.isTrue(p.runs.slice(1).every((run) => run.status === "completed"));
+              }),
             ]),
       );
     },
   );
+
+  it.effect.each(["a resume", "a new message"] as const)(
+    "runs what Stop held in order after %s",
+    (release) => {
+      const story = Story.make({ name: "queue-stop-release" });
+      const t1 = Thread.ref("stop-release");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "first"), Thread.queue(t1, "second")),
+        Story.when(Thread.stop(t1)),
+        Story.turnInterrupts(t1),
+        Story.runs(t1, ["interrupted", "queued:held", "queued:held"]),
+        holdShows(t1, { cause: "stopped", messageCount: 2, step: "resume" }),
+        ...(release === "a resume"
+          ? [Story.when(Thread.resumeQueue(t1))]
+          : [
+              // The same command that a stock client sends.
+              Story.when(Thread.send(t1, "carry on")),
+              Story.turnStarts(t1, "carry on"),
+              Story.emit(Provider.turnCompleted(t1)),
+            ]),
+        Story.turnStarts(t1, "first"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, "second"),
+        Story.emit(Provider.turnCompleted(t1)),
+      );
+    },
+  );
+
+  it.effect("puts back a message whose start a restart cut, ahead of the next one", () => {
+    const story = Story.make({
+      name: "queue-restart-starting",
+      continueThreadsAfterServerUpdate: true,
+    });
+    const t1 = Thread.ref("restart-starting");
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "first"), Thread.queue(t1, "second")),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.call(Provider.startTurn, { threadId: t1, text: "first" }),
+      Story.reconcile("startup", { abortInFlightCalls: true }),
+      Story.runs(t1, ["completed", "queued:held", "queued:held"]),
+      holdShows(t1, { cause: "restart", messageCount: 2, step: "resume" }),
+
+      Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, "first"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, "second"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "completed", "completed"]),
+    );
+  });
+
+  it.effect("holds a message for a disabled provider until it names one that is on", () => {
+    const story = Story.make({
+      name: "queue-provider-disabled",
+      defaultModel: codexModel,
+      providers: { codex: { driver: "codex" }, codex_alt: { driver: "codex", enabled: false } },
+    });
+    const t1 = Thread.ref("provider-disabled");
+    const facts = { isProviderDisabled: (id: ProviderInstanceId) => id === altModel.instanceId };
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.queue(t1, "elsewhere", { modelSelection: altModel })),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "queued:held"]),
+      holdShows(
+        t1,
+        { cause: "provider_disabled", messageCount: 1, step: "enable_provider" },
+        facts,
+      ),
+
+      Story.when(Thread.editQueued(t1, 0, { text: "here", modelSelection: codexModel })),
+      holdShows(t1, { cause: "provider_disabled", messageCount: 1, step: "resume" }, facts),
+      Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, "here"),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "completed"]),
+    );
+  });
+
+  it.effect.each([
+    { target: "the busy account's model", modelSelection: codexModel },
+    {
+      target: "another model of the busy account",
+      modelSelection: { ...codexModel, model: "gpt-5.5" },
+    },
+    { target: "a provider with its own history", modelSelection: claudeModel },
+  ])(
+    "holds a message that restarts a busy session until it is for $target",
+    ({ modelSelection }) => {
+      // Two accounts over one native history: the other one resumes the busy session's thread.
+      const account = {
+        driver: "codex",
+        continuationKey: "codex:home:/shared",
+        capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        hasPendingBackgroundWork: () => Effect.succeed(true),
+      } as const;
+      const story = Story.make({
+        name: "queue-background-work",
+        defaultModel: codexModel,
+        providers: { codex: account, codex_alt: account, claude: { driver: "claudeAgent" } },
+      });
+      const t1 = Thread.ref("background-work");
+      const codexAccounts: ReadonlyArray<string> = [codexModel.instanceId, altModel.instanceId];
+      const facts = {
+        hasBackgroundWork: () => true,
+        sharesNativeThread: (from: ProviderInstanceId, to: ProviderInstanceId) =>
+          codexAccounts.includes(from) && codexAccounts.includes(to),
+      };
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "queued:held"]),
+        holdShows(
+          t1,
+          { cause: "background_work", messageCount: 1, step: "end_background_work" },
+          facts,
+        ),
+
+        // The work still runs, but it does not have to end for this message.
+        Story.when(Thread.editQueued(t1, 0, { text: "elsewhere", modelSelection })),
+        holdShows(t1, { cause: "background_work", messageCount: 1, step: "resume" }, facts),
+        Story.when(Thread.resumeQueue(t1)),
+        Story.turnStarts(t1, /elsewhere/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "completed"]),
+      );
+    },
+  );
+
+  describe("a session that still works beside a newer idle one on the same account", () => {
+    const twoSessions = (
+      name: string,
+      work = { running: true },
+      config: Partial<StoryProviderConfig> = {},
+    ) => {
+      const sessions: Array<string> = [];
+      const account = {
+        driver: "codex",
+        continuationKey: "codex:home:/shared",
+        capabilities: { sessions: { supportsMultipleProviderThreadsPerSession: false } },
+        // The first session opened on the account is the busy one.
+        hasPendingBackgroundWork: (id: string) => {
+          sessions.push(id);
+          return Effect.sync(() => work.running && sessions[0] === id);
+        },
+        ...config,
+      } as const;
+      return Story.make({
+        name,
+        defaultModel: codexModel,
+        providers: {
+          codex: account,
+          codex_alt: account,
+          claude: { driver: "claudeAgent", capabilities: account.capabilities },
+        },
+      });
+    };
+
+    /** The provider threads of the thread's runs, in order, for calls that a later step expects. */
+    const providerThreads = (t: ThreadId) => {
+      let ids: ReadonlyArray<ProviderThreadId | null> = [];
+      return {
+        read: Story.projection(t, ({ runs }) => {
+          ids = runs.map((run) => run.providerThreadId);
+          assert.lengthOf(new Set(ids), ids.length);
+        }),
+        // The story builds its steps before any id exists.
+        interruptOf: (index: number) =>
+          Story.call(Provider.interruptTurn, {
+            threadId: t,
+            get providerThreadId() {
+              return ids[index] ?? /(?!)/;
+            },
+          }),
+      };
+    };
+    /** A switch is refused until Stop has reached the first run's session, then the message runs. */
+    const stopsTheWork = (
+      t: ThreadId,
+      work: { running: boolean },
+      opensSession: ReadonlyArray<Step> = [],
+    ) => {
+      const threads = providerThreads(t);
+      return [
+        threads.read,
+        Story.when(Thread.switchProvider(t, altModel)),
+        Story.rejected("OrchestratorDispatchError", /background agents or commands/),
+        Story.when(Thread.stop(t)),
+        threads.interruptOf(0),
+        Story.projection(t, ({ providerTurns, turnItems }) => {
+          // Without this turn, an agent that stops the thread is told that nothing was running.
+          assert.deepEqual(
+            turnItems.flatMap((item) =>
+              item.type === "run_interrupt_request" && item.providerTurnId !== null
+                ? [item.providerTurnId]
+                : [],
+            ),
+            providerTurns.map(({ id }) => id),
+          );
+          work.running = false;
+        }),
+        Story.succeed(Provider.interruptTurn),
+        Story.when(Thread.switchProvider(t, altModel)),
+        Story.when(Thread.send(t, "after")),
+        ...opensSession,
+        ...Story.turnStarts(t, /after/),
+      ];
+    };
+
+    it.effect("holds a message that leaves the account after a scheduled fresh run", () => {
+      const story = twoSessions("queue-busy-behind-schedule");
+      const t1 = Thread.ref("busy-behind-schedule");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(
+          Thread.queue(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /daily check/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "completed", "queued:held"]),
+      );
+    });
+
+    it.effect(
+      "starts a message that leaves the account once a fresh run took the conversation from the work",
+      () => {
+        const story = twoSessions("queue-busy-behind-fresh");
+        const t1 = Thread.ref("busy-behind-fresh");
+        return story(
+          Story.runningTurn(t1, "active"),
+          Story.when(Thread.queue(t1, "own history", { modelSelection: claudeModel })),
+          Story.when(
+            Thread.queue(t1, "start over", { freshContext: true, modelSelection: codexModel }),
+          ),
+          Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+          Story.advance("1 second"),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, /own history/),
+          Story.advance("1 second"),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, /start over/),
+          Story.emit(Provider.turnCompleted(t1)),
+          Story.turnStarts(t1, /other account/),
+          Story.runs(t1, ["completed", "completed", "completed", "running"]),
+        );
+      },
+    );
+
+    it.effect("starts a message after a fresh run that ends only the schedule's session", () => {
+      const story = twoSessions("queue-busy-behind-two-fresh");
+      const t1 = Thread.ref("busy-behind-two-fresh");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(
+          Thread.queue(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.when(Thread.queue(t1, "start over", { freshContext: true })),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /daily check/),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /start over/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.turnStarts(t1, /other account/),
+        Story.runs(t1, ["completed", "completed", "completed", "running"]),
+      );
+    });
+
+    it.effect("refuses to leave the account until Stop has ended the older session's work", () => {
+      const work = { running: true };
+      const story = twoSessions("queue-busy-behind-stop", work);
+      const t1 = Thread.ref("busy-behind-stop");
+      const threads = providerThreads(t1);
+      const tasks = (p: OrchestrationV2ThreadShell) =>
+        (p.pendingBackgroundTasks ?? []).map(({ taskId }) => taskId);
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.emit(Provider.backgroundTasks(t1, [{ taskId: "wakeup", kind: "command" }])),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(
+          Thread.send(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.turnStarts(t1, /daily check/),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.switchProvider(t1, altModel)),
+        Story.rejected("OrchestratorDispatchError", /background agents or commands/),
+        Story.when(Thread.send(t1, "other account", { modelSelection: altModel })),
+        Story.rejected("OrchestratorDispatchError", /background agents or commands/),
+        Story.shell(t1, (shell) => assert.deepEqual(tasks(shell), ["wakeup"])),
+
+        threads.read,
+        Story.when(Thread.stop(t1)),
+        // The schedule's own session first, then the one that still works.
+        threads.interruptOf(1),
+        Story.succeed(Provider.interruptTurn),
+        threads.interruptOf(0),
+        Story.projection(t1, () => {
+          work.running = false;
+        }),
+        Story.succeed(Provider.interruptTurn),
+        Story.when(Thread.switchProvider(t1, altModel)),
+        Story.when(Thread.send(t1, "other account")),
+        Story.turnStarts(t1, /other account/),
+        Story.runs(t1, ["completed", "completed", "running"]),
+      );
+    });
+
+    // Stop acts on the latest run, and neither of these ever got a provider turn.
+    it.effect("stops the work after a queued message for another account was removed", () => {
+      const work = { running: true };
+      const story = twoSessions("queue-busy-behind-removed", work);
+      const t1 = Thread.ref("busy-behind-removed");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "other account", { modelSelection: altModel })),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed", "queued:held"]),
+        Story.when(Thread.cancelQueued(t1)),
+        Story.runs(t1, ["completed", "cancelled:held"]),
+
+        ...stopsTheWork(t1, work),
+        Story.runs(t1, ["completed", "cancelled:held", "running"]),
+      );
+    });
+
+    it.effect.each([
+      { account: "another account", modelSelection: altModel },
+      { account: "the same account", modelSelection: codexModel },
+    ])(
+      "keeps an agent's message held after Stop when a queued message for $account was removed",
+      ({ account, modelSelection }) => {
+        const work = { running: true };
+        const name = `stop-holds-${account.replaceAll(" ", "-")}`;
+        const story = twoSessions(name, work);
+        const t1 = Thread.ref(name);
+        const child = Thread.ref(`${name}-child`);
+        return story(
+          Story.runningTurn(t1, "active"),
+          Story.when(Thread.delegate(t1, "review diff", { as: child, completionWake: "always" })),
+          Story.turnStarts(child, /review diff/),
+          Story.when(
+            Thread.queue(t1, "agent report", {
+              createdBy: "agent",
+              creationSource: "mcp",
+              modelSelection: altModel,
+            }),
+            Thread.queue(t1, "never mind", { modelSelection }),
+          ),
+          Story.advance("1 second"),
+          Story.emit(Provider.turnCompleted(t1)),
+          // On the busy account the message could start at once, so only the hold keeps it back.
+          Story.when(
+            Thread.editQueued(t1, 0, { text: "agent report", modelSelection: codexModel }),
+          ),
+          Story.when(Thread.cancelQueued(t1, 1)),
+          Story.when(Thread.stop(t1)),
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.projection(t1, () => {
+            work.running = false;
+          }),
+          Story.succeed(Provider.interruptTurn),
+          ...Story.turnInterrupts(child),
+          Story.runs(t1, ["completed", "queued:held", "cancelled:held"]),
+          Story.projection(t1, ({ runs }) => {
+            assert.equal(runs[1]?.queueHoldCause, "stopped");
+          }),
+        );
+      },
+    );
+
+    it.effect("stops the work after a scheduled fresh run failed to open its session", () => {
+      const work = { running: true };
+      const story = twoSessions("queue-busy-behind-failed-open", work, { scriptOpenSession: true });
+      const t1 = Thread.ref("busy-behind-failed-open");
+      const failsToOpen = [
+        Story.call(Provider.openSession, { threadId: t1 }),
+        Story.fail(Provider.openSession, Provider.openSessionError("no session")),
+      ];
+      return story(
+        Story.when(Thread.create(t1)),
+        Story.when(Thread.send(t1, "active")),
+        Story.call(Provider.openSession, { threadId: t1 }),
+        Story.succeed(Provider.openSession),
+        Story.turnStarts(t1, "active"),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(
+          Thread.send(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        ...failsToOpen,
+        ...(["100 millis", "200 millis", "400 millis", "800 millis"] as const).flatMap((delay) => [
+          Story.advance(delay),
+          ...failsToOpen,
+        ]),
+        Story.runs(t1, ["completed", "failed"]),
+
+        ...stopsTheWork(t1, work, [
+          Story.call(Provider.openSession, { threadId: t1 }),
+          Story.succeed(Provider.openSession),
+        ]),
+        Story.runs(t1, ["completed", "failed", "running"]),
+      );
+    });
+
+    it.effect(
+      "stops work that only the shared session's probe reports, and no other thread's",
+      () => {
+        const working = new Set<string>();
+        const story = Story.make({
+          name: "stop-probed-work",
+          providers: {
+            codex: {
+              driver: "codex",
+              hasPendingBackgroundWorkForThread: ({ appThreadId }) =>
+                Effect.sync(() => appThreadId !== null && working.has(appThreadId)),
+            },
+          },
+        });
+        const t1 = Thread.ref("probed-one");
+        const t2 = Thread.ref("probed-two");
+        return story(
+          ...[t1, t2].flatMap((thread) => [
+            Story.runningTurn(thread, "active"),
+            Story.emit(Provider.turnCompleted(thread)),
+            Story.projection(thread, () => {
+              working.add(thread);
+            }),
+          ]),
+          Story.projection(t1, (one) => {
+            assert.lengthOf(one.providerSessions, 1);
+          }),
+          Story.when(Thread.stop(t1)),
+          // An interrupt of the other thread would be left pending and fail the story.
+          Story.call(Provider.interruptTurn, { threadId: t1 }),
+          Story.succeed(Provider.interruptTurn),
+          Story.runs(t2, ["completed"]),
+        );
+      },
+    );
+  });
+
+  it.effect("holds a message sent after a restart cut the worktree setup until Retry", () => {
+    const story = Story.make({
+      name: "queue-worktree-missing",
+      continueThreadsAfterServerUpdate: false,
+    });
+    const t1 = Thread.ref("worktree-missing");
+    return story(
+      Story.when(Thread.create(t1, { worktreeMessage: "set up" })),
+      Story.runs(t1, ["preparing"]),
+      Story.reconcile("startup"),
+      Story.runs(t1, ["interrupted"]),
+      Story.when(Thread.send(t1, "next")),
+      Story.runs(t1, ["interrupted", "queued:held"]),
+      holdShows(t1, { cause: "worktree_missing", messageCount: 1, step: "retry_worktree" }),
+
+      Story.when(Thread.resumeQueue(t1)),
+      Story.rejected("OrchestratorDispatchError", /Retry worktree setup/),
+      Story.runs(t1, ["interrupted", "queued:held"]),
+      Story.when(Thread.retryPreparation(t1)),
+      Story.runs(t1, ["preparing", "queued"]),
+    );
+  });
+
+  it.effect("holds a steer that nobody knows the provider read before a restart", () => {
+    const story = Story.make({
+      name: "queue-steer-unconfirmed",
+      continueThreadsAfterServerUpdate: false,
+    });
+    const t1 = Thread.ref("steer-unconfirmed");
+    return story(
+      Story.runningTurn(t1, "active"),
+      Story.when(Thread.steer(t1, "and this")),
+      Story.call(Provider.steerTurn, { threadId: t1, text: "and this" }),
+      Story.succeed(Provider.steerTurn),
+      Story.reconcile("startup"),
+      Story.runs(t1, ["cancelled"]),
+      Story.when(Thread.steerFollowUp(t1)),
+      Story.runs(t1, ["cancelled", "queued:held"]),
+      holdShows(t1, { cause: "steer_unconfirmed", messageCount: 1, step: "resume" }),
+
+      Story.when(Thread.resumeQueue(t1)),
+      Story.turnStarts(t1, /and this$/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["cancelled", "completed"]),
+    );
+  });
+
+  describe("a message queued behind a turn that a restart cut", () => {
+    const makeStory = (continues: boolean) =>
+      Story.make({
+        name: `queue-cut-turn-${continues}`,
+        continueThreadsAfterServerUpdate: continues,
+      });
+    const held = (t: ThreadId) =>
+      holdShows(t, { cause: "restart", messageCount: 1, step: "resume" });
+
+    it.effect("stays held once the turn was continued and completed", () => {
+      const t1 = Thread.ref("cut-continued");
+      return makeStory(true)(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "follow-up")),
+        Story.reconcile("startup"),
+        Story.turnStarts(t1),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["cancelled", "queued:held", "completed"]),
+        held(t1),
+      );
+    });
+
+    it.effect("stays held where continuing is off", () => {
+      const t1 = Thread.ref("cut-off");
+      return makeStory(false)(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "follow-up")),
+        Story.reconcile("startup"),
+        Story.runs(t1, ["cancelled", "queued:held"]),
+        held(t1),
+      );
+    });
+
+    it.effect("stays held once the turn was lost too often", () => {
+      const t1 = Thread.ref("cut-limit");
+      const lostAgain = [
+        Story.advance("8 minutes"),
+        Story.reconcile("startup"),
+        ...Story.turnStarts(t1),
+      ];
+      return makeStory(true)(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "follow-up")),
+        ...lostAgain,
+        ...lostAgain,
+        ...lostAgain,
+        Story.advance("8 minutes"),
+        Story.reconcile("startup"),
+        Story.runs(t1, ["cancelled", "queued:held", "cancelled", "cancelled", "cancelled"]),
+        held(t1),
+      );
+    });
+
+    it.effect.each(["answered", "dismissed"] as const)(
+      "stays held once the question the turn waited for is %s",
+      (outcome) => {
+        const t1 = Thread.ref(`cut-question-${outcome}`);
+        return makeStory(true)(
+          Story.runningTurn(t1, "ask me"),
+          Story.emit(blockingQuestion(t1)),
+          Story.when(Thread.queue(t1, "follow-up")),
+          Story.reconcile("startup"),
+          Story.runs(t1, ["cancelled", "queued:held"]),
+          held(t1),
+          ...(outcome === "answered"
+            ? [
+                Story.when(Thread.respond(t1, "kept", { answers: { q: "Yes" } })),
+                Story.turnStarts(t1),
+                Story.emit(Provider.turnCompleted(t1)),
+                Story.runs(t1, ["cancelled", "queued:held", "completed"]),
+              ]
+            : [
+                Story.when(Thread.dismiss(t1, "kept")),
+                Story.runs(t1, ["cancelled", "queued:held"]),
+              ]),
+          held(t1),
+        );
+      },
+    );
+  });
 
   it.effect(
     "sends a message whose own compaction failed first, unless the user asked for it",

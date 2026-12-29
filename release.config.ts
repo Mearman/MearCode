@@ -1,4 +1,4 @@
-// MearCode's releases (.github/workflows/mearcode-release.yml), run with the tools locked in packaging/release-tools. A release is a tag and a GitHub release with every asset: nothing is committed back.
+// MearCode's releases (.github/workflows/mearcode-release.yml), run with the tools locked in packaging/release-tools. A release is a tag and a GitHub release with the Linux and Windows assets, to which mearcode-release-macos.yml adds the macOS ones: nothing is committed back.
 const types = [
   { type: "feat", release: "minor", section: "Features" },
   { type: "fix", release: "patch", section: "Bug Fixes" },
@@ -7,7 +7,7 @@ const types = [
 ];
 
 const notice =
-  "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc. The macOS builds are signed ad hoc and are not notarised.";
+  "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc. The macOS builds are added after the release is published, are signed ad hoc and are not notarised.";
 
 export default {
   // mearcode-release.yml passes its own release branch when it publishes.
