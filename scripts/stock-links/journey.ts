@@ -291,12 +291,26 @@ const move = Effect.fn("move")(function* (
 });
 
 /** Ends the link where its access was given, as a person does in Sharing & access. */
-const revoke = Effect.fn("revoke")(function* (from: Machine, to: Machine) {
+const revoke = Effect.fn("revoke")(function* (from: Machine, to: Machine, address: Address) {
   for (const { sessionId } of yield* linkSessions(from, to)) {
     yield* to.person.api.auth.revokeClient({
       headers: to.person.headers,
       payload: { sessionId },
     });
+  }
+  /** Only MearCode checks a link when it lists it. */
+  const checksLinks = from.server.name === "mearcode";
+  const checked = from.person.rpc["peerLinks.list"]({}).pipe(
+    Effect.map(
+      ({ links }) => links.find(({ environmentId }) => environmentId === to.environmentId)?.check,
+    ),
+  );
+  if (checksLinks) {
+    yield* same(
+      "What the list says before the link is used again",
+      yield* checked,
+      address.url.startsWith("https:") ? "refused" : "unverified",
+    );
   }
   const refusal = yield* from.tools.refusal("t3_thread_read", {
     environmentId: to.environmentId,
@@ -307,6 +321,7 @@ const revoke = Effect.fn("revoke")(function* (from: Machine, to: Machine) {
     refusal.includes("no longer accepts this link"),
     true,
   );
+  if (checksLinks) yield* same("What the list says after it", yield* checked, "refused");
 });
 
 const unlink = Effect.fn("unlink")(function* (from: Machine, to: Machine) {
@@ -346,7 +361,7 @@ export const useLinks = Effect.fn("useLinks")(function* (
       launchAndSend(from, to, access, `${name}-launched`),
     );
     yield* step(`move with ${access}`, move(from, to, access, `${name}-moved`));
-    yield* step(`revoke with ${access}`, revoke(from, to));
+    yield* step(`revoke with ${access}`, revoke(from, to, address));
   }
   yield* step("link again", link(from, to, address, "approval-required"));
   yield* step("read again", read(from, to));

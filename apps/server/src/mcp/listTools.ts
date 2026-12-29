@@ -179,6 +179,7 @@ const LIST_TOOLS = {
       environmentId: "always",
       label: "always",
       status: "shown",
+      check: "set",
       access: "shown",
       expiresAt: "asked",
       lastError: "set",

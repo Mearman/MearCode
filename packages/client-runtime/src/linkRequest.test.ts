@@ -11,6 +11,7 @@ import type { RelayDiscoveredEnvironment } from "./relay/discovery.ts";
 import {
   ANOTHER_ADDRESS,
   linkableMachines,
+  linkCreateInput,
   linkedEnvironmentName,
   linkedEnvironmentNames,
   linkPairing,
@@ -18,6 +19,7 @@ import {
   linkRequestFailureMessage,
   linkRequestTarget,
   linkRequestTargetName,
+  machineToRelink,
   staleLinkChoices,
 } from "./linkRequest.ts";
 
@@ -25,6 +27,40 @@ const item = {
   id: TurnItemId.make("turn-item:link-request:1"),
   threadId: ThreadId.make("thread-1"),
 };
+
+describe("linking again", () => {
+  it("goes to the machine at the link's own addresses, loopback included", () => {
+    const vps = EnvironmentId.make("environment-vps");
+    const target = machineToRelink(
+      { environmentId: vps, label: "VPS", urls: ["http://127.0.0.1:4100"], access: "auto" },
+      [],
+    );
+    expect(linkCreateInput({ type: "link", target, access: "auto", pairingCode: " abc " })).toEqual(
+      {
+        url: "http://127.0.0.1:4100",
+        expectedEnvironmentId: vps,
+        expectedLabel: "VPS",
+        pairingCode: "abc",
+        access: "auto",
+      },
+    );
+  });
+});
+
+describe("linking again with a proven address known", () => {
+  it("names that one first, so that an older server sends the code there too", () => {
+    const { urls } = machineToRelink(
+      {
+        environmentId: EnvironmentId.make("environment-vps"),
+        label: "VPS",
+        urls: ["http://127.0.0.1:4100", "https://vps.example.com"],
+        access: "auto",
+      },
+      [],
+    );
+    expect(urls).toEqual(["https://vps.example.com", "http://127.0.0.1:4100"]);
+  });
+});
 
 describe("linkRequestAnswerInput", () => {
   const vps = {

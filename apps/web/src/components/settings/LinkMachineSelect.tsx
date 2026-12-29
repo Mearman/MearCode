@@ -4,6 +4,7 @@ import {
   type LinkPairing,
   linkDestination,
   linkPairingNotice,
+  unprovenAddressNote,
 } from "@t3tools/client-runtime/link-request";
 import { T, useGT, useMessages } from "gt-react";
 import { CloudOffIcon } from "lucide-react";
@@ -38,6 +39,14 @@ export function LinkAddressWarning({ address }: { readonly address: string }) {
         <span className="block break-all">{linkDestination(address)}</span>
       </AlertDescription>
     </Alert>
+  );
+}
+
+/** Says where a code for a machine's own addresses goes, when they do not prove who answers. */
+export function LinkUnprovenAddressNote({ urls }: { readonly urls: ReadonlyArray<string> }) {
+  const note = unprovenAddressNote(urls, useMessages());
+  return note === null ? null : (
+    <p className="text-xs wrap-break-word text-muted-foreground">{note}</p>
   );
 }
 

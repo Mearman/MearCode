@@ -104,7 +104,9 @@ const askBox = (b: ServedPeer, bearer: string | undefined, headers: Record<strin
   );
 
 const linkTokenOf = (a: Effect.Success<typeof makeLaptop>) =>
-  a.links.resolve(box.environmentId).pipe(Effect.map((resolved) => resolved.token));
+  a.links
+    .resolve(box.environmentId, "client-pairing")
+    .pipe(Effect.map((resolved) => resolved.token));
 
 it.effect(
   "a full-access link gets a client one pairing, with no more than the client holds here",

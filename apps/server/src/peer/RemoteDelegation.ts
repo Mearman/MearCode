@@ -1404,7 +1404,7 @@ const make = Effect.gen(function* () {
       )) &&
       // A lookup that fails is retried with the wait rather than read as an older peer.
       !(yield* links
-        .resolve(remote.environmentId)
+        .resolve(remote.environmentId, "capability-read")
         .pipe(Effect.map((peer) => peer.capabilities.runScopedThreadWait === true)));
     const resultRun =
       waited.resultRun !== undefined && !sharedThread

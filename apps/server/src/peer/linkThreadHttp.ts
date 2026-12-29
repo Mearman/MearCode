@@ -53,7 +53,14 @@ const admitLink = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   // Verifying renews the link's session, as each `/mcp` call does.
   const verify = auth.authenticateMcpClient(request).pipe(Effect.option);
-  const client = yield* verify;
+  const client = yield* auth.authenticateMcpClient(request).pipe(
+    Effect.asSome,
+    // A session that cannot be read right now is not one that was revoked.
+    Effect.catch((error) =>
+      EnvironmentAuth.isServerAuthInternalError(error) ? Effect.undefined : Effect.succeedNone,
+    ),
+  );
+  if (client === undefined) return refusal(503, "session_unavailable");
   if (client._tag === "None") return refusal(401, "unauthorized");
   if (!client.value.peerLink) return refusal(403, "not_a_link_session");
   if (settings.managedPolicy?.limits?.linkedEnvironments === false) {

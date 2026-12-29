@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
-import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  linkAnswers,
+  type PeerLinkHealth,
+  peerLinkHealthText,
+} from "@t3tools/client-runtime/state/peerLinks";
 import { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
@@ -40,7 +44,7 @@ import {
   linkNeedsAttention,
   linkTroubleRank,
 } from "@t3tools/client-runtime/environments-map";
-import { peerLinkStatusText, useForgetPeerLink } from "./LinkedEnvironmentsSettings";
+import { LinkAgainAction, useForgetPeerLink } from "./LinkedEnvironmentsSettings";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
 
 type GT = ReturnType<typeof useGT>;
@@ -50,29 +54,35 @@ export const accessLevel = (access: AuthMcpClientAccess) => ACCESS_LEVELS.indexO
 
 /** Colour says how a link is doing; a healthy one stays neutral so trouble stands out. */
 export function healthTone(health: PeerLinkHealth): string {
-  if (health.kind === "expired" || health.kind === "failing") return "text-destructive";
-  if (health.kind === "unreachable") return "text-muted-foreground";
-  return health.expiresInDays === null ? "text-foreground/70" : "text-warning";
+  if (linkAnswers(health) && health.expiresInDays !== null) return "text-warning";
+  if (health.kind === "unreachable" || health.kind === "unchecked") return "text-muted-foreground";
+  return health.kind === "reachable" ? "text-foreground/70" : "text-destructive";
 }
 
 export function healthLabel(health: PeerLinkHealth, gt: GT): string {
+  // It says when a link ends before that nobody checked it, which the details say too.
+  if (linkAnswers(health) && health.expiresInDays !== null) {
+    return gt`${plural(
+      { days: health.expiresInDays },
+      {
+        one: part`Expires in ${{ days: health.expiresInDays }} day`,
+        other: part`Expires in ${{ days: health.expiresInDays }} days`,
+      },
+    )}`;
+  }
   switch (health.kind) {
     case "expired":
       return gt({ context: "status of a link between two machines" })`Expired`;
+    case "revoked":
+      return gt({ context: "status of a link between two machines" })`Revoked`;
+    case "unchecked":
+      return gt({ context: "status of a link between two machines" })`Not checked`;
     case "unreachable":
       return gt`Not answering`;
     case "failing":
       return gt({ context: "status of a link between two machines" })`Failing`;
     case "reachable":
-      return health.expiresInDays === null
-        ? gt`Reachable`
-        : gt`${plural(
-            { days: health.expiresInDays },
-            {
-              one: part`Expires in ${{ days: health.expiresInDays }} day`,
-              other: part`Expires in ${{ days: health.expiresInDays }} days`,
-            },
-          )}`;
+      return gt`Reachable`;
   }
 }
 
@@ -105,17 +115,18 @@ export function AccessMeter({
 
 export function HealthGlyph({ health }: { health: PeerLinkHealth }) {
   const tone = healthTone(health);
-  if (health.kind === "expired") return <XIcon aria-hidden className={cn("size-3", tone)} />;
+  if (health.kind === "expired" || health.kind === "revoked")
+    return <XIcon aria-hidden className={cn("size-3", tone)} />;
   if (health.kind === "failing") {
     return <TriangleAlertIcon aria-hidden className={cn("size-3", tone)} />;
   }
-  if (health.kind === "unreachable") {
-    return <span aria-hidden className="size-2 rounded-full border border-muted-foreground" />;
+  if (linkAnswers(health) && health.expiresInDays !== null) {
+    return <ClockAlertIcon aria-hidden className={cn("size-3", tone)} />;
   }
-  return health.expiresInDays === null ? (
+  return health.kind === "reachable" ? (
     <span aria-hidden className="size-2 rounded-full bg-success forced-colors:border-4" />
   ) : (
-    <ClockAlertIcon aria-hidden className={cn("size-3", tone)} />
+    <span aria-hidden className="size-2 rounded-full border border-muted-foreground" />
   );
 }
 
@@ -902,6 +913,7 @@ function LinkDetails({
               {gt({ context: "button: also link the second machine to the first one" })`Link back…`}
             </Button>
           ) : null}
+          <LinkAgainAction environmentId={edge.sourceEnvironmentId} link={link} health={health} />
           {canUnlink ? (
             <Button
               size="xs"
@@ -931,7 +943,7 @@ function LinkDetails({
           )}
         >
           <HealthGlyph health={health} />
-          {peerLinkStatusText(health, gt)}
+          {peerLinkHealthText(health, m)}
         </dd>
         <dt className={term}>{gt({ context: "label before the date a link expires" })`Expires`}</dt>
         <dd className="text-foreground">{when(link.expiresAt)}</dd>

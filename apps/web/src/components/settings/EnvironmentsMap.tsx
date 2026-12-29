@@ -13,7 +13,7 @@ import {
   offersLinkedEnvironments,
 } from "@t3tools/client-runtime/link-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
+import { linkAnswers, type PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
@@ -165,8 +165,9 @@ const APPEAR =
 
 /** Dashes repeat a link's health without colour, one pattern per kind of trouble. */
 function healthDash(health: PeerLinkHealth): string | undefined {
-  if (health.kind === "expired") return "1 5";
+  if (health.kind === "expired" || health.kind === "revoked") return "1 5";
   if (health.kind === "failing") return "8 3 1 3";
+  if (health.kind === "unchecked") return "12 4";
   return health.kind === "unreachable" ? "5 4" : undefined;
 }
 
@@ -176,10 +177,15 @@ const byTrouble = (left: FleetLinkEdge, right: FleetLinkEdge) =>
 
 /** A machine's outline carries its link's health too. */
 function healthBorder(health: PeerLinkHealth): string {
-  if (health.kind === "expired") return "border-dotted border-destructive/70";
+  if (health.kind === "expired" || health.kind === "revoked") {
+    return "border-dotted border-destructive/70";
+  }
   if (health.kind === "failing") return "border-destructive/70";
-  if (health.kind === "unreachable") return "border-dashed border-foreground/35";
-  return health.expiresInDays === null ? "border-border" : "border-warning/70";
+  if (linkAnswers(health) && health.expiresInDays !== null) return "border-warning/70";
+  if (health.kind === "unreachable" || health.kind === "unchecked") {
+    return "border-dashed border-foreground/35";
+  }
+  return "border-border";
 }
 
 /** How each route state is drawn: the one in use stands out, the rest stay quiet. */

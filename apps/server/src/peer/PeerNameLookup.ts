@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- the lookup worker process is an external runtime boundary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeDns from "node:dns";
-import type * as NodeNet from "node:net";
+import * as NodeNet from "node:net";
 import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
 
@@ -286,6 +286,31 @@ export const makeFetch = (
 ) => {
   const undici = loadUndici();
   const dispatcher = makeHttp1Dispatcher(undici, { connect: { lookup } }, proxy);
+  const fetch = ((input, init) =>
+    undici.fetch(
+      input as Undici.RequestInfo,
+      { ...init, dispatcher } as Undici.RequestInit,
+    )) as typeof globalThis.fetch;
+  return { fetch, close: () => dispatcher.destroy() };
+};
+
+/**
+ * A fetch whose connections go to `addresses` whatever the name in the request resolves to. It
+ * uses no proxy, which would look the name up itself.
+ */
+export const makeBoundFetch = (addresses: ReadonlyArray<string>) => {
+  const undici = loadUndici();
+  const bound = addresses.map((address) => ({ address, family: NodeNet.isIP(address) }));
+  const lookup: NodeNet.LookupFunction = (hostname, options, callback) => {
+    const [first] = bound;
+    if (first === undefined) {
+      return callback(Object.assign(new Error(hostname), { code: "ENOTFOUND" }), "");
+    }
+    return options.all === true
+      ? callback(null, bound)
+      : callback(null, first.address, first.family);
+  };
+  const dispatcher = new undici.Agent({ allowH2: false, connect: { lookup } });
   const fetch = ((input, init) =>
     undici.fetch(
       input as Undici.RequestInfo,

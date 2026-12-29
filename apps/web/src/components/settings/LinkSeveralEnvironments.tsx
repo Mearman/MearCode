@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { LinkAccessPicker } from "./LinkAccessPicker";
+import { LinkUnprovenAddressNote } from "./LinkMachineSelect";
 
 const NO_MACHINES: ReadonlySet<EnvironmentId> = new Set();
 const NO_OUTCOMES: ReadonlyMap<EnvironmentId, LinkBatchOutcome> = new Map();
@@ -389,6 +390,7 @@ export function LinkSeveralEnvironmentsDialog({
                   : null}
               </p>
             ) : null}
+            <LinkUnprovenAddressNote urls={chosen.flatMap((machine) => machine.urls)} />
             <LinkAccessPicker value={access} onChange={setAccess} disabled={busy} />
             {backOffered && sourceLabel !== undefined ? (
               <label className="flex cursor-pointer items-start gap-2.5 text-sm has-data-disabled:cursor-default">

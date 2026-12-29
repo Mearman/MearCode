@@ -72,6 +72,15 @@ export class PeerMcpClient extends Context.Service<
   }
 >()("t3/peer/PeerMcpClient") {}
 
+/**
+ * The one stored credential that everything sent in this context may leave with, for work that a
+ * person agreed to over that link. Once the link is made again, nothing more is sent.
+ */
+export const OnlyOverLink = Context.Reference<string | undefined>(
+  "t3/peer/PeerMcpClient/OnlyOverLink",
+  { defaultValue: () => undefined },
+);
+
 const ToolCallResponse = Schema.Struct({
   result: Schema.optional(
     Schema.Struct({
@@ -175,6 +184,13 @@ class PeerGatewayError extends Schema.TaggedError<PeerGatewayError>()("PeerGatew
   toolRequestSent: Schema.Boolean,
 }) {}
 
+/** The peer refused the link's credential. */
+class PeerLinkRefused extends Schema.TaggedError<PeerLinkRefused>()("PeerLinkRefused", {}) {
+  override get message() {
+    return PeerLinks.LINK_REFUSED;
+  }
+}
+
 /** An answer that says nothing about what the call did, so it may have run. */
 class PeerReplyUnreadable extends Schema.TaggedError<PeerReplyUnreadable>()("PeerReplyUnreadable", {
   reason: Schema.String,
@@ -204,11 +220,10 @@ const fromLinkError = (error: PeerLinkError) =>
         message: error.message,
       });
 
-/** A peer whose links are off, by policy or an older one's Labs beta. Not final: a task there resumes once they are on. */
+/** Not final: a task there resumes once links are on. */
 const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
   code: "orchestration_error",
-  message:
-    "The linked environment has linked environments turned off, by its organization's policy or, on an older version, in its Settings → Labs.",
+  message: PeerLinks.LINKS_OFF_THERE,
 });
 
 /** The body of an MCP response: JSON, or a single server-sent event carrying JSON. */
@@ -225,6 +240,7 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const refusalPause = yield* PeerLinks.RefusalPause;
   // One MCP session per peer and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -285,13 +301,11 @@ const make = Effect.gen(function* () {
       if (initialized.status >= 500) {
         return yield* new PeerGatewayError({ status: initialized.status, toolRequestSent: false });
       }
+      if (initialized.status === 401) return yield* new PeerLinkRefused({});
       if (initialized.status !== 200 || sessionId === undefined) {
         return yield* new OrchestratorMcpFailure({
-          code: initialized.status === 401 ? "capability_denied" : "orchestration_error",
-          message:
-            initialized.status === 401
-              ? "The linked environment no longer accepts this link. It may have been revoked there; link it again."
-              : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
+          code: "orchestration_error",
+          message: `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
         });
       }
       yield* recordLinkExpiry(link, initialized.headers);
@@ -320,10 +334,12 @@ const make = Effect.gen(function* () {
   /** One attempt: the peer's answer, or why none that can be read came back. */
   const attempt = Effect.fn("PeerMcpClient.attempt")(function* <S extends Schema.Decoder<unknown>>(
     input: Parameters<PeerMcpClient["Service"]["call"]>[0] & { readonly success: S },
+    used: Ref.Ref<string | undefined>,
   ) {
-    const resolved = yield* links.resolve(input.environmentId);
-    if (input.secretName !== undefined && resolved.secretName !== input.secretName) {
-      return yield* relinkedSinceRecorded;
+    const resolved = yield* links.resolve(input.environmentId, "agent-call");
+    yield* Ref.set(used, resolved.secretName);
+    for (const only of [input.secretName, yield* OnlyOverLink]) {
+      if (only !== undefined && resolved.secretName !== only) return yield* relinkedSinceRecorded;
     }
     const limitHeader = {
       [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
@@ -382,13 +398,7 @@ const make = Effect.gen(function* () {
       yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
       response = yield* callOnce(renewed);
     }
-    if (response.status === 401) {
-      return yield* new OrchestratorMcpFailure({
-        code: "capability_denied",
-        message:
-          "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
-      });
-    }
+    if (response.status === 401) return yield* new PeerLinkRefused({});
     if (response.status === 403) return yield* linkedEnvironmentsOffThere;
     if (response.status >= 500) {
       return yield* new PeerGatewayError({ status: response.status, toolRequestSent: true });
@@ -461,7 +471,14 @@ const make = Effect.gen(function* () {
     S extends Schema.Decoder<unknown>,
   >(input: Parameters<PeerMcpClient["Service"]["call"]>[0] & { readonly success: S }) {
     const { repeat } = input;
-    let outcome = yield* Effect.result(attempt(input));
+    /** The credential of the latest attempt, so that what came of it is never held against a newer link. */
+    const used = yield* Ref.make<string | undefined>(undefined);
+    // A peer that cannot read its sessions for a moment refuses too. It refuses a call before it
+    // runs, so the call itself is what asks again.
+    const ask = attempt(input, used).pipe(
+      Effect.catchTags({ PeerLinkRefused: () => Effect.delay(attempt(input, used), refusalPause) }),
+    );
+    let outcome = yield* Effect.result(ask);
     let unknown = Result.isFailure(outcome) && outcomeUnknown(outcome.failure);
     // An unreadable answer would be unreadable again.
     if (
@@ -470,7 +487,7 @@ const make = Effect.gen(function* () {
       Result.isFailure(outcome) &&
       outcome.failure._tag !== "PeerReplyUnreadable"
     ) {
-      const again = yield* Effect.result(attempt(input));
+      const again = yield* Effect.result(ask);
       if (Result.isSuccess(again)) {
         outcome = again;
         // A refusal of the repeat does not show what the first attempt did.
@@ -483,8 +500,16 @@ const make = Effect.gen(function* () {
         }
       }
       // Otherwise the first failure stands: whatever stopped the repeat, the first may have run.
+      if (Result.isFailure(again) && again.failure._tag === "PeerLinkRefused") {
+        yield* links.recordOutcome(input.environmentId, {
+          error: again.failure.message,
+          refused: true,
+          secretName: yield* Ref.get(used),
+        });
+      }
     }
     if (repeat !== undefined && unknown) yield* repeat.onUnknown;
+    const secretName = yield* Ref.get(used);
     return yield* Effect.fromResult(outcome).pipe(
       Effect.tapError((error) =>
         // Listing checks again whether the peer answers, so a stored
@@ -492,15 +517,23 @@ const make = Effect.gen(function* () {
         error._tag === "HttpClientError" ||
         error._tag === "PeerSessionNotStarted" ||
         error._tag === "PeerGatewayError" ||
+        // The link there now is not the one that this call was meant for.
+        error === relinkedSinceRecorded ||
         (error._tag === "PeerLinkError" && error.reason === "unreachable")
           ? Effect.void
           : links.recordOutcome(input.environmentId, {
               error: error._tag === "PeerReplyUnreadable" ? error.reason : error.message,
+              refused: error._tag === "PeerLinkRefused",
+              secretName,
             }),
       ),
       // A refusal is still an answer: the link works, so only this call fails.
-      Effect.tap(() => links.recordOutcome(input.environmentId, { error: null })),
+      Effect.tap(() => links.recordOutcome(input.environmentId, { error: null, secretName })),
       Effect.catchTags({
+        PeerLinkRefused: (error) =>
+          Effect.fail(
+            new OrchestratorMcpFailure({ code: "capability_denied", message: error.message }),
+          ),
         PeerLinkError: (error) => Effect.fail(fromLinkError(error)),
         PeerSessionNotStarted: () =>
           Effect.fail(PeerTransportFailure.from({ kind: "sessionNotStarted" })),
@@ -534,7 +567,11 @@ const make = Effect.gen(function* () {
       readonly bytes: Stream.Stream<Uint8Array, E>;
     },
   ) {
-    const { url } = yield* links.resolve(input.environmentId).pipe(Effect.mapError(fromLinkError));
+    const { url, secretName } = yield* links
+      .resolve(input.environmentId, "attachment-upload")
+      .pipe(Effect.mapError(fromLinkError));
+    const only = yield* OnlyOverLink;
+    if (only !== undefined && secretName !== only) return yield* relinkedSinceRecorded;
     // The client reports a body that failed as its own transport error.
     const unread = yield* Ref.make(Option.none<E>());
     const body = input.bytes.pipe(Stream.tapError((error) => Ref.set(unread, Option.some(error))));

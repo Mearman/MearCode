@@ -29,6 +29,7 @@ import {
   ScheduledTaskSendMode,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
+import { PeerLinkCheck } from "./peerLink.ts";
 import { ProviderInteractionMode, ProviderRequestKind, RuntimeMode } from "./providerPolicy.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import {
@@ -1138,6 +1139,8 @@ export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   label: Schema.String,
   /** Whether it answered just now. An expired link must be linked again there. */
   status: Schema.Literals(["reachable", "unreachable", "expired"]),
+  /** Whether it accepted the link just now. A refused link must be linked again too. */
+  check: Schema.optionalKey(PeerLinkCheck),
   /** The most the linked environment lets this one's agents do there. */
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,

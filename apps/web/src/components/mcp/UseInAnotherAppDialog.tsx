@@ -863,7 +863,7 @@ function LinkedLine({
     // A forwarded call keeps the lower of the app's level and the link's own.
     const level =
       access === null || levelRank(link.access) < levelRank(access) ? link.access : access;
-    return `${name} · ${link.status === "expired" ? gt`Expired` : m(accessConfig[level].label)}`;
+    return `${name} · ${link.status === "expired" ? gt`Expired` : link.check === "refused" ? gt({ context: "status of a link between two machines" })`Revoked` : m(accessConfig[level].label)}`;
   });
   return (
     <p className="text-xs text-muted-foreground">

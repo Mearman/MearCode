@@ -1,5 +1,6 @@
 import { type AuthEnvironmentScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpUnauthorizedError } from "@t3tools/contracts/environmentConnectHttp";
 import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import {
@@ -16,6 +17,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -33,6 +35,8 @@ const CLIENT_LABEL_MAX_LENGTH = 80;
 const ClientPairingApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.peerLink)
   .annotateMerge(EnvironmentHttpApi.annotations);
+
+const isUnauthorized = Schema.is(EnvironmentHttpUnauthorizedError);
 
 /** Why the linked environment will not mint a client pairing for this caller. */
 export class PeerClientPairingRefused extends Schema.TaggedError<PeerClientPairingRefused>()(
@@ -154,6 +158,7 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const httpClient = yield* HttpClient.HttpClient;
+  const refusalPause = yield* PeerLinks.RefusalPause;
 
   /** What this environment's Connections calls the client that asked. */
   const clientLabelOf = (sessionId: AuthSessionId) =>
@@ -202,7 +207,9 @@ const make = Effect.gen(function* () {
     // The linked environment refuses this too; asking would only spend a round trip.
     // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: only the other environment knows its policy, and it decides.
     if (access !== "full-access") return unsupported("link_access");
-    const resolved = yield* links.resolve(input.environmentId).pipe(Effect.option);
+    const resolved = yield* links
+      .resolve(input.environmentId, "client-pairing")
+      .pipe(Effect.option);
     if (Option.isNone(resolved)) return unsupported("unreachable");
     const peer = resolved.value;
     const request = payload(yield* clientLabelOf(sessionId));
@@ -222,7 +229,25 @@ const make = Effect.gen(function* () {
         payload: request,
       })
       .pipe(
+        // Asked twice before it counts as refused, as every call over a link is.
+        Effect.retry({
+          times: 1,
+          schedule: Schedule.spaced(refusalPause),
+          while: isUnauthorized,
+        }),
         Effect.timeout(PeerLinks.PROBE_TIMEOUT),
+        Effect.tap(() =>
+          links.recordOutcome(environmentId, { error: null, secretName: peer.secretName }),
+        ),
+        Effect.tapError((error) =>
+          isUnauthorized(error)
+            ? links.recordOutcome(environmentId, {
+                error: PeerLinks.LINK_REFUSED,
+                refused: true,
+                secretName: peer.secretName,
+              })
+            : Effect.void,
+        ),
         Effect.map((issued): PeerLinkClientPairingResult => ({
           type: "credential",
           environmentId,

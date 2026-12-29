@@ -249,6 +249,8 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
   timeout: Duration.Duration = TAILSCALE_STATUS_TIMEOUT,
+  /** Where the CLI is, for one that is not on the path. */
+  location?: string,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostPlatform = yield* HostProcess.Platform;
@@ -258,8 +260,9 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
     subcommand,
     argumentCount: args.length,
   };
-  const command = ChildProcess.make(executable, [...args], {
+  const command = ChildProcess.make(location ?? executable, [...args], {
     forceKillAfter: TAILSCALE_KILL_GRACE,
+    ...(location === undefined ? {} : { env: { TAILSCALE_BE_CLI: "1" }, extendEnv: true }),
   });
   return yield* Effect.gen(function* () {
     const child = yield* spawner.spawn(command).pipe(
@@ -312,6 +315,78 @@ const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function*
 export const readTailscaleStatus = readTailscaleOutput("status", ["status", "--json"]).pipe(
   Effect.flatMap(parseTailscaleStatus),
 );
+
+/** The CLI inside the macOS application, which puts none on the path by itself. */
+const MACOS_APPLICATION_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+
+const TailscalePeersJson = Schema.Struct({
+  BackendState: Schema.optional(Schema.Unknown),
+  TUN: Schema.optional(Schema.Unknown),
+  Peer: Schema.optional(
+    Schema.NullOr(
+      Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          DNSName: Schema.optional(Schema.Unknown),
+          TailscaleIPs: Schema.optional(Schema.Unknown),
+        }),
+      ),
+    ),
+  ),
+});
+
+const decodeTailscalePeersJson = Schema.decodeEffect(Schema.fromJsonString(TailscalePeersJson));
+
+/** Another machine on the tailnet. */
+export interface TailnetPeer {
+  readonly dnsName: string | null;
+  readonly addresses: ReadonlyArray<string>;
+}
+
+/**
+ * The tailnet's other machines, or none unless ordinary connections go through Tailscale: it runs,
+ * and `TUN` says that it uses a network interface of the system and not userspace networking.
+ */
+export const parseTailnetPeers = (
+  rawStatusJson: string,
+): Effect.Effect<ReadonlyArray<TailnetPeer>, TailscaleStatusParseError> =>
+  decodeTailscalePeersJson(rawStatusJson).pipe(
+    Effect.mapError((cause) => new TailscaleStatusParseError({ cause })),
+    Effect.map((status) =>
+      status.BackendState === "Running" && status.TUN === true
+        ? Object.values(status.Peer ?? {}).map((peer) => ({
+            dnsName: typeof peer.DNSName === "string" ? normalizeHostname(peer.DNSName) : null,
+            addresses: Array.isArray(peer.TailscaleIPs)
+              ? peer.TailscaleIPs.filter((address) => typeof address === "string")
+              : [],
+          }))
+        : [],
+    ),
+  );
+
+const readStatusJson = (location?: string) =>
+  readTailscaleOutput("status", ["status", "--json"], TAILSCALE_STATUS_TIMEOUT, location);
+
+export const readTailnetPeers = readStatusJson().pipe(
+  Effect.catchTags({
+    TailscaleCommandSpawnError: (error) =>
+      Effect.flatMap(HostProcess.Platform, (platform) =>
+        platform === "darwin" ? readStatusJson(MACOS_APPLICATION_CLI) : Effect.fail(error),
+      ),
+  }),
+  Effect.flatMap(parseTailnetPeers),
+);
+
+/** Where Tailscale says the machine called `host` is; none when it lists no other machine by that name or address. */
+export const tailnetAddressesOf = (
+  peers: ReadonlyArray<TailnetPeer>,
+  host: string,
+): ReadonlyArray<string> => {
+  const wanted = normalizeHostname(host);
+  return peers.flatMap(({ dnsName, addresses }) =>
+    dnsName === wanted ? addresses : addresses.filter((address) => address === wanted),
+  );
+};
 
 const TailscaleExitNodeJson = Schema.Struct({
   ExitNodeStatus: Schema.optional(Schema.Struct({ Online: Schema.optional(Schema.Unknown) })),

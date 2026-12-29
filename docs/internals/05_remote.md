@@ -46,6 +46,11 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   policy it was read under, because no event changes a thread when the policy does.
 - **Namespace idempotency keys.** All callers on the linking side share one session on the receiving
   side, so idempotency keys must be hashed with the caller's namespace before forwarding.
+- **A listing never risks the credential.** It presents the link's token only where TLS or
+  Tailscale's own status proves who answers, over the connection that was proven; a matching public
+  description can be copied. Calls keep going to stored addresses as before, so what a call was
+  refused is stored per credential and shown until one is accepted. See
+  [Reachable means the link works](connectivity/routes-and-health.md#reachable-means-the-link-works).
 - **Clients read linked threads as standard thread streams.**
   [`PeerThreadRelay`](../../apps/server/src/peer/PeerThreadRelay.ts) proxies the same stream format
   read-only so there is no second transcript schema to maintain.

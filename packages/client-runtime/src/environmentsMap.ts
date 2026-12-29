@@ -1,6 +1,6 @@
 import type { ConnectionRouteKind, EnvironmentConnectionPhase } from "./connection/index.ts";
 import { linkBackOffer } from "./linkBatch.ts";
-import { peerLinkHealth, type PeerLinkHealth } from "./state/peerLinks.ts";
+import { linkAnswers, peerLinkHealth, type PeerLinkHealth } from "./state/peerLinks.ts";
 import { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
@@ -307,17 +307,23 @@ export function fleetTwoWayLinks(graph: FleetGraph): ReadonlyMap<string, FleetTw
 export const fleetDrawnLinkId = (pairs: ReadonlyMap<string, FleetTwoWayLink>, edgeId: string) =>
   pairs.get(edgeId)?.forward.id ?? edgeId;
 
-/** Worst first: expired, failing, not answering, expiring soon, fine. */
-export const linkTroubleRank = (health: PeerLinkHealth) =>
-  health.kind === "expired"
-    ? 0
-    : health.kind === "failing"
-      ? 1
-      : health.kind === "unreachable"
-        ? 2
-        : health.expiresInDays === null
-          ? 4
-          : 3;
+/** Worst first: expired, revoked, failing, not answering, expiring soon, not checked, fine. */
+export const linkTroubleRank = (health: PeerLinkHealth) => {
+  switch (health.kind) {
+    case "expired":
+      return 0;
+    case "revoked":
+      return 1;
+    case "failing":
+      return 2;
+    case "unreachable":
+      return 3;
+    case "unchecked":
+      return health.expiresInDays === null ? 5 : 4;
+    case "reachable":
+      return health.expiresInDays === null ? 6 : 4;
+  }
+};
 
 /** The health a two-way link's one label wears: that of the direction in more trouble. */
 export const worseLinkHealth = (left: PeerLinkHealth, right: PeerLinkHealth) =>
@@ -378,9 +384,12 @@ export function fleetSummary(graph: FleetGraph): {
   };
 }
 
-/** Whether a link wants the user's attention: anything but reachable with time left. */
+/**
+ * Whether a link wants the user's attention: anything but one that answers, with time left. One at
+ * a forwarded port is never checked, which its status says without counting as trouble.
+ */
 export const linkNeedsAttention = (health: PeerLinkHealth) =>
-  health.kind !== "reachable" || health.expiresInDays !== null;
+  !linkAnswers(health) || health.expiresInDays !== null;
 
 const ACCESS_ORDER = AuthMcpClientAccess.literals;
 /**
@@ -502,7 +511,7 @@ export function fleetStacks(graph: FleetGraph, expanded: ReadonlySet<string>): F
           group: null,
           edgeIds: members.flatMap((member) => member.links.map((link) => link.id)),
           reachable: members.filter((member) =>
-            member.links.every((link) => link.health.kind === "reachable"),
+            member.links.every((link) => linkAnswers(link.health)),
           ).length,
         },
       ),
@@ -673,7 +682,7 @@ export function fleetLinkOffer(
         edge.from !== source.id &&
         // oxlint-disable-next-line t3code/no-raw-link-level -- sending side: only that environment knows its policy, and it decides.
         edge.link.access === "full-access" &&
-        edge.health.kind === "reachable" &&
+        linkAnswers(edge.health) &&
         graph.nodes.some(
           (node) =>
             node.id === edge.from &&

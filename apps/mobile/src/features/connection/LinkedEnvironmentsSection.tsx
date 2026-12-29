@@ -1,26 +1,37 @@
-import { useGT, plural, part } from "gt-react-native";
-import { RegistryContext } from "@effect/atom-react";
+import { useGT, useMessages } from "gt-react-native";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
-import { peerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  linkAnswers,
+  peerLinkHealth,
+  peerLinkHealthText,
+  peerLinkOffersRelink,
+} from "@t3tools/client-runtime/state/peerLinks";
 import { useFocusEffect } from "@react-navigation/native";
 import { AuthAccessReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import * as DateTime from "effect/DateTime";
 import { useCallback, useContext, useState } from "react";
 import { AppState, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { peerLinkEnvironment } from "../../state/peerLinks";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { LinkAgainSheet } from "../threads/LinkRequestCard";
 
 export function LinkedEnvironmentsSection(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
 }) {
   const gt = useGT();
+  const m = useMessages();
+  const canLink = useAtomValue(peerLinkEnvironment.link.permissionAtom(props.environmentId));
+  const [relinking, setRelinking] = useState<PeerLinkSummary | null>(null);
   const config = useEnvironmentServerConfig(props.environmentId);
   const canRead = useEnvironmentScope(props.environmentId, AuthAccessReadScope);
   const supported = canRead && offersLinkedEnvironments(config);
@@ -68,39 +79,39 @@ export function LinkedEnvironmentsSection(props: {
       <SettingsSection title={gt`Linked from ${{ environment: props.environmentLabel }}`}>
         {links.data.links.map((link) => {
           const health = peerLinkHealth(link, now);
-          const status =
-            health.kind === "expired"
-              ? gt`Expired. Link it again with a new pairing code.`
-              : health.kind === "unreachable"
-                ? (health.detail ?? gt`Not answering right now.`)
-                : health.kind === "failing"
-                  ? health.detail
-                  : health.expiresInDays !== null
-                    ? gt`${plural(
-                        { count: health.expiresInDays },
-                        {
-                          one: part`Expires in ${{ count: health.expiresInDays }} day`,
-                          other: part`Expires in ${{ count: health.expiresInDays }} days`,
-                        },
-                      )}`
-                    : gt`Reachable`;
           return (
             <View key={link.environmentId} className="gap-0.5 p-4">
               <Text className="text-base font-t3-bold text-foreground">{link.label}</Text>
               <Text
                 className={
-                  health.kind === "reachable" && health.expiresInDays === null
+                  linkAnswers(health) && health.expiresInDays === null
                     ? "text-xs text-foreground-muted"
                     : "text-xs text-danger-foreground"
                 }
-                numberOfLines={2}
+                numberOfLines={3}
               >
-                {status}
+                {peerLinkHealthText(health, m)}
               </Text>
+              {canLink && peerLinkOffersRelink(health) ? (
+                <View className="mt-2 flex-row">
+                  <Button
+                    label={gt`Link again…`}
+                    size="compact"
+                    onPress={() => setRelinking(link)}
+                  />
+                </View>
+              ) : null}
             </View>
           );
         })}
       </SettingsSection>
+      {relinking === null ? null : (
+        <LinkAgainSheet
+          environmentId={props.environmentId}
+          link={relinking}
+          onClose={() => setRelinking(null)}
+        />
+      )}
     </View>
   );
 }

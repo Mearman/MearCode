@@ -126,6 +126,7 @@ const fromStatus = (status: number, code: string | undefined, label: string) => 
 const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
+  const refusalPause = yield* PeerLinks.RefusalPause;
 
   /**
    * Asks the linked environment for `route` of the thread. The response stays open until the
@@ -172,14 +173,14 @@ const make = Effect.gen(function* () {
     }
     const { label } = link.value;
     const resolved = yield* links
-      .resolve(input.environmentId)
+      .resolve(input.environmentId, "thread-read")
       .pipe(Effect.mapError((error) => fromLinkError(error, label)));
     if (resolved.capabilities.linkThreadStream !== true) {
       return yield* fromStatus(404, undefined, label);
     }
     const timeout = PeerLinks.PROBE_TIMEOUT;
     const query = new URLSearchParams({ thread: input.threadId, ...params });
-    const response = yield* HttpClient.withScope(httpClient)
+    const ask = HttpClient.withScope(httpClient)
       .execute(
         HttpClientRequest.get(`${resolved.url}${route}?${query}`).pipe(
           HttpClientRequest.setHeaders({ authorization: `Bearer ${resolved.token}` }),
@@ -191,6 +192,14 @@ const make = Effect.gen(function* () {
         // Not recorded: listing checks again whether the peer answers.
         Effect.mapError((error) => unreachable(label, error)),
       );
+    const first = yield* ask;
+    // A peer that cannot read its sessions for a moment refuses too, so a refusal is asked twice.
+    let response = first;
+    if (first.status === 401) {
+      // Read to its end, or its connection stays taken for as long as the stream is open.
+      yield* first.text.pipe(Effect.timeout(timeout), Effect.ignore);
+      response = yield* Effect.delay(ask, refusalPause);
+    }
     if (response.status !== 200) {
       // A refusal whose body never arrives is still the refusal its status names.
       const refusal = yield* response.json.pipe(
@@ -201,11 +210,24 @@ const make = Effect.gen(function* () {
       const failure = fromStatus(response.status, Option.getOrUndefined(refusal)?.error, label);
       // A refusal is still an answer: the link reached the peer, except where it was turned away.
       yield* links.recordOutcome(input.environmentId, {
-        error: failure.reason === "thread_not_found" ? null : failure.message,
+        // What is wrong with the link itself is kept in the words that a later check looks for.
+        error:
+          failure.reason === "thread_not_found"
+            ? null
+            : response.status === 401
+              ? PeerLinks.LINK_REFUSED
+              : Option.getOrUndefined(refusal)?.error === "linked_environments_off"
+                ? PeerLinks.LINKS_OFF_THERE
+                : failure.message,
+        refused: response.status === 401,
+        secretName: resolved.secretName,
       });
       return yield* failure;
     }
-    yield* links.recordOutcome(input.environmentId, { error: null });
+    yield* links.recordOutcome(input.environmentId, {
+      error: null,
+      secretName: resolved.secretName,
+    });
     // A peer renews a link each time it is used, and says when it now ends.
     const renewed = Option.flatMap(
       Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),

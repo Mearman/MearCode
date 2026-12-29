@@ -10,7 +10,7 @@ import * as Result from "effect/Result";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-import type { LinkableMachine } from "./linkRequest.ts";
+import { type LinkableMachine, linkStands } from "./linkRequest.ts";
 
 /** Pairings a batch opens at once, so a fleet is not signed in to all at the same moment. */
 const LINK_BATCH_CONCURRENCY = 4;
@@ -110,7 +110,9 @@ export const linkBackOffer = (input: {
     /** The client's session there may create links: `access:write`. */
     readonly writable: boolean;
     /** Its own links: null until they are known. */
-    readonly links: ReadonlyArray<Pick<PeerLinkSummary, "environmentId" | "status">> | null;
+    readonly links: ReadonlyArray<
+      Pick<PeerLinkSummary, "environmentId" | "status" | "check">
+    > | null;
   } | null;
   readonly source: {
     readonly environmentId: EnvironmentId;
@@ -126,9 +128,7 @@ export const linkBackOffer = (input: {
   if (!target.writable) return { kind: "blocked", reason: "target_no_access" };
   // Already linked back: nothing is in the way, so no source blocker either.
   if (
-    target.links?.some(
-      (link) => link.environmentId === source.environmentId && link.status !== "expired",
-    )
+    target.links?.some((link) => link.environmentId === source.environmentId && linkStands(link))
   ) {
     return { kind: "hidden" };
   }

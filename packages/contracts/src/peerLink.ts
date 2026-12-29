@@ -26,9 +26,18 @@ export type PeerLink = typeof PeerLink.Type;
 export const PeerLinkStatus = Schema.Literals(["reachable", "unreachable", "expired"]);
 export type PeerLinkStatus = typeof PeerLinkStatus.Type;
 
+/**
+ * What the peer said to the link's credential. It is not sent where nothing proves who answers
+ * (`unverified`); `unchecked` is a proven address that did not say whether it accepts it.
+ */
+export const PeerLinkCheck = Schema.Literals(["accepted", "refused", "unverified", "unchecked"]);
+export type PeerLinkCheck = typeof PeerLinkCheck.Type;
+
 export const PeerLinkSummary = Schema.Struct({
   ...PeerLink.fields,
   status: PeerLinkStatus,
+  /** Left out by a server that does not check, and for a peer that does not answer. */
+  check: Schema.optionalKey(PeerLinkCheck),
 });
 export type PeerLinkSummary = typeof PeerLinkSummary.Type;
 

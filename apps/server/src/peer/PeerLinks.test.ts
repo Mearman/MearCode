@@ -32,6 +32,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
+  layerTailscaleCli,
   servePeer,
   type ServedPeer,
 } from "./PeerLinks.testkit.ts";
@@ -83,8 +84,9 @@ const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
 const makeA = (
   descriptor: ExecutionEnvironmentDescriptor,
   secrets?: typeof ServerSecretStore.layer,
+  tailscale?: ReturnType<typeof layerTailscaleCli>,
 ) =>
-  layerLinkingEnvironment(descriptor, secrets).pipe(
+  layerLinkingEnvironment(descriptor, secrets, undefined, undefined, tailscale).pipe(
     Layer.build,
     Effect.map((context) => ({
       links: Context.get(context, PeerLinks.PeerLinks),
@@ -422,6 +424,272 @@ const linkAlso = (a: Effect.Success<ReturnType<typeof makeA>>, url: string, labe
   FROM peer_environment_links WHERE environment_id = ${box.environmentId}
 `;
 
+const BOX_ON_TAILNET = "box.example.ts.net";
+
+/** What `tailscale status --json` says while Box is another machine on the tailnet. */
+const boxOnTailnet = () => ({
+  BackendState: "Running",
+  TUN: true,
+  Self: { DNSName: "laptop.example.ts.net.", TailscaleIPs: ["100.64.0.1"] },
+  Peer: { box: { DNSName: `${BOX_ON_TAILNET}.`, TailscaleIPs: ["127.0.0.1"] } },
+});
+
+/** A links to B, and from then on knows only `url` for it. */
+const linkedAt = Effect.fnUntraced(function* (
+  a: Effect.Success<ReturnType<typeof makeA>>,
+  b: ServedPeer,
+  url: string,
+) {
+  const pairing = yield* b.auth.issuePairingCredential();
+  yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+  yield* a.sql`UPDATE peer_environment_links SET urls_json = ${JSON.stringify([url])}`;
+  yield* Ref.set(b.bearers, []);
+});
+
+/** Ends the link where its access was given, as a person does in Sharing & access. */
+const revokeAt = Effect.fnUntraced(function* (b: ServedPeer) {
+  for (const session of yield* linkedSessions(b)) yield* b.auth.revokeSession(session.sessionId);
+});
+
+/** A, where every name resolves to this computer and `status` is what Tailscale says. */
+const makeOnTailnet = (status?: () => unknown) =>
+  makeA(laptop, undefined, layerTailscaleCli(status)).pipe(
+    Effect.provideService(PeerNameLookup.Resolver, {
+      concurrent: 4,
+      lookup: () => Promise.resolve(LOOPBACK),
+    }),
+  );
+
+it.effect("says that a link was revoked as soon as it is listed, until it is made again", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
+      expect(yield* a.links.list).toMatchObject([
+        { status: "reachable", check: "accepted", lastError: null },
+      ]);
+      expect(yield* Ref.get(b.bearers)).toHaveLength(1);
+
+      yield* revokeAt(b);
+      // Nothing was called over the link in between, and Box still answers.
+      expect(yield* a.links.list).toMatchObject([
+        {
+          status: "unreachable",
+          check: "refused",
+          lastError: expect.stringContaining("no longer accepts this link"),
+        },
+      ]);
+
+      // As a person does from the row: the machine is filled in, with the address the link has.
+      const pairing = yield* b.auth.issuePairingCredential();
+      const again = yield* a.links.linkUnlessLinked({
+        url: underName(b, BOX_ON_TAILNET),
+        pairingCode: pairing.credential,
+        access: "auto",
+        expectedEnvironmentId: box.environmentId,
+      });
+      expect(again.alreadyLinked).toBe(false);
+      expect(yield* a.links.list).toMatchObject([
+        { status: "reachable", check: "accepted", lastError: null },
+      ]);
+      expect(yield* a.sql`SELECT * FROM fork_peer_link_refusals`).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("keeps why the last call failed when the peer still accepts the link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
+      yield* a.links.recordOutcome(box.environmentId, { error: "The call failed there." });
+      for (let listing = 0; listing < 2; listing++) {
+        expect(yield* a.links.list).toMatchObject([
+          { check: "accepted", lastError: "The call failed there." },
+        ]);
+      }
+      // What says that the link itself does not work is over once it does.
+      yield* a.links.recordOutcome(box.environmentId, { error: PeerLinks.LINKS_OFF_THERE });
+      expect(yield* a.links.list).toMatchObject([{ check: "accepted", lastError: null }]);
+      expect(Option.getOrThrow(yield* a.links.get(box.environmentId)).lastError).toBeNull();
+
+      // A call that failed for its own reason after a refusal is not part of the refusal.
+      yield* a.links.recordOutcome(box.environmentId, { error: "Refused.", refused: true });
+      yield* a.links.recordOutcome(box.environmentId, { error: "The call failed there." });
+      expect(yield* a.links.list).toMatchObject([
+        { check: "accepted", lastError: "The call failed there." },
+      ]);
+      expect(yield* a.links.isRefused(box.environmentId)).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("sends the code for a link made again to a proven address before a stored port", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const impostor = yield* serveApart(box);
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      const forwarded = impostor.url.replace("127.0.0.1", "localhost");
+      yield* linkedAt(a, b, forwarded);
+      yield* revokeAt(b);
+
+      const pairing = yield* b.auth.issuePairingCredential();
+      yield* a.links.link({
+        url: forwarded,
+        alternateUrls: [underName(b, BOX_ON_TAILNET)],
+        pairingCode: pairing.credential,
+        access: "auto",
+        expectedEnvironmentId: box.environmentId,
+      });
+      expect(yield* linkedSessions(b)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("does not take one passing refusal for a revoked link", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const asked = yield* Ref.make(0);
+      // Answers as B, and fails to read its sessions the first time.
+      const front = yield* serveRaw((request) =>
+        request.url.startsWith("/.well-known/t3/environment")
+          ? HttpClient.get(`${b.url}${request.url}`).pipe(
+              Effect.flatMap((response) => response.text),
+              Effect.map((body) =>
+                HttpServerResponse.text(body, { contentType: "application/json" }),
+              ),
+              Effect.provide(FetchHttpClient.layer),
+              Effect.orDie,
+            )
+          : Ref.getAndUpdate(asked, (times) => times + 1).pipe(
+              Effect.map((times) => HttpServerResponse.empty({ status: times === 0 ? 401 : 405 })),
+            ),
+      );
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      yield* linkedAt(a, b, front.replace("127.0.0.1", BOX_ON_TAILNET));
+      expect(yield* a.links.list).toMatchObject([{ status: "reachable", check: "accepted" }]);
+      expect(yield* a.links.isRefused(box.environmentId)).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "sends no credential to list a link at a port of this computer, and keeps a refusal",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeOnTailnet();
+        // `localhost` stands for this machine in these tests.
+        const forwarded = b.url.replace("127.0.0.1", "localhost");
+        yield* linkedAt(a, b, forwarded);
+        yield* revokeAt(b);
+        expect(yield* a.links.list).toMatchObject([
+          { status: "reachable", check: "unverified", lastError: null },
+        ]);
+        expect(yield* Ref.get(b.bearers)).toEqual([]);
+
+        // The next real call is refused, which its public description does not make good.
+        yield* probe(a).pipe(Effect.flip);
+        expect(yield* a.links.list).toMatchObject([{ status: "unreachable", check: "refused" }]);
+        expect(yield* a.links.isRefused(box.environmentId)).toBe(true);
+        // An outcome of a credential the link no longer holds changes nothing.
+        yield* a.links.recordOutcome(box.environmentId, { error: null, secretName: "replaced" });
+        expect(yield* a.links.isRefused(box.environmentId)).toBe(true);
+
+        const pairing = yield* b.auth.issuePairingCredential();
+        yield* a.links.link({
+          url: forwarded,
+          pairingCode: pairing.credential,
+          access: "auto",
+          expectedEnvironmentId: box.environmentId,
+        });
+        expect(yield* a.links.list).toMatchObject([{ status: "reachable", check: "unverified" }]);
+        yield* probe(a);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  ["Tailscale cannot be asked", undefined],
+  ["Tailscale is stopped", () => ({ ...boxOnTailnet(), BackendState: "Stopped" })],
+  ["ordinary connections bypass Tailscale", () => ({ ...boxOnTailnet(), TUN: false })],
+  ["the status does not say whether they do", () => ({ ...boxOnTailnet(), TUN: undefined })],
+  ["the tailnet lists no such machine", () => ({ ...boxOnTailnet(), Peer: {} })],
+] as const)("gives an impostor behind a tailnet name no credential when %s", ([, status]) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeOnTailnet(status);
+      yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
+      expect(yield* a.links.list).toMatchObject([{ status: "reachable", check: "unverified" }]);
+      expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("checks a link where Tailscale says the machine is, whatever its name leads to", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop, undefined, layerTailscaleCli(boxOnTailnet)).pipe(
+        Effect.provideService(PeerNameLookup.Resolver, {
+          concurrent: 4,
+          lookup: () => Promise.reject(new Error("The check looked the name up.")),
+        }),
+      );
+      yield* linkedAt(a, b, underName(b, BOX_ON_TAILNET));
+      expect(yield* a.links.list).toMatchObject([{ status: "reachable", check: "accepted" }]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("says where a code is about to go when nothing proves who answers there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeOnTailnet(boxOnTailnet);
+      const told = yield* Ref.make<ReadonlyArray<string>>([]);
+      const link = Effect.fnUntraced(function* (urls: readonly [string, ...Array<string>]) {
+        yield* Ref.set(told, []);
+        const [url, ...alternateUrls] = urls;
+        const { alreadyLinked } = yield* a.links.linkUnlessLinked(
+          {
+            url,
+            alternateUrls,
+            pairingCode: (yield* b.auth.issuePairingCredential()).credential,
+            access: "auto",
+          },
+          {
+            beforeUnprovenSignIn: (origin) =>
+              linkedSessions(b).pipe(
+                Effect.orDie,
+                Effect.flatMap((sessions) =>
+                  Ref.update(told, (seen) => [...seen, `${origin} ${sessions.length}`]),
+                ),
+              ),
+          },
+        );
+        return { alreadyLinked, told: yield* Ref.get(told) };
+      });
+
+      // The other address is only kept: the code never goes there.
+      expect(yield* link([underName(b, BOX_ON_TAILNET), b.url])).toEqual({
+        alreadyLinked: false,
+        told: [],
+      });
+      expect(yield* link([b.url])).toEqual({ alreadyLinked: true, told: [] });
+      yield* a.links.unlink(box.environmentId);
+      // Told before the code left, so before there was a session.
+      expect(yield* link([b.url])).toEqual({ alreadyLinked: false, told: [`${b.url} 0`] });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("reaches a peer saved under a host name while other peers' names do not resolve", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -563,13 +831,13 @@ it.effect("resolves a link at its answering address without waiting out a sleepi
       });
 
       yield* Ref.set(b.asleep, true);
-      const first = yield* a.links.resolve(box.environmentId).pipe(Effect.forkScoped);
+      const first = yield* a.links.resolve(box.environmentId, "agent-call").pipe(Effect.forkScoped);
       yield* Queue.take(b.unanswered);
       yield* TestClock.adjust(Duration.seconds(3));
       expect((yield* Fiber.join(first)).url).toBe(elsewhere);
 
       // The clock no longer moves: a resolve that probes the sleeping address first never returns.
-      expect((yield* a.links.resolve(box.environmentId)).url).toBe(elsewhere);
+      expect((yield* a.links.resolve(box.environmentId, "agent-call")).url).toBe(elsewhere);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

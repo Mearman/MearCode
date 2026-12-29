@@ -174,14 +174,28 @@ const unauthorized = (input: {
   );
 };
 
+/** The session could not be read, which says nothing about the credential. */
+export class McpClientAuthUnavailable extends Schema.TaggedError<McpClientAuthUnavailable>()(
+  "McpClientAuthUnavailable",
+  { cause: Schema.Defect() },
+) {}
+
 export class McpClientAuthenticator extends Context.Service<
   McpClientAuthenticator,
   {
     readonly authenticate: (
       request: HttpServerRequest.HttpServerRequest,
-    ) => Effect.Effect<McpInvocationContext.McpInvocationScope | undefined>;
+    ) => Effect.Effect<
+      McpInvocationContext.McpInvocationScope | undefined,
+      McpClientAuthUnavailable
+    >;
   }
 >()("t3/mcp/McpHttpServer/McpClientAuthenticator") {}
+
+const sessionUnavailable = HttpServerResponse.jsonUnsafe(
+  { error: "session_unavailable", message: "The session could not be checked. Try again." },
+  { status: 503, headers: { "cache-control": "no-store" } },
+);
 
 type AuthenticatedHttpEffect = Effect.Effect<
   HttpServerResponse.HttpServerResponse,
@@ -501,7 +515,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     // The transport allows no browser Origin; refuse it before credentials, as the MCP spec requires.
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
-    const admitted = yield* authenticateRequest(request);
+    const admitted = yield* authenticateRequest(request).pipe(
+      Effect.catchTags({ McpClientAuthUnavailable: () => Effect.succeed(sessionUnavailable) }),
+    );
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
