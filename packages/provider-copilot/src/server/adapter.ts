@@ -47,6 +47,8 @@ import * as Stream from "effect/Stream";
 import { CopilotProviderCapabilities } from "./capabilities.ts";
 import { copilotImages } from "./images.ts";
 import { makeMcpSignIn } from "./mcpSignIn.ts";
+import { isMovedCopilotSession } from "./sessionMove.ts";
+import { EVENT_TURN_PREFIX } from "./turnIds.ts";
 import {
   COPILOT_AUTO_MODEL,
   copilotAgent,
@@ -559,9 +561,6 @@ const expandCommands = Effect.fnUntraced(function* (session: CopilotSessionHandl
   );
   return [text, ...prompts.filter((prompt) => prompt !== undefined)].join("\n\n");
 });
-
-// Continuations and manual compactions have a stored event instead of a user prompt.
-const EVENT_TURN_PREFIX = "wake:";
 
 /** Root events that mean the agent is working, seen while no T3 run is. */
 const WORK_EVENTS: ReadonlySet<CopilotEvent["type"]> = new Set([
@@ -2330,7 +2329,9 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           : yield* copilotCall("agents.discover", () => client.projectAgentServers(config.cwd));
         const models = yield* readModels;
         const neverRan =
-          state.providerThread.firstRunOrdinal === null && state.providerThread.forkedFrom === null;
+          state.providerThread.firstRunOrdinal === null &&
+          state.providerThread.forkedFrom === null &&
+          !isMovedCopilotSession(state.providerThread);
         // Events can arrive before the call that opens the session returns.
         state.sessionKey = sessionKey;
         state.companyRules = Deferred.makeUnsafe();
@@ -3224,14 +3225,16 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                   const history = yield* copilotCall("session.events", () => session.events());
                   const { id: providerThreadId, forkedFrom } = state.providerThread;
                   const eventId =
-                    target.type === "thread_start" && forkedFrom === null
+                    target.type === "thread_start" &&
+                    forkedFrom === null &&
+                    !isMovedCopilotSession(state.providerThread)
                       ? history.find(
                           (event) => event.type === "user.message" && event.agentId === undefined,
                         )?.id
                       : yield* eventAfterTurn(
                           history,
                           rollback.providerThreadTurns,
-                          // A fork starts after the messages it copied, which it keeps.
+                          // A fork or a moved session starts after the messages it came with.
                           target.type === "thread_start"
                             ? { providerThreadId, ordinal: 0 }
                             : target.providerTurn,
