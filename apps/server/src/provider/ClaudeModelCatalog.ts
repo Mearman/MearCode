@@ -183,13 +183,19 @@ export function stripClaudeCvpSuffix(model: string): {
   const contextSuffix = contextMatch?.[0] ?? "";
   const core = contextSuffix ? trimmed.slice(0, -contextSuffix.length) : trimmed;
   const lowerCore = core.toLowerCase();
-  if (lowerCore.endsWith(CLAUDE_NON_CVP_SUFFIX) && core.length > CLAUDE_NON_CVP_SUFFIX.length) {
+  if (lowerCore.endsWith(CLAUDE_NON_CVP_SUFFIX)) {
+    if (core.length <= CLAUDE_NON_CVP_SUFFIX.length) {
+      return { base: trimmed, variant: undefined };
+    }
     return {
       base: `${core.slice(0, -CLAUDE_NON_CVP_SUFFIX.length)}${contextSuffix}`,
       variant: "non-cvp",
     };
   }
-  if (lowerCore.endsWith(CLAUDE_CVP_SUFFIX) && core.length > CLAUDE_CVP_SUFFIX.length) {
+  if (lowerCore.endsWith(CLAUDE_CVP_SUFFIX)) {
+    if (core.length <= CLAUDE_CVP_SUFFIX.length) {
+      return { base: trimmed, variant: undefined };
+    }
     return {
       base: `${core.slice(0, -CLAUDE_CVP_SUFFIX.length)}${contextSuffix}`,
       variant: "cvp",

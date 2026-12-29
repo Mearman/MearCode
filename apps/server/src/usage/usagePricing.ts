@@ -453,11 +453,15 @@ function bedrockBaseModelName(key: string): string {
 function stripVariantSuffix(key: string): string {
   const bracket = key.indexOf("[");
   const withoutContext = bracket === -1 ? key : key.slice(0, bracket);
-  if (withoutContext.length > "-non-cvp".length && withoutContext.endsWith("-non-cvp")) {
-    return withoutContext.slice(0, -"-non-cvp".length);
+  if (withoutContext.endsWith("-non-cvp")) {
+    return withoutContext.length <= "-non-cvp".length
+      ? withoutContext
+      : withoutContext.slice(0, -"-non-cvp".length);
   }
-  if (withoutContext.length > "-cvp".length && withoutContext.endsWith("-cvp")) {
-    return withoutContext.slice(0, -"-cvp".length);
+  if (withoutContext.endsWith("-cvp")) {
+    return withoutContext.length <= "-cvp".length
+      ? withoutContext
+      : withoutContext.slice(0, -"-cvp".length);
   }
   return withoutContext;
 }
