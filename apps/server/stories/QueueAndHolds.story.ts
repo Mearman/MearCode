@@ -9,6 +9,7 @@ import type {
   QueueHoldCause,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   describeQueueHold,
   type QueueHoldFacts,
@@ -316,15 +317,15 @@ describe("Spec: Queue and Holds", () => {
         Story.rejected("OrchestratorDispatchError", /background agents or commands/),
         Story.when(Thread.stop(t)),
         threads.interruptOf(0),
-        Story.projection(t, ({ providerTurns, turnItems }) => {
-          // Without this turn, an agent that stops the thread is told that nothing was running.
+        Story.projection(t, ({ providerTurns, runs, turnItems }) => {
+          // An agent that stops the thread is told which run this interrupted.
           assert.deepEqual(
             turnItems.flatMap((item) =>
               item.type === "run_interrupt_request" && item.providerTurnId !== null
-                ? [item.providerTurnId]
+                ? [[item.runId, item.providerTurnId]]
                 : [],
             ),
-            providerTurns.map(({ id }) => id),
+            providerTurns.map(({ id }) => [runs[0]?.id ?? null, id]),
           );
           work.running = false;
         }),
@@ -547,6 +548,59 @@ describe("Spec: Queue and Holds", () => {
           Story.succeed(Provider.openSession),
         ]),
         Story.runs(t1, ["completed", "failed", "running"]),
+      );
+    });
+
+    it.effect("offers Force stop when only the older session leaves Stop unanswered", () => {
+      const story = twoSessions("queue-unanswered-behind-schedule");
+      const t1 = Thread.ref("unanswered-behind-schedule");
+      const threads = providerThreads(t1);
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(
+          Thread.send(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.turnStarts(t1, /daily check/),
+        Story.emit(Provider.turnCompleted(t1)),
+        threads.read,
+        Story.when(Thread.stop(t1)),
+        threads.interruptOf(1),
+        Story.succeed(Provider.interruptTurn),
+        threads.interruptOf(0),
+        Story.fail(
+          Provider.interruptTurn,
+          (call) =>
+            new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+              driver: call.driver,
+              providerThreadId: call.providerThreadId,
+              providerTurnId: call.providerTurnId,
+              timeoutMs: 10_000,
+            }),
+        ),
+        // Clients read the unanswered Stop from the newest run, which Force stop also acts on.
+        Story.projection(t1, ({ runs, turnItems }) => {
+          assert.deepEqual(
+            turnItems.flatMap((item) =>
+              item.type === "run_interrupt_request" && item.unresponsiveAt !== undefined
+                ? [item.runId]
+                : [],
+            ),
+            [runs[1]?.id ?? null],
+          );
+        }),
+        Story.when(Thread.forceStop(t1, { kills: true })),
+        Story.projection(t1, ({ providerSessions }) => {
+          // The older session works without listing it, so only its probe tells that it must end.
+          assert.deepEqual(
+            providerSessions.map(({ status }) => status),
+            ["stopped", "stopped"],
+          );
+        }),
       );
     });
 

@@ -63,6 +63,24 @@ export function cancelledBeforeStart(
   return run.status === "cancelled" && neverStarted(run);
 }
 
+/**
+ * The run that Stop and Force stop act on while none is active, and that shows whether the provider
+ * answered. Queued and removed messages never reached a provider.
+ */
+export function idleStopRun<
+  Run extends Pick<
+    OrchestrationV2Run,
+    "ordinal" | "status" | "startedAt" | "restartContinuationOfRunId"
+  >,
+>(runs: ReadonlyArray<Run>): Run | undefined {
+  let latest: Run | undefined;
+  for (const run of runs) {
+    if (run.status === "queued" || cancelledBeforeStart(run)) continue;
+    if (latest === undefined || run.ordinal > latest.ordinal) latest = run;
+  }
+  return latest;
+}
+
 /** The user message a run began with. A steering restart points `userMessageId` at the steer. */
 export function firstRunMessage<Message extends ConversationMessages[number]>(
   run: Pick<OrchestrationV2Run, "id" | "userMessageId">,

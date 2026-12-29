@@ -101,6 +101,7 @@ import { makeSessionBackgroundWork } from "./sessionBackgroundWork.ts";
 import {
   cancelledBeforeStart,
   contextBoundaryOrdinal,
+  idleStopRun,
   neverStarted,
 } from "@t3tools/shared/threadConversation";
 import { answeringRestartContinuation, restartContinuedRunIds } from "./RestartBackgroundNote.ts";
@@ -2462,7 +2463,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
             input.threadId,
-            ["runs", "providerThreads"],
+            ["runs", "providerThreads", "providerSessions"],
             { stopRunIds: [] },
           );
           const limit = yield* DispatchModeLimit;
@@ -2479,17 +2480,9 @@ const make = Effect.gen(function* () {
             }
             return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
           }
-          // The run Force stop acts on: the active one, else the latest that started. Queued
-          // follow-ups never ran, so they neither count as targets nor supersede the request.
-          const target =
-            latestActiveRun(records) ??
-            records.runs
-              .filter((run) => run.status !== "queued")
-              .reduce<OrchestrationV2Run | undefined>(
-                (current, run) =>
-                  current === undefined || run.ordinal > current.ordinal ? run : current,
-                undefined,
-              );
+          // Queued follow-ups and removed messages never ran, so they neither count as targets nor
+          // supersede the request.
+          const target = latestActiveRun(records) ?? idleStopRun(records.runs);
           if (input.runId !== undefined && input.runId !== target?.id) {
             return yield* new OrchestrationV2ForceStopThreadError({
               threadId: input.threadId,
@@ -2529,11 +2522,18 @@ const make = Effect.gen(function* () {
               ),
             },
           );
+          const busyTurns = yield* Effect.forEach(yield* busyProviderThreads(records), (busy) =>
+            orchestrator.getThreadRecords(input.threadId, ["providerTurns"], {
+              providerTurnThreadIds: [busy.id],
+              latestProviderTurnOnly: true,
+            }),
+          );
           const stoppedTurns = [
             ...(providerTurn === undefined ? [] : [providerTurn]),
             ...latestBackgroundTurns({
               items: backgroundItems,
               turns: backgroundTurns,
+              busyTurns: busyTurns.flatMap(({ providerTurns }) => providerTurns),
               runs: itemRuns,
               exceptProviderThreadId: providerTurn?.providerThreadId,
             }),

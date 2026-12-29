@@ -5801,7 +5801,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT run_id FROM (
           SELECT run_id
           FROM orchestration_v2_projection_runs
-          WHERE thread_id = ${threadId} ${forStop ? sql`AND status <> 'queued'` : sql``}
+          WHERE thread_id = ${threadId}
+            ${
+              forStop
+                ? // idleStopRun
+                  sql`AND status <> 'queued'
+                    AND NOT (status = 'cancelled'
+                      AND json_extract(payload_json, '$.startedAt') IS NULL
+                      AND json_extract(payload_json, '$.restartContinuationOfRunId') IS NULL)`
+                : sql``
+            }
           ORDER BY ordinal DESC
           LIMIT 1
         )

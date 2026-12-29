@@ -46,6 +46,7 @@ import {
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { pendingWorktreeSetupRun } from "@t3tools/shared/queueHold";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { idleStopRun } from "@t3tools/shared/threadConversation";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -853,19 +854,15 @@ export function presentRunStop(
   projection: Pick<ThreadStructure, "runs" | "turnItems">,
 ): RunStopPresentation | null {
   let active: ThreadStructure["runs"][number] | null = null;
-  let latest: ThreadStructure["runs"][number] | null = null;
   for (const candidate of projection.runs) {
-    // Queued follow-ups never ran, so they hold no Stop of their own.
-    if (candidate.status !== "queued" && candidate.ordinal > (latest?.ordinal ?? -1))
-      latest = candidate;
     if (
       INTERRUPTIBLE_RUN_STATUSES.has(candidate.status) &&
       candidate.ordinal > (active?.ordinal ?? -1)
     )
       active = candidate;
   }
-  const run = active ?? latest;
-  if (run === null) return null;
+  const run = active ?? idleStopRun(projection.runs);
+  if (run === undefined) return null;
   let request:
     | Extract<ThreadStructure["turnItems"][number], { type: "run_interrupt_request" }>
     | undefined;

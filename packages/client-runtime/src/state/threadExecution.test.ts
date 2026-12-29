@@ -525,6 +525,17 @@ describe("presentRunStop", () => {
 
   it.each([
     {
+      name: "an unanswered Stop behind a message removed since",
+      runs: [
+        run("run-worked", 1, "completed"),
+        { ...run("run-removed", 2, "cancelled"), startedAt: null },
+      ],
+      turnItems: [
+        { ...signal("run_interrupt_request", RunId.make("run-worked")), unresponsiveAt: now },
+      ],
+      state: "unresponsive",
+    },
+    {
       name: "a Stop the agent is winding down",
       runs: [running],
       turnItems: [request],
