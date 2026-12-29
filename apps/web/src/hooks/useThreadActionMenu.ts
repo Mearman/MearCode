@@ -94,6 +94,7 @@ export function useThreadActionMenu(input: {
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const {
     settleThread,
+    showSettleFailure,
     unsettleThread,
     snoozeThread,
     unsnoozeThread,
@@ -287,7 +288,7 @@ export function useThreadActionMenu(input: {
         }
         case "settle":
           if (settleAndAdvance(threadRef)) return;
-          await reportFailure(m(msg("Failed to settle thread")), () => settleThread(threadRef));
+          showSettleFailure(threadRef, await settleThread(threadRef));
           return;
         case "unsettle":
           await reportFailure(m(msg("Failed to un-settle thread")), () =>

@@ -5,6 +5,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { getThreadListOrderedSection } from "@t3tools/client-runtime/state/thread-list";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
+import { settleBusyOffer, settleQuestion } from "@t3tools/client-runtime/state/thread-settle";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import * as Cause from "effect/Cause";
@@ -146,6 +147,21 @@ function liveThread(thread: EnvironmentThreadShell): EnvironmentThreadShell {
   );
 }
 
+/** Asks before a settle ends running work. */
+async function confirmSettle(threads: ReadonlyArray<EnvironmentThreadShell>, m: M) {
+  const question = settleQuestion(threads, m);
+  if (question === null) return true;
+  return new Promise<boolean>((resolve) => {
+    void Dialog.confirm({
+      ...question,
+      confirmText: m(msg({ context: "verb, confirms settling a thread" })`Settle`),
+      destructive: true,
+      onConfirm: () => resolve(true),
+      onCancel: () => resolve(false),
+    });
+  });
+}
+
 function useThreadActionExecutor(
   onCompleted?: (action: ThreadListAction, thread: EnvironmentThreadShell) => void,
 ) {
@@ -155,6 +171,21 @@ function useThreadActionExecutor(
   const deleteMutation = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const settleMutation = useAtomCommand(threadEnvironment.settle, { reportFailure: false });
   const unsettleMutation = useAtomCommand(threadEnvironment.unsettle, { reportFailure: false });
+  const settleWhenFinishedMutation = useAtomCommand(threadEnvironment.setSettleWhenFinished, {
+    reportFailure: false,
+  });
+  const settleWhenFinished = async (thread: EnvironmentThreadShell, stop: boolean) => {
+    const result = await settleWhenFinishedMutation({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, enabled: true, stop },
+    });
+    if (result._tag === "Failure") {
+      Dialog.alert(
+        actionFailureTitle(m, "settle"),
+        actionFailureMessage("settle", result.cause, m),
+      );
+    }
+  };
   const latestPendingActions = useRef(new Map<string, { readonly action: ThreadListAction }>());
 
   const executeAction = async (
@@ -229,7 +260,32 @@ function useThreadActionExecutor(
         (result) => result._tag === "Success",
       );
       if (result._tag === "Failure") {
-        Dialog.alert(actionFailureTitle(m, action), actionFailureMessage(action, result.cause, m));
+        const title = actionFailureTitle(m, action);
+        const message = actionFailureMessage(action, result.cause, m);
+        const offer =
+          action === "settle"
+            ? settleBusyOffer(
+                Cause.squash(result.cause),
+                appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)
+                  ?.environment.capabilities,
+                m,
+              )
+            : null;
+        if (offer === null) Dialog.alert(title, message);
+        else {
+          Dialog.alert(title, `${message} ${offer.note}`, [
+            {
+              text: offer.labels.finish,
+              onPress: () => void settleWhenFinished(thread, false),
+            },
+            {
+              text: offer.labels.stop,
+              style: "destructive",
+              onPress: () => void settleWhenFinished(thread, true),
+            },
+            { text: m(msg("Cancel")), style: "cancel" },
+          ]);
+        }
         return false;
       }
       onSucceeded?.(result.value);
@@ -479,6 +535,7 @@ export function useThreadListActions(): {
     });
   };
   const settleThread = async (thread: EnvironmentThreadShell) => {
+    if (!(await confirmSettle([thread], m))) return false;
     const key = scopedThreadKey(thread.environmentId, thread.id);
     const plan = ThreadUndo.planThreadUndo("settle", thread);
     const sequence = ThreadUndo.nextSequence();
@@ -1010,6 +1067,7 @@ export function useThreadListActions(): {
       }
       eligible.push(thread);
     }
+    if (!(await confirmSettle(eligible, m))) return 0;
     if (eligible.length > 0) selectionHaptic();
     const sequence = ThreadUndo.nextSequence();
     const succeeded: {
