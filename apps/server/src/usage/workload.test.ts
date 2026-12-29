@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import {
-  ProviderInstanceConfigs,
+  ProviderInstanceConfigMap,
   ProviderInstanceConfig,
   WorkloadHeaders,
 } from "@t3tools/contracts/providerInstance";
@@ -71,15 +71,15 @@ it("refuses a second allocator configured through an alias of the same source ac
     quota: { ...quota, reserveOwner },
   });
   expect(
-    Schema.is(ProviderInstanceConfigs)({ first: instance("proxy"), alias: instance("instance") }),
+    Schema.is(ProviderInstanceConfigMap)({ first: instance("proxy"), alias: instance("instance") }),
   ).toBe(false);
   expect(
-    Schema.is(ProviderInstanceConfigs)({
+    Schema.is(ProviderInstanceConfigMap)({
       first: instance("instance"),
       alias: instance("instance"),
     }),
   ).toBe(false);
   expect(
-    Schema.is(ProviderInstanceConfigs)({ first: instance("proxy"), alias: instance("proxy") }),
+    Schema.is(ProviderInstanceConfigMap)({ first: instance("proxy"), alias: instance("proxy") }),
   ).toBe(true);
 });

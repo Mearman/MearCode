@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  SCAN_CACHE_FILE_NAME,
+  LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES,
   decodeScanCache,
   makeScanCacheWriter,
   scanCacheBase,
@@ -474,4 +476,17 @@ describe("scan cache round trip", () => {
       decodeScanCache({ version: 999, models: [], sessions: [], files: {} }, TEST_FORMAT_MAP).size,
     ).toBe(0);
   });
+});
+
+it("stores repository labels separately from shared message copies and v23 servers", () => {
+  const files = cacheWith([
+    ["/original", 100, [record({ repo: "org/first" })]],
+    ["/fork", 200, [record({ repo: "org/second", sessionId: "session-b" })]],
+  ]);
+  const encoded = parse(makeScanCacheWriter()(files, {}));
+  expect(SCAN_CACHE_FILE_NAME).toBe(`usage-scan-cache-v${encoded.version}.json`);
+  expect(LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES).toContain("usage-scan-cache-v23.json");
+  const restored = decodeScanCache(encoded, TEST_FORMAT_MAP);
+  expect(restored.get("/original")?.records[0]?.repo).toBe("org/first");
+  expect(restored.get("/fork")?.records[0]?.repo).toBe("org/second");
 });
