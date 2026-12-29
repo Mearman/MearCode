@@ -6,10 +6,7 @@ import type { ModelCapabilities, ProviderOptionSelection } from "@t3tools/contra
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import type {
-  ServerConfig,
-  ServerProviderModelProgramBadge,
-} from "@t3tools/contracts/server";
+import type { ServerConfig, ServerProviderModelProgramBadge } from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 

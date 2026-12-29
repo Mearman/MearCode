@@ -1109,10 +1109,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
 
   // First-party account fields cannot verify custom endpoint credentials.
   const settingsEnv = yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment);
-  const { probeEnv: launchProbeEnv } = yield* readClaudeLaunchArgProbeSettings(
-    claudeSettings,
-    cwd,
-  );
+  const { probeEnv: launchProbeEnv } = yield* readClaudeLaunchArgProbeSettings(claudeSettings, cwd);
   const baseUrl =
     capabilities.settingsBaseUrl ??
     launchProbeEnv.ANTHROPIC_BASE_URL ??

@@ -479,9 +479,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             </SharedTooltipTrigger>
           )}
           {props.triggerSuffix}
-          {selectedModel?.programBadge &&
-          !selectedEntries &&
-          props.triggerLabel === undefined ? (
+          {selectedModel?.programBadge && !selectedEntries && props.triggerLabel === undefined ? (
             <Badge
               variant="outline"
               size="sm"

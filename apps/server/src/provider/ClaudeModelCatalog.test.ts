@@ -634,7 +634,7 @@ describe("Claude model catalog", () => {
       1_000_000,
     );
 
-    const reported = claudeReportedModels(catalog, [], [
+    const reportedInput = [
       {
         value: "claude-synthetic-next-cvp",
         resolvedModel: "claude-synthetic-next",
@@ -647,7 +647,8 @@ describe("Claude model catalog", () => {
         displayName: "",
         description: "",
       },
-    ]);
+    ];
+    const reported = claudeReportedModels(catalog, [], reportedInput);
     assert.isTrue(reported.hasNonCatalogModels);
     assert.deepStrictEqual(
       reported.models.map((m) => [m.slug, m.name]),
@@ -656,14 +657,12 @@ describe("Claude model catalog", () => {
         ["claude-synthetic-next-non-cvp", "Claude Synthetic Next (Non-CVP)"],
       ],
     );
-    assert.deepStrictEqual(
-      reported.models[0]?.capabilities,
-      catalog.models[0]?.model.capabilities,
-    );
+    const baseModel = catalog.models[0]!.model;
+    assert.deepStrictEqual(reported.models[0]?.capabilities, baseModel.capabilities);
 
     const badged = applyClaudeProgramBadges(
       catalog,
-      [catalog.models[0]!.model, ...reported.models],
+      [baseModel, ...reported.models],
       new Map([["claude-synthetic-next", { label: "CVP: Defense Access", shortLabel: "CVP" }]]),
     );
     assert.deepStrictEqual(badged[0]?.programBadge, {
