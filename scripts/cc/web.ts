@@ -55,7 +55,7 @@ const outcome = async (id: string) => { await until(async () => /RESULT /.test((
 
 if (desktop) await section("339 desktop", async () => {
   await btn("Start without an agent").click({ timeout: 60_000 }); await sleep(5000); await cap(page, "desktop-started");
-  await page.keyboard.press("Control+,"); await sleep(2500); await cap(page, "desktop-settings"); await page.getByRole("button", { name: /^Connections|^Environments/ }).first().click().catch(() => {}); await sleep(1500); await addMachine(page, A, "");
+  await page.evaluate(() => { location.hash = "#/settings/connections"; }); await sleep(2500); await cap(page, "desktop-settings"); await addMachine(page, A, "");
 });
 await section(`339 waiting requests ${KIND}`, async () => {
   const question = await launch("A question waits", "Go. [[chk:question]]", { wait: false }); const approval = await launch("An approval waits", "Go. [[chk:approval-long]]", { wait: false, mode: "approval-required" }); const secret = await launch("A secret waits", "Go. [[chk:secret]]", { wait: false }); const link = await launch("A link waits", "Go. [[chk:link]]", { wait: false });
@@ -91,10 +91,13 @@ await section("339 the rest", async () => {
 });
 await section("339 model picked before sync", async () => {
   const id = await launch("Answered on another model", "Go. [[chk:question]]", { wait: false }); await asked(id);
-  // Only Muse asks without waiting. The stored request is marked as such, and its turn is ended.
-  const mark = () => A.db((db) => db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE '%runtime_requests'").all().map((table: any) => db.prepare(`UPDATE ${table.name} SET payload_json = json_set(payload_json, '$.blocking', json('false')) WHERE thread_id = ?`).run(id).changes));
-  const row = A.db((db) => db.prepare("SELECT * FROM orchestration_v2_projection_runtime_requests WHERE thread_id = ?").get(id) as any); await A.interrupt(id).catch((error) => console.log("INTERRUPT", String(error).slice(0, 200))); await sleep(3000);
-  A.db((db) => db.prepare("UPDATE orchestration_v2_projection_runtime_requests SET status = ?, resolved_at = NULL, payload_json = ? WHERE runtime_request_id = ?").run(row.status, row.payload_json, row.runtime_request_id)); console.log("MARKED", JSON.stringify(mark())); await A.stop(); await A.start(); await sleep(4000); const left = await pendingOf(id); console.log("STILL OPEN", left.length, JSON.stringify(await A.runs(id)));
+  // Only Muse asks without waiting. The stored question is written the way Muse's is, and outlives its turn.
+  const TABLES = ["orchestration_v2_projection_runtime_requests", "orchestration_v2_projection_turn_items"];
+  const kept = A.db((db) => TABLES.map((table) => db.prepare(`SELECT rowid, * FROM ${table} WHERE thread_id = ?`).all(id).filter((row: any) => table.endsWith("requests") || JSON.parse(row.payload_json).type === "user_input_request"))) as any[][];
+  for (const row of kept[0]!) row.payload_json = JSON.stringify({ ...JSON.parse(row.payload_json), blocking: false, responseCapability: { type: "message" } });
+  await A.interrupt(id).catch((error) => console.log("INTERRUPT", String(error).slice(0, 200))); await sleep(4000);
+  A.db((db) => TABLES.forEach((table, index) => { for (const { rowid, ...row } of kept[index]!) { const names = Object.keys(row); db.prepare(`UPDATE ${table} SET ${names.map((name) => `${name} = ?`).join(", ")} WHERE rowid = ?`).run(...names.map((name) => row[name]), rowid); } }));
+  await sleep(1000); const left = await pendingOf(id); console.log("STILL OPEN", left.length, JSON.stringify(await A.runs(id)));
   if (left.length === 0) return check("339 web: a model picked before the thread syncs is the one the answer runs with", false, "could not be set up: the question ended with its turn, as only Muse leaves one open");
   on("hold-thread"); await anew(); await open(page, id); await sees(/Which option should I use/); await page.locator('[data-testid*="model-picker"], button[aria-label*="model" i]').first().click(); await sleep(1000); await cap(page, "339-model-picker"); await page.getByText("Second Bot").first().click(); await sleep(800); await page.getByRole("option").first().click().catch(() => {}); await cap(page, "339-model-picked");
   await page.locator("button[aria-pressed]").filter({ hasText: "First" }).first().click(); await until(async () => (await A.view(id)).runs.length > 1); check("339 web: a model picked before the thread syncs is the one the answer runs with", (await A.view(id)).runs.at(-1).providerInstanceId === "evalbot_two", (await A.view(id)).runs.map((r: any) => [r.status, r.providerInstanceId]));

@@ -1,13 +1,18 @@
 {
-  "android": [
+  "android": [],
+  "web": [
     {
-      "app": "expo",
-      "name": "300c",
-      "only": "^300 queue",
-      "build": "52411677740"
+      "name": "339c",
+      "dist": "now",
+      "only": "^339 model"
+    },
+    {
+      "name": "desktop2",
+      "dist": "",
+      "only": "^339",
+      "desktop": true
     }
   ],
-  "web": [],
   "dist": [],
   "ios": []
 }
