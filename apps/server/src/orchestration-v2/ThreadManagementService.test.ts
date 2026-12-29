@@ -2291,6 +2291,97 @@ it.effect("forceStopThread holds the checkpoint only while it still has an agent
   }).pipe(Effect.provide(layer));
 });
 
+it.effect.each([
+  { kind: "subagent", table: "orchestration_v2_projection_subagents", payload: "{}" },
+  { kind: "subagent", table: "orchestration_v2_projection_subagents", payload: "{broken" },
+  { kind: "tool", table: "orchestration_v2_projection_turn_items", payload: "{}" },
+  { kind: "tool", table: "orchestration_v2_projection_turn_items", payload: "{broken" },
+])("forceStopThread kills past an unreadable $kind stored as $payload", ({ table, payload }) => {
+  const threadId = ThreadId.make("thread:force-stop-unreadable");
+  let kills = 0;
+  const layer = makeLayer({
+    agentScope: Layer.succeed(AgentScope, {
+      ...AgentScope.defaultValue(),
+      kill: () => Effect.sync(() => ++kills > 0),
+    }),
+  });
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId: ProjectId.make("project:force-stop-unreadable"),
+      title: "Force stop",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { run, now } = yield* startRunningTurn(threadId);
+    const subagentId = NodeId.make("node:unreadable");
+    const task = {
+      origin: "provider_native" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: run.providerInstanceId,
+      childThreadId: null,
+      prompt: "Look",
+      title: "Look",
+      model: null,
+      status: "running" as const,
+      result: null,
+    };
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${threadId}:task`),
+          type: "subagent.updated",
+          threadId,
+          runId: run.id,
+          nodeId: subagentId,
+          occurredAt: now,
+          payload: {
+            ...task,
+            id: subagentId,
+            threadId,
+            runId: run.id,
+            parentNodeId: run.rootNodeId!,
+            providerThreadId: null,
+            createdBy: "agent",
+            nativeTaskRef: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+          },
+        },
+        turnItemUpdatedEvent(
+          `${threadId}:task-item`,
+          makeTurnItem(threadId, TurnItemId.make("item:unreadable"), now, {
+            ...task,
+            type: "subagent",
+            subagentId,
+            runId: run.id,
+            nodeId: subagentId,
+          }),
+        ),
+      ],
+    });
+    yield* sql`UPDATE ${sql(table)} SET payload_json = ${payload}
+      WHERE thread_id = ${threadId} AND status = 'running'`;
+
+    expect((yield* threads.forceStopThread({ threadId })).outcome).toBe("killed");
+    expect(kills).toBe(1);
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    expect(runs.find((candidate) => candidate.id === run.id)?.status).toBe("interrupted");
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect("forceStopThread is recorded as a Stop, and the settle after another Stop is not", () => {
   const threadId = ThreadId.make("thread:force-stop-recorded");
   return Effect.gen(function* () {

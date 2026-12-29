@@ -1,3 +1,5 @@
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
+import { isUnreadable, readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, WorktreeSubmodules } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
@@ -86,7 +88,8 @@ export function shouldShowComposerContextStrip(input: {
   isDraftHeroState: boolean;
   persistInActiveThreads: boolean;
   hasActiveProject: boolean;
-  workspaceModesOffered: boolean;
+  /** Whether there is a workspace mode or a branch to choose. */
+  branchControlsOffered: boolean;
   showEnvironmentIndicator: boolean;
 }): boolean {
   // A new thread always shows the strip, since it names the permissions the first send uses.
@@ -94,7 +97,7 @@ export function shouldShowComposerContextStrip(input: {
     input.hasActiveProject &&
     (input.isDraftHeroState ||
       (input.persistInActiveThreads &&
-        (input.workspaceModesOffered || input.showEnvironmentIndicator)))
+        (input.branchControlsOffered || input.showEnvironmentIndicator)))
   );
 }
 
@@ -134,12 +137,30 @@ export function resolveLockedWorkspaceLabel(
   activeWorktreePath: string | null,
   effectiveEnvMode: EnvMode,
   resolve: MessageResolver = mSource,
+  isFolderReadable = true,
 ): string {
-  if (activeWorktreePath)
-    return activeWorktreePath.split(/[\\/]/).findLast(Boolean) ?? resolve(msg("Worktree"));
+  if (activeWorktreePath) {
+    const name = isFolderReadable && activeWorktreePath.split(/[\\/]/).findLast(Boolean);
+    return name || resolve(msg("Worktree"));
+  }
   return effectiveEnvMode === "worktree"
     ? resolveEnvModeLabel("worktree", resolve)
     : resolve(msg("Local checkout"));
+}
+
+/** The folder to show or copy, or null when it does not exist yet or cannot be read. */
+export function resolveShownWorkspacePath(input: {
+  forceNewWorktree: boolean;
+  effectiveEnvMode: EnvMode;
+  activeWorktreePath: string | null;
+  workspaceRoot: string | undefined;
+  isFolderReadable: boolean;
+}): string | undefined | null {
+  const { activeWorktreePath } = input;
+  const isPlanned = input.effectiveEnvMode === "worktree" && !activeWorktreePath;
+  if (input.forceNewWorktree || isPlanned || !input.isFolderReadable) return null;
+  const folder = activeWorktreePath ?? input.workspaceRoot;
+  return folder && isInUnreadableFolder(folder) ? null : folder;
 }
 
 export interface PreviousWorktreeSeed {
@@ -153,6 +174,7 @@ export function resolvePreviousWorktreeSeed(input: {
     worktreePath: string | null;
     updatedAt: string;
     archivedAt?: string | null;
+    unreadableFields?: ReadonlyArray<string> | undefined;
   }>;
   currentWorktreePath: string | null;
 }): PreviousWorktreeSeed | null {
@@ -160,6 +182,7 @@ export function resolvePreviousWorktreeSeed(input: {
   for (const thread of input.threads) {
     if (
       !thread.worktreePath ||
+      isUnreadable(thread, "worktreePath") ||
       thread.worktreePath === input.currentWorktreePath ||
       (thread.archivedAt ?? null) !== null
     ) {
@@ -171,7 +194,7 @@ export function resolvePreviousWorktreeSeed(input: {
     }
     if (latest === null || updatedAt > latest.updatedAt) {
       latest = {
-        branch: thread.branch,
+        branch: readableThreadPlace(thread).branch,
         worktreePath: thread.worktreePath,
         updatedAt,
       };
@@ -392,6 +415,34 @@ export function resolveBranchSelectionTarget(input: {
     nextWorktreePath,
     reuseExistingWorktree: false,
     staysInActiveCheckout: nextWorktreePath === activeWorktreePath,
+  };
+}
+
+/**
+ * What picking a branch does to a thread. One whose folder could not be read always moves, so the
+ * server is asked before Git changes the project's checkout, and never moves back to a stand-in.
+ */
+export function planBranchPick(
+  input: Omit<Parameters<typeof resolveBranchSelectionTarget>[0], "activeWorktreePath"> & {
+    thread: Parameters<typeof readableThreadPlace>[0];
+  },
+) {
+  const { thread, ...pick } = input;
+  const readable = readableThreadPlace(thread);
+  const target = resolveBranchSelectionTarget({
+    ...pick,
+    activeWorktreePath: readable.worktreePath,
+  });
+  const movesThread = target.nextWorktreePath !== thread.worktreePath;
+  return {
+    ...target,
+    staysInActiveCheckout: target.staysInActiveCheckout && !movesThread,
+    movesThread,
+    /** Where the thread goes if Git refuses the switch. */
+    returnTo:
+      readable.worktreePath === thread.worktreePath
+        ? readable
+        : { branch: null, worktreePath: target.nextWorktreePath },
   };
 }
 

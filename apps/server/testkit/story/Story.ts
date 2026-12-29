@@ -35,6 +35,7 @@ export const Story = {
   updateSettings: Step.updateSettings,
   failWrites: Step.failWrites,
   changeModeUnrecorded: Step.changeModeUnrecorded,
+  damage: Step.damage,
   advance: Step.advance,
   reconcile: Step.reconcile,
   runningTurn: Step.runningTurn,

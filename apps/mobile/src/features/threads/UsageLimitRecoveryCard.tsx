@@ -1,6 +1,7 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { threadCanRunAgain } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   limitRecoveryOwnsSnooze,
@@ -25,6 +26,7 @@ import { RecoveryAction } from "./RecoveryAction";
 import { RunRecoveryActions } from "./RunLivenessCard";
 import { useDeadlinePassed, useNowAfter } from "../../lib/clock";
 import { notifyClipboardWriteStart } from "../../lib/clipboardWriteObserver";
+import { useProject } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -63,6 +65,8 @@ export function UsageLimitRecoveryCard({
       ? thread.snoozedUntil
       : resetAt;
   const displayPassed = useDeadlinePassed(displayAt === null ? null : Date.parse(displayAt));
+  const project = useProject({ environmentId, projectId: thread.projectId });
+  const canRunAgain = threadCanRunAgain(thread, project?.workspaceRoot ?? null);
   const [copied, setCopied] = useState(false);
   const [actionPending, setActionPending] = useState(false);
   const code = thread.runtime?.lastErrorCode;
@@ -214,17 +218,19 @@ export function UsageLimitRecoveryCard({
             ) : null}
             {canSchedule ? (
               <>
-                <RecoveryAction
-                  label={
-                    scheduled
-                      ? gt`Cancel auto-resume`
-                      : resetPassed
-                        ? gt`Resume now`
-                        : gt`Resume at reset`
-                  }
-                  disabled={pending}
-                  onPress={() => void toggle("resume")}
-                />
+                {scheduled || canRunAgain ? (
+                  <RecoveryAction
+                    label={
+                      scheduled
+                        ? gt`Cancel auto-resume`
+                        : resetPassed
+                          ? gt`Resume now`
+                          : gt`Resume at reset`
+                    }
+                    disabled={pending}
+                    onPress={() => void toggle("resume")}
+                  />
+                ) : null}
                 <RecoveryAction
                   label={snoozed ? gt`Wake now` : gt`Snooze until reset`}
                   disabled={pending || (!snoozed && resetPassed)}

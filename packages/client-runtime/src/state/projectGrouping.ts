@@ -1,3 +1,4 @@
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import { scopedProjectKey, scopeProjectRef } from "../environment/scoped.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -143,26 +144,28 @@ export function derivePhysicalProjectKeyFromPath(environmentId: string, cwd: str
   return `${environmentId}:${normalizeProjectPathForComparison(cwd)}`;
 }
 
+/** Projects in one folder share a key. One whose folder cannot be read may be in any, so it has its own. */
 export function derivePhysicalProjectKey(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+  project: Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot">,
 ): string {
+  if (isInUnreadableFolder(project.workspaceRoot)) return `${project.environmentId}:${project.id}`;
   return derivePhysicalProjectKeyFromPath(project.environmentId, project.workspaceRoot);
 }
 
 function deriveProjectGroupingOverrideKey(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+  project: Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot">,
 ): string {
   return derivePhysicalProjectKey(project);
 }
 
 export function getProjectOrderKey(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+  project: Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot">,
 ): string {
   return derivePhysicalProjectKey(project);
 }
 
 function resolveProjectGroupingMode(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+  project: Pick<EnvironmentProject, "environmentId" | "id" | "workspaceRoot">,
   settings: ProjectGroupingSettings,
 ): SidebarProjectGroupingMode {
   return (

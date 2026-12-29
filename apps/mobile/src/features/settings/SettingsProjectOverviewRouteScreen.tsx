@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useMessages, T, useGT, plural, part } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -457,7 +458,7 @@ function ProjectOverviewContent(props: {
                 </Text>
               ) : null}
               <Text className="text-sm leading-normal text-foreground-muted" selectable>
-                {member.workspaceRoot}
+                {shownFolder(member.workspaceRoot, m)}
               </Text>
               {props.members.length > 1 || props.hasOtherMembers ? (
                 <RemoveCheckoutAction
@@ -524,11 +525,12 @@ function RemoveCheckoutAction(props: {
   readonly onPress: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const canRemove = useEnvironmentScope(props.member.environmentId, AuthOrchestrationOperateScope);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt`Remove checkout ${{ path: props.member.workspaceRoot }}`}
+      accessibilityLabel={gt`Remove checkout ${{ path: shownFolder(props.member.workspaceRoot, m) }}`}
       disabled={props.disabled || !canRemove}
       onPress={props.onPress}
       className="self-start rounded-full border border-border bg-card px-3 py-1.5 disabled:opacity-40"

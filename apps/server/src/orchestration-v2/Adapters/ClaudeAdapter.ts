@@ -19895,9 +19895,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     ? {}
                     : { nativeMetadata }),
                   providerSessionId: input.providerSessionId,
+                  // Without a cursor nothing is removed, so a pin that an earlier rollback set still
+                  // keeps the turns that it removed out of the conversation.
                   nativeConversationHeadRef:
                     resumeSessionAt === null
-                      ? null
+                      ? providerThread.nativeConversationHeadRef
                       : {
                           driver: CLAUDE_PROVIDER,
                           nativeId: resumeSessionAt,

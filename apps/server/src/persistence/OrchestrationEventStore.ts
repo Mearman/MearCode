@@ -42,6 +42,7 @@ import {
   toPersistenceSqlError,
   type OrchestrationEventStoreError,
 } from "./Errors.ts";
+import { ReadingBuild } from "./ReadingBuild.ts";
 
 /** Projection metadata rows: events at or below the pruned-through sequence may be gone. */
 export const EVENT_LOG_PRUNED_THROUGH = "event-log-pruned-through";
@@ -134,7 +135,9 @@ export class OrchestrationEventStore extends Context.Service<
 
     /**
      * False when this log does not hold what the cursor's reader saw: the database was restored from
-     * a backup taken before it. A cursor without an id, from an older client, is trusted.
+     * a backup taken before it, or the reader got its rows from another build. That build can have
+     * read a stored row differently, and no event says so. A cursor without an id, from an older
+     * client, is trusted.
      */
     readonly holdsCursor: (cursor: {
       readonly sequence: number;
@@ -435,6 +438,7 @@ const makeEventStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const committedEvents = yield* PubSub.unbounded<ApplicationStoredEvent>();
   const shellChanges = makeShellChangeLog();
+  const buildSuffix = `:${yield* ReadingBuild}`;
   // Recorded before this run appends: a cursor from the previous run is good up to here, and one
   // from a run this database never recorded belongs to a history a restore dropped.
   const runs = yield* Effect.gen(function* () {
@@ -442,7 +446,7 @@ const makeEventStore = Effect.gen(function* () {
       INSERT INTO orchestration_v2_projection_metadata (
         projection_name, schema_version, last_sequence, updated_at
       )
-      SELECT ${EVENT_LOG_RUN_PREFIX} || lower(hex(randomblob(8))), 1,
+      SELECT ${EVENT_LOG_RUN_PREFIX} || lower(hex(randomblob(8))) || ${buildSuffix}, 1,
         COALESCE((SELECT MAX(sequence) FROM orchestration_events), 0),
         ${DateTime.formatIso(yield* DateTime.now)}
     `;
@@ -456,7 +460,11 @@ const makeEventStore = Effect.gen(function* () {
   }).pipe(sql.withTransaction, Effect.orDie);
   const eventLogId = runs.at(-1)!.id;
   const runEnds = new Map(
-    runs.map((run, index) => [run.id, runs[index + 1]?.startedAfter ?? Infinity] as const),
+    runs.flatMap((run, index) =>
+      run.id.endsWith(buildSuffix)
+        ? [[run.id, runs[index + 1]?.startedAfter ?? Infinity] as const]
+        : [],
+    ),
   );
   if (runs.length > RETAINED_EVENT_LOG_RUNS) {
     yield* sql`

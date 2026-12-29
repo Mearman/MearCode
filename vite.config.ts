@@ -824,6 +824,14 @@ export default defineConfig({
         rules: { "t3code/no-raw-resize-observer": "error" },
       },
       {
+        files: [
+          "apps/{web,mobile,mobile-nitro}/src/**/*.{ts,tsx}",
+          "packages/client-runtime/src/**/*.ts",
+        ],
+        excludeFiles: ["**/*.{test,spec,story}.{ts,tsx}", "**/*{F,f}ixtures.ts"],
+        rules: { "t3code/no-raw-folder-path": "error" },
+      },
+      {
         files: ["apps/web/src/**"],
         rules: { "shadcn/no-unknown-classes": "error" },
       },

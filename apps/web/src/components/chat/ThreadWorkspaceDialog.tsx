@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -45,6 +46,7 @@ export function MissingWorkspaceWarning({
   readonly checking: boolean;
   readonly onCheck: () => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   return (
     <div className="chat-content-lane py-3">
@@ -54,7 +56,7 @@ export function MissingWorkspaceWarning({
           <T>Workspace folder missing</T>
         </AlertTitle>
         <AlertDescription>
-          <code className="break-all">{path}</code>
+          <code className="break-all">{shownFolder(path, m)}</code>
           <div className="flex flex-wrap gap-1.5">
             {canMove ? (
               <>

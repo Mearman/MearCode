@@ -221,6 +221,8 @@ export interface EnvironmentThreadShell {
   readonly interactionMode: OrchestrationV2ThreadShell["interactionMode"];
   readonly branch: string | null;
   readonly worktreePath: string | null;
+  /** The fields that hold a stand-in, since the server could not read what they were. */
+  readonly unreadableFields?: OrchestrationV2ThreadShell["unreadableFields"];
   readonly lineage: OrchestrationV2ThreadShell["lineage"];
   readonly forkedFrom: OrchestrationV2ThreadShell["forkedFrom"];
   readonly linkOrigin: OrchestrationV2ThreadShell["linkOrigin"] | null;
@@ -416,6 +418,7 @@ export function presentThreadShell(
     interactionMode: thread.interactionMode,
     branch: thread.branch,
     worktreePath: thread.worktreePath,
+    unreadableFields: thread.unreadableFields,
     pullRequests,
     linkedPullRequest: thread.linkedPullRequest ?? null,
     branchPullRequest:

@@ -82,6 +82,7 @@ import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import { UNREADABLE_FOLDER_REFUSAL, UNREADABLE_WORKTREE_PATH } from "./ThreadRow.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -690,6 +691,8 @@ const make = Effect.gen(function* () {
     const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
     for (const binding of bindings) {
       if (binding.threadId === owner) continue;
+      // It may be this checkout.
+      if (binding.worktreePath === null) return true;
       if (isWithinRoot(path, yield* realPath(binding.worktreePath), checkoutRoot)) return true;
     }
     return false;
@@ -1699,6 +1702,17 @@ const make = Effect.gen(function* () {
         }
       }
 
+      // Ahead of the thread and the message that a launch stores before it prepares the folder.
+      if (
+        input.workspaceStrategy.type === "existing_worktree" &&
+        input.workspaceStrategy.worktreePath === UNREADABLE_WORKTREE_PATH
+      ) {
+        return yield* mapError(
+          input,
+          "provision-worktree",
+          candidateThreadId,
+        )(UNREADABLE_FOLDER_REFUSAL);
+      }
       if (input.reuseExistingThread === true && Option.isNone(launchReceipt)) {
         yield* validateReusableThread(input, candidateThreadId);
       }

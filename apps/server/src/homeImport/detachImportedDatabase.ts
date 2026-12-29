@@ -471,7 +471,7 @@ const detachCheckpoints = Effect.fn("homeImport.detachCheckpoints")(function* (
   const sessions = yield* sql<{ cwd: string }>`
     SELECT DISTINCT json_extract(payload_json, '$.cwd') AS cwd
     FROM orchestration_v2_projection_provider_sessions
-    WHERE json_extract(payload_json, '$.cwd') IS NOT NULL`;
+    WHERE json_type(payload_json, '$.cwd') = 'text'`;
   for (const { cwd } of sessions) {
     if (!source.inside(cwd)) continue;
     yield* sql`

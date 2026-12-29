@@ -729,6 +729,7 @@ export interface ThreadManagementServiceShape {
   >;
   readonly getThreadEventSequence: Orchestrator.OrchestratorV2["Service"]["getThreadEventSequence"];
   readonly recoverDelegatedTask: Orchestrator.OrchestratorV2["Service"]["recoverDelegatedTask"];
+  readonly withHealing: Orchestrator.OrchestratorV2["Service"]["withHealing"];
   readonly noteContinuationRefused: Orchestrator.OrchestratorV2["Service"]["noteContinuationRefused"];
   readonly settleRestartContinuation: Orchestrator.OrchestratorV2["Service"]["settleRestartContinuation"];
   readonly cancelDelegatedTask: Orchestrator.OrchestratorV2["Service"]["cancelDelegatedTask"];
@@ -2533,7 +2534,7 @@ const make = Effect.gen(function* () {
   )(
     function* (input) {
       // Under the thread lock no new run can be created between the check and the kill.
-      const { killed, sessionsEnded } = yield* threadDispatch.withLock(
+      const stop = threadDispatch.withLock(
         input.threadId,
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
@@ -2709,6 +2710,8 @@ const make = Effect.gen(function* () {
           );
         }),
       );
+      // Nothing heals under the lock, so a record that cannot be read ends the stop before its kill.
+      const { killed, sessionsEnded } = yield* orchestrator.withHealing(input.threadId, stop);
       const { shared, releasing, sharedWithThreadIds } = yield* Fiber.join(sessionsEnded);
       return {
         outcome: killed ? "killed" : shared ? "shared" : releasing ? "releasing" : "released",
@@ -3262,6 +3265,7 @@ const make = Effect.gen(function* () {
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
+    withHealing: orchestrator.withHealing,
     noteContinuationRefused: orchestrator.noteContinuationRefused,
     settleRestartContinuation: orchestrator.settleRestartContinuation,
     cancelDelegatedTask: orchestrator.cancelDelegatedTask,

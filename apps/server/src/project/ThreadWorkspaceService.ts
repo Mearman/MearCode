@@ -1,5 +1,9 @@
 import { CommandId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  blockingUnreadableFields,
+  canSetUnreadableFields,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import type { ThreadWorkspaceDestination } from "@t3tools/contracts/rpc";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -20,6 +24,7 @@ import {
 } from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { describeBlockingFields } from "../orchestration-v2/ThreadRow.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { isUnreachableFolder } from "../workspace/WorkspacePaths.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
@@ -130,6 +135,12 @@ const make = Effect.gen(function* () {
     }
 
     for (const candidate of moveSet.values()) {
+      const unreadable = blockingUnreadableFields(candidate);
+      if (unreadable.length > 0) {
+        return yield* new ThreadWorkspaceError({
+          reason: `This version cannot read some settings of "${candidate.title}": ${describeBlockingFields(unreadable)}. Set them again first.`,
+        });
+      }
       const records = yield* threads
         .getThreadRecords(candidate.id, ["runs", "runtimeRequests"], UNFINISHED_WORK_RECORD_FILTER)
         .pipe(Effect.mapError(fail(`Could not read "${candidate.title}".`)));
@@ -206,6 +217,12 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new ThreadWorkspaceError({
           reason: "This thread cannot change workspace.",
+        });
+      }
+      // Ahead of the folders and projects that a move can make before its command is refused.
+      if (!canSetUnreadableFields(thread)) {
+        return yield* new ThreadWorkspaceError({
+          reason: "This version cannot read what this thread is allowed to do.",
         });
       }
       if (thread.lineage.sideChat && (target.type === "project" || target.type === "scratch")) {

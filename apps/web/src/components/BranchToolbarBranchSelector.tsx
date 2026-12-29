@@ -4,6 +4,7 @@ import { ComposerContextLabel } from "./ComposerContextLabel";
 import { useRightPanelStore } from "../rightPanelStore";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -65,7 +66,7 @@ import {
   isWorktreeChangeBlocked,
   resolveBranchTriggerLabel,
   resolveBranchToolbarPrBranch,
-  resolveBranchSelectionTarget,
+  planBranchPick,
   resolveBranchToolbarValue,
   resolveConfirmedSelectedRef,
   resolveDefaultWorktreeBaseBranch,
@@ -193,7 +194,15 @@ export function BranchToolbarBranchSelector({
       ? serverThread.worktreePath
       : (draftThread?.worktreePath ?? null);
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
-  const branchCwd = activeWorktreePath ?? activeProjectCwd;
+  // A folder that could not be read has no branches to list, and none can be made in it.
+  const readablePlace = serverThread ? readableThreadPlace(serverThread) : null;
+  const isPlaceReadable =
+    readablePlace === null || readablePlace.worktreePath === activeWorktreePath || forceNewWorktree;
+  const shownThreadBranch =
+    readablePlace !== null && activeThreadBranch === serverThread?.branch
+      ? readablePlace.branch
+      : activeThreadBranch;
+  const branchCwd = (isPlaceReadable ? activeWorktreePath : null) ?? activeProjectCwd;
   const hasServerThread = serverThread !== null;
   const canUpdateThreadBranch = !hasServerThread || canOperateThread;
   const canChangeThreadBranch = canWriteSourceControl && canUpdateThreadBranch;
@@ -337,6 +346,11 @@ export function BranchToolbarBranchSelector({
   const prReference = parsePullRequestReference(trimmedBranchQuery);
   const isSelectingWorktreeBase =
     effectiveEnvMode === "worktree" && !envLocked && !activeWorktreePath;
+  const shownThread = {
+    branch: activeThreadBranch,
+    worktreePath: activeWorktreePath,
+    unreadableFields: serverThread?.unreadableFields,
+  };
   const isWorktreeChangeBlockedForRef = (refName: VcsRef) =>
     activeProjectCwd !== null &&
     isWorktreeChangeBlocked({
@@ -344,10 +358,10 @@ export function BranchToolbarBranchSelector({
       currentWorktreePath: serverThread ? serverThread.worktreePath : activeWorktreePath,
       nextWorktreePath: isSelectingWorktreeBase
         ? null
-        : resolveBranchSelectionTarget({
+        : planBranchPick({
             activeProjectCwd,
             activeProjectCheckoutRoot,
-            activeWorktreePath,
+            thread: shownThread,
             refName,
           }).nextWorktreePath,
     });
@@ -356,7 +370,10 @@ export function BranchToolbarBranchSelector({
       ? `__checkout_pull_request__:${prReference}`
       : null;
   const canCreateBranch =
-    canChangeThreadBranch && !isSelectingWorktreeBase && trimmedBranchQuery.length > 0;
+    canChangeThreadBranch &&
+    isPlaceReadable &&
+    !isSelectingWorktreeBase &&
+    trimmedBranchQuery.length > 0;
   const newRefName = sanitizeNewRefName(trimmedBranchQuery);
   const hasExactBranchMatch = branchByName.has(newRefName);
   const createBranchItemValue = canCreateBranch
@@ -385,18 +402,20 @@ export function BranchToolbarBranchSelector({
   const isInitialBranchesLoadPending = branchRefState.isPending && branchRefState.data === null;
   const currentGitBranch = resolveCheckoutBranch(
     branchStatusQuery.data,
-    refs.find((refName) => refName.current)?.name ?? activeThreadBranch,
+    refs.find((refName) => refName.current)?.name ?? shownThreadBranch,
   );
   const sourceControlPresentation = getSourceControlPresentation(
     branchStatusQuery.data?.sourceControlProvider,
   );
   const SourceControlIcon = sourceControlPresentation.Icon;
-  const canonicalActiveBranch = resolveBranchToolbarValue({
-    envMode: effectiveEnvMode,
-    activeWorktreePath,
-    activeThreadBranch,
-    currentGitBranch,
-  });
+  const canonicalActiveBranch = isPlaceReadable
+    ? resolveBranchToolbarValue({
+        envMode: effectiveEnvMode,
+        activeWorktreePath,
+        activeThreadBranch: shownThreadBranch,
+        currentGitBranch,
+      })
+    : shownThreadBranch;
   const [branchHold, setBranchHold] = useState<BranchHold | null>(null);
   const branchHoldCurrent =
     branchHold !== null &&
@@ -570,10 +589,10 @@ export function BranchToolbarBranchSelector({
     // A later pick made while this one was confirming its worktree wins.
     if (!isCurrentPick()) return;
     latest = readLatestThreadState();
-    const selectionTarget = resolveBranchSelectionTarget({
+    const selectionTarget = planBranchPick({
       activeProjectCwd,
       activeProjectCheckoutRoot: projectCheckoutRoot,
-      activeWorktreePath: latest.worktreePath,
+      thread: latest,
       refName,
     });
 
@@ -605,8 +624,7 @@ export function BranchToolbarBranchSelector({
       pickerCheckouts.set(checkoutKey, null);
       // The server refuses a move that would end background work, so ask it before Git changes
       // the project's checkout, which other threads can share.
-      const movesThread =
-        hasServerThread && selectionTarget.nextWorktreePath !== latest.worktreePath;
+      const movesThread = hasServerThread && selectionTarget.movesThread;
       if (
         movesThread &&
         !(await moveServerThread(selectedBranchName, selectionTarget.nextWorktreePath))
@@ -659,7 +677,8 @@ export function BranchToolbarBranchSelector({
       setOptimisticBranch(previousBranch);
       reportSwitchFailure(checkoutResult);
       if (movesThread) {
-        await moveServerThread(latest.branch, latest.worktreePath, selectedBranchName);
+        const { branch, worktreePath } = selectionTarget.returnTo;
+        await moveServerThread(branch, worktreePath, selectedBranchName);
       }
     });
   };
@@ -812,7 +831,7 @@ export function BranchToolbarBranchSelector({
   );
 
   const branchPrBranch = resolveBranchToolbarPrBranch({
-    activeThreadBranch,
+    activeThreadBranch: shownThreadBranch,
     resolvedActiveBranch,
   });
   const detectedBranchPr = resolveDisplayedThreadPr({
@@ -921,10 +940,10 @@ export function BranchToolbarBranchSelector({
           (!canWriteSourceControl &&
             !isSelectingWorktreeBase &&
             (!activeProjectCwd ||
-              !resolveBranchSelectionTarget({
+              !planBranchPick({
                 activeProjectCwd,
                 activeProjectCheckoutRoot,
-                activeWorktreePath,
+                thread: shownThread,
                 refName,
               }).reuseExistingWorktree)) ||
           isWorktreeChangeBlockedForRef(refName)

@@ -2,6 +2,7 @@ import { FILESYSTEM_METADATA_BATCH_LIMIT } from "@t3tools/contracts/filesystem";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import { expandHomePath } from "@t3tools/shared/fileLinks";
+import { isUnreadable } from "./state/threadPlace.ts";
 import {
   isAbsolutePath,
   isNetworkPath,
@@ -411,7 +412,7 @@ export function agentDelegateWorktrees(
   reply: TimelineItemSource,
   exclude: ReadonlyArray<string>,
   environmentThreads: ReadonlyArray<
-    Pick<OrchestrationV2ThreadShell, "lineage" | "worktreePath" | "createdAt">
+    Pick<OrchestrationV2ThreadShell, "lineage" | "worktreePath" | "createdAt" | "unreadableFields">
   >,
 ): ReadonlyArray<string> {
   const replyItem = items.find(
@@ -431,6 +432,7 @@ export function agentDelegateWorktrees(
       return thread.lineage.relationshipToParent === "subagent" &&
         thread.lineage.parentThreadId === reply.sourceThreadId &&
         thread.worktreePath !== null &&
+        !isUnreadable(thread, "worktreePath") &&
         at <= repliedAt
         ? [{ path: thread.worktreePath, at }]
         : [];

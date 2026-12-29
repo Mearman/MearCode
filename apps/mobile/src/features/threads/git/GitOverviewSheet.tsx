@@ -10,6 +10,7 @@ import type { ThreadRepositorySection } from "@t3tools/client-runtime/state/thre
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
+import { readableThreadPlace, shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import { changeRequestTermKind } from "../../../lib/changeRequestTerm";
 import {
   CommonActions,
@@ -143,16 +144,16 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
   const listsRepositories = repository === undefined && selectedThreadProject !== null;
   const reachesTracked =
     projectRepositoryCount > 0 && (selectedThreadWorktreePath === null || taskFolder !== null);
+  const threadBranch = selectedThread && readableThreadPlace(selectedThread).branch;
   const currentBranchLabel =
     repository !== undefined
       ? repository.name
       : trackedRepositoryCount > 0
         ? // A task folder's plain project folder has no branch; its repositories are on the thread's.
-          ((taskFolder === null ? null : selectedThread?.branch) ??
+          ((taskFolder === null ? null : threadBranch) ??
           selectedThreadProject?.title ??
           gt`Repositories`)
-        : (resolveCheckoutBranch(gitStatus.data, selectedThread?.branch ?? null) ??
-          gt`Detached HEAD`);
+        : (resolveCheckoutBranch(gitStatus.data, threadBranch) ?? gt`Detached HEAD`);
   const currentStatusSummary =
     repository !== undefined
       ? gitStatus.data?.isRepo
@@ -175,7 +176,16 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
               },
             )}`
           : statusSummary(gitStatus.data, m);
-  const currentWorktreePath = repository === undefined ? selectedThreadWorktreePath : null;
+  const currentWorktreePath =
+    repository === undefined
+      ? shownThreadFolder(
+          {
+            worktreePath: selectedThreadWorktreePath,
+            unreadableFields: selectedThread?.unreadableFields,
+          },
+          null,
+        )
+      : null;
   const gitOperationLabel = gitState.gitOperationLabel;
   const busy = gitOperationLabel !== null;
   const hasPrimaryRemote = gitStatus.data?.hasPrimaryRemote ?? false;

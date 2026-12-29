@@ -23,6 +23,7 @@ import {
 import { ThreadHandoffError, type PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ThreadHandoffOption, ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1260,18 +1261,34 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       ));
     // The move would refuse it once accepted, so no destination is offered.
+    if (cwd !== undefined && isInUnreadableFolder(cwd)) {
+      return { stays: new HandoffGit.HandoffNotARepositoryError({ cwd }).message, scratch: false };
+    }
     const notGit = cwd !== undefined && !(yield* git.canPack(cwd));
     const scratch =
       notGit &&
       thread.worktreePath !== null &&
       (yield* managedFolders.isScratchProject(thread.projectId));
-    return { notGit, scratch };
+    return {
+      stays:
+        notGit && !scratch
+          ? "This thread's folder is not a Git repository with a commit, so it cannot move."
+          : null,
+      scratch,
+    };
   });
 
   const destinationFor = (
     thread: OrchestrationV2AppThread,
     link: PeerLinkSummary,
-    { notGit, scratch }: { readonly notGit: boolean; readonly scratch: boolean },
+    {
+      stays,
+      scratch,
+    }: {
+      /** Why the thread cannot leave this environment. */
+      readonly stays: string | null;
+      readonly scratch: boolean;
+    },
   ): Effect.Effect<ThreadHandoffOption> => {
     const destination = { environmentId: link.environmentId, label: link.label };
     if (link.status !== "reachable" || link.access === "read-only") {
@@ -1287,12 +1304,8 @@ const make = Effect.gen(function* () {
       });
     }
     if (scratch) return Effect.succeed({ ...destination, projectId: null, reason: null });
-    if (notGit) {
-      return Effect.succeed({
-        ...destination,
-        projectId: null,
-        reason: "This thread's folder is not a Git repository with a commit, so it cannot move.",
-      });
+    if (stays !== null) {
+      return Effect.succeed({ ...destination, projectId: null, reason: stays });
     }
     return inspectRemoteProject(scopeFor(thread), link.environmentId, thread.projectId).pipe(
       Effect.map((match) => ({ ...destination, ...match })),
@@ -1319,13 +1332,13 @@ const make = Effect.gen(function* () {
           (cause) => new ThreadHandoffError({ reason: "failed", message: cause.message, cause }),
         ),
       );
-      const { notGit, scratch } = yield* folderOf(records.thread);
+      const folder = yield* folderOf(records.thread);
       const options = yield* Effect.forEach(
         listed,
-        (link) => destinationFor(records.thread, link, { notGit, scratch }),
+        (link) => destinationFor(records.thread, link, folder),
         { concurrency: 4 },
       );
-      return { options, scratch };
+      return { options, scratch: folder.scratch };
     },
   );
 

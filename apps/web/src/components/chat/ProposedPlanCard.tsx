@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -175,7 +176,9 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             type: "error",
             title: gt`Could not save plan`,
             description:
-              error instanceof Error ? error.message : gt`An error occurred while saving.`,
+              error instanceof Error
+                ? (thrownErrorMessage(error, messages) ?? error.message)
+                : gt`An error occurred while saving.`,
           }),
         );
       }
@@ -314,6 +317,7 @@ function SavePlanToWorkspaceForm({
   onCancel: () => void;
   onSave: (path: string) => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const [savePath, setSavePath] = useState(initialPath);
   const savePathInputId = useId();
@@ -334,7 +338,7 @@ function SavePlanToWorkspaceForm({
             <T>
               Enter a path relative to{" "}
               <code>
-                <Var>{workspaceRoot}</Var>
+                <Var>{shownFolder(workspaceRoot, m)}</Var>
               </code>
               .
             </T>

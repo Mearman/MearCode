@@ -25,6 +25,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -35,7 +36,10 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
-import { isCheckpointRestoreIsolated } from "./CheckpointRestoreSafety.ts";
+import {
+  checkpointRestoreRefusal,
+  SHARED_WORKSPACE_RESTORE_MESSAGE,
+} from "./CheckpointRestoreSafety.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
@@ -83,7 +87,7 @@ const makeIsolationStoreLayer = () => {
   );
 };
 
-const checkIsolated = (
+const restoreRefusal = (
   thread: { readonly id: ThreadId; readonly worktreePath: string | null },
   scope: { readonly cwd: string },
   taskFolder: {
@@ -95,13 +99,16 @@ const checkIsolated = (
   } | null = null,
 ) =>
   Effect.gen(function* () {
-    return yield* isCheckpointRestoreIsolated(thread, scope, taskFolder, {
+    return yield* checkpointRestoreRefusal(thread, scope, taskFolder, {
       fileSystem: yield* FileSystem.FileSystem,
       path: yield* Path.Path,
       projections: yield* ProjectionStore.ProjectionStoreV2,
       projects: yield* ProjectStore.ProjectStoreV2,
     });
   });
+
+const checkIsolated = (...args: Parameters<typeof restoreRefusal>) =>
+  Effect.map(restoreRefusal(...args), (refusal) => refusal === null);
 
 const makeSubagentRecord = (
   parentThreadId: ThreadId,
@@ -236,6 +243,7 @@ const makeRealGitRollbackLayer = (options: {
 
   return Layer.mergeAll(
     NodeServices.layer,
+    databaseLayer,
     vcsProcessLayer,
     projectStoreLayer,
     runtimeLayer,
@@ -373,6 +381,7 @@ it.effect.each([
   "sibling",
   "shared-provider",
   "conversation",
+  "unreadable",
 ] as const)("preserves overlapping workspace files, owner=%s", (owner) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -451,6 +460,7 @@ it.effect.each([
             makeThread(otherId, NOW, {
               projectId,
               providerInstanceId: instanceId,
+              title: otherId,
               modelSelection: { instanceId, model: "test" },
               worktreePath: otherWorktreePath,
               ...(owner === "provider" || owner === "shared-provider"
@@ -498,12 +508,25 @@ it.effect.each([
         ],
       });
 
+      if (owner === "unreadable") {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.worktreePath', 7)
+          WHERE thread_id = ${otherId}`;
+      }
+
       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
       if (rejected) {
         const error = yield* service
           .execute({ threadId, providerThreadId, checkpointId, scopeId, restoreFiles })
           .pipe(Effect.flip);
         assert.equal(error.reason, "shared-workspace");
+        const refusal =
+          owner === "unreadable"
+            ? `the folder of the thread "${otherId}" cannot be read`
+            : SHARED_WORKSPACE_RESTORE_MESSAGE;
+        assert.include(error.message, refusal);
+        assert.include(CheckpointRollbackService.rollbackFailureClientMessage(error), refusal);
         assert.equal(providerRollbackCalls, 0);
         assert.equal(yield* fs.readFileString(otherFile), "other thread's uncommitted work");
       } else {
@@ -710,6 +733,114 @@ it.effect("counts another thread's checkpoint scope folders as shared", () =>
   }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
 );
 
+it.effect("refuses a restore while another thread's folder cannot be read, and says which", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-v2-restore-bad-" });
+    const worktreePath = path.join(parent, "restored");
+    const add = Effect.fnUntraced(function* (name: string, folder: string) {
+      const id = ThreadId.make(`restore-bad-${name}`);
+      yield* projections.apply(
+        threadCreatedEvent(
+          `seed:bad:${name}`,
+          makeThread(id, NOW, {
+            title: `The ${name} one`,
+            projectId: ProjectId.make("restore-project"),
+            worktreePath: path.join(parent, folder),
+          }),
+        ),
+      );
+      return id;
+    });
+    const store = (id: ThreadId, field: string, value: string | number) => sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, ${field}, ${value}) WHERE thread_id = ${id}
+    `;
+    const refusal = restoreRefusal(
+      { id: ThreadId.make("restore-bad-self"), worktreePath },
+      { cwd: worktreePath },
+    );
+    const other = yield* add("other", "elsewhere");
+
+    // Only the folder decides whether the thread is in the way.
+    yield* store(other, "$.lineage.parentThreadId", 7);
+    assert.isNull(yield* refusal);
+    for (const folder of [7, " "]) {
+      yield* store(other, "$.worktreePath", folder);
+      assert.include(yield* refusal, 'the folder of the thread "The other one" cannot be read');
+    }
+    yield* store(other, "$.title", 7);
+    assert.include(yield* refusal, 'the thread "The other one"');
+    yield* sql`UPDATE orchestration_v2_projection_threads SET title = '' WHERE thread_id = ${other}`;
+    assert.include(yield* refusal, "the folder of another thread cannot be read");
+    yield* add("neighbour", "restored");
+    assert.equal(yield* refusal, SHARED_WORKSPACE_RESTORE_MESSAGE);
+  }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
+);
+
+it.effect("refuses a restore while a folder that another thread uses cannot be checked", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const parent = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-v2-restore-root-" });
+    const worktreePath = path.join(parent, "restored");
+    const projectId = ProjectId.make("restore-other-project");
+    const otherId = ThreadId.make("restore-root-other");
+    const project = {
+      project_id: projectId,
+      title: "Shop",
+      workspace_root: path.join(parent, "elsewhere"),
+      scripts_json: "[]",
+      created_at: DateTime.formatIso(NOW),
+      updated_at: DateTime.formatIso(NOW),
+    };
+    yield* sql`INSERT INTO projection_projects ${sql.insert(project)}`;
+    const other = makeThread(otherId, NOW, { title: "The other one", projectId });
+    yield* projections.apply(threadCreatedEvent("seed:root:other", other));
+    const setProject = (values: Record<string, string>) =>
+      sql`UPDATE projection_projects SET ${sql.update(values)} WHERE project_id = ${projectId}`;
+    const setThread = (field: string, value: string | number | null) => sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, ${field}, ${value}) WHERE thread_id = ${otherId}
+    `;
+    const refusal = restoreRefusal(
+      { id: ThreadId.make("restore-root-self"), worktreePath },
+      { cwd: worktreePath },
+    );
+    // A folder that is gone holds nothing of the other thread's.
+    assert.isNull(yield* refusal);
+
+    yield* setProject({ workspace_root: " " });
+    assert.include(yield* refusal, 'the folder of the project "Shop" cannot be read');
+    yield* setProject({ title: "" });
+    assert.include(yield* refusal, "the folder of another project cannot be read");
+    yield* setProject({ title: "Shop", workspace_root: project.workspace_root });
+    assert.isNull(yield* refusal);
+
+    // A path through a file is refused by the system as no folder at all.
+    const file = path.join(parent, "file");
+    yield* fileSystem.writeFileString(file, "");
+    yield* setProject({ workspace_root: path.join(file, "inside") });
+    assert.include(yield* refusal, 'the folder of the project "Shop" cannot be checked');
+    yield* setThread("$.worktreePath", path.join(file, "inside"));
+    assert.include(yield* refusal, 'the folder of the thread "The other one" cannot be checked');
+    yield* setProject({ workspace_root: project.workspace_root });
+    yield* setThread("$.worktreePath", null);
+    assert.isNull(yield* refusal);
+
+    // Without its project, nothing says which folder the thread works in.
+    yield* setThread("$.projectId", 7);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET project_id = ''
+      WHERE thread_id = ${otherId}`;
+    assert.include(yield* refusal, 'the folder of the thread "The other one" cannot be read');
+  }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
+);
+
 it.effect("builds full thread shells only for threads in the restored worktree", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -749,7 +880,7 @@ it.effect("builds full thread shells only for threads in the restored worktree",
       );
     }
     let shellsBuilt = 0;
-    const isolated = yield* isCheckpointRestoreIsolated(
+    const refusal = yield* checkpointRestoreRefusal(
       { id: parentId, worktreePath },
       { cwd: worktreePath },
       null,
@@ -778,7 +909,7 @@ it.effect("builds full thread shells only for threads in the restored worktree",
         },
       },
     );
-    assert.isTrue(isolated);
+    assert.isNull(refusal);
     assert.equal(shellsBuilt, 1, "full shells built for threads outside the restored worktree");
   }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
 );

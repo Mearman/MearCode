@@ -1,8 +1,9 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useAddProjectTargets } from "~/hooks/useAddProjectTargets";
@@ -19,6 +20,7 @@ export function useHandoffProject(
   projectChoices?: ReadonlyArray<ThreadHandoffProjectChoice>,
 ) {
   const gt = useGT();
+  const m = useMessages();
   const workspace = useThreadWorkspace(threadRef);
   const source = useProject(
     workspace ? { environmentId: threadRef.environmentId, projectId: workspace.projectId } : null,
@@ -75,7 +77,7 @@ export function useHandoffProject(
           <SelectPopup alignItemWithTrigger={false}>
             {candidates.map((candidate) => (
               <SelectItem key={candidate.id} value={candidate.id}>
-                {candidate.title} · {candidate.workspaceRoot}
+                {candidate.title} · {shownFolder(candidate.workspaceRoot, m)}
               </SelectItem>
             ))}
           </SelectPopup>

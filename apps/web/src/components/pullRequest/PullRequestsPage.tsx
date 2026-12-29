@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pull-requests";
 import {
   type EnvironmentPullRequestEntry,
@@ -1256,7 +1257,7 @@ export function PullRequestsPage() {
       (error) =>
         [
           pullRequestProjectKey({ id: error.projectId, environmentId: error.environmentId }),
-          error.message,
+          shownFolder(error.message, resolve),
         ] as const,
     ),
   );

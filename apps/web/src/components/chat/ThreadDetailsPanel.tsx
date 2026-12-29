@@ -64,6 +64,7 @@ interface ThreadDetailsPanelProps extends Pick<
   threadId: ThreadId;
   projectId: ProjectId;
   worktreePath: string | null;
+  isFolderReadable: boolean;
   isServerThread: boolean;
   draftId?: DraftId;
   composerDraftTarget: ComposerThreadTarget;
@@ -77,6 +78,8 @@ interface ThreadDetailsPanelProps extends Pick<
   gitCwd: string | null;
   workspaceMutationId: string | null;
   isGitRepo: boolean;
+  /** Whether the thread has branches to pick, its project's while its own folder cannot be read. */
+  offersBranches: boolean;
   /** False when no worktree can come from this folder, so it offers no workspace modes. */
   offersWorkspaceModes: boolean;
   envLocked: boolean;
@@ -134,6 +137,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const taskFolder = taskFolderQuery.data?.taskFolder ?? null;
   // A task folder's plain project directory can sit inside someone else's repository.
   const folderIsRepo = props.isGitRepo && taskFolder?.projectIsWorktree !== false;
+  const offersBranches = props.offersBranches && taskFolder?.projectIsWorktree !== false;
   // A No project thread's folder sits inside the shared scratch root, so it must never get git.
   // Until the config and project load, a No project thread looks like any other folder.
   const offersGit =
@@ -152,6 +156,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     threadId: props.threadId,
     projectId: props.projectId,
     worktreePath: props.worktreePath,
+    isFolderReadable: props.isFolderReadable,
     isServerThread: props.isServerThread,
     ...(props.draftId ? { draftId: props.draftId } : {}),
     onEnvModeChange: props.onEnvModeChange,
@@ -208,9 +213,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           workspace: visible.workspace,
           openIn: visible.openIn && props.showOpenInPicker,
           scripts: visible.scripts && props.activeProjectScripts !== undefined,
-          branch: offersGit && folderIsRepo && visible.branch,
+          branch: offersGit && offersBranches && visible.branch,
           // Without a branch selector, linked pull requests and issues still need somewhere to show.
-          pullRequests: !(offersGit && folderIsRepo) && visible.branch,
+          pullRequests: !(offersGit && offersBranches) && visible.branch,
           // A plain folder that tracks repositories is not asked to become one itself.
           git:
             offersGit &&
@@ -253,7 +258,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               )}
               environmentId={props.environmentId}
               availableEditors={props.availableEditors}
-              openInCwd={props.gitCwd}
+              openInCwd={props.isFolderReadable ? props.gitCwd : null}
               enableShortcut={props.openInShortcutEnabled}
               displayMode="panel"
             />

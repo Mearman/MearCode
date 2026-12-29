@@ -9,6 +9,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { readListedRows } from "../orchestration-v2/ThreadRow.ts";
+
 const decodeLinkedThreads = Schema.decodeUnknownEffect(IssueLinkedThreadsResult);
 
 /** The threads an issue is linked to; the rows and filters `linkedThreads` uses for pull requests. */
@@ -20,17 +22,17 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
     // The CASE stops SQLite hoisting the side-chat check out of the link loop,
     // where it would re-parse every thread's payload, not just matching ones.
     const rows = yield* sql<{
-      id: string;
-      projectId: string;
-      title: string;
-      archivedAt: string | null;
+      thread_id: string;
+      project_id: unknown;
+      title: unknown;
+      archivedAt: unknown;
       settled: number;
       tracker: ThreadIssueKey["tracker"];
       host: string;
       scope: string;
       key: string;
     }>`
-      SELECT t.thread_id AS id, t.project_id AS "projectId", t.title,
+      SELECT t.thread_id, t.project_id, t.title,
         t.archived_at AS "archivedAt",
         (json_extract(t.payload_json, '$.settledAt') IS NOT NULL
           OR json_extract(t.payload_json, '$.settledOverride') IS 'settled') AS settled,
@@ -51,18 +53,27 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
           ELSE 0
         END
-      ORDER BY "updatedAt" DESC, id ASC
+      ORDER BY "updatedAt" DESC, t.thread_id ASC
     `.pipe(NodeSqliteClient.readOnly);
     // A thread can hold the same issue under two letter cases from before keys were canonical.
     const matching = new Map(
-      rows.filter((row) => threadIssueKeysEqual(row, key)).map((row) => [row.id, row]),
+      rows
+        .filter(
+          (row) =>
+            typeof row.host === "string" &&
+            typeof row.scope === "string" &&
+            typeof row.key === "string" &&
+            threadIssueKeysEqual(row, key),
+        )
+        .map((row) => [row.thread_id, row]),
     );
-    const threads = [...matching.values()].map(({ id, projectId, title, archivedAt, settled }) => ({
+    const listed = yield* readListedRows(sql, [...matching.values()]);
+    const threads = listed.map(({ row, id, projectId, title }) => ({
       id,
       projectId,
       title,
-      archivedAt,
-      settled: settled === 1,
+      archivedAt: typeof row.archivedAt === "string" ? row.archivedAt : null,
+      settled: row.settled === 1,
     }));
     return yield* decodeLinkedThreads({ threads });
   },

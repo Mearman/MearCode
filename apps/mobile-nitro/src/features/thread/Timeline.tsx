@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtomValue } from "@effect/atom-react";
 import { isProvisionalTurnItem } from "@t3tools/client-runtime/state/opening-thread";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -1652,7 +1653,7 @@ function ErrorRow(props: { readonly row: ThreadFeedActivity }) {
       </View>
       {warning ? null : (
         <Text fontSize={14} color={theme.foreground} layout={{ marginLeft: 26 }}>
-          {item.failure.message}
+          {shownFolder(item.failure.message, m)}
         </Text>
       )}
     </Pressable>

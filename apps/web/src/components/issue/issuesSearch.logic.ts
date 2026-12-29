@@ -1,3 +1,4 @@
+import type { M } from "gt-react";
 import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-project-filter";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -57,10 +58,13 @@ export const issuesSearchFromUrl = (raw: Record<string, unknown>): IssuesSearch 
 export const issueFilterProjects = (
   projects: ReadonlyArray<EnvironmentProject>,
   environmentLabels: ReadonlyMap<EnvironmentId, string>,
+  resolve?: M,
 ) =>
   pullRequestFilterProjects(
     projects.map((project) => ({ ...project, repositoryIdentity: null })),
     environmentLabels,
+    undefined,
+    resolve,
   );
 
 /** The same key as `pullRequestProjectKey`. */

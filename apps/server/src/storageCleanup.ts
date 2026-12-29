@@ -5,6 +5,7 @@ import {
   trimAsciiWhitespace,
   type ProjectId,
   type ThreadId,
+  type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError } from "@t3tools/contracts/git";
 import {
@@ -59,6 +60,8 @@ import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
+import { liveForkSources, sourcesOfShownForks } from "./orchestration-v2/StepRetention.ts";
+import { liveThreadNamesUnreadablePlace } from "./orchestration-v2/ThreadRow.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
@@ -125,6 +128,11 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<WorktreeDirectoryRea
 }
 
 const DAY_MS = 86_400_000;
+const UNREADABLE_PLACE_REASON = "part of a thread's stored details cannot be read";
+const UNREADABLE_PROJECT_REASON = "a project's folder cannot be read";
+const isProjectFolderUnreadable = (project: {
+  readonly unreadableFields?: ReadonlyArray<string> | undefined;
+}) => project.unreadableFields?.includes("workspaceRoot") === true;
 const formatNames = (names: Iterable<string>) => new Intl.ListFormat("en").format(names);
 const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} days`);
 // Give settle scripts time to open terminals that protect the worktree.
@@ -699,16 +707,30 @@ const make = Effect.gen(function* () {
 
   // Large snapshots take seconds; use the reader worker instead of blocking the event loop.
   const readThreads = Effect.fn("StorageCleanup.readThreads")(function* () {
-    const snapshot = yield* projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly);
+    const snapshot = yield* engine.withHealing(
+      undefined,
+      projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly),
+    );
     const projects = yield* projectStore.listShells();
-    return { projects, threads: [...snapshot.threads, ...snapshot.archivedThreads] };
+    const projectFolders = [...projects, ...(yield* projectStore.listFoldersWithoutProjectId())];
+    return {
+      projects,
+      projectFolders,
+      threads: [...snapshot.threads, ...snapshot.archivedThreads],
+    };
   });
 
-  const containsProjectRoot = Effect.fn("StorageCleanup.containsProjectRoot")(function* (
+  /** Why the paths may hold a project's own folder, or null when they do not. */
+  const projectRootReason = Effect.fn("StorageCleanup.projectRootReason")(function* (
     worktreePaths: ReadonlyArray<string>,
-    projects: ReadonlyArray<{ readonly workspaceRoot: string }>,
+    projects: ReadonlyArray<{
+      readonly workspaceRoot: string;
+      readonly unreadableFields?: ReadonlyArray<string> | undefined;
+    }>,
     cachedRealPaths?: Map<string, string>,
   ) {
+    if (projects.some(isProjectFolderUnreadable)) return UNREADABLE_PROJECT_REASON;
+    const found = "contains a project checkout";
     const worktreeKeys = worktreePaths.map(pathKey);
     const contains = (projectPath: string) => {
       const projectKey = pathKey(projectPath);
@@ -718,7 +740,7 @@ const make = Effect.gen(function* () {
     };
     for (const project of projects) {
       const projectPath = path.resolve(project.workspaceRoot);
-      if (contains(projectPath)) return true;
+      if (contains(projectPath)) return found;
       // Touching a WSL share from Windows goes through WSL, and opens its install prompt once WSL is removed.
       if (isWslSharePath(project.workspaceRoot)) continue;
       let realPath = cachedRealPaths?.get(projectPath);
@@ -726,20 +748,33 @@ const make = Effect.gen(function* () {
         realPath = yield* fs.realPath(projectPath).pipe(Effect.orElseSucceed(() => projectPath));
         cachedRealPaths?.set(projectPath, realPath);
       }
-      if (contains(realPath)) return true;
+      if (contains(realPath)) return found;
     }
-    return false;
+    return null;
   });
+
+  const unreadablePlaceNamed = sql<{ named: number }>`
+    SELECT ${liveThreadNamesUnreadablePlace(sql)} AS named
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows[0]?.named === 1),
+  );
 
   const reportOrphanWorktrees = Effect.fn("StorageCleanup.reportOrphanWorktrees")(function* (
     roots: ReadonlyArray<string>,
-    projects: ReadonlyArray<{ readonly workspaceRoot: string }>,
+    projects: ReadonlyArray<
+      Pick<ProjectStore.ProjectRow, "workspaceRoot" | "unreadableFields"> &
+        Partial<Pick<ProjectStore.ProjectRow, "deletedAt">>
+    >,
     entries: StorageCleanupReportEntry[],
     scratchRoot: string | null,
     trigger: StorageCleanupReport["trigger"],
   ) {
+    // Any folder without a thread could be the one that such a thread names.
+    if (yield* unreadablePlaceNamed) return;
+    if (projects.some((row) => row.deletedAt === null && isProjectFolderUnreadable(row))) return;
     // Matches orchestration_v2_projection_threads_worktree_path_idx (migration 089).
-    const rows = yield* sql<{ worktreePath: string }>`
+    const rows = yield* sql<{ worktreePath: string | number }>`
       SELECT DISTINCT
         CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END
           AS "worktreePath"
@@ -751,6 +786,7 @@ const make = Effect.gen(function* () {
     yield* Effect.forEach(
       rows,
       Effect.fnUntraced(function* (row) {
+        if (typeof row.worktreePath !== "string") return;
         const resolved = path.resolve(row.worktreePath);
         referenced.add(pathKey(resolved));
         if (isWslSharePath(row.worktreePath)) return;
@@ -1916,23 +1952,23 @@ const make = Effect.gen(function* () {
               THEN json_extract(t.payload_json, '$.worktreePath') END IS NOT NULL
         `.pipe(NodeSqliteClient.readOnly);
     // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
-    const deletedThreads = yield* Effect.filter(
-      yield* Effect.forEach(deletedRows, (row) =>
-        decodeCleanupThread(row.payload_json).pipe(
-          Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
-        ),
+    // What a thread that does not decode owned is unknown, so its folder stays.
+    const [decodedThreads] = yield* Effect.partition(deletedRows, (row) =>
+      decodeCleanupThread(row.payload_json).pipe(
+        Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
       ),
-      (thread) =>
-        thread.worktreePath === null
-          ? Effect.succeed(false)
-          : thread.branch !== null
-            ? Effect.succeed(true)
-            : canonical(thread.worktreePath).pipe(
-                Effect.map(
-                  (key) =>
-                    scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
-                ),
+    );
+    const deletedThreads = yield* Effect.filter(decodedThreads, (thread) =>
+      thread.worktreePath === null
+        ? Effect.succeed(false)
+        : thread.branch !== null
+          ? Effect.succeed(true)
+          : canonical(thread.worktreePath).pipe(
+              Effect.map(
+                (key) =>
+                  scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
               ),
+            ),
     );
     const snapshot = yield* readThreads();
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
@@ -2006,15 +2042,20 @@ const make = Effect.gen(function* () {
       return false;
     });
     const readActiveSessions = Effect.fn("StorageCleanup.readActiveSessions")(function* () {
-      const sessionRows = yield* sql<{ payload_json: string }>`
-        SELECT payload_json FROM orchestration_v2_projection_provider_sessions
+      const sessionRows = yield* sql<{ id: ProviderSessionId; payload_json: string }>`
+        SELECT provider_session_id AS id, payload_json FROM orchestration_v2_projection_provider_sessions
         WHERE rowid IN (
           SELECT rowid FROM orchestration_v2_projection_provider_sessions
             INDEXED BY orchestration_v2_projection_provider_sessions_instance_status_idx
           WHERE status <> 'stopped'
         )
       `.pipe(NodeSqliteClient.readOnly);
-      return yield* Effect.forEach(sessionRows, (row) => decodeCleanupSession(row.payload_json));
+      return yield* Effect.forEach(sessionRows, (row) =>
+        decodeCleanupSession(row.payload_json).pipe(
+          Effect.map(({ cwd }) => ({ id: row.id, cwd })),
+          Effect.orElseSucceed(() => ({ id: row.id, cwd: null })),
+        ),
+      );
     });
     let sweepSessions: Effect.Success<ReturnType<typeof readActiveSessions>> | undefined;
     const liveThreads = snapshot.threads.filter((thread) => thread.worktreePath !== null);
@@ -2125,6 +2166,8 @@ const make = Effect.gen(function* () {
         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
           return keep(`shared by ${members.length + elsewhere} threads`);
         if (project === undefined) return keep("project is unavailable");
+        if (group.some((member) => member.unreadableFields !== undefined))
+          return keep(UNREADABLE_PLACE_REASON);
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
           return keep(waitForStop("thread is running or has pending work"));
         if (thread.branch === null && !scratch) return keep("thread has no branch");
@@ -2190,22 +2233,30 @@ const make = Effect.gen(function* () {
         // Re-read this path's threads and sessions so new activity cancels removal. Screening before
         // the lease reuses the sweep's snapshot; the check under the lease reads everything again.
         const blockedSinceCheck = Effect.fnUntraced(function* (fresh: boolean) {
-          const latestProjects = fresh ? yield* projectStore.listShells() : snapshot.projects;
-          if (
-            yield* containsProjectRoot(
-              guardedPaths,
-              [project, ...latestProjects],
-              fresh ? undefined : projectRealPaths,
-            )
-          )
-            return "contains a project checkout";
-          const bindings = fresh
+          const latestProjects = fresh
+            ? [
+                ...(yield* projectStore.listShells()),
+                ...(yield* projectStore.listFoldersWithoutProjectId()),
+              ]
+            : snapshot.projectFolders;
+          const rootReason = yield* projectRootReason(
+            guardedPaths,
+            [project, ...latestProjects],
+            fresh ? undefined : projectRealPaths,
+          );
+          if (rootReason !== null) return rootReason;
+          const stored = fresh
             ? yield* projections.getThreadWorktreePaths({ includeArchived: true })
             : [];
+          const bindings = stored.flatMap(({ threadId, worktreePath }) =>
+            worktreePath === null ? [] : [{ threadId, worktreePath }],
+          );
+          if (bindings.length < stored.length) return UNREADABLE_PLACE_REASON;
           const bindingKeys = yield* Effect.forEach(bindings, (binding) =>
             canonical(binding.worktreePath),
           );
           const latest = bindings.filter((_binding, index) => bindingKeys[index] === worktreeKey);
+          if (yield* unreadablePlaceNamed) return UNREADABLE_PLACE_REASON;
           const latestElsewhere = yield* threadsElsewhereInFolder(bindingKeys);
           if (latestElsewhere > 0) return `shared by ${members.length + latestElsewhere} threads`;
           if (yield* hasTerminal(guardedPaths)) return waitForStop("open terminal");
@@ -2290,8 +2341,15 @@ const make = Effect.gen(function* () {
             : (sweepSessions ??= yield* readActiveSessions());
           // Ready persisted sessions may have released their runtime; only live sessions protect the path.
           for (const session of sessions) {
+            // A record that cannot be read does not say where its session works, but the session does.
+            const cwd =
+              session.cwd ??
+              Option.getOrUndefined(
+                yield* providerSessions.get(session.id, { touchActivity: false }),
+              )?.providerSession.cwd;
             if (
-              (yield* occupies(guardedPaths, session.cwd)) &&
+              cwd !== undefined &&
+              (yield* occupies(guardedPaths, cwd)) &&
               (yield* providerSessions.isLive(session.id))
             )
               return waitForStop("provider session is still open");
@@ -2543,14 +2601,12 @@ const make = Effect.gen(function* () {
         if (dirtyReason !== undefined) return keep(dirtyReason);
         const pathReason = yield* worktreePathReason(worktreePath);
         if (pathReason !== null) return keep(pathReason);
-        if (
-          yield* containsProjectRoot(
-            worktreePaths,
-            [project, ...snapshot.projects],
-            projectRealPaths,
-          )
-        )
-          return keep("contains a project checkout");
+        const rootReason = yield* projectRootReason(
+          worktreePaths,
+          [project, ...snapshot.projectFolders],
+          projectRealPaths,
+        );
+        if (rootReason !== null) return keep(rootReason);
         // Moving a project breaks its worktrees' Git link, which would read as a changed branch.
         if (!eligible && !(yield* fs.exists(path.resolve(project.workspaceRoot))))
           return keep("project folder is missing");
@@ -2894,7 +2950,10 @@ const make = Effect.gen(function* () {
     }
     yield* reportOrphanWorktrees(
       roots,
-      yield* projectStore.list({ includeDeleted: true }),
+      [
+        ...(yield* projectStore.list({ includeDeleted: true })),
+        ...(yield* projectStore.listFoldersWithoutProjectId()),
+      ],
       entries,
       scratchRoot,
       trigger,
@@ -3041,17 +3100,9 @@ const make = Effect.gen(function* () {
     }>`
       WITH RECURSIVE retained_checkpoint_threads(thread_id) AS MATERIALIZED (
         -- Only deleted threads are cleaned, so seed from what live run forks show.
-        SELECT CASE WHEN json_valid(payload_json)
-          THEN json_extract(payload_json, '$.forkedFrom.threadId') END
-        FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NULL
-          AND (CASE WHEN json_valid(payload_json)
-            THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run'
+        ${liveForkSources(sql)}
         UNION
-        SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
-        FROM orchestration_v2_projection_threads t
-        JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
-        WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+        ${sourcesOfShownForks(sql, "retained_checkpoint_threads")}
       )
       SELECT t.thread_id AS "threadId", t.deleted_at AS "deletedAt",
         json_extract(t.payload_json, '$.lineage.parentThreadId') AS "parentThreadId",
@@ -3064,8 +3115,12 @@ const make = Effect.gen(function* () {
       LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = t.thread_id
       WHERE t.deleted_at IS NOT NULL
         -- The home an imported thread was copied from still uses the refs its ID names.
-        AND json_extract(t.payload_json, '$.importedCopy') IS NULL
+        AND CASE WHEN json_valid(t.payload_json)
+          THEN json_extract(t.payload_json, '$.importedCopy') IS NULL ELSE 0 END
         AND t.thread_id NOT IN (
+          SELECT thread_id FROM retained_checkpoint_threads WHERE thread_id IS NOT NULL
+        )
+        AND '' NOT IN (
           SELECT thread_id FROM retained_checkpoint_threads WHERE thread_id IS NOT NULL
         )
         AND NOT EXISTS (

@@ -169,10 +169,14 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
 }
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
+  /** Waits for a session, as a message sent after it may. */
+  readonly waitForSession?: boolean;
   readonly runtimeMode: RuntimeMode;
 }
 
 export interface SetThreadInteractionModeInput extends ThreadCommandInput {
+  /** Waits for a session, as a message sent after it may. */
+  readonly waitForSession?: boolean;
   readonly interactionMode: ProviderInteractionMode;
 }
 
@@ -934,6 +938,7 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
 
 export const setThreadRuntimeMode = Effect.fn("EnvironmentCommands.setThreadRuntimeMode")(
   function* (input: SetThreadRuntimeModeInput) {
+    if (input.waitForSession) yield* awaitSession();
     return yield* dispatch({
       type: "thread.runtime-mode.set",
       commandId: yield* allocateCommandId(input),
@@ -945,6 +950,7 @@ export const setThreadRuntimeMode = Effect.fn("EnvironmentCommands.setThreadRunt
 
 export const setThreadInteractionMode = Effect.fn("EnvironmentCommands.setThreadInteractionMode")(
   function* (input: SetThreadInteractionModeInput) {
+    if (input.waitForSession) yield* awaitSession();
     return yield* dispatch({
       type: "thread.interaction-mode.set",
       commandId: yield* allocateCommandId(input),

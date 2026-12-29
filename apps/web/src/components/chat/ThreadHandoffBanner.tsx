@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { environmentTurnedOff } from "@t3tools/client-runtime/state/connections";
@@ -10,8 +11,9 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { Navigate, useNavigate } from "@tanstack/react-router";
-import { mSource, msg, useGT } from "gt-react";
+import { mSource, msg, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, MonitorUpIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -84,6 +86,7 @@ export function useThreadHandoffBannerItem(
   shell: HandoffShell | null | undefined,
 ): ComposerBannerStackItem | null {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const cancel = useAtomCommand(threadHandoffEnvironment.cancel, { reportFailure: false });
   const adopt = useAtomCommand(threadHandoffEnvironment.adopt, { reportFailure: false });
@@ -127,7 +130,9 @@ export function useThreadHandoffBannerItem(
                       stackedThreadToast({
                         type: "error",
                         title: gt`Could not make it a normal thread`,
-                        ...(error instanceof Error ? { description: error.message } : {}),
+                        ...(error instanceof Error
+                          ? { description: thrownErrorMessage(error, m) ?? error.message }
+                          : {}),
                       }),
                     );
                   });
@@ -170,7 +175,9 @@ export function useThreadHandoffBannerItem(
                   stackedThreadToast({
                     type: "error",
                     title: gt`Could not cancel the move`,
-                    ...(error instanceof Error ? { description: error.message } : {}),
+                    ...(error instanceof Error
+                      ? { description: thrownErrorMessage(error, m) ?? error.message }
+                      : {}),
                   }),
                 );
               });
@@ -223,7 +230,7 @@ export function useThreadHandoffBannerItem(
         variant: "error",
         icon: <TriangleAlertIcon />,
         title: gt`Could not move to ${{ machine }}`,
-        description: handoff.lastError,
+        description: handoff.lastError && shownFolder(handoff.lastError, m),
         ...(canMove
           ? {
               actions: (

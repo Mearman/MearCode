@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { isInUnreadableFolder } from "./unreadableFolder.ts";
 
 export const EditorLaunchStyle = Schema.Literals(["direct-path", "goto", "line-column"]);
 export type EditorLaunchStyle = typeof EditorLaunchStyle.Type;
@@ -206,7 +207,7 @@ export const buildRemoteOpenUrl = (input: {
   readonly isFile?: boolean;
 }): string | undefined => {
   const scheme = remoteSchemeForEditor(input.editor);
-  if (scheme === undefined) {
+  if (scheme === undefined || isInUnreadableFolder(input.absolutePath)) {
     return undefined;
   }
   const editor = EDITORS.find((candidate) => candidate.id === input.editor);

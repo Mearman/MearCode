@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
+import { markImportedHome } from "./homeImport/importedHome.ts";
 import * as Sqlite from "./persistence/Sqlite.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import {
@@ -51,6 +52,7 @@ import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Settings from "./serverSettings.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
+import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -58,6 +60,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import { UNREADABLE_WORKTREE_PATH } from "./orchestration-v2/ThreadRow.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { withTurnStartLease } from "./workspace/workspaceLease.ts";
@@ -382,12 +385,14 @@ const cleanupFixture = (
       storageCleanup,
     };
     let threads = [shell({ branch: "feature", worktreePath: worktree })];
-    let deletedThreads: OrchestrationV2ThreadShell[] = [];
+    let deletedThreads: ReadonlyArray<object> = [];
     let storedWorktreePaths: string[] = [worktree];
     let projectRoots = [repo];
+    let unlistedRoots: string[] = [];
     let editBeforeRemoval = false;
     let pendingSettleThreadIds: ReadonlyArray<string> = [];
     let openSessionCwd: string | null = null;
+    let sessionPayload: string | null = null;
     let sessionLive = true;
     let onLiveCheck: Effect.Effect<void> = Effect.void;
     let scheduledThreadIds: string[] = [];
@@ -438,8 +443,13 @@ const cleanupFixture = (
             projectRoots.map((workspaceRoot, index) => ({
               id: ProjectId.make(`project-${index + 1}`),
               workspaceRoot,
+              ...(workspaceRoot === UNREADABLE_WORKTREE_PATH
+                ? { unreadableFields: ["workspaceRoot"] }
+                : {}),
             })),
           ),
+        listFoldersWithoutProjectId: () =>
+          Effect.sync(() => unlistedRoots.map((workspaceRoot) => ({ title: "", workspaceRoot }))),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
         getShellSnapshot: (input?: { location?: string }) =>
@@ -498,6 +508,10 @@ const cleanupFixture = (
           ),
       } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
       Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
+        get: () =>
+          Effect.sync(() =>
+            sessionLive ? Option.some({ providerSession: { cwd: openSessionCwd } }) : Option.none(),
+          ),
         isLive: () =>
           Effect.sync(() => sessionLive).pipe(Effect.tap(() => Effect.suspend(() => onLiveCheck))),
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
@@ -513,46 +527,56 @@ const cleanupFixture = (
       } as unknown as EventSink.EventSinkV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         streamReactorEvents: () => Stream.suspend(() => events),
+        withHealing: <A, E, R>(_threadId: ThreadId | undefined, effect: Effect.Effect<A, E, R>) =>
+          effect,
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
       Effect.provideService(
         SqlClient.SqlClient,
         sqlOverride ??
-          (((strings: TemplateStringsArray) =>
-            Effect.sync(() =>
-              strings.join("").includes("retained_checkpoint_threads")
-                ? []
-                : openSessionCwd !== null &&
-                    strings.join("").includes("projection_provider_sessions")
-                  ? [
-                      {
-                        payload_json: JSON.stringify({
+          (Object.assign(
+            (template: TemplateStringsArray | string) => {
+              const strings = typeof template === "string" ? [template] : template;
+              return Effect.sync(() =>
+                strings.join("").includes("retained_checkpoint_threads")
+                  ? []
+                  : openSessionCwd !== null &&
+                      strings.join("").includes("projection_provider_sessions")
+                    ? [
+                        {
                           id: "session-1",
-                          driver: "codex",
-                          providerInstanceId: "codex",
-                          status: "ready",
-                          cwd: openSessionCwd,
-                          model: null,
-                          capabilities: CodexProviderCapabilities,
-                          createdAt: "2026-06-01T12:00:00.000Z",
-                          updatedAt: "2026-06-01T12:00:00.000Z",
-                          lastError: null,
-                        }),
-                      },
-                    ]
-                  : strings.join("").includes("deleted_at IS NOT NULL")
-                    ? deletedThreads.map((thread) => ({
-                        payload_json: JSON.stringify(thread),
-                        workspaceRoot: repo,
-                      }))
-                    : strings.join("").includes('AS "worktreePath"')
-                      ? [
-                          ...threads.flatMap((thread) => thread.worktreePath ?? []),
-                          ...storedWorktreePaths,
-                        ].map((worktreePath) => ({ worktreePath }))
-                      : strings.join("").includes("scheduled_tasks")
-                        ? scheduledThreadIds.map((threadId) => ({ threadId }))
-                        : [],
-            )) as unknown as SqlClient.SqlClient),
+                          payload_json:
+                            sessionPayload ??
+                            JSON.stringify({
+                              id: "session-1",
+                              driver: "codex",
+                              providerInstanceId: "codex",
+                              status: "ready",
+                              cwd: openSessionCwd,
+                              model: null,
+                              capabilities: CodexProviderCapabilities,
+                              createdAt: "2026-06-01T12:00:00.000Z",
+                              updatedAt: "2026-06-01T12:00:00.000Z",
+                              lastError: null,
+                            }),
+                        },
+                      ]
+                    : strings.join("").includes("deleted_at IS NOT NULL")
+                      ? deletedThreads.map((thread) => ({
+                          payload_json: JSON.stringify(thread),
+                          workspaceRoot: repo,
+                        }))
+                      : strings.join("").includes('AS "worktreePath"')
+                        ? [
+                            ...threads.flatMap((thread) => thread.worktreePath ?? []),
+                            ...storedWorktreePaths,
+                          ].map((worktreePath) => ({ worktreePath }))
+                        : strings.join("").includes("scheduled_tasks")
+                          ? scheduledThreadIds.map((threadId) => ({ threadId }))
+                          : [],
+              );
+            },
+            { literal: (text: string) => text },
+          ) as unknown as SqlClient.SqlClient),
       ),
       Effect.provideService(GitManager.GitManager, {
         invalidateStatus: () => Effect.void,
@@ -655,17 +679,21 @@ const cleanupFixture = (
       setScheduledThreadIds: (next: string[]) => {
         scheduledThreadIds = next;
       },
-      setDeletedThreads: (next: OrchestrationV2ThreadShell[]) => {
+      setDeletedThreads: (next: ReadonlyArray<object>) => {
         deletedThreads = next;
       },
       setStoredWorktreePaths: (paths: string[]) => {
         storedWorktreePaths = paths;
       },
-      setProjectRoots: (roots: string[]) => {
+      setProjectRoots: (roots: string[], unlisted: string[] = []) => {
         projectRoots = roots;
+        unlistedRoots = unlisted;
       },
       setSessionLive: (live: boolean) => {
         sessionLive = live;
+      },
+      setSessionPayload: (payload: string | null) => {
+        sessionPayload = payload;
       },
       setOpenSessionCwd: (cwd: string | null) => {
         openSessionCwd = cwd;
@@ -917,6 +945,49 @@ describe("checkpoint ref cleanup", () => {
     ),
   );
 
+  it.live("keeps every ref while a live thread names a place that cannot be read", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, addThread, listRefs } = yield* checkpointCleanupFixture();
+        const source = yield* addThread("source", { deleted: true });
+        const fork = yield* addThread("fork", { source: "source" });
+        const [stored] = yield* sql<{ readonly payload_json: string }>`
+          SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = 'fork'
+        `;
+        for (const damaged of [
+          sql`'{broken'`,
+          sql`json_set(payload_json, '$.forkedFrom', 7)`,
+          sql`json_set(payload_json, '$.forkedFrom', NULL, '$.worktreePath', 7)`,
+        ]) {
+          yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${damaged}
+            WHERE thread_id = 'fork'`;
+          yield* service.runNow;
+          expect(yield* listRefs()).toEqual([...source, ...fork].sort());
+          yield* sql`UPDATE orchestration_v2_projection_threads
+            SET payload_json = ${stored?.payload_json ?? ""} WHERE thread_id = 'fork'`;
+        }
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("keeps the refs of an imported thread after a purge replaced its broken row", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, addThread, listRefs } = yield* checkpointCleanupFixture();
+        yield* addThread("deleted", { deleted: true });
+        const copied = yield* addThread("copied", { deleted: true, importedCopy: true });
+        yield* markImportedHome();
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'
+          WHERE thread_id = 'copied'`;
+        yield* ProjectionMaintenance.ProjectionMaintenanceV2.use((maintenance) =>
+          maintenance.purgeDeletedThread(ThreadId.make("copied")),
+        ).pipe(Effect.provide(ProjectionMaintenance.layer));
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual(copied.toSorted());
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
   it.live("removes a deleted thread's checkpoint rows once its refs are gone", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -1051,7 +1122,9 @@ describe("checkpoint ref cleanup", () => {
             .pipe(Effect.map((rows) => rows.map((row) => row.detail).join("\n")));
         };
         // A correlated CO-ROUTINE re-runs the recursive CTE once per deleted thread.
-        const candidates = yield* planOf((text) => text.includes("retained_checkpoint_threads"));
+        const candidates = yield* planOf((text) =>
+          text.includes("WITH RECURSIVE retained_checkpoint_threads"),
+        );
         expect(candidates).not.toContain("CO-ROUTINE retained_checkpoint_threads");
         // A bare SCAN reads every live thread to find the few deleted ones.
         expect(candidates).not.toMatch(/^SCAN t$/m);
@@ -2721,6 +2794,43 @@ describe("deleted thread worktrees", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
+  it.effect("keeps every folder while a project's folder cannot be read", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+        worktreeKeepWhen: "tracked-changes",
+      });
+      const scratchRoot = `${fixture.config.baseDir}/scratch`;
+      const folder = `${scratchRoot}/quiet-otter`;
+      yield* fixture.fs.makeDirectory(folder, { recursive: true });
+      fixture.setProjectRoots([scratchRoot, UNREADABLE_WORKTREE_PATH]);
+      fixture.setStoredWorktreePaths([]);
+      fixture.setThreads([]);
+      fixture.setDeletedThreads([
+        shell({ worktreePath: folder, branch: null, deletedAt: at(-DAY_MS) }),
+      ]);
+      const kept = yield* fixture.service.runNow;
+      expect(kept.entries).toEqual([
+        expect.objectContaining({
+          path: folder,
+          outcome: "kept",
+          reason: "A project's folder cannot be read",
+        }),
+      ]);
+      expect(yield* fixture.fs.exists(folder)).toBe(true);
+      // A project whose id cannot be read is in no list, but its folder is still in use.
+      fixture.setProjectRoots([scratchRoot], [`${folder}/project`]);
+      yield* fixture.service.runNow;
+      expect(yield* fixture.fs.exists(folder)).toBe(true);
+      fixture.setProjectRoots([scratchRoot]);
+      yield* fixture.service.runNow;
+      expect(yield* fixture.fs.exists(folder)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
   it.effect("removes a deleted thread's worktree once its session stops", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
@@ -2787,6 +2897,21 @@ describe("orphan worktree reports", () => {
     ),
   );
 
+  it.live("does not report the folder of a project whose id cannot be read", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture();
+        fixture.setThreads([]);
+        const folder = `${fixture.config.worktreesDir}/repository/project`;
+        yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "project", folder]);
+        yield* fixture.fs.utimes(folder, 1, 1);
+        expect((yield* fixture.service.runNow).entries.map(({ path }) => path)).toEqual([folder]);
+        fixture.setProjectRoots([fixture.repo], [folder]);
+        expect((yield* fixture.service.runNow).entries).toEqual([]);
+      }),
+    ),
+  );
+
   it.live.each(["nested", "direct", "annexed"] as const)(
     "reports a linked orphan's size without removing its files (%s)",
     (location) =>
@@ -2833,55 +2958,64 @@ describe("orphan worktree reports", () => {
       ),
   );
 
-  it.live("uses the worktree-path index and tolerates malformed payloads", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        let query = "";
-        const fixture = yield* cleanupFixture(
-          undefined,
-          new Proxy(sql, {
-            apply(target, thisArg, args) {
-              const text = args[0].join("");
-              if (text.includes("SELECT DISTINCT") && text.includes('AS "worktreePath"'))
-                query = text;
-              return Reflect.apply(target, thisArg, args);
-            },
-          }),
-        );
-        const timestamp = DateTime.formatIso(at(0));
-        for (const [id, payload] of [
-          ["referenced", JSON.stringify({ worktreePath: fixture.worktree })],
-          ["malformed", "{not-json"],
-        ] as const) {
-          yield* sql`
+  it.live(
+    "reports orphan folders from the worktree-path index, but none while a live payload is malformed",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          let query = "";
+          const fixture = yield* cleanupFixture(
+            undefined,
+            new Proxy(sql, {
+              apply(target, thisArg, args) {
+                const text = Array.isArray(args[0]) ? args[0].join("") : "";
+                if (text.includes("SELECT DISTINCT") && text.includes('AS "worktreePath"'))
+                  query = text;
+                return Reflect.apply(target, thisArg, args);
+              },
+            }),
+          );
+          const timestamp = DateTime.formatIso(at(0));
+          for (const [id, payload] of [
+            ["referenced", JSON.stringify({ worktreePath: fixture.worktree, forkedFrom: null })],
+            ["malformed", "{not-json"],
+          ] as const) {
+            yield* sql`
             INSERT INTO orchestration_v2_projection_threads
               (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
                created_at, updated_at, archived_at, payload_json)
             VALUES (${id}, 'project-1', ${id}, 'codex', 'full-access', 'default',
                     ${timestamp}, ${timestamp}, ${timestamp}, ${payload})
           `;
-        }
-        fixture.setThreads([]);
-        yield* fixture.fs.utimes(fixture.worktree, 1, 1);
-        const orphan = `${fixture.config.worktreesDir}/repository/orphan`;
-        yield* fixture.fs.makeDirectory(orphan, { recursive: true });
-        yield* fixture.fs.utimes(orphan, 1, 1);
-        const report = yield* fixture.service.runNow;
-        expect(report.counts.failed).toBe(0);
-        expect(
-          report.entries
-            .filter((entry) => entry.kind === "worktree" && entry.threadId === null)
-            .map((entry) => entry.path),
-        ).toEqual([orphan]);
-        const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`);
-        const details = plan.map((row) => row.detail).join("\n");
-        expect(details).toContain(
-          "USING COVERING INDEX orchestration_v2_projection_threads_worktree_path_idx",
-        );
-        expect(details).not.toContain("TEMP B-TREE");
-      }).pipe(Effect.provide(Sqlite.layerMemory)),
-    ),
+          }
+          fixture.setThreads([]);
+          yield* fixture.fs.utimes(fixture.worktree, 1, 1);
+          const orphan = `${fixture.config.worktreesDir}/repository/orphan`;
+          yield* fixture.fs.makeDirectory(orphan, { recursive: true });
+          yield* fixture.fs.utimes(orphan, 1, 1);
+          const reportedOrphans = fixture.service.runNow.pipe(
+            Effect.map((report) => {
+              expect(report.counts.failed).toBe(0);
+              return report.entries
+                .filter((entry) => entry.kind === "worktree" && entry.threadId === null)
+                .map((entry) => entry.path);
+            }),
+          );
+          expect(yield* reportedOrphans).toEqual([]);
+          yield* sql`
+          UPDATE orchestration_v2_projection_threads SET deleted_at = ${timestamp}
+          WHERE thread_id = 'malformed'
+        `;
+          expect(yield* reportedOrphans).toEqual([orphan]);
+          const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`);
+          const details = plan.map((row) => row.detail).join("\n");
+          expect(details).toContain(
+            "USING COVERING INDEX orchestration_v2_projection_threads_worktree_path_idx",
+          );
+          expect(details).not.toContain("TEMP B-TREE");
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
   );
 
   it.live.each([
@@ -3555,6 +3689,25 @@ describe("storage cleanup reports and local file policies", () => {
         expect(walked).toContain(root);
       }),
     ),
+  );
+  it.live.each([{ payload: "{}" }, { payload: "{broken" }])(
+    "a session stored as $payload keeps the folder it works in, and no other",
+    ({ payload }) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const fixture = yield* cleanupFixture();
+          fixture.setSessionPayload(payload);
+          fixture.setOpenSessionCwd(fixture.worktree);
+          expect((yield* fixture.service.runNow).entries[0]).toMatchObject({
+            outcome: "kept",
+            reason: "Provider session is still open",
+          });
+          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+
+          fixture.setOpenSessionCwd(fixture.repo);
+          expect((yield* fixture.service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
+        }),
+      ),
   );
   it.live("keeps a branch's merge autostash when git status is clean", () =>
     runCleanupTest(
@@ -4316,6 +4469,52 @@ describe("settled worktree rechecks", () => {
   );
 });
 
+/** A task folder on the branch "task", and what each removal of it says of the project's commands. */
+const watchedTaskFolder = Effect.fn("test.watchedTaskFolder")(function* ({
+  fs,
+  repo,
+  command,
+  setTaskFolders,
+}: Pick<
+  Effect.Success<ReturnType<typeof cleanupFixture>>,
+  "fs" | "repo" | "command" | "setTaskFolders"
+>) {
+  const api = `${repo}/dist/api`;
+  yield* fs.makeDirectory(api, { recursive: true });
+  yield* command(api, ["init", "-b", "main"]);
+  yield* command(api, ["config", "user.email", "cleanup@example.test"]);
+  yield* command(api, ["config", "user.name", "Cleanup test"]);
+  yield* fs.writeFileString(`${api}/tracked.txt`, "original\n");
+  yield* command(api, ["add", "."]);
+  yield* command(api, ["commit", "-m", "initial"]);
+  const context = yield* Layer.build(
+    layerTaskFoldersWithGit({
+      workspaceRoot: repo,
+      trackedFolders: [{ name: "api", path: api }],
+      thread: null,
+    }).pipe(Layer.provide(NodeCrypto.layer)),
+  );
+  const taskFolders = Context.get(context, TaskFolders.TaskFolders);
+  const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
+  const { taskFolder } = yield* taskFolders.create({
+    plan: plan!,
+    branch: "task",
+    projectStart: { refName: "main", baseRefName: "main" },
+    startFromOrigin: false,
+    projectCommands: "permitted",
+  });
+  const asked: Array<TaskFolders.ProjectCommandsNow | undefined> = [];
+  setTaskFolders({
+    find: taskFolders.find,
+    remove: (input) =>
+      Effect.suspend(() => {
+        asked.push(input.projectCommands);
+        return taskFolders.remove(input);
+      }),
+  });
+  return { root: taskFolder.root, asked };
+});
+
 it.live.each([
   { ceiling: undefined, commands: "permitted" },
   { ceiling: "auto", commands: "request-not-permitted" },
@@ -4333,43 +4532,11 @@ it.live.each([
               limits: { maxRuntimeMode: row.ceiling },
             },
       );
-      const api = `${repo}/dist/api`;
-      yield* fs.makeDirectory(api, { recursive: true });
-      yield* command(api, ["init", "-b", "main"]);
-      yield* command(api, ["config", "user.email", "cleanup@example.test"]);
-      yield* command(api, ["config", "user.name", "Cleanup test"]);
-      yield* fs.writeFileString(`${api}/tracked.txt`, "original\n");
-      yield* command(api, ["add", "."]);
-      yield* command(api, ["commit", "-m", "initial"]);
-      const context = yield* Layer.build(
-        layerTaskFoldersWithGit({
-          workspaceRoot: repo,
-          trackedFolders: [{ name: "api", path: api }],
-          thread: null,
-        }).pipe(Layer.provide(NodeCrypto.layer)),
-      );
-      const taskFolders = Context.get(context, TaskFolders.TaskFolders);
-      const plan = yield* taskFolders.plan({ projectId: ProjectId.make("project-1") });
-      const { taskFolder } = yield* taskFolders.create({
-        plan: plan!,
-        branch: "task",
-        projectStart: { refName: "main", baseRefName: "main" },
-        startFromOrigin: false,
-        projectCommands: "permitted",
-      });
-      const asked: Array<TaskFolders.ProjectCommandsNow | undefined> = [];
-      setTaskFolders({
-        find: taskFolders.find,
-        remove: (input) =>
-          Effect.suspend(() => {
-            asked.push(input.projectCommands);
-            return taskFolders.remove(input);
-          }),
-      });
+      const { root, asked } = yield* watchedTaskFolder({ fs, repo, command, setTaskFolders });
       setThreads([
         shell({
           branch: "task",
-          worktreePath: taskFolder.root,
+          worktreePath: root,
           linkOrigin: { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" },
         }),
       ]);
@@ -4379,4 +4546,53 @@ it.live.each([
       assert.deepEqual(asked, [row.commands]);
     }),
   ),
+);
+
+it.live.each([
+  { state: "archived", readable: true },
+  { state: "archived", readable: false },
+  { state: "deleted", readable: true },
+  { state: "deleted", readable: false },
+] as const)(
+  "a thread that is $state runs project commands only with a readable link: $readable",
+  (row) =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeSettledAfterDays: 0,
+          worktreeOnDelete: true,
+        });
+        const { root, asked } = yield* watchedTaskFolder(fixture);
+        const link = { sessionId: "mcp-session:linked", label: "Laptop", access: "full-access" };
+        const thread = shell({ branch: "task", worktreePath: root });
+        if (row.state === "deleted") {
+          fixture.setThreads([]);
+          // Nothing opens a deleted thread, so its row is read as it is stored.
+          fixture.setDeletedThreads([
+            { ...thread, deletedAt: at(-DAY_MS), linkOrigin: row.readable ? link : 7 },
+          ]);
+        } else {
+          fixture.setThreads([
+            {
+              ...thread,
+              archivedAt: at(-DAY_MS),
+              settledOverride: "settled",
+              settledAt: at(-DAY_MS),
+              ...(row.readable
+                ? { linkOrigin: { ...link, access: "full-access" } }
+                : {
+                    linkOrigin: { sessionId: "unreadable-session", label: "" },
+                    unreadableFields: ["linkOrigin"],
+                  }),
+            },
+          ]);
+        }
+
+        yield* fixture.service.runNow;
+
+        assert.deepEqual(asked, row.readable ? ["permitted"] : []);
+        assert.equal(yield* fixture.fs.exists(root), !row.readable);
+      }),
+    ),
 );

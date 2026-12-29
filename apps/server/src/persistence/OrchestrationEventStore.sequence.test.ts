@@ -10,6 +10,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as OrchestrationEventStore from "./OrchestrationEventStore.ts";
+import { ReadingBuild } from "./ReadingBuild.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const layerEventStore = OrchestrationEventStore.layer.pipe(
@@ -223,6 +224,10 @@ it.effect("holds a cursor across a restart, but not one a restored backup never 
     const lost = yield* append(2);
     const liveCursor = { sequence: lost, eventLogId: live.eventLogId };
     assert.isTrue((yield* start).holdsCursor(liveCursor));
+    // Another build can read the same rows differently, and no event tells the client.
+    const otherBuild = yield* start.pipe(Effect.provideService(ReadingBuild, "other"));
+    assert.isFalse(otherBuild.holdsCursor(liveCursor));
+    assert.isTrue(otherBuild.holdsCursor({ sequence: lost, eventLogId: otherBuild.eventLogId }));
 
     // The backup was taken before the live run started; the restored server passes its cursor.
     yield* sql`DELETE FROM orchestration_events WHERE sequence > ${kept}`;

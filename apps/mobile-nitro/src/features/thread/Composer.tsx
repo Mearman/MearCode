@@ -158,7 +158,11 @@ import {
   useQueuedRunEditSaving,
 } from "../../state/threadRun.ts";
 import { pendingReviewCommentsAtom, takeReviewComments } from "../../state/reviewComments.ts";
-import { environmentThreadDetails, sendMessage } from "../../state/threads.ts";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  sendMessage,
+} from "../../state/threads.ts";
 import {
   ComposerEditor,
   type ComposerEditorHandle,
@@ -181,6 +185,10 @@ import {
   pastedSecretsInEdit,
   secretRequestPrivacyNote,
 } from "@t3tools/client-runtime/secret-request";
+import {
+  threadHasUnreadableSettings,
+  unreadableThreadRefusal,
+} from "@t3tools/client-runtime/state/unreadable-thread";
 import {
   assistantCitationDraftWithinLimit,
   goToCitedMessage,
@@ -694,6 +702,11 @@ export const Composer = memo(function Composer(props: {
   // Changes only when the `/`, `$` or `@` word under the caret does, not on every keystroke.
   const [trigger, setTrigger] = useState<ComposerTrigger | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [unreadableRefusal, setUnreadableRefusal] = useState<string | null>(null);
+  const stillUnreadable = useAtomValue(
+    environmentThreadShells.threadShellAtom(props.threadRef),
+    (shell) => shell !== null && threadHasUnreadableSettings(shell),
+  );
   const [usageOpenedAt, setUsageOpenedAt] = useState<number | null>(null);
   const [resuming, setResuming] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -1239,6 +1252,7 @@ export const Composer = memo(function Composer(props: {
     sendingReviewCommentIds: NonNullable<Parameters<typeof takeReviewComments>[2]>,
   ) => {
     setError(null);
+    setUnreadableRefusal(null);
     const approvals = props.run?.approvals ?? [];
     // A redirect's text answers its approval, so a command there is that text.
     const threadCommand =
@@ -1473,13 +1487,22 @@ export const Composer = memo(function Composer(props: {
       modelSelection: picks.selection,
       onSent: messageSent,
     });
+    const refusal =
+      result?._tag === "Failure"
+        ? unreadableThreadRefusal(
+            Cause.squash(result.cause),
+            appAtomRegistry.get(environmentThreadShells.threadShellAtom(props.threadRef)),
+            m,
+          )
+        : null;
+    setUnreadableRefusal(refusal);
     const failure =
       result === null
         ? appAtomRegistry.get(environmentThreadDetails.errorAtom(props.threadRef)) === null
           ? "This thread is still loading."
           : m(msg("Could not load conversation"))
         : result._tag === "Failure"
-          ? atomCommandFailureMessage(result, m)
+          ? (refusal ?? atomCommandFailureMessage(result, m))
           : null;
     if (result?._tag === "Failure" && isBackgroundWorkRefusal(Cause.squash(result.cause))) {
       props.run?.onBackgroundWorkRefusal();
@@ -1580,7 +1603,8 @@ export const Composer = memo(function Composer(props: {
       ? m(msg("Send feedback to decline this request"))
       : m(msg("Send a message to decline and redirect the agent"))
     : (props.placeholder ?? m(msg("Ask anything")));
-  const message = error ?? attachmentBlock;
+  const refusalEnded = error !== null && error === unreadableRefusal && !stillUnreadable;
+  const message = (refusalEnded ? null : error) ?? attachmentBlock;
   const compatibility = local.provider?.compatibilityAdvisory;
   const advisory =
     compatibility?.message &&

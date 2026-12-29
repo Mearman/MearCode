@@ -11,6 +11,7 @@ import {
 import { savedCopyHeaderLabel } from "@t3tools/client-runtime/state/saved-copy";
 import { useNowMinuteMs } from "../usage/UsageLimits";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
+import { isUnreadable } from "@t3tools/client-runtime/state/thread-place";
 import { cutOffRun } from "@t3tools/client-runtime/state/thread-history-merge";
 import { hasPendingMergeBack } from "@t3tools/client-runtime/state/thread-workflows";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -220,6 +221,7 @@ import {
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
 import { QueueHoldCard } from "./QueueHoldCard.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
+import { UnreadableThreadCard } from "./UnreadableThreadCard.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
   createRunFoldExpansionController,
@@ -806,7 +808,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         ?.workspacePreparation?.type === "worktree",
     [projection],
   );
-  const editorCwd = requiresWorktreePath ? (worktreePath ?? shell?.worktreePath ?? null) : cwd;
+  const threadFolder = requiresWorktreePath ? (worktreePath ?? shell?.worktreePath ?? null) : cwd;
+  const editorCwd = shell && isUnreadable(shell, "worktreePath") ? null : threadFolder;
   const openInDevin = async () => {
     if (editorCwd === null || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       return;
@@ -1327,7 +1330,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     savedCopy ??
     openingLabel ??
     (syncingMessages ? m(msg("Syncing messages…")) : slowConnectionLabel(slowLink, m)) ??
-    (environmentLabel !== undefined ? `${projectTitle} · ${environmentLabel}` : projectTitle);
+    [projectTitle, environmentLabel].filter(Boolean).join(" · ");
   const header =
     titleMenu && Platform.OS === "ios" && !posture.startsWith("duo")
       ? iosThreadMenuTitle(
@@ -1386,6 +1389,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
         {shell ? <ThreadHandoffCard thread={shell} /> : null}
+        {shell ? <UnreadableThreadCard thread={shell} /> : null}
         {shell ? (
           <RunLivenessCard key={`${shell.id}:${shell.runtime?.activeRunId}`} thread={shell} />
         ) : null}

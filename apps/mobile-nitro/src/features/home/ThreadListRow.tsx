@@ -66,6 +66,12 @@ import type { OutboxKeeping } from "@t3tools/client-runtime/platform";
 import { waitingChangeLabel } from "@t3tools/client-runtime/state/outbox-notices";
 import { msg, type Msg } from "gt-i18n";
 import { sameProjects } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  branchForNewThread,
+  readableThreadPlace,
+  shownFolder,
+} from "@t3tools/client-runtime/state/thread-place";
+import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import { memo, type ReactNode, useRef } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
@@ -841,12 +847,13 @@ function threadCardError(
   status: ThreadListStatus,
   theme: Theme,
   tone: ThreadRowTone,
+  m: MessageResolver,
 ) {
   const rawStatus = resolveThreadListStatus(thread);
   const text = thread.runtime?.lastError;
   return (rawStatus === "failed" || rawStatus === "limited") && text
     ? {
-        text,
+        text: shownFolder(text, m),
         color:
           tone.status !== null
             ? tone.muted
@@ -901,7 +908,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
               },
         projectDisplayName: context.projectDisplayName,
         projectIconFallbacks: context.projectIconFallbacks,
-        branch: thread.branch,
+        branch: readableThreadPlace(thread).branch,
         isWorktree: !project?.isScratch && Boolean(thread.worktreePath?.trim()),
         issues: thread.issues,
         issueAction: live?.onOpenIssues,
@@ -978,7 +985,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
           </>
         ) : undefined
       }
-      error={threadCardError(thread, card.status, theme, tone)}
+      error={threadCardError(thread, card.status, theme, tone, m)}
       belowTitle={
         context.searchMatch === undefined ? undefined : (
           <View layout={project === null ? SEARCH_FLUSH_LAYOUT : SEARCH_INSET_LAYOUT}>
@@ -1070,7 +1077,7 @@ function defaultThreadCard(
   const fadeStyle = card.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE;
   const project = context.project;
   const tone = props.tone ?? themeRowStyles(theme).screenTone;
-  const error = threadCardError(thread, card.status, theme, tone);
+  const error = threadCardError(thread, card.status, theme, tone, m);
   return (
     <>
       <View layout={TOP_ROW_LAYOUT}>
@@ -1551,6 +1558,7 @@ function ThreadListRowView(props: ThreadRowData) {
       canTurnIntoProject:
         thread.lineage.sideChat !== true &&
         thread.worktreePath !== null &&
+        !threadHasUnreadableSettings(thread) &&
         project?.isScratch === true &&
         config?.environment.capabilities.threadProjectFromScratch === true,
       canGroupThreads,
@@ -2198,7 +2206,7 @@ function threadRowMenu(input: {
           },
         ]
       : []),
-    ...(thread.branch
+    ...(branchForNewThread(thread)
       ? [
           {
             id: "new-thread-on-branch",

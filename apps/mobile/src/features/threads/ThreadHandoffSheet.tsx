@@ -47,7 +47,10 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
   const [picked, setPicked] = useState<EnvironmentId>();
   const [starting, setStarting] = useState<EnvironmentId | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly reason: string;
+  } | null>(null);
   // A message in the outbox exists only on this device, and a moved thread refuses it.
   const outboxWaiting = useQueuedThreadKeys().has(scopedThreadKey(environmentId, threadId));
   const close = () => navigation.goBack();
@@ -55,7 +58,7 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
   const choose = async (target: EnvironmentId, projectId?: ProjectId) => {
     void Haptics.selectionAsync();
     setStarting(target);
-    setError(null);
+    setFailure(null);
     const failed = gt`Could not move the thread.`;
     await stopAndMove({
       stop:
@@ -74,7 +77,7 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
       // Dismissed meanwhile, a plain goBack would pop the screen underneath instead.
       isOpen: () => navigation.isFocused(),
       close,
-      showInScreen: (reason) => setError(reason ?? failed),
+      showInScreen: (reason) => setFailure({ environmentId: target, reason: reason ?? failed }),
       showInApp: (reason) => Dialog.alert(failed, reason ?? undefined),
       resolve: m,
     });
@@ -148,11 +151,23 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
               {option.reason === null ? null : (
                 <Text className="text-xs text-foreground-muted">{option.reason}</Text>
               )}
+              {option.projectSelectionRequired ||
+              failure?.environmentId !== option.environmentId ? null : (
+                <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
+                  {failure.reason}
+                </Text>
+              )}
             </Pressable>
           );
         })
       )}
       {project.picker}
+      {/* Above the button, since what is below it can be past the sheet's edge. */}
+      {needsProject && failure?.environmentId === picked ? (
+        <Text accessibilityRole="alert" className="py-3 text-sm text-danger-foreground">
+          {failure?.reason}
+        </Text>
+      ) : null}
       {needsProject && picked !== undefined && (project.clone || project.projectId) ? (
         <Button
           label={project.clone ? gt`Add project and move` : gt`Move`}
@@ -164,11 +179,6 @@ export function ThreadHandoffSheet({ route }: StaticScreenProps<HandoffTarget>) 
           }}
         />
       ) : null}
-      {error === null ? null : (
-        <Text accessibilityRole="alert" className="pt-3 text-sm text-danger-foreground">
-          {error}
-        </Text>
-      )}
     </ScrollView>
   );
 

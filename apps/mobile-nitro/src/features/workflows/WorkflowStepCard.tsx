@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
@@ -58,7 +59,7 @@ export function workflowQueryError(cause: Cause.Cause<unknown>, resolve: Message
   }
   const error = Cause.squash(cause);
   return error instanceof Error && error.message.trim().length > 0
-    ? error.message
+    ? (thrownErrorMessage(error, resolve) ?? error.message)
     : resolve(msg("The environment request failed."));
 }
 

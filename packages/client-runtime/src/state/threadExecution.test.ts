@@ -372,10 +372,39 @@ describe("thread execution presentation", () => {
       held: true,
       expected: true,
     },
-  ])("decides whether Resume can start with $name", ({ requests, runId, held, expected }) => {
+    {
+      name: "a held queue of a thread whose settings cannot be read",
+      requests: [],
+      runId: null,
+      held: true,
+      unreadableFields: ["runtimeMode"],
+      expected: false,
+    },
+    {
+      name: "a run of a thread whose modes, which Resume saves first, cannot be read",
+      requests: [],
+      runId: "run-stopped",
+      held: true,
+      unreadableFields: ["runtimeMode", "interactionMode", "title"],
+      expected: true,
+    },
+    ...["worktreePath", "modelSelection", "linkOrigin", "field-of-a-newer-server"].map((field) => ({
+      name: `a run of a thread whose ${field} cannot be read`,
+      requests: [],
+      runId: "run-stopped",
+      held: true,
+      unreadableFields: ["runtimeMode", field],
+      expected: false,
+    })),
+  ])("decides whether Resume can start with $name", (input) => {
+    const { requests, runId, held, unreadableFields, expected } = input;
     expect(
       canResumeThread(
-        { ...v2Projection, runtimeRequests: requests },
+        {
+          ...v2Projection,
+          thread: { ...v2Projection.thread, unreadableFields },
+          runtimeRequests: requests,
+        },
         runId === null ? null : RunId.make(runId),
         held,
       ),

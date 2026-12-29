@@ -4283,6 +4283,54 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       }),
   );
 
+  it.effect("neither rewinds nor forks to before a turn whose prompt is lost", () =>
+    Effect.gen(function* () {
+      const forks: Array<unknown> = [];
+      const { session, thread } = yield* openHarness({
+        suffix: "lost-turn",
+        sid: "lost-source",
+        session: {
+          messages: async () => ok([nUser("msg-1", "a"), nUser("msg-2", "b"), nUser("msg-3", "c")]),
+          fork: async (input: unknown) => (forks.push(input), ok(sess("lost-fork"))),
+          update: async () => ok({}),
+        },
+      });
+      const providerThread = thread.currentProviderThread();
+      const kept = pTurn("turn:1", 1, "msg-1");
+      const turns = [
+        kept,
+        {
+          ...pTurn("turn:2", 2, null),
+          nativeTurnRef: { driver: OPENCODE_PROVIDER, nativeId: null, strength: "none" as const },
+        },
+        pTurn("turn:3", 3, "msg-3"),
+      ].map((turn) => ({ ...turn, providerThreadId: providerThread.id }));
+      const rewound = yield* session
+        .rollbackThread({
+          providerThread,
+          target: {
+            type: "provider_turn",
+            checkpointId: CheckpointId.make("lost-turn"),
+            appRunOrdinal: 1,
+            providerTurn: turns[0]!,
+          },
+          providerThreadTurns: turns,
+        })
+        .pipe(Effect.flip);
+      assert.equal(rewound._tag, "ProviderAdapterRollbackThreadError");
+      const forked = yield* session
+        .forkThread({
+          sourceProviderThread: providerThread,
+          sourceProviderTurns: turns,
+          providerTurnId: kept.id,
+          targetThreadId: ThreadId.make("thread-opencode-lost-turn"),
+        })
+        .pipe(Effect.flip);
+      assert.equal(forked._tag, "ProviderAdapterForkThreadError");
+      assert.deepEqual(forks, []);
+    }),
+  );
+
   it("maps runtime modes, sandbox policies, child bounds, admission, and revert boundaries", () => {
     const rOf = (m: Policy["runtimeMode"], ov: Partial<Policy> = {}) =>
       openCodePermissionRules(policyOf(m, ov));

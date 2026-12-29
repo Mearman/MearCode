@@ -1,5 +1,6 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { threadCanRunAgain } from "@t3tools/client-runtime/state/run-recovery";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   limitRecoveryOwnsSnooze,
@@ -13,6 +14,7 @@ import {
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import { msg } from "gt-i18n";
+import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -20,7 +22,7 @@ import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { copyText, t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { useDeadlinePassed, useNowAfter } from "../../state/threadList.ts";
-import { threadEnvironment } from "../../state/threads.ts";
+import { projectAtomOrNone, threadEnvironment } from "../../state/threads.ts";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
 import { RecoveryAction } from "./RecoveryAction.tsx";
@@ -80,6 +82,8 @@ function UsageLimitRecoveryCardContent(props: {
       ? thread.snoozedUntil
       : resetAt;
   const displayPassed = useDeadlinePassed(displayAt === null ? null : Date.parse(displayAt));
+  const project = useAtomValue(projectAtomOrNone(environmentId, thread.projectId));
+  const canRunAgain = threadCanRunAgain(thread, project?.workspaceRoot ?? null);
   const code = thread.runtime?.lastErrorCode;
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
@@ -231,17 +235,19 @@ function UsageLimitRecoveryCardContent(props: {
             ) : null}
             {canSchedule ? (
               <>
-                <RecoveryAction
-                  label={
-                    scheduled
-                      ? m(msg("Cancel auto-resume"))
-                      : resetPassed
-                        ? m(msg("Resume now"))
-                        : m(msg("Resume at reset"))
-                  }
-                  disabled={pending}
-                  onPress={() => void toggle("resume")}
-                />
+                {scheduled || canRunAgain ? (
+                  <RecoveryAction
+                    label={
+                      scheduled
+                        ? m(msg("Cancel auto-resume"))
+                        : resetPassed
+                          ? m(msg("Resume now"))
+                          : m(msg("Resume at reset"))
+                    }
+                    disabled={pending}
+                    onPress={() => void toggle("resume")}
+                  />
+                ) : null}
                 <RecoveryAction
                   label={snoozed ? m(msg("Wake now")) : m(msg("Snooze until reset"))}
                   disabled={pending || (!snoozed && resetPassed)}

@@ -270,6 +270,7 @@ import {
   threadHandoffSendBlockReason,
   useThreadHandoffBannerItem,
 } from "./chat/ThreadHandoffBanner";
+import { useUnreadableThreadBannerItem } from "./chat/UnreadableThreadBanner";
 import { BranchToolbar, type BranchToolbarHandle } from "./BranchToolbar";
 import { ComposerContextPermissions } from "./ComposerContextPermissions";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
@@ -331,6 +332,13 @@ import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
+import {
+  isUnreadable,
+  readableThreadPlace,
+  shownFolder,
+} from "@t3tools/client-runtime/state/thread-place";
+import { threadCanRunAgain } from "@t3tools/client-runtime/state/run-recovery";
+import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { useEnvironmentScope } from "~/state/session";
@@ -508,6 +516,7 @@ import {
 } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
+import { saveThreadModes } from "@t3tools/client-runtime/state/resume-thread";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
 import { useTimelineFollow } from "./chat/useTimelineFollow";
 import {
@@ -1057,7 +1066,12 @@ export default function ChatView(props: ChatViewProps) {
   const localDraftError = serverThread
     ? null
     : ((draftId ? localDraftErrorsByDraftId[draftId]?.message : null) ?? null);
-  const localServerError = localServerErrorsByThreadKey[routeThreadKey]?.message ?? null;
+  const localServerErrorEntry = localServerErrorsByThreadKey[routeThreadKey];
+  const localServerError =
+    localServerErrorEntry?.whileUnreadable &&
+    !(serverThread && threadHasUnreadableSettings(serverThread))
+      ? null
+      : (localServerErrorEntry?.message ?? null);
   const promotedDraftError =
     serverThread && draftId ? localDraftErrorsByDraftId[draftId] : undefined;
   if (promotedDraftError !== undefined && draftId) {
@@ -2124,12 +2138,13 @@ export default function ChatView(props: ChatViewProps) {
     hostEnvironmentId,
     remoteOpenMode: remoteOpenState.mode,
   });
+  const isFolderReadable = !activeThread || !isUnreadable(activeThread, "worktreePath");
   useOpenFavoriteEditorShortcut({
     enabled: showOpenInPicker && !backgroundThread,
     environmentId: openInEnvironmentId,
     keybindings,
     availableEditors,
-    openInCwd: gitCwd,
+    openInCwd: isFolderReadable ? gitCwd : null,
   });
   const manualCompactionProviderAvailable = hasAvailableCompactionProvider({
     providers: providerInstanceEntries,
@@ -2194,6 +2209,17 @@ export default function ChatView(props: ChatViewProps) {
   }, [environmentId, gitStatusCwd, liveIsGitRepo]);
   const knownIsGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd);
   const isGitRepo = knownIsGitRepo ?? true;
+  const isBranchReadable =
+    !activeThread || readableThreadPlace(activeThread).branch === activeThread.branch;
+  // The branch picker lists the project's branches while the thread's own folder cannot be read.
+  const projectStatusQuery = useEnvironmentQuery(
+    isFolderReadable || activeProjectCwd === null
+      ? null
+      : vcsEnvironment.status({ environmentId, input: { cwd: activeProjectCwd } }),
+  );
+  const branchesOffered =
+    !activeProjectIsScratch &&
+    (isFolderReadable ? isGitRepo : projectStatusQuery.data?.isRepo !== false);
   // A plain folder holding tracked repositories has turn diffs without being a Git repository.
   const diffAvailable =
     isGitRepo ||
@@ -2604,37 +2630,14 @@ export default function ChatView(props: ChatViewProps) {
       }
     }
 
-    if (input.runtimeMode !== serverThread.runtimeMode) {
-      result = mapAtomCommandResult(
-        await setThreadRuntimeMode({
-          environmentId,
-          input: {
-            threadId: input.threadId,
-            runtimeMode: input.runtimeMode,
-            createdAt: input.createdAt,
-          },
-        }),
-        () => undefined,
-      );
-      if (result._tag === "Failure") {
-        return result;
-      }
-    }
-
-    if (input.interactionMode !== serverThread.interactionMode) {
-      result = mapAtomCommandResult(
-        await setThreadInteractionMode({
-          environmentId,
-          input: {
-            threadId: input.threadId,
-            interactionMode: input.interactionMode,
-            createdAt: input.createdAt,
-          },
-        }),
-        () => undefined,
-      );
-    }
-    return result;
+    const saved = await saveThreadModes({
+      ...input,
+      environmentId,
+      thread: serverThread,
+      setRuntimeMode: setThreadRuntimeMode,
+      setInteractionMode: setThreadInteractionMode,
+    });
+    return saved === null ? result : mapAtomCommandResult(saved, () => undefined);
   };
 
   const {
@@ -2788,7 +2791,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const workspaceModesOffered = offersWorkspaceModes({
     isScratchProject: activeProjectIsScratch,
-    isGitRepo,
+    isGitRepo: isFolderReadable && isGitRepo,
     tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
   });
   const showComposerContextStrip =
@@ -2797,7 +2800,7 @@ export default function ChatView(props: ChatViewProps) {
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
       hasActiveProject: activeProject !== null && !showProviderSubagentBar,
-      workspaceModesOffered,
+      branchControlsOffered: workspaceModesOffered || branchesOffered,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
@@ -2828,7 +2831,7 @@ export default function ChatView(props: ChatViewProps) {
     ? resolveLocalCheckoutBranchMismatch({
         effectiveEnvMode: envMode,
         activeWorktreePath,
-        activeThreadBranch,
+        activeThreadBranch: isBranchReadable ? activeThreadBranch : null,
         currentGitBranch: gitStatusQuery.data?.refName ?? null,
       })
     : null;
@@ -3240,6 +3243,7 @@ export default function ChatView(props: ChatViewProps) {
             activeThreadShell.updatedAt,
           settled: activeThreadShell.settledOverride === "settled",
           requestPending: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
+          canRunAgain: threadCanRunAgain(activeThreadShell, activeProject?.workspaceRoot ?? null),
           recovery: activeThreadShell.limitRecovery ?? null,
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
@@ -3269,6 +3273,12 @@ export default function ChatView(props: ChatViewProps) {
     onStartThread: poppedOut ? undefined : handleNewThreadInActiveProjectStable,
   });
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const unreadableThreadBannerItem = useUnreadableThreadBannerItem(
+    serverThread,
+    pendingHandoffSelection ?? null,
+    providerStatuses,
+    canOperateThread,
+  );
   const heldRunsBanner = useHeldRunsBanner({
     environmentId,
     threadId: isServerThread ? (activeThread?.id ?? null) : null,
@@ -3276,7 +3286,9 @@ export default function ChatView(props: ChatViewProps) {
     enabled: canOperateThread && !activeEnvironmentUnavailable,
   });
   const composerBannerItems = (() => {
-    const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
+    const handoffItems = [threadHandoffBannerItem, unreadableThreadBannerItem].filter(
+      (item) => item !== null,
+    );
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
       draftDefaultModelSelection ??
@@ -4396,7 +4408,9 @@ export default function ChatView(props: ChatViewProps) {
               onOpenProviderSetup={openProviderSetupStable}
               threadId={activeThread.id}
               threadError={
-                workspaceError && threadErrorIsServerRuntimeError ? null : timelineThreadError
+                workspaceError && threadErrorIsServerRuntimeError
+                  ? null
+                  : timelineThreadError && shownFolder(timelineThreadError, messages)
               }
               threadErrorClass={
                 threadErrorIsServerRuntimeError ? (serverRuntime?.lastErrorClass ?? null) : null
@@ -4847,9 +4861,10 @@ export default function ChatView(props: ChatViewProps) {
                                   threadId={activeThread.id}
                                   projectId={activeThread.projectId}
                                   worktreePath={activeThread.worktreePath}
+                                  isFolderReadable={isFolderReadable}
                                   isServerThread={isServerThread}
                                   showGitControls={workspaceModesOffered}
-                                  showBranchControls={isGitRepo}
+                                  showBranchControls={branchesOffered}
                                   {...(routeKind === "draft" && draftId ? { draftId } : {})}
                                   onEnvModeChange={onEnvModeChangeStable}
                                   startFromOrigin={startFromOrigin}
@@ -4953,6 +4968,7 @@ export default function ChatView(props: ChatViewProps) {
                   threadId={detailsThreadId}
                   projectId={detailsProjectId}
                   worktreePath={detailsWorktreePath}
+                  isFolderReadable={isFolderReadable}
                   isServerThread={isServerThread}
                   {...(draftId ? { draftId } : {})}
                   composerDraftTarget={composerDraftTarget}
@@ -4974,6 +4990,7 @@ export default function ChatView(props: ChatViewProps) {
                   gitCwd={gitCwd}
                   workspace={threadWorkspace}
                   isGitRepo={isGitRepo}
+                  offersBranches={branchesOffered}
                   offersWorkspaceModes={workspaceModesOffered}
                   envLocked={workspaceLocked}
                   machineLocked={machineLocked}

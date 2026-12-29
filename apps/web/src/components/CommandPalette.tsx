@@ -300,6 +300,7 @@ import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
 import { useComposerHandleContext } from "../composerHandleContext";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { projectHasReadyProvider } from "@t3tools/client-runtime/state/new-thread-project";
+import { shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
@@ -564,8 +565,9 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadReferenceCopyTarget = useActiveCopyReferenceTarget({
     panelRef: referencePanelRef,
     fallbackEnvironmentId: pathname === "/issues" ? issuesPanelEnvironmentId : null,
-    workspaceRoot:
-      activeCopyThreadOrDraft?.worktreePath ?? activeCopyProject?.workspaceRoot ?? null,
+    workspaceRoot: activeCopyThreadOrDraft
+      ? shownThreadFolder(activeCopyThreadOrDraft, activeCopyProject?.workspaceRoot)
+      : null,
     thread:
       pathname === "/pull-requests" || pathname === "/issues" || !activeThread
         ? null

@@ -11,6 +11,7 @@ import { projectHasReadyProvider, resolveNewThreadProject } from "./newThreadPro
 import {
   buildProjectGroups,
   derivePhysicalProjectKey,
+  getProjectOrderKey,
   isRepositoryRootProject,
   isSubfolderOfRepositoryGroup,
   resolveGroupDefaultProject,
@@ -19,6 +20,18 @@ import {
 } from "./projectGrouping.ts";
 
 const environmentId = EnvironmentId.make("environment");
+
+it("keeps two projects apart whose folders cannot be read", () => {
+  const standIn = "/dev/null/unreadable-folder";
+  const projects = [makeProject("first", standIn), makeProject("second", standIn)];
+  const groups = buildProjectGroups({ projects, settings: settings("separate") });
+  expect(groups.map((group) => group.representative.id)).toEqual(["first", "second"]);
+  expect(new Set(projects.map(getProjectOrderKey)).size).toBe(2);
+  // The same folder is still one project, whatever its id.
+  expect(getProjectOrderKey(makeProject("a", "/work/shop"))).toBe(
+    getProjectOrderKey(makeProject("b", "/work/shop/")),
+  );
+});
 
 describe("load balancing shared project machines", () => {
   const now = 100_000;

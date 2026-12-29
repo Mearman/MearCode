@@ -9,6 +9,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import { unreadableThreadRefusal } from "@t3tools/client-runtime/state/unreadable-thread";
 import { useState } from "react";
 import { newMessageId } from "~/lib/utils";
 import type { ComposerHandleRef } from "../../composerHandleContext";
@@ -149,6 +150,9 @@ export function useComposerResume(input: ComposerResumeInput) {
         setThreadError(
           threadId,
           thrownErrorMessage(error, m) ?? m(msg("Could not resume thread.")),
+          unreadableThreadRefusal(error, activeThread, m) === null
+            ? undefined
+            : { whileUnreadable: true },
         );
       }
     } else {

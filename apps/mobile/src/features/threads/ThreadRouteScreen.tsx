@@ -174,6 +174,7 @@ import {
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
+import { isUnreadable, readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import {
   useAndroidWorkspaceBack,
   useWorkspaceBackNavigation,
@@ -1293,7 +1294,7 @@ function ThreadRouteContent(
       mergeBackTargetThreadId !== null && mergeBackRun !== null
         ? () => void handleMergeBack()
         : undefined,
-    currentBranch: selectedThread?.branch ?? null,
+    currentBranch: selectedThread && readableThreadPlace(selectedThread).branch,
     tracksRepositories: (selectedThreadProject?.trackedFolders?.length ?? 0) > 0,
     gitStatus: gitStatus.data,
     gitOperationLabel: gitState.gitOperationLabel,
@@ -1619,7 +1620,7 @@ function ThreadRouteContent(
   const composerError = useAtomValue(threadComposerErrorsAtom)[routeThreadIdentity ?? ""];
   const refusal = !canShowBackground
     ? null
-    : composerError?.blockedByBackgroundWork
+    : composerError?.cause === "background-work"
       ? composerError.messageId
       : backgroundWorkRefusedRunId(selectedThread);
   const [seenRefusal, setSeenRefusal] = useState<string | null>(null);
@@ -1721,7 +1722,13 @@ function ThreadRouteContent(
               gitControls={threadGitControlProps}
               activityMenu={activityMenu}
               hasThreadCwd={selectedThreadCwd !== null}
-              cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
+              cwd={
+                isUnreadable(selectedThread, "worktreePath")
+                  ? null
+                  : requiresWorktreePath
+                    ? selectedThreadWorktreePath
+                    : selectedThreadCwd
+              }
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
               onReturnToThread={props.onReturnToThread}

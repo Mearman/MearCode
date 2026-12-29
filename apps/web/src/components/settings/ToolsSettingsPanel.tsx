@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import {
   mcpServerTransportSummary,
   suggestMcpServerName,
@@ -143,6 +144,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
     failures.length || rememberedApprovals.length
       ? groups.map((group) => ({ label: group.displayName, projects: group.memberProjects }))
       : [],
+    m,
   );
   const configs = settings?.mcpServers ?? {};
   const canEditProjectServers = useAtomValue(
@@ -246,7 +248,9 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
                           source={source}
                           projectLabel={
                             definedBy === "project"
-                              ? (checkout?.workspaceRoot ?? projectId ?? undefined)
+                              ? checkout === undefined
+                                ? (projectId ?? undefined)
+                                : shownFolder(checkout.workspaceRoot, m)
                               : undefined
                           }
                           disabled={
@@ -285,7 +289,9 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
               <>
                 <T>Only agents working in this project get these.</T>
                 {projects.length > 1 ? (
-                  <span className="block truncate font-mono text-xs">{project.workspaceRoot}</span>
+                  <span className="block truncate font-mono text-xs">
+                    {shownFolder(project.workspaceRoot, m)}
+                  </span>
                 ) : null}
               </>
             }
@@ -827,7 +833,7 @@ function McpGatewayServerRow({
               transport: config.transport,
               ...(project === undefined ? {} : { projectId: project.id }),
             }}
-            projectLabel={project?.workspaceRoot}
+            projectLabel={project && shownFolder(project.workspaceRoot, m)}
             disabled={!canEdit || lockedReason !== undefined}
             compact
           />

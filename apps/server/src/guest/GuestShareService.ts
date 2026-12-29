@@ -60,6 +60,7 @@ import {
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "../orchestration-v2/threadHistoryPaging.ts";
+import { isHealNote } from "../orchestration-v2/healNote.ts";
 import { coalesceThreadLiveStream } from "../orchestration-v2/ThreadLiveEventCoalescer.ts";
 import {
   boundedSnapshotResponseFields,
@@ -644,6 +645,8 @@ const make = Effect.gen(function* () {
           (item): item is Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }> =>
             item.kind === "event",
         ),
+        // A heal changes rows without an event for each, and the browser reconnects for a snapshot.
+        Stream.takeWhile((item) => !isHealNote(item.event)),
         Stream.map((item) => {
           if (endsShare(item.event)) return item;
           if (item.event.type === "turn-item.updated") rememberSent(share.id, [item.event.payload]);

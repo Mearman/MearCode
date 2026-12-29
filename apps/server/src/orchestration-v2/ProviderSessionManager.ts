@@ -331,6 +331,8 @@ export interface ProviderSessionManagerV2Shape {
    * its process has ended.
    */
   readonly awaitReleases: (providerSessionId: ProviderSessionId) => Effect.Effect<void>;
+  /** Whether a release that `awaitReleases` would wait for is under way. */
+  readonly isReleasing: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
   readonly close: (
     providerSessionId: ProviderSessionId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -4552,6 +4554,7 @@ export const layerWithOptions = (
         ),
         awaitReleases: (providerSessionId) =>
           releasesUnderWay.awaitReleased(sessionKey(providerSessionId)),
+        isReleasing: (providerSessionId) => releasesUnderWay.isHeld(sessionKey(providerSessionId)),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId, options) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));

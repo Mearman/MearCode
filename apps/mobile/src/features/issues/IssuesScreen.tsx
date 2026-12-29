@@ -1,3 +1,5 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import {
@@ -197,7 +199,10 @@ export function IssuesScreen(
     if (!AsyncResult.isFailure(result)) return result.value;
     const failure = squashAtomCommandFailure(result);
     return {
-      failure: failure instanceof Error ? failure.message : messages(msg("The next page failed.")),
+      failure:
+        failure instanceof Error
+          ? (thrownErrorMessage(failure, messages) ?? failure.message)
+          : messages(msg("The next page failed.")),
     };
   };
   const [rereadPages] = useState(createIssuePageRereader);
@@ -270,7 +275,9 @@ export function IssuesScreen(
         : [
             `${group.tracker.host}: ${group.tracker.detail === null ? gt`This tracker cannot be read.` : issueTrackerDetailText(group.tracker.detail, messages)}`,
           ]),
-      ...group.errors.map((error) => `${error.projectTitle}: ${error.message}`),
+      ...group.errors.map(
+        (error) => `${error.projectTitle}: ${shownFolder(error.message, messages)}`,
+      ),
     ]),
   ];
 

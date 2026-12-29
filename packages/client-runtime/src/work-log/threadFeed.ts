@@ -1,6 +1,7 @@
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { CutOffRun, ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
+import { shownFolder } from "../state/threadPlace.ts";
 import { linkRequestTargetName } from "../linkRequest.ts";
 import {
   selectRetainedTurnFoldAssistantIds,
@@ -1003,6 +1004,13 @@ export function formatItemFullDetail(
   );
 }
 
+/** The text of an error, or of a failed move, can hold the stand-in for a folder. What a tool ran or wrote is copied as it is. */
+function copiedText(item: OrchestrationV2TurnItem, text: string, resolve: M): string {
+  return item.type === "error" || item.type === "handoff_request"
+    ? shownFolder(text, resolve)
+    : text;
+}
+
 export function formatItemCopyText(
   row: OrchestrationV2ProjectedTurnItem,
   item: OrchestrationV2TurnItem,
@@ -1023,11 +1031,12 @@ export function formatItemCopyText(
       : item.type === "notification"
         ? item.detail?.trim() || null
         : formatItemFullDetail(row, item);
-  return [summary, detail, fullDetail]
+  const text = [summary, detail, fullDetail]
     .filter(
       (value, index, values): value is string => Boolean(value) && values.indexOf(value) === index,
     )
     .join("\n");
+  return copiedText(item, text, resolve);
 }
 
 const COPY_DETAIL_FETCH_TIMEOUT_MS = 3_000;
@@ -1198,12 +1207,13 @@ function toFeedActivity(
   const getCopyText = memoizeValue(() => {
     if (item.type === "proposed_plan") return `${item.markdown.trimEnd()}\n`;
     if (workEntry.questionAnswer) return getFullDetail() ?? "";
-    return [summary, detail, getFullDetail()]
+    const text = [summary, detail, getFullDetail()]
       .filter(
         (value, index, values): value is string =>
           Boolean(value) && values.indexOf(value) === index,
       )
       .join("\n");
+    return copiedText(item, text, resolve);
   });
   return {
     id: `${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,

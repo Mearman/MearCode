@@ -27,5 +27,7 @@ export const OrchestrationProjectShell = Schema.Struct({
   archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
+  /** Only on a project with stored settings that did not decode: the fields that are left out. */
+  unreadableFields: Schema.optional(Schema.Array(Schema.String)),
 });
 export type OrchestrationProjectShell = typeof OrchestrationProjectShell.Type;

@@ -5,7 +5,7 @@ import { RelayedQuestions } from "./RelayedQuestions";
 import { childrenNotRelayed } from "@t3tools/client-runtime/state/relayed-questions";
 import { WaitingRequestCards } from "./WaitingRequestCards";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { watchShownPage } from "./threadForkNavigation";
 import { useForkFromRun } from "./useForkFromRun";
@@ -32,6 +32,7 @@ import {
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { ContextFailureCard } from "./ContextFailureCard";
+import { UnreadableThreadCard } from "./UnreadableThreadCard";
 import { QueueHoldCard } from "./QueueHoldCard";
 import { RunLivenessCard } from "./RunLivenessCard";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
@@ -215,6 +216,7 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-execution";
+import { threadHasUnreadableSettings } from "@t3tools/client-runtime/state/unreadable-thread";
 import {
   buildThreadFeed,
   createThreadFeedCache,
@@ -699,8 +701,12 @@ function ThreadDetailBody(
   });
   const relayedQuestions = useAtomValue(relayedQuestionsAtom(props.selectedThreadDetailRef));
   const announcedChildInputs = childrenNotRelayed(childThreadInputs, relayedQuestions);
+  const storedComposerError = useAtomValue(threadComposerErrorsAtom)[selectedThreadKey];
   const composerError = messages(
-    useAtomValue(threadComposerErrorsAtom)[selectedThreadKey]?.message ?? null,
+    storedComposerError?.cause === "unreadable-settings" &&
+      !threadHasUnreadableSettings(props.selectedThread)
+      ? null
+      : (storedComposerError?.message ?? null),
   );
   const preferences = useAtomValue(mobilePreferencesAtom);
   const toolCallVisibility = AsyncResult.isSuccess(preferences)
@@ -927,7 +933,9 @@ function ThreadDetailBody(
     } catch (error) {
       Dialog.alert(
         gt`Could not update goal`,
-        error instanceof Error ? error.message : gt`Try again.`,
+        error instanceof Error
+          ? (thrownErrorMessage(error, messages) ?? error.message)
+          : gt`Try again.`,
       );
     }
     setGoalCommandPending(false);
@@ -2163,6 +2171,10 @@ function ThreadDetailBody(
                     >
                       <ThreadHandoffCard thread={props.selectedThread} />
                     </View>
+                    <UnreadableThreadCard
+                      thread={props.selectedThread}
+                      providers={props.serverConfig?.providers ?? []}
+                    />
                     <RunLivenessCard
                       key={`${props.selectedThread.id}:${props.selectedThread.runtime?.activeRunId}`}
                       thread={props.selectedThread}

@@ -816,9 +816,27 @@ export type ProviderAdapterRollbackTarget =
       readonly message?: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "attachments">;
     };
 
+/**
+ * Whether the agent's first turn after `boundary` has lost its native id, so that a cut at the next
+ * turn with an id would leave it in the conversation. A turn without a ref never reached the agent.
+ */
+export const isNextNativeTurnLost = (
+  turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
+  boundary: Pick<OrchestrationV2ProviderTurn, "providerThreadId" | "ordinal">,
+): boolean =>
+  turns
+    .filter(
+      (turn) =>
+        turn.providerThreadId === boundary.providerThreadId &&
+        turn.ordinal > boundary.ordinal &&
+        turn.nativeTurnRef !== null,
+    )
+    .toSorted((left, right) => left.ordinal - right.ordinal)[0]?.nativeTurnRef?.nativeId === null;
+
 export interface ProviderAdapterRollbackThreadInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapterRollbackTarget;
+  /** A turn whose `nativeTurnRef` has no id is in the conversation, but its place there is lost. An adapter that needs that place to cut must fail. */
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   /** Whether files are restored next, which background work left running could overwrite. */
   readonly restoreFiles?: boolean;
@@ -826,6 +844,7 @@ export interface ProviderAdapterRollbackThreadInput {
 
 export interface ProviderAdapterForkThreadInput {
   readonly sourceProviderThread: OrchestrationV2ProviderThread;
+  /** As `ProviderAdapterRollbackThreadInput.providerThreadTurns`. */
   readonly sourceProviderTurns?: ReadonlyArray<OrchestrationV2ProviderTurn>;
   readonly providerTurnId?: ProviderTurnId;
   /** Whether the boundary run saved a reply. Omitted means unknown, so adapters must not skip it. */

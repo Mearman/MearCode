@@ -16,7 +16,7 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-import { errorDisplayMessage } from "../errors/index.ts";
+import { errorDisplayMessage, thrownErrorMessage } from "../errors/index.ts";
 import { resumeThread } from "./resumeThread.ts";
 import {
   type AtomCommandResult,
@@ -32,6 +32,8 @@ import {
 } from "./runLiveness.ts";
 import { canContinueRun } from "./threadExecution.ts";
 import { workspacePreparationRetryRunIds } from "./turnItemPresentation.ts";
+import { shownThreadFolder, type UnreadableThread } from "./threadPlace.ts";
+import { threadHasUnreadableSettings } from "./unreadableThread.ts";
 
 /** Longer than the server gives a provider to confirm a Stop before it ends the turn itself. */
 const STOP_WAIT: Duration.Input = "30 seconds";
@@ -73,11 +75,12 @@ export const waitedOutRunsAtom = Atom.make<ReadonlySet<string>>(new Set<string>(
 
 /**
  * What the thread's records add to its row for `runRecoveryChoices`. Without the worktree a run
- * asked for, its setup is all that can be retried: a message now would wait behind it.
+ * asked for, its setup is all that can be retried: a message now would wait behind it. Null while a
+ * setting cannot be read, since the server would refuse what follows the Stop.
  */
 export const selectRunRecovery = (projection: ThreadStructure | null) => {
   const run = projection === null ? null : latestExecutedRun(projection.runs);
-  return projection === null || run === null
+  return projection === null || run === null || threadHasUnreadableSettings(projection.thread)
     ? null
     : {
         canContinue:
@@ -98,12 +101,29 @@ export interface RunRecoveryChoices {
   readonly canMove: boolean;
 }
 
+/**
+ * Whether another turn can start in the thread as far as its records go: none can while a setting,
+ * or the folder it runs in, cannot be read. `projectFolder` is null while this client does not
+ * have the project.
+ */
+export const threadCanRunAgain = (
+  thread: UnreadableThread & Pick<EnvironmentThreadShell, "worktreePath">,
+  projectFolder: string | null,
+): boolean =>
+  !threadHasUnreadableSettings(thread) &&
+  (projectFolder === null || shownThreadFolder(thread, projectFolder) !== null);
+
 /** The ways out that would work now, so a card offers no other. */
 export function runRecoveryChoices(input: {
   /** What the card is about: a silent run, or one that stopped on its usage limit. */
   readonly kind: RunLivenessPresentation["kind"] | "limited";
   readonly thread: Parameters<typeof threadCanMoveNow>[0] &
-    Pick<EnvironmentThreadShell, "projectId" | "providerInstanceId">;
+    Pick<
+      EnvironmentThreadShell,
+      "projectId" | "providerInstanceId" | "worktreePath" | "unreadableFields"
+    >;
+  /** The folder of the thread's project, or null while this client does not have the project. */
+  readonly projectFolder: string | null;
   readonly recovery: ReturnType<typeof selectRunRecovery>;
   readonly config: ModelListSource | null | undefined;
   /** This client may start and stop turns on the machine. */
@@ -112,7 +132,8 @@ export function runRecoveryChoices(input: {
   readonly canMoveThreads: boolean;
 }): RunRecoveryChoices {
   const { thread, recovery } = input;
-  if (recovery === null || !input.canOperate) {
+  // The Stop would work, and nothing after it: neither a turn nor a move can use such a folder.
+  if (recovery === null || !input.canOperate || !threadCanRunAgain(thread, input.projectFolder)) {
     return { canRetry: false, providers: [], canMove: false };
   }
   return {
@@ -169,8 +190,7 @@ export async function stopAndMove(input: {
     return;
   }
   if (isAtomCommandInterrupted(moved)) return;
-  const error = squashAtomCommandFailure(moved);
-  fail(error instanceof Error ? error.message : null);
+  fail(thrownErrorMessage(squashAtomCommandFailure(moved), input.resolve));
 }
 
 const isActive = (projection: OrchestrationV2ThreadProjection, runId: RunId) => {

@@ -204,6 +204,17 @@ it.effect.skipIf(windowsHost)("opens home-relative targets using the server home
         cwd: "~/notes/todo.md:3",
         projectRoot: "~/notes",
       });
+      // A file link of a thread whose folder cannot be read names the stand-in as its project.
+      yield* launcher.launchEditor({
+        editor: "idea",
+        cwd: "/work/todo.md:3",
+        projectRoot: "/dev/null/unreadable-folder",
+      });
+      // The stand-in for a folder that cannot be read opens nothing.
+      const refused = yield* Effect.flip(
+        launcher.launchEditor({ editor: "vscode", cwd: "/dev/null/unreadable-folder/a.ts" }),
+      );
+      assert.equal(refused._tag, "ExternalLauncherRevealTargetMissingError");
     }).pipe(
       Effect.provide(
         layerTest({
@@ -222,6 +233,7 @@ it.effect.skipIf(windowsHost)("opens home-relative targets using the server home
         ["/tmp/a:12"],
         ["--goto", "/Users/server/notes/todo.md:3"],
         ["/Users/server/notes", "--line", "3", "/Users/server/notes/todo.md"],
+        ["--line", "3", "/work/todo.md"],
       ],
     );
   }).pipe(Effect.provide(NodeServices.layer)),

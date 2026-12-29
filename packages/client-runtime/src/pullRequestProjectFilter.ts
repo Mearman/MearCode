@@ -1,4 +1,7 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { type M, mSource } from "gt-i18n";
+
+import { shownFolder } from "./state/threadPlace.ts";
 
 interface FilterProject {
   readonly id: ProjectId;
@@ -27,6 +30,7 @@ export function pullRequestFilterProjects<Project extends FilterProject>(
   projects: ReadonlyArray<Project>,
   environmentLabels: ReadonlyMap<EnvironmentId, string>,
   selectedProject?: Pick<FilterProject, "id" | "environmentId">,
+  resolve: M = mSource,
 ) {
   const byRepository = new Map<string, Project>();
   for (const project of projects) {
@@ -44,7 +48,9 @@ export function pullRequestFilterProjects<Project extends FilterProject>(
     [...byRepository.values()],
     (project) => environmentLabels.get(project.environmentId) ?? project.environmentId,
   );
-  const byPath = distinguishTitles(byServer, (project) => project.workspaceRoot);
+  const byPath = distinguishTitles(byServer, (project) =>
+    shownFolder(project.workspaceRoot, resolve),
+  );
   const byEnvironment = distinguishTitles(byPath, (project) => project.environmentId);
   return distinguishTitles(byEnvironment, (project) => project.id).sort((left, right) =>
     left.title.localeCompare(right.title),

@@ -18,7 +18,10 @@ import {
   renameProductInSource,
 } from "../../scripts/lib/product-name-transform.ts";
 import { releaseRepositoryDefine } from "../../scripts/lib/release-repository.ts";
-import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
+import {
+  resolveSourceRevision,
+  resolveTaggedSourceVersion,
+} from "../../scripts/lib/tagged-source-version.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
 import packageJson from "./package.json" with { type: "json" };
 import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.ts";
@@ -221,6 +224,9 @@ export default mergeConfig(
           readShippedText(
             new URL("../../packages/provider-pi/src/server/mcpExtension.ts", import.meta.url),
           ),
+        ),
+        __T3CODE_SOURCE_REVISION__: JSON.stringify(
+          resolveSourceRevision(NodePath.join(import.meta.dirname, "../..")) ?? "",
         ),
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),

@@ -85,6 +85,19 @@ describe("getOrphanedWorktreePathForThread", () => {
     ).toBe("/tmp/repo/worktrees/feature-a");
   });
 
+  it("offers no worktree while a thread's folder cannot be read", () => {
+    const threads = [
+      makeThread({ id: ThreadId.make("thread-1"), worktreePath: "/tmp/repo/worktrees/feature-a" }),
+      {
+        id: ThreadId.make("thread-2"),
+        worktreePath: "/dev/null/unreadable-folder",
+        unreadableFields: ["worktreePath"],
+      },
+    ];
+    expect(getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-1"))).toBeNull();
+    expect(getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-2"))).toBeNull();
+  });
+
   it.each([
     ["/tmp/repo/worktrees/feature-a", "/tmp/repo/worktrees/feature-a/"],
     ["C:\\repo\\worktrees\\feature-a", "c:/repo/worktrees/feature-a/"],

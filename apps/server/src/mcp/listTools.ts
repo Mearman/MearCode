@@ -256,6 +256,7 @@ const LIST_TOOLS = {
       createdAt: "asked",
       updatedAt: "asked",
       deletedAt: "asked",
+      unreadableFields: "set",
     },
   },
   t3_queue: {

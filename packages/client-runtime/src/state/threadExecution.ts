@@ -15,6 +15,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  blockingUnreadableFields,
   latestProviderTurnForAttempt,
   ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
   OrchestrationV2DispatchCommandError,
@@ -512,10 +513,10 @@ function runProviderSession(
 }
 
 /**
- * Whether Resume can start: the run's continuation, else the held queue. The server refuses that
- * continuation while any request is pending, so the queue must not be released in its place. It
- * refuses the queue while a worktree setup has to be retried, and holds a continuation of that setup
- * behind it; one of a later run still starts.
+ * Whether Resume can start: the run's continuation, else the held queue. The server refuses the
+ * continuation while a request is pending or its worktree setup has to be retried, and the queue
+ * during any such setup. It refuses both while a setting cannot be read, but the continuation saves
+ * the thread's modes first. The queue must not be released in place of a refused continuation.
  */
 export function canResumeThread(
   projection: Pick<ThreadStructure, "thread" | "runs" | "runtimeRequests">,
@@ -529,7 +530,10 @@ export function canResumeThread(
   ) {
     return false;
   }
-  if (resumableRunId === null) return queueHeld;
+  const unreadable = blockingUnreadableFields(projection.thread);
+  if (resumableRunId === null) return queueHeld && unreadable.length === 0;
+  if (unreadable.some((field) => field !== "runtimeMode" && field !== "interactionMode"))
+    return false;
   return !projection.runtimeRequests.some((request) => request.status === "pending");
 }
 

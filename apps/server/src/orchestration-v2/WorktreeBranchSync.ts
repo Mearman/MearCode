@@ -30,7 +30,10 @@ const makeReconcileWith = Effect.fn("WorktreeBranchSync.makeReconcileWith")(func
     readonly refName: string | null;
   }) {
     if (input.refName === null) return;
-    const paths = yield* projections.getThreadWorktreePaths({ includeArchived: true });
+    const bindings = yield* projections.getThreadWorktreePaths({ includeArchived: true });
+    const paths = bindings.flatMap(({ threadId, worktreePath }) =>
+      worktreePath === null ? [] : [{ threadId, worktreePath }],
+    );
     const matchingPaths = new Set<string>();
     yield* Effect.forEach(
       new Set(paths.map((thread) => thread.worktreePath)),
@@ -54,7 +57,10 @@ const makeReconcileWith = Effect.fn("WorktreeBranchSync.makeReconcileWith")(func
     const live = rows.flatMap((t) => (t !== null && t.deletedAt === null ? [t] : []));
     const sharing = live.filter(
       (thread) =>
-        thread.worktreePath === matchingThreads.get(thread.id) && thread.branch !== input.refName,
+        // Setting an unreadable branch is a person's choice, since it lets the thread run again.
+        !thread.unreadableFields?.includes("branch") &&
+        thread.worktreePath === matchingThreads.get(thread.id) &&
+        thread.branch !== input.refName,
     );
     // Same order as the shell snapshot: each update stamps updatedAt, so this keeps recency order.
     sharing.sort(

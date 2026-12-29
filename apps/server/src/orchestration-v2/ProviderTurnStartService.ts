@@ -120,6 +120,7 @@ import {
   knownProviderFailureMessage,
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
+import { withSetAsideTurns } from "./RecordHealing.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -207,6 +208,7 @@ function nextProviderTurnOrdinal(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
   providerThreadId: OrchestrationV2ProviderThread["id"],
   attemptId: OrchestrationV2RunAttempt["id"],
+  setAsideOrdinal: number,
 ) {
   const turns = projection.providerTurns.filter(
     (turn) => turn.providerThreadId === providerThreadId,
@@ -224,7 +226,7 @@ function nextProviderTurnOrdinal(
     .toSorted((a, b) => ordinalOf(a) - ordinalOf(b) || a.attemptOrdinal - b.attemptOrdinal);
   const unstored =
     started.length - 1 - started.findLastIndex((attempt) => storedAttemptIds.has(attempt.id));
-  return Math.max(0, ...turns.map((turn) => turn.ordinal)) + 1 + unstored;
+  return Math.max(setAsideOrdinal, ...turns.map((turn) => turn.ordinal)) + 1 + unstored;
 }
 
 /**
@@ -1176,6 +1178,7 @@ export const layer: Layer.Layer<
     ) {
       const { runId, threadId } = input;
       let projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+      const setAside = yield* projectionStore.getSetAsideOrdinals(threadId);
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
@@ -2789,11 +2792,13 @@ export const layer: Layer.Layer<
           const sourceAttempt = sourceProjection.attempts.find(
             (candidate) => candidate.id === sourceRun?.activeAttemptId,
           );
+          const sourceProviderTurns = withSetAsideTurns(
+            sourceProjection.providerTurns,
+            yield* projectionStore.getSetAsideProviderTurns(nativeForkTransfer.sourceThreadId),
+          );
           const sourceProviderTurn =
-            latestProviderTurnForAttempt(sourceProjection.providerTurns, sourceAttempt?.id) ??
-            sourceProjection.providerTurns.find(
-              (candidate) => candidate.id === sourceAttempt?.providerTurnId,
-            );
+            latestProviderTurnForAttempt(sourceProviderTurns, sourceAttempt?.id) ??
+            sourceProviderTurns.find((candidate) => candidate.id === sourceAttempt?.providerTurnId);
           if (sourceRun === undefined || sourceProviderThread === undefined) {
             return yield* new ProviderTurnStartError({
               runId,
@@ -2810,7 +2815,7 @@ export const layer: Layer.Layer<
             (!sourceBusy ||
               canForkBusySourceNatively(
                 session.providerSession.capabilities,
-                sourceProviderTurn?.nativeTurnRef != null,
+                sourceProviderTurn?.nativeTurnRef?.nativeId != null,
               ))
           ) {
             const sourceMessage = (yield* projectionStore.getThreadRecords(
@@ -2831,7 +2836,7 @@ export const layer: Layer.Layer<
                     Effect.map(({ messages }) => messages.length > 0),
                     Effect.orElseSucceed(() => true),
                   ),
-                sourceProviderTurns: sourceProjection.providerTurns,
+                sourceProviderTurns,
                 targetThreadId: projection.thread.id,
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
@@ -4030,7 +4035,12 @@ export const layer: Layer.Layer<
         relatedProviderThreadIds: routableSubagents.flatMap((subagent) =>
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
-        providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
+        providerTurnOrdinal: nextProviderTurnOrdinal(
+          projection,
+          providerThread.id,
+          attempt.id,
+          setAside.providerTurns.get(providerThread.id) ?? 0,
+        ),
         resume: manualResume && unsentResumeMessage === undefined,
         ...(idleCompactionOf(providerMessage) === undefined
           ? {}

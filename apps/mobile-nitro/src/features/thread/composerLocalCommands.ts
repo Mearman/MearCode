@@ -15,6 +15,7 @@ import {
   resolveLatestForkTarget,
   submitCodexFeedback,
 } from "@t3tools/client-runtime/state/threads";
+import { threadModeNeedsSaving } from "@t3tools/client-runtime/state/unreadable-thread";
 import {
   FORGET_SIDE_CHAT_ATTEMPT,
   FORGET_SIDE_CHAT_WARNING,
@@ -301,7 +302,7 @@ export async function startSideChat(
     );
   };
   const { runtimeMode } = input;
-  if (runtimeMode !== sideChat.runtimeMode) {
+  if (threadModeNeedsSaving(sideChat, "runtimeMode", runtimeMode)) {
     const mode = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.setRuntimeMode,

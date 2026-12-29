@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import * as Atom from "effect/reactivity/Atom";
 import { CircleAlertIcon, GitBranchIcon } from "lucide-react";
 import { useGT } from "gt-react";
@@ -50,6 +51,7 @@ export function ThreadChipHoverCard(props: {
   const modelLabel = model
     ? getTriggerDisplayModelName(model, provider?.driver)
     : shell?.modelSelection.model.trim();
+  const branch = shell && readableThreadPlace(shell).branch;
   return (
     <ThreadHoverCard
       title={props.title}
@@ -82,10 +84,10 @@ export function ThreadChipHoverCard(props: {
           </div>
         </div>
       ) : null}
-      {shell?.branch ? (
+      {branch ? (
         <div className="flex min-w-0 items-center gap-2">
           <GitBranchIcon className="size-3 shrink-0 stroke-muted-foreground" />
-          <MiddleTruncate value={shell.branch} className="flex" />
+          <MiddleTruncate value={branch} className="flex" />
         </div>
       ) : null}
       {provider && modelLabel ? (

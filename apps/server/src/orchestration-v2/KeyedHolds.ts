@@ -9,6 +9,7 @@ interface KeyedHolds<Key> {
   readonly hold: (key: Key) => Effect.Effect<Effect.Effect<void>>;
   /** Waits for the holds that the key has now, not for later ones. */
   readonly awaitReleased: (key: Key) => Effect.Effect<void>;
+  readonly isHeld: (key: Key) => Effect.Effect<boolean>;
 }
 
 export const make = <Key>(): KeyedHolds<Key> => {
@@ -34,5 +35,6 @@ export const make = <Key>(): KeyedHolds<Key> => {
         }),
       ),
     ),
+    isHeld: (key) => Effect.sync(() => held.has(key)),
   };
 };

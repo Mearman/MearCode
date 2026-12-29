@@ -1,3 +1,5 @@
+import { isInUnreadableFolder } from "@t3tools/contracts/unreadableFolder";
+import { shownFolder } from "./state/threadPlace.ts";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
@@ -16,11 +18,14 @@ export type ComposerProjectCandidate = Pick<
   "id" | "environmentId" | "title" | "workspaceRoot" | "archivedAt" | "isScratch"
 >;
 
-export function matchComposerProjectItems(input: {
-  projects: ReadonlyArray<ComposerProjectCandidate>;
-  environmentId: EnvironmentId;
-  query: string;
-}) {
+export function matchComposerProjectItems(
+  input: {
+    projects: ReadonlyArray<ComposerProjectCandidate>;
+    environmentId: EnvironmentId;
+    query: string;
+  },
+  resolve: M = mSource,
+) {
   const query = foldSearchQuery(input.query);
   if (query.length === 0) return [];
   const exact: ComposerProjectCandidate[] = [];
@@ -28,6 +33,8 @@ export function matchComposerProjectItems(input: {
   for (const project of input.projects) {
     if (project.environmentId !== input.environmentId || project.archivedAt || project.isScratch)
       continue;
+    // The mention puts the path in the message, and there is none to put.
+    if (isInUnreadableFolder(project.workspaceRoot)) continue;
     const title = foldSearchQuery(project.title);
     // Match the project's own folder; its parent folders are shared with every other project.
     const folder = foldSearchQuery(fileBasename(project.workspaceRoot));
@@ -42,7 +49,7 @@ export function matchComposerProjectItems(input: {
       type: "path" as const,
       path: project.workspaceRoot,
       label: project.title,
-      description: project.workspaceRoot,
+      description: shownFolder(project.workspaceRoot, resolve),
     }));
 }
 

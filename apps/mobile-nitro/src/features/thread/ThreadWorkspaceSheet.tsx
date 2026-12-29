@@ -11,6 +11,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { shownThreadFolder, shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useState } from "react";
@@ -65,7 +66,7 @@ export function MissingWorkspaceCard(props: {
         {m(msg("Workspace folder missing"))}
       </Text>
       <Text fontSize={12} color={theme.warningForeground} numberOfLines={0}>
-        {workspace.path}
+        {shownFolder(workspace.path, m)}
       </Text>
       {canMove ? (
         <View layout={{ gap: 8 }}>
@@ -128,7 +129,7 @@ export function ThreadWorkspaceSheet() {
   const [selection, setSelection] = useState<ProjectId | "scratch" | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const source = thread?.worktreePath ?? current?.workspaceRoot;
+  const source = thread && shownThreadFolder(thread, current?.workspaceRoot);
 
   const submit = async () => {
     const target =
@@ -230,7 +231,7 @@ export function ThreadWorkspaceSheet() {
                     iosRenderer="label"
                     ellipsizeMode="tail"
                   >
-                    {project.workspaceRoot}
+                    {shownFolder(project.workspaceRoot, m)}
                   </Text>
                 </View>
                 <Icon

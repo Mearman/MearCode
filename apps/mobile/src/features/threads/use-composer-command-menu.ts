@@ -676,7 +676,7 @@ export function useComposerCommandMenu({
         ...environmentItems,
         ...modelItems,
         ...(environmentId
-          ? matchComposerProjectItems({ projects, environmentId, query: pathQuery }).map(
+          ? matchComposerProjectItems({ projects, environmentId, query: pathQuery }, messages).map(
               (item) => ({ ...item, kind: "directory" as const }),
             )
           : []),

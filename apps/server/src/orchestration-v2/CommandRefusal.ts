@@ -10,6 +10,7 @@ const DECISION_TAGS: ReadonlySet<unknown> = new Set([
   "OrchestratorThreadAlreadyExistsError",
   "OrchestratorSubagentThreadReadOnlyError",
   "OrchestratorImportedThreadReadOnlyError",
+  "OrchestratorThreadFieldsUnreadableError",
   "OrchestratorThreadMovedError",
   "OrchestratorProviderSelectionBusyError",
   "ProviderAdapterRegistryLookupError",
@@ -46,6 +47,8 @@ export function refusalReason(error: unknown): string | undefined {
   switch (error._tag) {
     case "OrchestratorThreadMovedError":
       return "moved";
+    case "OrchestratorThreadFieldsUnreadableError":
+      return "unreadable-settings";
     case "OrchestratorSubagentThreadReadOnlyError":
     case "OrchestratorImportedThreadReadOnlyError":
     case "OrchestratorThreadAboveModeLimitError":

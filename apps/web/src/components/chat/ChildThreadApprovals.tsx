@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { mayDecide } from "@t3tools/client-runtime/state/threads";
 import { PendingLoadFailedNotice } from "./WaitingRequestCards";
 import { useAtomValue } from "@effect/atom-react";
@@ -98,7 +99,7 @@ function ChildApproval({
               const failure = squashAtomCommandFailure(result);
               setError(
                 failure instanceof Error
-                  ? failure.message
+                  ? (thrownErrorMessage(failure, messages) ?? failure.message)
                   : gt`Failed to submit approval decision.`,
               );
             }

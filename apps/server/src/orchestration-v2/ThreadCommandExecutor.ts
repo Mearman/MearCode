@@ -8,6 +8,15 @@ import * as Semaphore from "effect/Semaphore";
 import * as KeyedHolds from "./KeyedHolds.ts";
 
 /**
+ * The thread whose lock the current work took. A fiber forked under the lock inherits this and can
+ * outlive it, so the lock is held only while `activeKeys` has the thread too.
+ */
+export const HeldThreadLock = Context.Reference<ThreadId | undefined>(
+  "t3/orchestration-v2/HeldThreadLock",
+  { defaultValue: () => undefined },
+);
+
+/**
  * How long a Force stop's reply, the stopped run's checkpoint and the thread's next turn each wait
  * for the agent to end.
  */
@@ -37,9 +46,13 @@ export class ThreadCommandExecutor extends Context.Service<
 
 export const make = Effect.gen(function* () {
   const deletion = yield* Semaphore.make(1);
+  const locks = yield* KeyedLock.make<ThreadId>();
+  const withLock: typeof locks.withLock = (threadId, effect) =>
+    locks.withLock(threadId, Effect.provideService(effect, HeldThreadLock, threadId));
   const agentEnds = KeyedHolds.make<ThreadId>();
   return ThreadCommandExecutor.of({
-    ...(yield* KeyedLock.make<ThreadId>()),
+    activeKeys: locks.activeKeys,
+    withLock,
     withDeletionLock: Effect.fn("ThreadCommandExecutor.withDeletionLock")(function* <A, E, R>(
       effect: Effect.Effect<A, E, R>,
     ) {

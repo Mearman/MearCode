@@ -6,6 +6,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { isHealNoteId } from "./healNote.ts";
+
 export class TurnItemPositionStoreError extends Schema.TaggedError<TurnItemPositionStoreError>()(
   "TurnItemPositionStoreError",
   {
@@ -138,15 +140,16 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
           keepExisting: item.status === "pending",
           moveToEnd,
           ...(runOrdinal === undefined ? {} : { runOrdinal }),
-          // A request that belongs to no run, its reply, and a failed delivery of that reply are
-          // news. Clients would take a position ahead of the first run for history they have not
-          // loaded, and drop it.
+          // A request that belongs to no run, its reply, a failed delivery of that reply, and the
+          // note of a heal are news. Clients would take a position ahead of the first run for
+          // history they have not loaded, and drop it.
           ...(item.runId === null &&
-          item.nodeId !== null &&
-          (item.type === "approval_request" ||
-            item.type === "user_input_request" ||
-            item.type === "user_message" ||
-            item.type === "error")
+          (isHealNoteId(item.id) ||
+            (item.nodeId !== null &&
+              (item.type === "approval_request" ||
+                item.type === "user_input_request" ||
+                item.type === "user_message" ||
+                item.type === "error")))
             ? { placement: "newest_run" as const }
             : {}),
         }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));

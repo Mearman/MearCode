@@ -21,6 +21,7 @@ import type * as PlatformError from "effect/PlatformError";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { UNREADABLE_WORKTREE_PATH } from "../orchestration-v2/ThreadRow.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -165,7 +166,9 @@ const make = Effect.gen(function* () {
     const alreadyInWorktree = (worktreePath: string) =>
       failure(
         "already_in_worktree",
-        `Thread '${scope.thread.threadId}' is already attached to worktree '${worktreePath}'.`,
+        worktreePath === UNREADABLE_WORKTREE_PATH
+          ? `The folder of thread '${scope.thread.threadId}' cannot be read. A person has to set it again first.`
+          : `Thread '${scope.thread.threadId}' is already attached to worktree '${worktreePath}'.`,
       );
 
     const projection = yield* loadThread(scope);

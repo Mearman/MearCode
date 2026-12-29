@@ -13,16 +13,24 @@ import {
 } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   PlanId,
   ProjectId,
+  ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { VcsStatusStreamEvent } from "@t3tools/contracts/git";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ProviderThread,
@@ -48,7 +56,8 @@ import { cdp, page, userEvent, type Locator } from "vite-plus/test/browser";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
-import { deriveTimelineWorking } from "~/components/ChatView.logic";
+import stylesheet from "~/index.css?inline";
+import { deriveTimelineWorking, recallCheckoutIsRepo } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { assistantCitationNavigation } from "~/lib/assistantCitationNavigation";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -2294,4 +2303,183 @@ it("opening the sidebar sheet with its shortcut closes the composer model picker
     expect(document.querySelector('[data-mobile="true"][data-open]')).not.toBeNull(),
   );
   await expect.element(search).not.toBeInTheDocument();
+});
+
+/** Dialogs and virtual lists need the layout, which the other tests here do without. */
+function applyStylesheet(): Disposable {
+  const style = document.head.appendChild(document.createElement("style"));
+  style.textContent = stylesheet;
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+it("Edit from here after a turn that the server set aside rewinds the open page", async () => {
+  const history = threadWithHistory("thread-set-aside", 2);
+  const at = history.runs[0]!.requestedAt;
+  const conversation: OrchestrationV2ProviderThread = {
+    ...coldClaudeThread().providerThreads[0]!,
+    id: ProviderThreadId.make("conversation"),
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: history.modelSelection!.instanceId,
+    providerSessionId: ProviderSessionId.make("session"),
+    appThreadId: history.id,
+    lastRunOrdinal: 2,
+    contextUsage: null,
+  };
+  const attemptIdOf = (ordinal: number) => RunAttemptId.make(`attempt-${ordinal}`);
+  const runs = history.runs.map((run) => ({
+    ...run,
+    providerThreadId: conversation.id,
+    activeAttemptId: attemptIdOf(run.ordinal),
+  }));
+  const [first, second] = [runs[0]!, runs[1]!];
+  const nodeId = NodeId.make("node");
+  const thread: FakeThread = {
+    ...history,
+    runs,
+    providerThreads: [conversation],
+    records: {
+      attempts: runs.map((run) => ({
+        id: run.activeAttemptId,
+        runId: run.id,
+        attemptOrdinal: 1,
+        rootNodeId: nodeId,
+        providerInstanceId: run.providerInstanceId,
+        providerThreadId: conversation.id,
+        // The first turn's record is not in the projection, and the server says which one that is.
+        providerTurnId: run === first ? ProviderTurnId.make("turn-1") : null,
+        reason: "initial",
+        status: "completed",
+        startedAt: at,
+        completedAt: at,
+      })),
+      providerTurns: [
+        {
+          id: ProviderTurnId.make("turn-2"),
+          providerThreadId: conversation.id,
+          nodeId,
+          runAttemptId: second.activeAttemptId,
+          nativeTurnRef: null,
+          ordinal: 2,
+          status: "completed",
+          startedAt: at,
+          completedAt: at,
+        },
+      ],
+      checkpoints: runs.map((run) => ({
+        id: CheckpointId.make(`checkpoint-${run.ordinal}`),
+        threadId: history.id,
+        scopeId: CheckpointScopeId.make("scope"),
+        runId: run.id,
+        nodeId,
+        parentCheckpointId: null,
+        ordinalWithinScope: run.ordinal,
+        appRunOrdinal: run.ordinal,
+        ref: CheckpointRef.make(`refs/t3/${run.ordinal}`),
+        status: "missing",
+        files: [],
+        capturedAt: at,
+      })),
+    },
+  };
+  using _stylesheet = applyStylesheet();
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const answer = page.getByText(`Answer 1 for ${thread.id}.`);
+  await expect.element(answer).toBeVisible();
+
+  await page.getByText(`${thread.id}: question 1`).hover();
+  await page.getByRole("button", { name: "Edit from here" }).click();
+  await page.getByRole("button", { name: "Revert and keep changes" }).click();
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "checkpoint.rollback",
+        checkpointId: "checkpoint-1",
+        restoreFiles: false,
+      }),
+    ),
+  );
+  pushThreadEvent({
+    id: EventId.make("event-conversation-rewound"),
+    type: "provider-thread.updated",
+    threadId: thread.id,
+    occurredAt: at,
+    payload: { ...conversation, lastRunOrdinal: 1 },
+  });
+  pushThreadEvent({
+    id: EventId.make("event-run-discarded"),
+    type: "run.updated",
+    threadId: thread.id,
+    runId: second.id,
+    occurredAt: at,
+    payload: { ...second, status: "rolled_back" },
+  });
+  await expect.element(answer).not.toBeInTheDocument();
+  await expect
+    .element(page.getByTestId("composer-editor"))
+    .toHaveTextContent(`${thread.id}: question 1`);
+});
+
+it("keeps the branch picker while the thread's folder cannot be read", async () => {
+  const standIn = "/dev/null/unreadable-folder";
+  const projectFolder = "/workspace/render";
+  const thread: FakeThread = {
+    ...threadWithHistory("thread-lost-folder", 1),
+    worktreePath: standIn,
+    unreadableFields: ["worktreePath"],
+  };
+  using _stylesheet = applyStylesheet();
+  using _environment = installFakeEnvironment([thread]);
+  using _status = answerRpc(WS_METHODS.subscribeVcsStatus, ({ cwd }: { readonly cwd: string }) =>
+    Stream.concat(
+      Stream.make({
+        _tag: "snapshot",
+        local: {
+          isRepo: cwd === projectFolder,
+          hasPrimaryRemote: false,
+          isDefaultRef: true,
+          refName: cwd === projectFolder ? "main" : null,
+          hasWorkingTreeChanges: false,
+          workingTree: { files: [], insertions: 0, deletions: 0 },
+        },
+        remote: null,
+      } satisfies VcsStatusStreamEvent),
+      Stream.never,
+    ),
+  );
+  using _refs = answerRpc(WS_METHODS.vcsListRefs, ({ cwd }: { readonly cwd: string }) => {
+    const refs =
+      cwd === projectFolder
+        ? ["main", "project-branch"].map((name) => ({
+            name,
+            current: name === "main",
+            isDefault: name === "main",
+            worktreePath: null,
+          }))
+        : [];
+    return Effect.succeed({
+      refs,
+      isRepo: cwd === projectFolder,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: refs.length,
+    });
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`, () =>
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+      persistComposerContextStrip: true,
+    }),
+  );
+  // Until the answer for the folder that does not exist arrives, any thread shows the picker.
+  await vi.waitFor(() => expect(recallCheckoutIsRepo(ENVIRONMENT_ID, standIn)).toBe(false));
+  const strip = await vi.waitFor(() => {
+    const element = document.querySelector<HTMLElement>("[data-slot=composer-context-strip]");
+    if (element === null) throw new Error("The composer shows no context row");
+    return page.elementLocator(element);
+  });
+  await strip.getByRole("combobox", { name: /^Branch:/ }).click();
+  await expect.element(page.getByRole("option", { name: /project-branch/ })).toBeVisible();
+  expect(strip.getByText("unreadable-folder").query()).toBeNull();
 });

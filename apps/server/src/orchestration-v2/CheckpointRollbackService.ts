@@ -32,7 +32,7 @@ import {
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
 import {
-  isCheckpointRestoreIsolated,
+  checkpointRestoreRefusal,
   SHARED_WORKSPACE_RESTORE_MESSAGE,
 } from "./CheckpointRestoreSafety.ts";
 import { CheckpointRestoreError, CheckpointServiceV2 } from "./CheckpointService.ts";
@@ -41,6 +41,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { withSetAsideTurns } from "./RecordHealing.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -62,6 +63,8 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
     checkpointId: CheckpointId,
+    /** Why the files cannot be restored, in words for a person. */
+    refusal: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -74,7 +77,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
       case "provider-turn-unavailable":
         return `Provider turn for rollback target ${this.checkpointId} is unavailable on provider thread ${this.providerThreadId}.`;
       case "shared-workspace":
-        return SHARED_WORKSPACE_RESTORE_MESSAGE;
+        return this.refusal ?? SHARED_WORKSPACE_RESTORE_MESSAGE;
       case "unexpected-failure":
         return ROLLBACK_FAILED_MESSAGE;
     }
@@ -87,11 +90,12 @@ const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
 /**
- * The message clients see when a rollback fails. Only a held Git index lock
- * gets its own explanation; other reasons carry internal ids or raw Git
+ * The message clients see when a rollback fails. Only a refused file restore, a turn that cannot be
+ * read and a held Git index lock get their own explanation; other reasons carry internal ids or raw Git
  * output, so they fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
+  if (error.reason === "shared-workspace") return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
@@ -256,6 +260,8 @@ export const layer: Layer.Layer<
         return yield* invalidTarget();
       }
       const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
+      const setAsideTurns = yield* projections.getSetAsideProviderTurns(input.threadId);
+      const providerTurns = withSetAsideTurns(context.providerTurns, setAsideTurns);
       let rollbackTarget: ProviderAdapter.ProviderAdapterRollbackTarget;
       if (targetOrdinal === 0 || intermediateBaseline) {
         rollbackTarget = {
@@ -265,8 +271,8 @@ export const layer: Layer.Layer<
         };
       } else {
         const targetTurn =
-          latestProviderTurnForAttempt(context.providerTurns, targetAttempt?.id) ??
-          context.providerTurns.find((turn) => turn.id === targetAttempt?.providerTurnId);
+          latestProviderTurnForAttempt(providerTurns, targetAttempt?.id) ??
+          providerTurns.find((turn) => turn.id === targetAttempt?.providerTurnId);
         if (
           targetAttempt === undefined ||
           targetTurn === undefined ||
@@ -297,15 +303,35 @@ export const layer: Layer.Layer<
         };
       }
 
-      const isolated = isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
+      const targetTurn =
+        rollbackTarget.type === "provider_turn" ? rollbackTarget.providerTurn : undefined;
+      const laterSetAsideTurns = setAsideTurns.filter(
+        (turn) =>
+          turn.providerThreadId === providerThread.id && turn.ordinal > (targetTurn?.ordinal ?? 0),
+      );
+      // The agent still remembers a run that was set aside, though the thread shows none to discard.
+      const nothingToDiscard =
+        runsToRollback.length === 0 &&
+        !laterSetAsideTurns.some(
+          (turn) => turn.runAttemptId !== null && turn.runAttemptId !== targetAttempt?.id,
+        );
+      const existingSession = context.providerSession;
+      // Non-truncating providers (ACP) discard the native session instead of rewriting it, so
+      // rollback never needs to cold-spawn or reload the outgoing process.
+      const nonTruncatingProvider =
+        existingSession?.capabilities.threads.canRollbackThread === true &&
+        existingSession.capabilities.checkpointing.providerCanRollbackConversation === false;
+
+      const restoreRefusal = checkpointRestoreRefusal(context.thread, scope, taskFolder, {
         fileSystem,
         projections,
         projects,
         path,
       });
-      const sharedWorkspace = () =>
+      const refused = (refusal: string) =>
         new CheckpointRollbackExecutionError({
           reason: "shared-workspace",
+          refusal,
           threadId: input.threadId,
           providerThreadId: input.providerThreadId,
           checkpointId: input.checkpointId,
@@ -372,7 +398,8 @@ export const layer: Layer.Layer<
                 ),
               );
             if (leftover) {
-              if (!(yield* isolated)) return yield* sharedWorkspace();
+              const refusal = yield* restoreRefusal;
+              if (refusal !== null) return yield* refused(refusal);
               yield* Effect.uninterruptible(
                 Effect.gen(function* () {
                   const aside = yield* fileSystem.makeTempDirectory({
@@ -391,7 +418,8 @@ export const layer: Layer.Layer<
         }
       }
 
-      if (restoreFiles && !(yield* isolated)) return yield* sharedWorkspace();
+      const refusal = restoreFiles ? yield* restoreRefusal : null;
+      if (refusal !== null) return yield* refused(refusal);
 
       // Before the provider conversation changes: a rewind with nothing to restore is refused.
       const readable =
@@ -450,7 +478,7 @@ export const layer: Layer.Layer<
 
       // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
       const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
-      const providerThreadTurns = context.providerTurns.filter(
+      const providerThreadTurns = providerTurns.filter(
         (turn) =>
           turn.providerThreadId === providerThread.id &&
           (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
@@ -461,12 +489,6 @@ export const layer: Layer.Layer<
         providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
 
       const modelSelection = context.thread.modelSelection;
-      const existingSession = context.providerSession;
-      // Non-truncating providers (ACP) discard the native session instead of rewriting it, so
-      // rollback never needs to cold-spawn or reload the outgoing process.
-      const nonTruncatingProvider =
-        existingSession?.capabilities.threads.canRollbackThread === true &&
-        existingSession.capabilities.checkpointing.providerCanRollbackConversation === false;
       let session: ProviderAdapter.ProviderAdapterSessionRuntime | undefined;
       if (nonTruncatingProvider) {
         yield* ensureProviderCanOpen;
@@ -525,7 +547,6 @@ export const layer: Layer.Layer<
           },
         };
       };
-      const nothingToDiscard = runsToRollback.length === 0;
       // Work an earlier rewind to this point left running could overwrite the restored files.
       const endsKeptWork =
         nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;
@@ -700,7 +721,19 @@ export const layer: Layer.Layer<
               );
             }
           }
-          yield* eventSink.write({ events });
+          const setAsideRuns = yield* projections.getSetAsideRuns(input.threadId);
+          yield* eventSink.withProviderBatch(
+            projections
+              .discardSetAsideRuns(
+                input.threadId,
+                [
+                  ...freshContext.runsToRollback.map((run) => run.id),
+                  ...setAsideRuns.flatMap((run) => (run.ordinal > targetOrdinal ? [run.id] : [])),
+                ],
+                nothingToDiscard ? [] : laterSetAsideTurns.map((turn) => turn.id),
+              )
+              .pipe(Effect.andThen(eventSink.write({ events }))),
+          );
           return freshContext;
         }),
       );

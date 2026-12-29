@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtomValue } from "@effect/atom-react";
 import {
   getCloneDirectoryName,
@@ -142,7 +143,7 @@ export function useHandoffProject(
             <ProjectChoiceRow
               key={candidate.id}
               label={candidate.title}
-              description={candidate.workspaceRoot}
+              description={shownFolder(candidate.workspaceRoot, m)}
               selected={project?.id === candidate.id}
               disabled={disabled}
               onPress={() => {

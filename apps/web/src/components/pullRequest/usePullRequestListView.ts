@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import {
   pullRequestProjectRefKey,
   type EnvironmentPullRequestEntry,
@@ -99,7 +100,12 @@ export function usePullRequestScope(
   );
   const scopedProjectId = resolveProjectScope(search.projectId, projects, projectsKnown);
   const scopedProject = findScopedProject(projects, scopedEnvironmentId, scopedProjectId);
-  const scopedProjects = pullRequestFilterProjects(projects, environmentLabels, scopedProject);
+  const scopedProjects = pullRequestFilterProjects(
+    projects,
+    environmentLabels,
+    scopedProject,
+    useMessages(),
+  );
 
   const selectedHost = search.selectedHost ?? search.host;
   // A named server still connecting is kept named rather than falling back: falling back while it

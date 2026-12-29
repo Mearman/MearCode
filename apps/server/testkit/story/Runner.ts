@@ -39,6 +39,7 @@ import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import { storedRecordSqlName } from "../../src/orchestration-v2/StoredRecords.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
@@ -716,6 +717,27 @@ const run = Effect.fn("Story.run")(function* (
           SET payload_json = json_set(payload_json, '$.runtimeMode', ${step.runtimeMode})
           WHERE thread_id = ${threadId}
         `.pipe(Effect.orDie);
+        return;
+      }
+      case "Damage": {
+        const threadId = resolve(step.threadId);
+        // A session's row names only the last thread that it was attached to.
+        const damaged = yield* sql`
+          UPDATE ${sql(storedRecordSqlName(step.name))} SET payload_json = '{}'
+          WHERE ${
+            step.name === "provider_sessions"
+              ? sql`provider_session_id IN (
+                  SELECT provider_session_id
+                  FROM orchestration_v2_projection_provider_session_bindings
+                  WHERE thread_id = ${threadId}
+                )`
+              : sql`thread_id = ${threadId}`
+          }
+          RETURNING 1
+        `.pipe(Effect.orDie);
+        if (damaged.length === 0) {
+          return yield* new StepFailed({ message: `${threadId} has no ${step.name} to damage` });
+        }
         return;
       }
       case "Advance": {

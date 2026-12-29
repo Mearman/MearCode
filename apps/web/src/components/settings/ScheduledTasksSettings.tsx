@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -2136,7 +2137,7 @@ function ScheduledTaskEditorForm({
                           dir="ltr"
                           className="block max-w-72 truncate text-xs text-muted-foreground"
                         >
-                          {project.workspaceRoot}
+                          {shownFolder(project.workspaceRoot, messages)}
                         </span>
                       ) : null}
                     </SelectItem>

@@ -47,6 +47,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
@@ -8981,6 +8982,109 @@ describe("ClaudeAdapter rollback", () => {
         assert.equal((yield* h.awaitTerminal(1)).status, "interrupted");
         assert.equal(h.lastProviderTurn().nativeTurnRef?.nativeId, steers[1]);
       }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("goes back past a later turn whose own place is lost", () =>
+    Effect.gen(function* () {
+      const uuid = "00000000-0000-4000-8000-000000000267";
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Run.");
+      yield* h.claude.emitAll([F.assistantText("Done.", { uuid }), F.result({ result: "Done." })]);
+      yield* h.awaitTerminal(1);
+      const turn = h.lastProviderTurn();
+      const rollbackTo = (target: ProviderAdapter.ProviderAdapterRollbackTarget) =>
+        h.runtime.rollbackThread({
+          providerThread: h.lastProviderThread(),
+          target,
+          providerThreadTurns: [
+            turn,
+            {
+              id: ProviderTurnId.make("lost"),
+              providerThreadId: turn.providerThreadId,
+              nodeId: turn.nodeId,
+              runAttemptId: null,
+              nativeTurnRef: {
+                driver: ClaudeAdapter.CLAUDE_PROVIDER,
+                nativeId: null,
+                strength: "none",
+              },
+              ordinal: 2,
+              status: "completed",
+              startedAt: null,
+              completedAt: null,
+            },
+          ],
+        });
+
+      const toTurn = yield* rollbackTo({
+        type: "provider_turn",
+        checkpointId: CheckpointId.make("cp-lost-turn"),
+        appRunOrdinal: 1,
+        providerTurn: turn,
+      });
+      assert.equal(toTurn.providerThread.nativeConversationHeadRef?.nativeId, uuid);
+
+      const toStart = yield* rollbackTo({
+        type: "thread_start",
+        checkpointId: CheckpointId.make("cp-lost-start"),
+        appRunOrdinal: 0,
+      });
+      assert.isNull(toStart.providerThread.nativeConversationHeadRef);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("going back again to a turn whose place is lost keeps a discarded turn out", () =>
+    Effect.gen(function* () {
+      const kept = "00000000-0000-4000-8000-000000000268";
+      const h = yield* makeClaudeHarness();
+      for (const [index, uuid] of [kept, "00000000-0000-4000-8000-000000000269"].entries()) {
+        yield* h.startTurn(`Prompt ${index + 1}.`, {
+          providerTurnOrdinal: index + 1,
+          nativeThreadHasTurns: index > 0,
+        });
+        yield* h.claude.emitAndWait(F.assistantText("Done.", { uuid }));
+        yield* h.finishTurn("Done.");
+        yield* h.awaitTerminal(index + 1);
+      }
+      const turnOf = (ordinal: number) =>
+        h.harness
+          .eventsOf("provider_turn.updated")
+          .findLast((event) => event.providerTurn.ordinal === ordinal)!.providerTurn;
+      const rollback = (
+        providerThread: OrchestrationV2ProviderThread,
+        providerTurn: OrchestrationV2ProviderTurn,
+        later: ReadonlyArray<OrchestrationV2ProviderTurn>,
+      ) =>
+        h.runtime.rollbackThread({
+          providerThread,
+          target: {
+            type: "provider_turn",
+            checkpointId: CheckpointId.make("cp-kept"),
+            appRunOrdinal: 1,
+            providerTurn,
+          },
+          providerThreadTurns: [providerTurn, ...later],
+        });
+      const first = yield* rollback(h.lastProviderThread(), turnOf(1), [turnOf(2)]);
+      assert.equal(first.providerThread.nativeConversationHeadRef?.nativeId, kept);
+
+      // A run that failed before its turn started leaves no turn after the target.
+      const lost = {
+        ...turnOf(1),
+        nativeTurnRef: {
+          driver: ClaudeAdapter.CLAUDE_PROVIDER,
+          nativeId: null,
+          strength: "none" as const,
+        },
+      };
+      const again = yield* rollback(first.providerThread, lost, []);
+      yield* h.startTurn("Go on.", {
+        providerThread: again.providerThread,
+        providerTurnOrdinal: 3,
+        nativeThreadHasTurns: true,
+      });
+      assert.equal(h.claude.latestOptions()?.resumeSessionAt, kept);
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("forks from a turn that replied before a worktree handoff detached its session", () =>

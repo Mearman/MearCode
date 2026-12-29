@@ -51,6 +51,7 @@ import * as ServerConfig from "../config.ts";
 import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
 import { refusesArgument } from "../mcp/unknownArguments.ts";
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
+import { UNREADABLE_WORKTREE_PATH } from "../orchestration-v2/ThreadRow.ts";
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
@@ -1761,7 +1762,11 @@ const threadShowCommand = Command.make("show", {
             ),
           );
           if (thread.worktreePath !== null) {
-            yield* Console.log(`${thread.branch ?? "(no branch)"}  ${thread.worktreePath}`);
+            yield* Console.log(
+              thread.worktreePath === UNREADABLE_WORKTREE_PATH
+                ? "This version cannot read the thread's folder."
+                : `${thread.branch ?? "(no branch)"}  ${thread.worktreePath}`,
+            );
           }
           if (thread.pendingRequestCount > 0) {
             yield* Console.log(`Waiting for ${thread.pendingRequestCount} answer(s).`);

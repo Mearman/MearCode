@@ -211,21 +211,23 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
           <Text fontSize={14} color={theme.muted}>
             {m(msg("Queue paused"))}
           </Text>
-          <Button
-            label={m(msg("Resume queue"))}
-            disabled={workspaceMissing || resuming || busyRunId !== null}
-            onPress={() => {
-              if (workspaceMissing) return;
-              setResuming(true);
-              void resumeQueue(target).then((result) => {
-                setResuming(false);
-                if (result._tag === "Failure") {
-                  const reason = atomCommandFailureMessage(result, mNow);
-                  setFailure({ reason });
-                }
-              });
-            }}
-          />
+          {workflow.canResumeQueue ? (
+            <Button
+              label={m(msg("Resume queue"))}
+              disabled={workspaceMissing || resuming || busyRunId !== null}
+              onPress={() => {
+                if (workspaceMissing) return;
+                setResuming(true);
+                void resumeQueue(target).then((result) => {
+                  setResuming(false);
+                  if (result._tag === "Failure") {
+                    const reason = atomCommandFailureMessage(result, mNow);
+                    setFailure({ reason });
+                  }
+                });
+              }}
+            />
+          ) : null}
         </View>
       ) : null}
       {failure === null ? null : (

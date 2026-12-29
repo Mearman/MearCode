@@ -62,6 +62,8 @@ import {
   promoteQueuedRun,
   revertThreadCheckpoint,
   resumeThreadQueue,
+  setThreadInteractionMode,
+  setThreadRuntimeMode,
   startThreadTurn,
   stopThreadSession,
 } from "./commands.ts";
@@ -784,6 +786,34 @@ describe("V2 environment commands", () => {
       expect(Cause.squash(exit.cause)).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
       expect(left).toEqual(["held"]);
       expect(commands.map((command) => command.commandId)).toEqual(["held"]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("holds the modes saved before such a message for the same session", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const nextSession = yield* SubscriptionRef.get(supervisor.session);
+      yield* SubscriptionRef.set(supervisor.session, Option.none());
+      const input = { threadId: v2ThreadId, waitForSession: true };
+      const saves = yield* Effect.all(
+        [
+          setThreadRuntimeMode({ ...input, runtimeMode: "approval-required" }),
+          setThreadInteractionMode({ ...input, interactionMode: "plan" }),
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* TestClock.adjust("10 seconds");
+      expect(saves.pollUnsafe()).toBeUndefined();
+      yield* SubscriptionRef.set(supervisor.session, nextSession);
+      yield* Fiber.join(saves);
+      expect(commands.map((command) => command.type).toSorted()).toEqual([
+        "thread.interaction-mode.set",
+        "thread.runtime-mode.set",
+      ]);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 

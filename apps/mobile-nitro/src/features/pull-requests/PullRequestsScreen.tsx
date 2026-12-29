@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { useAtomValue } from "@effect/atom-react";
 import {
   distinctIgnoringCase,
@@ -371,8 +372,8 @@ export function PullRequestsScreen() {
       pullRequestListNotices(
         list.loadMoreError === null && listing !== null ? list.failures : [],
         listing?.errors ?? [],
-      ),
-    [list.failures, list.loadMoreError, listing],
+      ).map((notice) => shownFolder(notice, m)),
+    [list.failures, list.loadMoreError, listing, m],
   );
 
   const [rows] = useState(() => new ListDataSource<Rows>({ isContentEqualByType: rowContent }));

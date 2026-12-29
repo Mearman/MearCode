@@ -1,4 +1,6 @@
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
+import { useMessages } from "gt-react";
 import {
   createContext,
   use,
@@ -170,9 +172,10 @@ function TooltipPositioner({
 }
 
 function TooltipPath({ children }: { children: string }) {
+  const path = shownFolder(children, useMessages());
   return (
     <span dir="ltr" className="whitespace-pre-wrap">
-      {Array.from(children.matchAll(/[^\\/]*[\\/]+|[^\\/]+/gu), (segment) => (
+      {Array.from(path.matchAll(/[^\\/]*[\\/]+|[^\\/]+/gu), (segment) => (
         <span key={segment.index} className="inline-block max-w-full align-top">
           {segment[0]}
         </span>

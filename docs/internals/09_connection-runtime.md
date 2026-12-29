@@ -114,7 +114,8 @@ active connections stay manageable without extending the credential's lifetime.
 - A replay cursor is a sequence number plus the `eventLogId` it came with. A database restored from
   a backup hands out the same numbers again, so a number alone can name a history the server no
   longer has. Keep, save and send the two together; the server answers a pair it does not hold
-  with a snapshot.
+  with a snapshot. The id also names the build that read the rows, since another build can read
+  a stored row differently without any event; its cursors get a snapshot too.
 - Loading a thread nobody is reading must not subscribe to it. The server counts each thread
   subscriber as a viewer and keeps that thread's provider session loaded for it, so a background
   load fetches the bounded snapshot over HTTP

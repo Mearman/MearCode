@@ -23,6 +23,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
@@ -44,7 +45,9 @@ const threadId = ThreadId.make("thread:task-folders");
 
 const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =>
   layerTaskFoldersWithGit(state, policy).pipe(
-    Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+    Layer.provideMerge(
+      ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+    ),
     Layer.provideMerge(
       GitVcsDriver.layer.pipe(
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-task-folders-" })),
@@ -614,6 +617,62 @@ it.live("refuses a forced retry after another thread takes the worktree", () =>
   ),
 );
 
+it.live("refuses a forced removal while a folder that may be the worktree cannot be read", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const sql = yield* SqlClient.SqlClient;
+      const cwd = yield* repository("shop");
+      state.workspaceRoot = cwd;
+      const worktreePath = path.join(tmp, "feature");
+      yield* run(cwd, "worktree", "add", "-q", "-b", "feature", worktreePath);
+      const file = path.join(worktreePath, "README.md");
+      yield* fileSystem.writeFileString(file, "uncommitted");
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const remove = taskFolders.removeWorktree({
+        cwd,
+        path: worktreePath,
+        force: true,
+        projectCommands: "permitted",
+      });
+      const refusal = Effect.gen(function* () {
+        const removal = yield* Effect.exit(remove);
+        assert.equal(yield* fileSystem.readFileString(file), "uncommitted");
+        return (yield* Effect.flip(removal)).message;
+      });
+
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const thread = makeThread(threadId, now, {
+        title: "Working here",
+        worktreePath,
+        archivedAt: now,
+      });
+      yield* projections.apply(threadCreatedEvent("working", thread));
+      const whole = sql`json_set(payload_json, '$.worktreePath', ${worktreePath})`;
+      for (const damaged of [
+        sql`json_set(payload_json, '$.worktreePath', 7)`,
+        sql`json_set(payload_json, '$.worktreePath', ' ')`,
+        sql`json_remove(payload_json, '$.worktreePath')`,
+      ]) {
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${damaged}`;
+        assert.include(yield* refusal, 'the folder of the thread "Working here" cannot be read');
+        assert.deepEqual(yield* taskFolders.worktreeThreadIds(worktreePath), [threadId]);
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${whole}`;
+      }
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{broken'`;
+      assert.include(yield* refusal, 'the folder of the thread "Working here" cannot be read');
+
+      yield* sql`DELETE FROM orchestration_v2_projection_threads`;
+      state.unreadableProject = "Lost";
+      assert.include(yield* refusal, 'the folder of the project "Lost" cannot be read');
+      delete state.unreadableProject;
+      yield* remove;
+      assert.isFalse(yield* fileSystem.exists(worktreePath));
+    }),
+  ),
+);
+
 it.live("finishes removing a worktree after the client that asked disconnects", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -708,6 +767,22 @@ it.live("keeps a worktree while another project's folder lies inside it", () =>
       state.otherProjectRoots = [link];
       assert.include((yield* remove(plain).pipe(Effect.flip)).message, "still used");
       assert.isTrue(yield* fileSystem.exists(plain));
+
+      // One without an id that can be read is in no list, but its folder is still a person's.
+      state.otherProjectRoots = [];
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projection_projects ${sql.insert({
+        project_id: "",
+        title: "Lost",
+        workspace_root: path.join(plain, "nested"),
+        scripts_json: "[]",
+        created_at: "2026-03-24T00:00:00.000Z",
+        updated_at: "2026-03-24T00:00:00.000Z",
+      })}`;
+      const refused = yield* Effect.exit(remove(plain));
+      assert.isTrue(yield* fileSystem.exists(plain));
+      assert.include((yield* Effect.flip(refused)).message, 'still used by the project "Lost"');
+      yield* sql`DELETE FROM projection_projects`;
 
       // Removing a task folder's project folder takes its repositories' worktrees with it.
       const { taskFolder } = yield* create("feature", [{ path: api }]);

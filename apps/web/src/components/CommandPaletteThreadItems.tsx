@@ -37,6 +37,7 @@ import { useStableCallback } from "../hooks/useStableCallback";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { readableThreadPlace } from "@t3tools/client-runtime/state/thread-place";
 import type { SidebarThreadSummary } from "../types";
 import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
@@ -196,8 +197,7 @@ function useThreadActionItems(input: {
               projectEnvironmentLocationById.get(thread.environmentId)?.label ??
               gt({ context: "machine location" })`Remote`
             }
-            branch={thread.branch}
-            worktreePath={thread.worktreePath}
+            {...readableThreadPlace(thread)}
             isCurrent={
               thread.id === activeThread?.id && thread.environmentId === activeThread.environmentId
             }

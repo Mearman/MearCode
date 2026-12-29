@@ -2401,8 +2401,11 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       { threadId: ThreadId.make("thread:archived"), worktreePath: "/worktrees/archived" },
     ],
   );
-  const queries = traced.statements.filter((statement) =>
-    statement.includes("FROM orchestration_v2_projection_threads"),
+  // The list of unreadable folders is pinned to an index that is empty while there are none.
+  const queries = traced.statements.filter(
+    (statement) =>
+      statement.includes("FROM orchestration_v2_projection_threads") &&
+      !statement.includes("INDEXED BY fork_threads_unreadable_place_idx"),
   );
   assert.lengthOf(queries, 2);
   for (const query of queries) {
@@ -4048,10 +4051,33 @@ it.effect("SQL list older settled threads below a cursor", () =>
     const step = (yield* store.listActiveShellIndex()).find((entry) => entry.id === id("step"));
     assert.isTrue(step?.lineage.workflowStep);
     assert.deepEqual(yield* list(before, 0, [ProjectId.make("project:b")]), scoped);
+    // A project column that does not decode is counted and paged under the project of its row.
+    const unscoped = yield* list(before, 0);
+    for (const lost of ["", new Uint8Array([7])]) {
+      yield* sql`UPDATE orchestration_v2_projection_threads SET project_id = ${lost}
+        WHERE thread_id = ${id("d")}`;
+      assert.deepEqual(yield* list(before, 0, [ProjectId.make("project:b")]), scoped);
+      assert.deepEqual((yield* list(before, 5, [ProjectId.make("project:b")])).threadIds, [
+        id("d"),
+      ]);
+      assert.deepEqual((yield* list(before, 0, [])).counts, []);
+      assert.sameDeepMembers([...(yield* list(before, 0)).counts], [...unscoped.counts]);
+    }
+    yield* sql`UPDATE orchestration_v2_projection_threads SET project_id = 'project:b'
+      WHERE thread_id = ${id("d")}`;
     assert.notInclude((yield* list(before, 10)).threadIds, id("step"));
     // A group's older threads are counted and paged apart from the rest of their projects'.
     yield* createThread({ name: "grouped-new", settledDay: 8, group: "g" });
     yield* createThread({ name: "grouped-old", settledDay: 1, group: "g", project: "project:b" });
+    assert.sameDeepMembers(
+      [...(yield* list(before, 0)).groupCounts],
+      [
+        { groupId: "g", projectId: ProjectId.make("project:a"), count: 1 },
+        { groupId: "g", projectId: ProjectId.make("project:b"), count: 1 },
+      ],
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET project_id = ''
+      WHERE thread_id = ${id("grouped-old")}`;
     assert.sameDeepMembers(
       [...(yield* list(before, 0)).groupCounts],
       [

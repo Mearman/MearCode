@@ -2,6 +2,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { UNREADABLE_WORKTREE_PATH } from "@t3tools/contracts/unreadableFolder";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -222,6 +223,41 @@ it.layer(layer)("handing a thread's git work to another checkout", (it) => {
         assert.deepEqual(yield* status(worktree), [" M app.ts"]);
       }),
     ),
+  );
+
+  it.effect("says that a folder cannot be read, not that its stand-in is no checkout", () =>
+    Effect.gen(function* () {
+      const handoff = yield* HandoffGit.HandoffGit;
+      const refused = yield* handoff
+        .pack({
+          cwd: UNREADABLE_WORKTREE_PATH,
+          handoffId: "unreadable",
+          outDir: UNREADABLE_WORKTREE_PATH,
+        })
+        .pipe(Effect.flip);
+      assert.equal(refused._tag, "HandoffNotARepositoryError");
+      assert.include(refused.message, "folder cannot be read");
+      assert.notInclude(refused.message, UNREADABLE_WORKTREE_PATH);
+    }),
+  );
+
+  it.effect("says that the project's folder cannot be read where a thread arrives", () =>
+    Effect.gen(function* () {
+      const handoff = yield* HandoffGit.HandoffGit;
+      const refused = yield* handoff
+        .apply({
+          repoRoot: UNREADABLE_WORKTREE_PATH,
+          worktreePath: "/worktrees/moved",
+          handoffId: "unreadable",
+          bundlePath: "/moved.bundle",
+          branch: null,
+          tip: "0".repeat(40),
+          snapshot: "0".repeat(40),
+        })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "folder there cannot be read");
+      assert.notInclude(refused.message, UNREADABLE_WORKTREE_PATH);
+    }),
   );
 
   it.effect("refuses to move a thread mid-merge and keeps the conflict", () =>

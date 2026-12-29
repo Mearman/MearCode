@@ -23,7 +23,7 @@ import { runRecovery } from "../../state/runRecovery.ts";
 import { useCanMoveThreads, useLinkedEnvironmentCount } from "../../state/peerLinks.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
-import { environmentThreadDetails } from "../../state/threads.ts";
+import { environmentThreadDetails, projectAtomOrNone } from "../../state/threads.ts";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
 import { RecoveryAction } from "./RecoveryAction.tsx";
@@ -100,9 +100,11 @@ export function RunRecoveryActions({
   const [switching, setSwitching] = useState(false);
   const config = useAtomValue(environmentServerConfigsAtom).get(thread.environmentId);
   const linkCount = useLinkedEnvironmentCount(thread.environmentId);
+  const project = useAtomValue(projectAtomOrNone(thread.environmentId, thread.projectId));
   const choices = runRecoveryChoices({
     kind,
     thread,
+    projectFolder: project?.workspaceRoot ?? null,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
     ),

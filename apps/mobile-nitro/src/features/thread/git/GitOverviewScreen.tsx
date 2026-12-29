@@ -1,4 +1,5 @@
 import { resolveCheckoutBranch } from "@t3tools/client-runtime/checkout-branch";
+import { readableThreadPlace, shownThreadFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   buildMenuItems,
@@ -133,12 +134,19 @@ export function GitOverviewScreen(props?: { readonly inspector?: GitOverviewInsp
   };
 
   const behind = status?.behindCount ?? 0;
-  const worktreePath = target?.worktreePath ?? null;
+  const worktreePath =
+    target &&
+    shownThreadFolder(
+      { worktreePath: target.worktreePath, unreadableFields: git.shell?.unreadableFields },
+      null,
+    );
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       <NavigationBar
         title={{
-          text: resolveCheckoutBranch(status, git.shell?.branch ?? null) ?? m(msg("Detached HEAD")),
+          text:
+            resolveCheckoutBranch(status, git.shell && readableThreadPlace(git.shell).branch) ??
+            m(msg("Detached HEAD")),
           subtitle: git.operationLabel ?? statusSummary(status, m),
         }}
         actions={{

@@ -32,6 +32,8 @@ type RecoveryProps = {
   stoppedAt: string;
   settled: boolean;
   requestPending: boolean;
+  /** Another turn can start in the thread, so a resume is worth offering. */
+  canRunAgain: boolean;
   snoozedUntil: string | null;
   recovery: OrchestrationV2LimitRecovery | null;
   timestampFormat: TimestampFormat;
@@ -165,7 +167,14 @@ function usageLimitRecoveryBannerItem(
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions({
+  runId,
+  resetAt,
+  recovery,
+  canRunAgain,
+  snoozedUntil,
+  onChange,
+}: RecoveryProps) {
   const m = useMessages();
   const gt = useGT();
   const [pendingAction, setPendingAction] = useState<"resume" | "snooze" | null>(null);
@@ -212,15 +221,17 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
   // Inline errors would widen the actions column and crush the title.
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
-      <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggle("resume")}>
-        {pendingAction === "resume"
-          ? gt`Saving...`
-          : scheduled
-            ? gt`Cancel auto-resume`
-            : resetPassed
-              ? gt`Resume now`
-              : gt`Resume at reset`}
-      </InlineButton>
+      {scheduled || canRunAgain ? (
+        <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggle("resume")}>
+          {pendingAction === "resume"
+            ? gt`Saving...`
+            : scheduled
+              ? gt`Cancel auto-resume`
+              : resetPassed
+                ? gt`Resume now`
+                : gt`Resume at reset`}
+        </InlineButton>
+      ) : null}
       <InlineButton
         touchTarget="padded"
         disabled={pending || (!snoozed && resetPassed)}

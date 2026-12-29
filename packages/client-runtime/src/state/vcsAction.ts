@@ -1,3 +1,4 @@
+import { shownFolder } from "./threadPlace.ts";
 import { mSource, msg, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
@@ -274,12 +275,13 @@ export function vcsActionLabelText(
   return label;
 }
 
-/** @public The action's error in the active language; messages from the server stay as they are. */
+/** @public The action's error in the active language. Text from the server stays, but for the stand-in of a folder. */
 export function vcsActionErrorText(
   state: Pick<VcsActionState, "error">,
   resolve: M = mSource,
 ): string | null {
-  return state.error === ACTION_FAILED_ERROR ? resolve(ACTION_FAILED_ERROR) : state.error;
+  if (state.error === ACTION_FAILED_ERROR) return resolve(ACTION_FAILED_ERROR);
+  return state.error === null ? null : shownFolder(state.error, resolve);
 }
 
 function failVcsActionState(

@@ -78,6 +78,7 @@ const REFUSALS: Record<OrchestrationV2RefusalReason, Marked> = {
   "mode-changed": msg("The thread’s mode was changed in the meantime."),
   "stopped-or-held": msg("The thread was stopped or held in the meantime."),
   withdrawn: msg("It was taken back before it arrived."),
+  "unreadable-settings": msg("Some settings of this thread cannot be read"),
 };
 const REFUSED = msg("The environment refused it.");
 

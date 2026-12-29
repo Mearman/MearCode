@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   appendTrackedFolders,
@@ -105,7 +106,9 @@ export function ProjectRepositoriesSection(props: {
         const error = squashAtomCommandFailure(result);
         alert(
           mNow(msg("Failed to update repositories")),
-          error instanceof Error ? error.message : mNow(msg("An error occurred.")),
+          error instanceof Error
+            ? (thrownErrorMessage(error, mNow) ?? error.message)
+            : mNow(msg("An error occurred.")),
         );
       }
       return;

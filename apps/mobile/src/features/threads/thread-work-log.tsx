@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -1275,7 +1276,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         accessibilityLabel={
           warning
             ? label
-            : gt`${{ summary: row.summary }}: ${{ message: failureItem.failure.message }}`
+            : gt`${{ summary: row.summary }}: ${{ message: shownFolder(failureItem.failure.message, messages) }}`
         }
         accessibilityHint={gt`Long press to copy.`}
         onLongPress={() => props.onCopyRow({ row, fetchedItem: null, isRead: false })}
@@ -1317,7 +1318,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           </View>
           {!warning ? (
             <Text selectable className="ml-7 text-sm text-foreground">
-              {failureItem.failure.message}
+              {shownFolder(failureItem.failure.message, messages)}
             </Text>
           ) : null}
           {failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&

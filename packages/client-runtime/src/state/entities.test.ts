@@ -78,6 +78,13 @@ describe("V2 client presentation", () => {
     expect(shell.pendingBackgroundTasks).toEqual(pendingBackgroundTasks);
   });
 
+  it("names the settings whose values only stand in for ones that could not be read", () => {
+    const unreadableFields = ["runtimeMode"];
+    expect(
+      presentThreadShell(environmentId, { ...v2ThreadShell, unreadableFields }).unreadableFields,
+    ).toEqual(unreadableFields);
+  });
+
   it("keeps a failed latest run failed while background tasks are still pending", () => {
     const shell = presentThreadShell(environmentId, {
       ...v2ThreadShell,

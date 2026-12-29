@@ -16,7 +16,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 
-import { m } from "../../i18n/messages.ts";
+import { m, useMessages } from "../../i18n/messages.ts";
 import {
   environmentPresentations,
   mcpFailuresByEnvironmentAtom,
@@ -62,6 +62,7 @@ export function useToolsEnvironment(environmentId: EnvironmentId | null) {
  * `everywhere` leaves the filter out, for a server just added past it.
  */
 export function useTools(everywhere = false) {
+  const messages = useMessages();
   const { projectGroups, ...filter } = useSettingsScopeFilter();
   const selectedIds = everywhere ? null : filter.selectedIds;
   const selectedProjectKey = everywhere ? null : filter.selectedProjectKey;
@@ -86,7 +87,7 @@ export function useTools(everywhere = false) {
   return {
     environments,
     online: environments.filter((environment) => environment.online),
-    rows: buildToolRows(environments, groups, project),
+    rows: buildToolRows(environments, groups, project, messages),
     projectSelected: project !== null,
   };
 }

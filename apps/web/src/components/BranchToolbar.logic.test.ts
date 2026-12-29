@@ -1,16 +1,21 @@
 import { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { VcsRef } from "@t3tools/contracts/git";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import {
   isWorktreeChangeBlocked,
+  planBranchPick,
   resolveBranchSelectionTarget,
   resolveDraftEnvModeAfterBranchChange,
   resolveEnvironmentSelectionAfterBranchChange,
   resolveBranchToolbarValue,
   resolveConfirmedSelectedRef,
   resolveLocalCheckoutBranchMismatch,
+  resolveLockedWorkspaceLabel,
+  resolvePreviousWorktreeSeed,
+  resolveShownWorkspacePath,
   sanitizeNewRefName,
   shouldIncludeBranchPickerItem,
   isBranchHoldCurrent,
@@ -48,6 +53,57 @@ describe("resolveEnvironmentSelectionAfterBranchChange", () => {
     expect(resolveEnvironmentSelectionAfterBranchChange({ automatic, remoteBase, current })).toBe(
       expected,
     );
+  });
+});
+
+describe("a thread whose folder cannot be read", () => {
+  const standIn = "/dev/null/unreadable-folder";
+
+  it("is not offered as the previous worktree, and its unreadable branch is not named", () => {
+    const thread = {
+      branch: "feature",
+      worktreePath: "/worktrees/feature",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const lost = {
+      ...thread,
+      worktreePath: standIn,
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      unreadableFields: ["worktreePath"],
+    };
+    const seed = (threads: Parameters<typeof resolvePreviousWorktreeSeed>[0]["threads"]) =>
+      resolvePreviousWorktreeSeed({ threads, currentWorktreePath: null });
+    expect(seed([lost])).toBeNull();
+    expect(seed([thread, lost])).toEqual({
+      branch: "feature",
+      worktreePath: "/worktrees/feature",
+    });
+    expect(
+      seed([{ ...thread, branch: "unreadable-branch", unreadableFields: ["branch"] }]),
+    ).toEqual({ branch: null, worktreePath: "/worktrees/feature" });
+  });
+
+  it("shows no path to read or copy", () => {
+    expect(resolveLockedWorkspaceLabel(standIn, "worktree", mSource, false)).toBe("Worktree");
+    const shown = {
+      forceNewWorktree: false,
+      effectiveEnvMode: "worktree",
+      workspaceRoot: "/repo",
+    } as const;
+    expect(
+      resolveShownWorkspacePath({
+        ...shown,
+        activeWorktreePath: standIn,
+        isFolderReadable: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveShownWorkspacePath({
+        ...shown,
+        activeWorktreePath: "/worktrees/feature",
+        isFolderReadable: true,
+      }),
+    ).toBe("/worktrees/feature");
   });
 });
 
@@ -200,6 +256,38 @@ describe("resolveBranchSelectionTarget", () => {
       reuseExistingWorktree: false,
       staysInActiveCheckout: true,
     });
+  });
+});
+
+describe("planBranchPick", () => {
+  const standIn = "/dev/null/unreadable-folder";
+  const pick = (worktreePath: string | null, unreadableFields?: ReadonlyArray<string>) =>
+    planBranchPick({
+      activeProjectCwd: "/repo",
+      thread: { branch: "main", worktreePath, unreadableFields },
+      refName: { isDefault: false, worktreePath: null },
+    });
+
+  it("moves a thread whose folder could not be read before Git touches the project folder", () => {
+    expect(pick(standIn, ["worktreePath"])).toMatchObject({
+      checkoutCwd: "/repo",
+      nextWorktreePath: null,
+      movesThread: true,
+      staysInActiveCheckout: false,
+      returnTo: { branch: null, worktreePath: null },
+    });
+  });
+
+  it("switches in place where the thread already is", () => {
+    for (const worktreePath of [null, "/repo/wt-a"]) {
+      expect(pick(worktreePath)).toMatchObject({
+        checkoutCwd: worktreePath ?? "/repo",
+        nextWorktreePath: worktreePath,
+        movesThread: false,
+        staysInActiveCheckout: true,
+        returnTo: { branch: "main", worktreePath },
+      });
+    }
   });
 });
 

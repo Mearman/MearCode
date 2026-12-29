@@ -5515,7 +5515,10 @@ function piForkBoundary(input: {
       (turn) =>
         turn.ordinal > (target?.ordinal ?? 0) &&
         turn.nativeTurnRef !== null &&
-        (input.sessionFile === undefined || turn.nativeThreadRef?.nativeId === input.sessionFile),
+        // A turn that lost its entry can be in this session, so it bounds the fork and fails it.
+        (turn.nativeTurnRef.nativeId === null ||
+          input.sessionFile === undefined ||
+          turn.nativeThreadRef?.nativeId === input.sessionFile),
     )
     .sort((a, b) => a.ordinal - b.ordinal)[0];
   const ref = boundary?.nativeTurnRef;

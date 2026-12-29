@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import {
   combineTerminalSessionState,
@@ -40,7 +41,7 @@ function terminalErrorText(cause: Cause.Cause<unknown>): string {
   if (Cause.hasInterruptsOnly(cause)) return m(msg("The connection dropped before this finished."));
   const error = Cause.squash(cause);
   return error instanceof Error && error.message.trim().length > 0
-    ? error.message
+    ? (thrownErrorMessage(error, m) ?? error.message)
     : m(msg("The environment request failed."));
 }
 

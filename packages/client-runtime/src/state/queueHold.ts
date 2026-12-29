@@ -1,4 +1,5 @@
 import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { blockingUnreadableFields } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { providersShareNativeThread } from "@t3tools/shared/model";
@@ -112,6 +113,15 @@ export function queueHoldCard<E>(input: {
   if (hold === null) return null;
   const { step } = hold;
   const present = (): Pick<QueueHoldCard<E>, "hint" | "button"> => {
+    // The server refuses each step then, except that Continue saves the thread's modes first.
+    const blocking = blockingUnreadableFields(projection.thread).filter(
+      (field) =>
+        step.kind !== "continue_limited_run" ||
+        (field !== "runtimeMode" && field !== "interactionMode"),
+    );
+    if (blocking.length > 0) {
+      return { hint: resolve(msg("Some settings of this thread cannot be read")), button: null };
+    }
     switch (step.kind) {
       case "resume":
         return {

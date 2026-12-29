@@ -20,6 +20,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
+import { useProject } from "../../state/entities";
 import { runRecovery } from "../../state/runRecovery";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -87,9 +88,14 @@ export function RunRecoveryActions({
   const [switching, setSwitching] = useState(false);
   const config = useAtomValue(environmentServerConfigsAtom).get(thread.environmentId);
   const linked = useLinkedEnvironments(thread.environmentId);
+  const project = useProject({
+    environmentId: thread.environmentId,
+    projectId: thread.projectId,
+  });
   const choices = runRecoveryChoices({
     kind,
     thread,
+    projectFolder: project?.workspaceRoot ?? null,
     recovery: useAtomValue(
       environmentThreadDetails.structureValueAtom(threadRef, selectRunRecovery),
     ),

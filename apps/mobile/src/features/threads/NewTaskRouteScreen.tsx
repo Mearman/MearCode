@@ -1,3 +1,4 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import { isDraftThreadRoute } from "./thread-route-state";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react-native";
@@ -563,7 +564,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                                 other: part`${{ count: scope.projects.length }} workspaces`,
                               },
                             )}`
-                          : selectionTarget.workspaceRoot
+                          : shownFolder(selectionTarget.workspaceRoot, m)
                       }
                       subtitleNumberOfLines={1}
                       subtitleEllipsizeMode="middle"
@@ -628,7 +629,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                                   other: part`${{ count: scope.projects.length }} workspaces`,
                                 },
                               )}`
-                            : selectionTarget.workspaceRoot}
+                            : shownFolder(selectionTarget.workspaceRoot, m)}
                         </Text>
                       </View>
                       <SymbolView

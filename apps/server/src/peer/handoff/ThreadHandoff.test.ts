@@ -32,6 +32,7 @@ import { expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import { UNREADABLE_WORKTREE_PATH } from "@t3tools/contracts/unreadableFolder";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Queue from "effect/Queue";
@@ -386,6 +387,7 @@ const makeLaptop = (
   callsToBox?: (
     peer: PeerForwarding.PeerForwarding["Service"],
   ) => PeerForwarding.PeerForwarding["Service"],
+  packable?: Ref.Ref<ReadonlyArray<string>>,
 ) =>
   Effect.gen(function* () {
     const here = running?.descriptor ?? laptop;
@@ -463,7 +465,7 @@ const makeLaptop = (
               }),
             ).pipe(Layer.provide(PeerForwarding.layer));
     const handoffGit =
-      pauseFirstPack === undefined
+      pauseFirstPack === undefined && packable === undefined
         ? HandoffGit.layer
         : Layer.effect(
             HandoffGit.HandoffGit,
@@ -472,9 +474,14 @@ const makeLaptop = (
               const first = yield* Ref.make(true);
               return HandoffGit.HandoffGit.of({
                 ...git,
+                canPack: (cwd) =>
+                  (packable === undefined
+                    ? Effect.void
+                    : Ref.update(packable, (asked) => [...asked, cwd])
+                  ).pipe(Effect.andThen(git.canPack(cwd))),
                 pack: (input) =>
                   Ref.getAndSet(first, false).pipe(
-                    Effect.flatMap((pause) => (pause ? pauseFirstPack : Effect.void)),
+                    Effect.flatMap((pause) => (pause && pauseFirstPack) || Effect.void),
                     Effect.andThen(git.pack(input)),
                   ),
               });
@@ -567,7 +574,7 @@ const threadId = ThreadId.make("thread:laptop-login");
 /** The laptop's thread: one finished turn about the bug, on the laptop's checkout. */
 const createThread = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
-  laptopRepo: string,
+  laptopRepo: string | null,
   id = threadId,
   agent: Pick<
     Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
@@ -1719,6 +1726,47 @@ it.live("a thread outside git does not arrive without its files", () =>
       const there = yield* idle(b.orchestrator, moved.threadId);
       const cwd = there.thread.worktreePath ?? boxFolder;
       expect(yield* fileSystem.exists(path.join(cwd, "notes.md"))).toBe(true);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a thread whose project folder cannot be read says so where it would move", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-handoff-" });
+      const laptopFolder = path.join(root, "laptop");
+      const boxFolder = path.join(root, "box");
+      yield* fileSystem.makeDirectory(laptopFolder);
+      yield* fileSystem.makeDirectory(boxFolder);
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxFolder, path.join(root, "box-state"), turns);
+      const packable = yield* Ref.make<ReadonlyArray<string>>([]);
+      const a = yield* makeLaptop(
+        laptopFolder,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        [projectAt("project:laptop", UNREADABLE_WORKTREE_PATH)],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        packable,
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* createThread(a, null);
+
+      const { options } = yield* a.handoff.options(threadId);
+      expect(options).toHaveLength(1);
+      expect(options[0]?.projectId).toBeNull();
+      expect(options[0]?.reason).toContain("folder cannot be read");
+      expect(yield* Ref.get(packable), "Git is not run in the stand-in folder").toEqual([]);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

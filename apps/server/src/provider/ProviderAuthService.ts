@@ -1,4 +1,3 @@
-import type { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   ProviderSetupError,
@@ -149,50 +148,32 @@ export const makeWithRelease = Effect.fn("ProviderAuthService.makeWithRelease")(
             )
             .map((instance) => instance.instanceId)),
     ]);
-    const threadIds = yield* projections
-      .getRecoveryThreadIds("runtime")
+    const openSessions = yield* projections
+      .listOpenProviderSessions()
       .pipe(
         Effect.mapError(() => failure("Could not read the provider's active sessions. Try again.")),
       );
-    const released = new Set<ProviderSessionId>();
     yield* Effect.forEach(
-      threadIds,
-      (threadId) =>
-        projections.getThreadRecords(threadId, ["providerSessions"]).pipe(
-          Effect.flatMap((projection) =>
-            Effect.forEach(
-              projection.providerSessions.filter(
-                (session) =>
-                  affectedIds.has(session.providerInstanceId) &&
-                  session.status !== "stopped" &&
-                  session.status !== "error" &&
-                  !released.has(session.id),
-              ),
-              (session) =>
-                Effect.gen(function* () {
-                  if (session.providerInstanceId !== instanceId) {
-                    const current = yield* registry.getInstance(session.providerInstanceId);
-                    if (
-                      !binding ||
-                      current?.auth?.credentialBinding?.key !== binding.key ||
-                      current.auth.credentialBinding.owner !== binding.owner
-                    )
-                      return;
-                  }
-                  yield* release({
-                    providerSessionId: session.id,
-                    reason: "manual_shutdown",
-                    detail: "Provider sign-in changed.",
-                  }).pipe(Effect.tap(() => Effect.sync(() => released.add(session.id))));
-                }),
-              { discard: true },
-            ),
-          ),
-          Effect.mapError(() =>
-            failure("Could not stop all sessions for this provider. Try again."),
-          ),
-        ),
+      openSessions.filter((session) => affectedIds.has(session.instanceId)),
+      Effect.fnUntraced(function* (session) {
+        if (session.instanceId !== instanceId) {
+          const current = yield* registry.getInstance(session.instanceId);
+          if (
+            !binding ||
+            current?.auth?.credentialBinding?.key !== binding.key ||
+            current.auth.credentialBinding.owner !== binding.owner
+          )
+            return;
+        }
+        yield* release({
+          providerSessionId: session.id,
+          reason: "manual_shutdown",
+          detail: "Provider sign-in changed.",
+        });
+      }),
       { discard: true },
+    ).pipe(
+      Effect.mapError(() => failure("Could not stop all sessions for this provider. Try again.")),
     );
     if (binding) {
       yield* Effect.forEach(

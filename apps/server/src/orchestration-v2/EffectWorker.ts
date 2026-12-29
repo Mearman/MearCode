@@ -208,7 +208,7 @@ export const layerExecutor: Layer.Layer<
         });
       },
     );
-    return OrchestrationEffectExecutorV2.of({
+    const executor = OrchestrationEffectExecutorV2.of({
       settled: Effect.fn("OrchestrationEffectExecutorV2.settled")(function* (effect) {
         if (effect.request.type !== "provider-runtime.continue") return;
         yield* threads.settleRestartContinuation({
@@ -812,6 +812,10 @@ export const layerExecutor: Layer.Layer<
         }
       }),
     });
+    // An unreadable record fails every attempt alike, so it is healed inside the first.
+    const execute: typeof executor.execute = (effect, options) =>
+      threads.withHealing(effect.threadId, executor.execute(effect, options));
+    return OrchestrationEffectExecutorV2.of({ ...executor, execute });
   }),
 ).pipe(Layer.provide(ThreadCommandExecutor.layer));
 

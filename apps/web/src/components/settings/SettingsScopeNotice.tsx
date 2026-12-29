@@ -1,7 +1,8 @@
+import { shownFolder } from "@t3tools/client-runtime/state/thread-place";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, LayersIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -54,6 +55,7 @@ export function SettingsScopeNotice({
   renderProjectAction?: (group: SidebarProjectSnapshot) => ReactNode;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { selectScope, search, groups } = useSettingsScope();
   const navigate = useNavigate({ from: "/settings" });
   const pathname = useRenderedSettingsPathname();
@@ -87,7 +89,9 @@ export function SettingsScopeNotice({
               };
           return {
             label: primary,
-            secondary: [secondary, member.workspaceRoot].filter(Boolean).join(" · "),
+            secondary: [secondary, shownFolder(member.workspaceRoot, m)]
+              .filter(Boolean)
+              .join(" · "),
             icon: environmentIcon(environment),
             search: {
               project: group.projectKey,
@@ -104,7 +108,7 @@ export function SettingsScopeNotice({
               ...((projectNameCounts?.get(group.displayName) ?? 0) > 1
                 ? settingsScopeProjectMachines(group, environments)
                 : []),
-              group.workspaceRoot,
+              shownFolder(group.workspaceRoot, m),
             ].join(" · "),
             icon: <ProjectFavicon project={group} className="size-4 shrink-0" defer />,
             search: selectProjectAxis(search, group.projectKey),

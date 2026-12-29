@@ -373,10 +373,11 @@ const layoutRefusedDetail = (refusal: string) =>
 
 /**
  * The bindings whose path is `worktreePath` or inside it, as written or once both sides are
- * resolved: a thread can store the worktree through a symbolic link.
+ * resolved: a thread can store the worktree through a symbolic link. A binding without a path
+ * counts too, since a folder that cannot be read may be this one.
  */
 export const findWorktreeThreadIds = Effect.fn("TaskFolders.findWorktreeThreadIds")(function* (
-  bindings: ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string }>,
+  bindings: ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string | null }>,
   worktreePath: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -386,7 +387,9 @@ export const findWorktreeThreadIds = Effect.fn("TaskFolders.findWorktreeThreadId
       ? Effect.succeed(target)
       : fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
   const worktreeRealPath = yield* realPath(worktreePath);
-  const storedPaths = [...new Set(bindings.map((binding) => binding.worktreePath))];
+  const storedPaths = new Set(
+    bindings.flatMap(({ worktreePath }) => (worktreePath === null ? [] : [worktreePath])),
+  );
   const realPaths = new Map(
     yield* Effect.forEach(storedPaths, (storedPath) =>
       realPath(storedPath).pipe(Effect.map((real) => [storedPath, real] as const)),
@@ -395,6 +398,7 @@ export const findWorktreeThreadIds = Effect.fn("TaskFolders.findWorktreeThreadId
   return bindings
     .filter(
       (binding) =>
+        binding.worktreePath === null ||
         isSameOrInsideProjectPath(worktreePath, binding.worktreePath) ||
         isSameOrInsideProjectPath(
           worktreeRealPath,
@@ -1920,15 +1924,17 @@ const make = Effect.gen(function* () {
           Effect.orElseSucceed(() => [value]),
         );
 
+  const worktreeBindings = projections
+    .getThreadWorktreePaths({ includeArchived: true })
+    .pipe(Effect.mapError(fail("read", "Could not list the threads' worktrees")));
+  const usedBy = (bindings: Parameters<typeof findWorktreeThreadIds>[0], worktreePath: string) =>
+    findWorktreeThreadIds(bindings, worktreePath).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+    );
   const worktreeThreadIds: TaskFolders["Service"]["worktreeThreadIds"] = Effect.fn(
     "TaskFolders.worktreeThreadIds",
   )(function* (worktreePath) {
-    const bindings = yield* projections
-      .getThreadWorktreePaths({ includeArchived: true })
-      .pipe(Effect.mapError(fail("read", "Could not list the threads' worktrees")));
-    return yield* findWorktreeThreadIds(bindings, worktreePath).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-    );
+    return yield* usedBy(yield* worktreeBindings, worktreePath);
   });
 
   const removeWorktreeLocked = Effect.fnUntraced(function* (
@@ -1948,10 +1954,20 @@ const make = Effect.gen(function* () {
         : [taskFolder.root, ...taskFolder.repositories.map((entry) => entry.worktreePath)],
       withRealPath,
     )).flat();
-    const shells = yield* projects
-      .listShells()
-      .pipe(Effect.mapError(fail("remove", "Could not check which projects use the worktree")));
-    for (const project of shells) {
+    const [shells, unlisted] = yield* Effect.all([
+      projects.listShells(),
+      projects.listFoldersWithoutProjectId(),
+    ]).pipe(Effect.mapError(fail("remove", "Could not check which projects use the worktree")));
+    const users: ReadonlyArray<
+      Pick<(typeof shells)[number], "title" | "workspaceRoot" | "unreadableFields">
+    > = [...shells, ...unlisted];
+    for (const project of users) {
+      if (project.unreadableFields?.includes("workspaceRoot")) {
+        return yield* new TaskFolderError({
+          operation: "remove",
+          detail: `The worktree may still be used: the folder of the project "${project.title}" cannot be read. Set that project's folder again or delete the project first.`,
+        });
+      }
       const projectPaths = yield* withRealPath(path.resolve(project.workspaceRoot));
       const inside = removedPaths.some((removedPath) =>
         projectPaths.some((projectPath) => isSameOrInsideProjectPath(removedPath, projectPath)),
@@ -1966,13 +1982,24 @@ const make = Effect.gen(function* () {
     // A client can attach a thread after the orphan check or before a forced retry.
     const checkUnused = Effect.gen(function* () {
       // A thread at the task folder root can use any checkout underneath it.
-      const threadIds = yield* worktreeThreadIds(found?.root ?? target);
-      if (threadIds.length > 0) {
+      const bindings = yield* worktreeBindings;
+      const threadIds = yield* usedBy(bindings, found?.root ?? target);
+      if (threadIds.length === 0) return;
+      const placed = bindings.filter((binding) => binding.worktreePath !== null);
+      const [lost] = threadIds;
+      if (lost === undefined || placed.some(({ threadId }) => threadIds.includes(threadId))) {
         return yield* new TaskFolderError({
           operation: "remove",
           detail: "The worktree is still used by a thread.",
         });
       }
+      const titles = yield* projections
+        .getThreadTitles([lost])
+        .pipe(Effect.mapError(fail("remove", "Could not check which threads use the worktree")));
+      return yield* new TaskFolderError({
+        operation: "remove",
+        detail: `The worktree may still be used: the folder of the thread "${titles[lost] ?? lost}" cannot be read. Set that thread's folder again or delete the thread first.`,
+      });
     });
     if (taskFolder === null) {
       yield* checkUnused;
