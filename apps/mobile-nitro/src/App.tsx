@@ -173,7 +173,6 @@ const ROUTE_FOR_TAB: Readonly<Record<NavigationTab, keyof TabRoutes>> = {
 };
 
 export function App() {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Watches output declarations while the application is open.
   useEffect(
     () =>
       agentOutputs.start((output) => {

@@ -10,11 +10,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { Statement } from "effect/sql/Statement";
+import type * as Statement from "effect/sql/Statement";
 
 export function appendAgentOutputWrite(
   sql: SqlClient.SqlClient,
-  writes: Array<Statement<unknown>>,
+  writes: Array<Statement.Statement<unknown>>,
   item: OrchestrationV2TurnItem,
 ): void {
   const content = agentOutputContents(item);

@@ -12,7 +12,7 @@ import * as McpServer from "effect/ai/McpServer";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
-export const OUTPUTS_MCP_INSTRUCTIONS =
+const OUTPUTS_MCP_INSTRUCTIONS =
   "Use declare_output when you have a deliverable to hand over or a result that requires the user's action. Give it a short title, a useful summary, and links to anything the user should open. Use ordinary messages for progress. Declaring an output does not end the turn.";
 
 export const AgentOutputsToolkit = Toolkit.make(

@@ -7,6 +7,10 @@ const testFile = createOxlintRuleHarness("t3code/no-raw-mcp-registration", {
   filename: "server.test.ts",
 });
 
+const outputsStdio = createOxlintRuleHarness("t3code/no-raw-mcp-registration", {
+  filename: "apps/server/src/mcp/AgentOutputsMcp.ts",
+});
+
 describe("t3code/no-raw-mcp-registration", () => {
   rule.valid(
     "allows the rest of effect/ai and type-only McpServer imports",
@@ -107,6 +111,24 @@ describe("t3code/no-raw-mcp-registration", () => {
         const { addTool } = yield* Service;
         yield* addTool({ tool, annotations, handle: () => Effect.die("unchecked") });
       });
+    `,
+  );
+
+  outputsStdio.valid(
+    "permits the standalone outputs command to register its own stdio toolkit",
+    `
+      import * as McpServer from "effect/ai/McpServer";
+      export const run = McpServer.runStdio({
+        registrations: Layer.effectDiscard(McpServer.registerToolkit(OutputToolkit)),
+      }).pipe(Effect.provide(McpServer.McpServer.layer));
+    `,
+  );
+
+  outputsStdio.invalid(
+    "the standalone command cannot create an HTTP server",
+    `
+      import * as McpServer from "effect/ai/McpServer";
+      export const run = McpServer.layerHttp({ registrations });
     `,
   );
 

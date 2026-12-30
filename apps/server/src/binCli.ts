@@ -178,6 +178,7 @@ function makeSubcommandEntries(
     helpCommand,
     {
       name: AGENT_OUTPUT_COMMAND,
+      unlisted: true,
       description: "Run the MearCode Outputs MCP server over standard input and output.",
       load: () => import("./cli/agentOutputsMcp.ts").then((m) => m.agentOutputsMcpCommand),
     },

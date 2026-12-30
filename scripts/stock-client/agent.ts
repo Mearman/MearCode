@@ -4,8 +4,8 @@
  * What a person chose is in the reply, because an agent that goes on whatever it is told proves
  * nothing about the answer. `journey.ts` and `../stock-links/journey.ts` send the messages.
  */
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeURL from "node:url";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -27,6 +27,7 @@ interface StdioServer {
   readonly name: string;
   readonly command: string;
   readonly args: ReadonlyArray<string>;
+  readonly env?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
 }
 const outputServers = new Map<string, StdioServer>();
 const folders = new Map<string, string>();
@@ -50,6 +51,59 @@ const aborted = (signal: AbortSignal) =>
 async function told(name: string, signal: AbortSignal) {
   while (!signal.aborted && !NodeFS.existsSync(NodePath.join(directory, name))) {
     await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+async function declareOnStdio(
+  server: StdioServer,
+  input: Record<string, unknown>,
+  signal: AbortSignal,
+) {
+  const child = NodeChildProcess.spawn(server.command, server.args, {
+    env: {
+      ...process.env,
+      ...Object.fromEntries((server.env ?? []).map(({ name, value }) => [name, value])),
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+    signal,
+  });
+  let diagnostic = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    diagnostic = (diagnostic + chunk).slice(-400);
+  });
+  child.on("error", (error) => {
+    diagnostic = error.message;
+  });
+  const lines = NodeReadline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const write = (request: Message) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...request }) + "\n");
+  };
+  const request = async (id: number, method: string, params: Record<string, unknown>) => {
+    write({ id, method, params });
+    for (;;) {
+      const line = await lines.next();
+      if (line.done) throw new Error(`Outputs MCP closed during ${method}. ${diagnostic}`);
+      const response = JSON.parse(line.value) as Message & { readonly error?: unknown };
+      if (response.id !== id) continue;
+      if (response.error !== undefined)
+        throw new Error(`Outputs MCP rejected ${method}: ${JSON.stringify(response.error)}`);
+      return response.result;
+    }
+  };
+  try {
+    await request(1, "initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "stock-client-check", version: "1" },
+    });
+    write({ method: "notifications/initialized" });
+    const result = await request(2, "tools/call", { name: "declare_output", arguments: input });
+    if (!JSON.stringify(result).includes("Output declared.")) {
+      throw new Error(`Outputs MCP did not confirm the declaration: ${JSON.stringify(result)}`);
+    }
+  } finally {
+    child.stdin.end();
+    await lines.return?.();
   }
 }
 
@@ -86,41 +140,22 @@ async function prompt(sessionId: string, text: string, signal: AbortSignal) {
         rawInput: { server: name, tool, arguments: input },
         _meta: { is_mcp_tool_call: true },
       });
-      const result = external
-        ? spawnSync(external.command, external.args, {
-            input:
-              [
-                {
-                  id: 1,
-                  method: "initialize",
-                  params: {
-                    protocolVersion: "2025-06-18",
-                    capabilities: {},
-                    clientInfo: { name: "stock-client-check", version: "1" },
-                  },
-                },
-                { method: "notifications/initialized" },
-                { id: 2, method: "tools/call", params: { name: tool, arguments: input } },
-              ]
-                .map((value) => JSON.stringify({ jsonrpc: "2.0", ...value }))
-                .join("\n") + "\n",
-            encoding: "utf8",
-          })
-        : spawnSync(
-            process.execPath,
-            [
-              fileURLToPath(new URL("../../apps/server/src/bin.ts", import.meta.url)),
-              "acp-mcp-call",
-              tool,
-              JSON.stringify(input),
-            ],
-            { encoding: "utf8" },
-          );
-      if (
-        result.status !== 0 ||
-        !result.stdout.includes(external ? "Output declared." : "sentMessage")
-      ) {
-        throw new Error("The MCP output tool did not accept the declaration.");
+      if (external) {
+        await declareOnStdio(external, input, signal);
+      } else {
+        const result = NodeChildProcess.spawnSync(
+          process.execPath,
+          [
+            NodeURL.fileURLToPath(new URL("../../apps/server/src/bin.ts", import.meta.url)),
+            "acp-mcp-call",
+            tool,
+            JSON.stringify(input),
+          ],
+          { encoding: "utf8" },
+        );
+        if (result.status !== 0 || !result.stdout.includes("sentMessage")) {
+          throw new Error("The built-in send_to_user tool did not accept the declaration.");
+        }
       }
       update({
         sessionUpdate: "tool_call_update",
@@ -239,6 +274,9 @@ async function handle({ method, params = {} }: Message): Promise<unknown> {
         },
       };
     }
+    case "session/cancel":
+      running.get(sessionId)?.abort();
+      return {};
     case "session/prompt": {
       const controller = new AbortController();
       running.set(sessionId, controller);

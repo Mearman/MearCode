@@ -19,6 +19,8 @@ const SERVICE_REGISTRATIONS = new Set([
   "addResourceTemplate",
   "addPrompt",
 ]);
+const OUTPUTS_STDIO_FILE = /(?:^|\/)apps\/server\/src\/mcp\/AgentOutputsMcp\.ts$/u;
+const STDIO_SERVER_MEMBERS = new Set(["McpServer", "registerToolkit", "runStdio"]);
 const TEST_FILE_PATTERN = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 
 const HOW =
@@ -56,6 +58,7 @@ export default defineRule({
   },
   create(context) {
     const isTest = TEST_FILE_PATTERN.test(context.filename);
+    const isOutputsStdio = OUTPUTS_STDIO_FILE.test(context.filename.replaceAll("\\", "/"));
     return {
       ImportDeclaration(node) {
         if (node.importKind === "type") return;
@@ -63,12 +66,12 @@ export default defineRule({
         if (Option.isNone(source)) return;
         const exposes = node.specifiers.some((specifier) => {
           if (specifier.type !== "ImportSpecifier") {
-            const isTestNamespace =
-              isTest &&
+            const isRegistryNamespace =
+              (isTest || isOutputsStdio) &&
               specifier.type === "ImportNamespaceSpecifier" &&
               source.value === MCP_SERVER_MODULE &&
               namesMcpServer(specifier.local);
-            return exposesMcpServer(source) && !isTestNamespace;
+            return exposesMcpServer(source) && !isRegistryNamespace;
           }
           if (specifier.importKind === "type") return false;
           if (source.value === MCP_SERVER_MODULE) return true;
@@ -102,12 +105,13 @@ export default defineRule({
       MemberExpression(node) {
         const name = getPropertyName(node.property);
         if (Option.isNone(name)) return;
-        if (SERVICE_REGISTRATIONS.has(name.value)) {
+        const inMcpServer = isIdentifier(unwrapExpression(node.object), "McpServer");
+        if (isOutputsStdio && inMcpServer) {
+          if (!STDIO_SERVER_MEMBERS.has(name.value))
+            context.report({ node, message: importMessage });
+        } else if (SERVICE_REGISTRATIONS.has(name.value)) {
           context.report({ node, message: registrationMessage(`.${name.value}`) });
-        } else if (
-          MODULE_REGISTRATIONS.has(name.value) &&
-          isIdentifier(unwrapExpression(node.object), "McpServer")
-        ) {
+        } else if (MODULE_REGISTRATIONS.has(name.value) && inMcpServer) {
           context.report({ node, message: registrationMessage(`McpServer.${name.value}`) });
         }
       },
