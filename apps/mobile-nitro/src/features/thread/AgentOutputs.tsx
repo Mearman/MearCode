@@ -55,21 +55,19 @@ export function AgentOutputs({
           <View layout={{ gap: 12, padding: 12 }}>
             {thread ? <EnableAgentOutputs environmentId={thread.environmentId} /> : null}
             {error ? (
-              <Text style={{ color: theme.foreground }}>
-                {m(msg("Could not save output state"))}
-              </Text>
+              <Text color={theme.foreground}>{m(msg("Could not save output state"))}</Text>
             ) : null}
             {outputs.length === 0 ? (
-              <Text style={{ color: theme.foreground }}>{m(msg("No outputs yet."))}</Text>
+              <Text color={theme.foreground}>{m(msg("No outputs yet."))}</Text>
             ) : null}
             {outputs.map((output) => (
               <View key={output.key} layout={{ gap: 6 }}>
-                <Text style={{ color: theme.foreground }}>{output.title}</Text>
-                <Text style={{ color: theme.foreground }}>{output.summary}</Text>
+                <Text color={theme.foreground}>{output.title}</Text>
+                <Text color={theme.foreground}>{output.summary}</Text>
                 {output.links?.map((link) => {
                   const href = agentOutputWebLink(link);
                   return href === undefined ? (
-                    <Text key={link} style={{ color: theme.foreground }}>
+                    <Text key={link} color={theme.foreground}>
                       {link}
                     </Text>
                   ) : (
@@ -127,7 +125,7 @@ export function EnableAgentOutputs({ environmentId }: { readonly environmentId: 
     return null;
   return (
     <View layout={{ gap: 8 }}>
-      <Text style={{ color: theme.foreground }}>
+      <Text color={theme.foreground}>
         {m(msg("Install the MearCode CLI on this server before enabling output declarations."))}
       </Text>
       <Button

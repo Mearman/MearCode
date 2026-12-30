@@ -60,7 +60,7 @@ const StoredOutputs = Schema.fromJsonString(
 const decodeStored = Schema.decodeUnknownOption(StoredOutputs);
 const encodeStored = Schema.encodeSync(StoredOutputs);
 
-export function readAgentOutput(
+function readAgentOutput(
   ref: ScopedThreadRef,
   item: OrchestrationV2TurnItem,
 ): AgentOutput | undefined {
@@ -242,7 +242,7 @@ export function createAgentOutputs<R, E>(options: {
           }
           if (added || stateChanged) {
             void persist().catch((error: unknown) =>
-              console.warn("Could not save agent outputs", error),
+              Effect.runFork(Effect.logWarning("Could not save agent outputs", error)),
             );
           }
         }
@@ -260,7 +260,9 @@ export function createAgentOutputs<R, E>(options: {
           for (const output of stored.value.outputs) found.set(output.key, output);
         }
       })
-      .catch((error: unknown) => console.warn("Could not load agent outputs", error))
+      .catch((error: unknown) =>
+        Effect.runFork(Effect.logWarning("Could not load agent outputs", error)),
+      )
       .finally(() => {
         if (stopped) return;
         unmount = registry.mount(eligibleThreads);

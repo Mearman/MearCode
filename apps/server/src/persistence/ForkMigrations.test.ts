@@ -17,7 +17,7 @@ import { BUILD_MIGRATION_HEAD, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
 const createProbe: ForkMigration = [
-  10,
+  11,
   "Probe",
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql`CREATE TABLE fork_probe (id integer)`),
 ];
@@ -56,6 +56,7 @@ describe("fork migrations", () => {
         "PeerSendUploads",
         "StoredCommands",
         "QuotaHistory",
+        "AgentOutputs",
         "Probe",
       ];
 

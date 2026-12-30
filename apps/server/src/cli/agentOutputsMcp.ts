@@ -5,5 +5,6 @@ import { runAgentOutputsMcp } from "../mcp/AgentOutputsMcp.ts";
 
 export const agentOutputsMcpCommand = Command.make(AGENT_OUTPUT_COMMAND).pipe(
   Command.withDescription("Run the MearCode Outputs MCP server over standard input and output."),
+  Command.unlisted,
   Command.withHandler(() => runAgentOutputsMcp),
 );

@@ -137,6 +137,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.workflowsDeleteDefinition]: "workflows",
   [WS_METHODS.scheduledTasksSubscribe]: "scheduledTasks",
   [WS_METHODS.homeWidgetsSubscribe]: "homeWidgets",
+  [WS_METHODS.agentOutputsList]: "agentOutputs",
+  [WS_METHODS.agentOutputsSetState]: "agentOutputs",
   [WS_METHODS.homeWidgetsDelete]: "homeWidgets",
   [WS_METHODS.homeWidgetsApplyEdits]: "homeWidgets",
   [WS_METHODS.scheduledTasksUpsert]: "scheduledTasks",

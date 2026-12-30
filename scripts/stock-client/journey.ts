@@ -132,7 +132,7 @@ export async function drive(journey: Journey): Promise<void> {
     await composer.press("ControlOrMeta+Enter");
     await page.locator('[data-thread-queue="true"]').getByText("check:say released").waitFor();
   }
-  await page.getByRole("button", { name: "Stop generation", exact: true }).click();
+  await page.getByRole("button", { name: "Stop generation", exact: true }).press("Enter");
   await journey.agentStopped();
   await page.getByRole("button", { name: /^Stop(ping| generation)$/ }).waitFor({ state: "hidden" });
 
