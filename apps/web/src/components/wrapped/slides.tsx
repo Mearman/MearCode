@@ -623,6 +623,17 @@ const barLabel = (start: string, report: WrappedReport, locale: string) =>
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 
+/** What the counts leave out, under the slide that dates the first prompt. */
+function LeftOut({ report }: { readonly report: SlideProps["report"] }) {
+  const locale = useLocale();
+  return (
+    <T>
+      Counts what T3 Code stored, up to <Var>{format.longDay(report.comparedTo, locale)}</Var>. Not
+      counted: agent sessions never imported, handed-over copies and threads with no saved prompts.
+    </T>
+  );
+}
+
 function FirstPromptsSlide({ report, vp }: SlideProps) {
   const locale = useLocale();
   const since = report.since!;
@@ -656,6 +667,7 @@ function FirstPromptsSlide({ report, vp }: SlideProps) {
           since <Var>{format.longDay(since, locale)}</Var>.
         </T>
       }
+      line={<LeftOut report={report} />}
     >
       <div
         aria-hidden="true"
@@ -762,15 +774,18 @@ function StartedSlide({ report, vp }: SlideProps) {
         </T>
       }
       line={
-        <T>
-          You’ve sent{" "}
-          <b>
-            <Var>
-              <Total value={report.prompts} />
-            </Var>
-          </b>{" "}
-          prompts since.
-        </T>
+        <>
+          <T>
+            You’ve sent{" "}
+            <b>
+              <Var>
+                <Total value={report.prompts} />
+              </Var>
+            </b>{" "}
+            prompts since.
+          </T>{" "}
+          <LeftOut report={report} />
+        </>
       }
     >
       <div style={{ position: "relative", flex: 1, minHeight: 0 }}>
