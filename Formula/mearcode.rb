@@ -9,27 +9,27 @@ class Mearcode < Formula
     depends_on arch: :arm64
 
     on_arm do
-      version "0.33.0"
-      url "https://github.com/Mearman/MearCode/releases/download/v0.33.0/t3-0.33.0-darwin-arm64.tar.gz"
-      sha256 "e56a59224b2804c72bf3298552e18d1a9ea436141473071661cb30b02f15d9e5"
+      version "0.34.0"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.34.0/t3-0.34.0-darwin-arm64.tar.gz"
+      sha256 "f6a492bff39f681602bc337d94fde087acfb333fa1b93d0fd060c03b5829f738"
     end
     on_intel do
-      version "0.33.0"
-      url "https://github.com/Mearman/MearCode/releases/download/v0.33.0/t3-0.33.0-darwin-arm64.tar.gz"
-      sha256 "e56a59224b2804c72bf3298552e18d1a9ea436141473071661cb30b02f15d9e5"
+      version "0.34.0"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.34.0/t3-0.34.0-darwin-arm64.tar.gz"
+      sha256 "f6a492bff39f681602bc337d94fde087acfb333fa1b93d0fd060c03b5829f738"
     end
   end
 
   on_linux do
     on_arm do
-      version "0.36.1"
-      url "https://github.com/Mearman/MearCode/releases/download/v0.36.1/t3-0.36.1-linux-arm64.tar.gz"
-      sha256 "41dd04a44fc1f89f5eaa2704fa4729118276a949f384d2fcbe92d6a5e7fe4213"
+      version "0.36.2"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.36.2/t3-0.36.2-linux-arm64.tar.gz"
+      sha256 "8bf546ce97877cde32d29255ea395d9eb340231814f5e3e976b4ed0afde2c13b"
     end
     on_intel do
-      version "0.36.1"
-      url "https://github.com/Mearman/MearCode/releases/download/v0.36.1/t3-0.36.1-linux-x64.tar.gz"
-      sha256 "0c4a88bb51f05f5a19911d6041c1efa9ac50525db2ff7098678e9e01fa8212ac"
+      version "0.36.2"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.36.2/t3-0.36.2-linux-x64.tar.gz"
+      sha256 "aafed9eb74c2c511616cac94df7178b78e5c0e0a5179c3ba40cc34d6d7f7aa58"
     end
   end
 
