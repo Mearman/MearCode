@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -31,6 +32,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { ProjectionStoreReadError } from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
@@ -306,6 +308,134 @@ describe("ProviderContinuationService", () => {
         ),
         Effect.scoped,
       ),
+  );
+
+  it.effect.each(["departed", "departing", "transient"] as const)(
+    "handles a delegated completion after a %s refusal",
+    (failure) => {
+      const parentRunId = RunId.make("run:retry-parent");
+      const messageId = MessageId.make("message:retry-delivery");
+      const completion = { parentRunId, generation: 1, messageId };
+      let continuationReads = 0;
+
+      return Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("evt:retry-parent"),
+              type: "run.created",
+              threadId,
+              runId: parentRunId,
+              occurredAt: now,
+              payload: {
+                id: parentRunId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: MessageId.make("message:retry-parent"),
+                rootNodeId: NodeId.make("node:retry-parent"),
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+                delegatedCompletion: {
+                  disposition: "open",
+                  nextGeneration: 2,
+                  delivery: {
+                    generation: 1,
+                    messageId,
+                    taskIds: [NodeId.make("node:retry-child")],
+                  },
+                },
+              },
+            },
+          ],
+        });
+        if (failure !== "transient") {
+          yield* orchestrator.dispatch({
+            type: "thread.handoff.update",
+            commandId: CommandId.make("retry-handoff-start"),
+            threadId,
+            expected: null,
+            handoff: {
+              handoffId: "retry-handoff",
+              environmentId: EnvironmentId.make("box"),
+              label: "Box",
+              ...(failure === "departing"
+                ? { state: failure, projectId }
+                : { state: failure, threadId }),
+            },
+          });
+        }
+
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: null,
+          delivery: "message_text",
+          delegatedCompletion: completion,
+        });
+        yield* requests.settled?.(threadId) ?? Effect.void;
+        assert.equal(continuationReads, 1);
+        const beforeRetry = yield* orchestrator.getThreadProjection(threadId);
+        assert.isFalse(beforeRetry.messages.some((message) => message.id === messageId));
+
+        const delivered =
+          failure === "departed"
+            ? undefined
+            : yield* awaitEvent(
+                (event) =>
+                  event.type === "message.updated" &&
+                  event.threadId === threadId &&
+                  event.payload.id === messageId,
+              );
+        if (failure === "departing") {
+          yield* orchestrator.dispatch({
+            type: "thread.handoff.update",
+            commandId: CommandId.make("retry-handoff-abort"),
+            threadId,
+            expected: "departing",
+            handoff: null,
+          });
+        }
+        yield* TestClock.adjust("5 seconds");
+
+        if (delivered === undefined) {
+          assert.equal(continuationReads, 1);
+        } else {
+          yield* Fiber.join(delivered);
+        }
+      }).pipe(
+        Effect.provide(
+          harnessLayer(`continuation-retry-${failure}`, {
+            wrapProjectionStore: (store) => ({
+              ...store,
+              getThreadRecords: (tid, sections, filter) => {
+                if (tid === threadId && filter?.mailboxDelivery?.messageId === messageId) {
+                  continuationReads += 1;
+                  if (failure === "transient" && continuationReads === 1) {
+                    return Effect.fail(new ProjectionStoreReadError({ threadId }));
+                  }
+                }
+                return store.getThreadRecords(tid, sections, filter);
+              },
+            }),
+          }),
+        ),
+        Effect.scoped,
+      );
+    },
   );
 
   it.effect("recovers an unaccepted persisted steer using the same delivery identity", () =>
