@@ -1220,7 +1220,9 @@ export default function ChatView(props: ChatViewProps) {
       ? null
       : scopeThreadRef(originRef.environmentId ?? environmentId, originRef.threadId);
   const originAncestors = useThreadAncestors(
-    originThreadRef !== null && activeThread?.lineage.parentThreadId === originThreadRef.threadId
+    (origin?.kind === "subagent" || origin?.kind === "side-chat") &&
+      originThreadRef !== null &&
+      activeThread?.lineage.parentThreadId === originThreadRef.threadId
       ? originThreadRef
       : null,
   );
@@ -4344,6 +4346,7 @@ export default function ChatView(props: ChatViewProps) {
                   : (originEnvironmentLabel ?? activeThreadShell.linkOrigin.label)
               }
               activeProject={activeProject ?? null}
+              originKind={originLink?.kind ?? null}
               originTitle={originLink?.title ?? null}
               originDescription={originLink?.description ?? null}
               onOpenOrigin={openOriginStable}

@@ -41,6 +41,7 @@ function header(title: string) {
         activeThreadTitle={title}
         isServerThread
         activeProject={null}
+        originKind={null}
         originTitle={null}
         originDescription={null}
         onOpenOrigin={() => {}}
@@ -107,6 +108,7 @@ it("gives each breadcrumb entry the menu of the thread it names", async () => {
       activeThreadTitle="Child"
       isServerThread
       activeProject={null}
+      originKind="subagent"
       originTitle="Parent"
       originDescription="Open parent thread: Parent"
       originRef={ref("parent")}
@@ -126,4 +128,37 @@ it("gives each breadcrumb entry the menu of the thread it names", async () => {
 
   await screen.getByRole("button", { name: "Open ancestor thread: Root" }).click();
   expect(opened).toEqual(["root"]);
+});
+
+it.each([
+  ["launched", "Started by Archived source"],
+  ["fork", "Forked from Archived source"],
+  ["workflow", "Open workflow run: Archived source"],
+] as const)("shows a %s origin outside the thread breadcrumb", async (originKind, description) => {
+  const openOrigin = vi.fn();
+  await using screen = await render(
+    <ChatHeader
+      activeThreadEnvironmentId={EnvironmentId.make("environment")}
+      activeThreadId={ThreadId.make("thread")}
+      activeThreadTitle="Standalone thread"
+      isServerThread
+      activeProject={null}
+      originKind={originKind}
+      originTitle="Archived source"
+      originDescription={description}
+      onOpenOrigin={openOrigin}
+      rightPanelOpen={false}
+    />,
+  );
+
+  const breadcrumb = screen.getByRole("navigation", { name: "Thread breadcrumb" });
+  await expect
+    .element(breadcrumb.getByRole("heading", { name: "Standalone thread" }))
+    .toBeVisible();
+  expect(breadcrumb.element().textContent).not.toContain("Archived source");
+  expect(breadcrumb.element().textContent).not.toContain("/");
+  const provenance = screen.getByRole("button", { name: description });
+  await expect.element(provenance).toHaveTextContent(description);
+  await provenance.click();
+  expect(openOrigin).toHaveBeenCalledOnce();
 });
