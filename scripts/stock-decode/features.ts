@@ -61,6 +61,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.agentMcpServerUpdates": flag,
   "capabilities.projectMcpServerEdits": flag,
   "capabilities.secretSourceCheck": flag,
+  "capabilities.permissionCheck": flag,
   "capabilities.projectWorktreeCleanup": flag,
   "capabilities.settledWorktreeCleanup": flag,
   "capabilities.worktreesDirectory": flag,

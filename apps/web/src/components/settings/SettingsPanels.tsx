@@ -47,6 +47,7 @@ import { HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
+import { PermissionCheckSettings } from "./PermissionCheckSettings";
 import {
   canCheckForUpdate,
   getDesktopUpdateButtonTooltip,
@@ -2904,6 +2905,7 @@ export function AboutSettingsPanel() {
             }
           />
         )}
+        <PermissionCheckSettings />
       </SettingsSection>
 
       <SettingsSection id="legal" title={gt`Legal`}>

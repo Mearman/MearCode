@@ -42,7 +42,7 @@ A likely cause is worded as likely.
 
 **What is on screen says what it is.** Content from a saved copy is marked as saved, with the time the device last knew it to be current. That time moves forward when the machine confirms that nothing changed, not only when something did.
 
-**A first-run check** lists the permissions and folders the machine needs and cannot use, with the same names and fixes. It can be run again at any time.
+**A first-run check** lists the permissions and folders the machine needs and cannot use, with the same names and fixes. It can be run again at any time, and what was granted leaves the list with that run. Only the server itself can check its folders, since macOS decides by the program that started it, so the command line asks the running server. The device's own permissions are listed beside it. What was never asked for is not missing, and the check never makes the system ask for one of the device's permissions. Looking into project folders can raise a folder prompt on the machine, which is why only a person's check or a client that shows the answer starts it, and an agent's read returns the list as it stands. A check that a hanging place cut short, that failed or that the machine does not offer says so and never that nothing is missing.
 
 ## Reachable means the link works
 

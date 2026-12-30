@@ -18,7 +18,7 @@ interface Page {
 }
 
 /** False when the browser has no such permission, or has not been asked. */
-async function isLocalNetworkDenied({ permissions }: Page["navigator"]): Promise<boolean> {
+export async function isLocalNetworkDenied({ permissions }: Page["navigator"]): Promise<boolean> {
   // Chromium's current name and the one before it. A browser rejects a name it does not know.
   for (const name of ["local-network", "local-network-access"]) {
     try {

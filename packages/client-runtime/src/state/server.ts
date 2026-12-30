@@ -79,6 +79,7 @@ import {
 } from "../workflows.ts";
 import {
   currentSession,
+  EnvironmentRpcUnavailableError,
   isRpcClientError,
   request,
   requestGuarded,
@@ -2353,6 +2354,30 @@ export function createServerEnvironmentAtoms<R, E>(
     checkSecretSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,
+    }),
+    /** What the host cannot use now, after it asked again. Only where `permissionCheck` is served. */
+    checkPermissions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:check-permissions",
+      tag: WS_METHODS.serverCheckPermissions,
+      // Longer than a server takes that waits out a place and a folder that hang. A machine that
+      // stops answering must not keep the next check from starting.
+      execute: (input, _registry, environmentId) =>
+        requestGuarded(WS_METHODS.serverCheckPermissions, input).pipe(
+          Effect.timeoutOrElse({
+            duration: "60 seconds",
+            orElse: () =>
+              Effect.fail(
+                new EnvironmentRpcUnavailableError({
+                  environmentId,
+                  message: "The environment did not finish its permission check.",
+                }),
+              ),
+          }),
+        ),
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId }) => environmentId,
+      },
     }),
     listTextGeneratorModels: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:list-text-generator-models",

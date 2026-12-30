@@ -32,6 +32,7 @@ import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClient.ts";
 import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import { checkPermissions } from "../environment/permissionCheck.ts";
 import * as BlockedPaths from "./blockedPaths.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
@@ -165,6 +166,40 @@ it.effect.each([
     expect(causes()).toEqual([]);
   }).pipe(
     Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
+    Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+    Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),
+  );
+});
+
+it.effect("a permission check ends without an answer from a place that hangs, and says so", () => {
+  const blockedPaths = BlockedPaths.makeBlockedPaths();
+  const slots = makeProbeSlots();
+  let asked = 0;
+  return Effect.gen(function* () {
+    yield* probeWithDeadline(
+      "path",
+      Effect.suspend(() => (++asked === 1 ? Effect.fail(nodeError("EIO")) : Effect.never)),
+      stalled,
+      "/srv/share",
+    ).pipe(Effect.flip);
+    const check = checkPermissions({ checkFoldersNow: Effect.succeed(true) });
+    // Whoever started the call that hangs leaves, which must not hide that it still has its slot.
+    const left = yield* Effect.forkChild(check, { startImmediately: true });
+    yield* TestClock.adjust(0);
+    expect(asked).toBe(2);
+    yield* Fiber.interrupt(left);
+    const waits = yield* Effect.forkChild(check, { startImmediately: true });
+    yield* TestClock.adjust("1 second");
+    const { complete, blocked } = yield* Fiber.join(waits);
+    expect(complete).toBe(false);
+    expect(blocked.map(({ path }) => path)).toEqual(["/srv/share"]);
+    expect(slots.anyOverdue("path")).toBe(true);
+    // The place is not asked again, which would take another slot for a mount known to be dead.
+    yield* TestClock.adjust("1 minute");
+    expect(asked).toBe(2);
+  }).pipe(
+    Effect.provideService(ProbeSlots, slots),
     Effect.provideService(ProbeDeadline, Effect.sleep("1 second")),
     Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
     Effect.provideService(BlockedPaths.RecheckDelay, Effect.sleep("15 seconds")),

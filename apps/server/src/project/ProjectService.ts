@@ -15,6 +15,7 @@ import * as Clock from "effect/Clock";
 import { isWslSharePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -211,6 +212,11 @@ export class ProjectService extends Context.Service<
      * Returns at once: nothing else notices a folder that broke since its project was last used.
      */
     readonly checkFolders: Effect.Effect<void>;
+    /**
+     * The same now, for whoever waits for the answer. False when a folder that does not answer kept
+     * others from being looked into, or the projects could not be read. Calls that overlap share one round.
+     */
+    readonly checkFoldersNow: Effect.Effect<boolean>;
     /** Monotonic counter bumped whenever projects or their workspace/tracked folders change. */
     readonly topologyRevision: Effect.Effect<number>;
   }
@@ -288,24 +294,54 @@ export const make = Effect.gen(function* () {
     return rootEntries;
   });
   let allFoldersDue = 0;
-  const checkAllFolders = Effect.fn("ProjectService.checkAllFolders")(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    if (allFoldersDue > now) return;
+  const folderRounds = yield* Semaphore.make(1);
+  /** False when folders were left out. */
+  const checkEachFolder = Effect.fn("ProjectService.checkEachFolder")(function* () {
     allFoldersDue = Number.POSITIVE_INFINITY;
     const slots = yield* ProbeSlots;
-    yield* workedIn.pipe(
+    return yield* workedIn.pipe(
       Effect.flatMap(
-        Effect.forEach(
+        Effect.forEach((folder) =>
           // A dead mount keeps its slot. Asking a second one too would leave none for a turn that starts.
-          (folder) => (slots.anyOverdue("path") ? Effect.void : checkFolder(folder)),
-          { discard: true },
+          Effect.suspend(() =>
+            slots.anyOverdue("path")
+              ? Effect.succeed(false)
+              : checkFolder(folder).pipe(Effect.as(true)),
+          ),
         ),
       ),
+      Effect.map((looked) => looked.every(Boolean)),
       Effect.ensuring(
         Effect.map(Clock.currentTimeMillis, (ended) => {
           allFoldersDue = ended + FOLDER_SYNC_INTERVAL_MS;
         }),
       ),
+    );
+  }, folderRounds.withPermit);
+  const checkAllFolders = Effect.fn("ProjectService.checkAllFolders")(function* () {
+    if (allFoldersDue <= (yield* Clock.currentTimeMillis)) yield* checkEachFolder();
+  });
+  let roundForCallers: Deferred.Deferred<boolean> | undefined;
+  const checkFoldersNow = Effect.suspend(() => {
+    if (roundForCallers !== undefined) return Deferred.await(roundForCallers);
+    const round = Deferred.makeUnsafe<boolean>();
+    roundForCallers = round;
+    // In the service's scope, so that a caller who leaves does not end the round for the others.
+    return checkEachFolder().pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not read which project folders to check.", { cause }).pipe(
+          Effect.as(false),
+        ),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          roundForCallers = undefined;
+        }),
+      ),
+      Effect.exit,
+      Effect.flatMap((exit) => Deferred.done(round, exit)),
+      Effect.forkIn(scope),
+      Effect.andThen(Deferred.await(round)),
     );
   });
   /** Drops from the blocked paths what `row` named and no project works in now. */
@@ -1204,6 +1240,7 @@ export const make = Effect.gen(function* () {
       Effect.forkIn(scope),
       Effect.asVoid,
     ),
+    checkFoldersNow,
     topologyRevision: Effect.sync(() => topologyRevision),
   });
 });

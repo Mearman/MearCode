@@ -282,6 +282,10 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
         if (!result.previouslyInstalled) {
           const upCommand = yield* resolveHostCliHint("up", flags.baseDir);
           yield* Console.log(`Run \`${upCommand}\` to choose how your other devices reach it.`);
+          const permissionsCommand = yield* resolveHostCliHint("permissions", flags.baseDir);
+          yield* Console.log(
+            `Run \`${permissionsCommand}\` to list folders and permissions it needs and cannot use.`,
+          );
         }
       }),
     ),

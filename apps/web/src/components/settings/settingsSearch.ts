@@ -1233,6 +1233,16 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("onboarding setup first run getting started agents import projects")],
   },
   {
+    id: "permission-check",
+    title: msg("Permission check"),
+    to: "/settings/about",
+    searchTerms: [
+      msg(
+        "missing permissions denied blocked folder access local network privacy full disk microphone notifications",
+      ),
+    ],
+  },
+  {
     id: "privacy-policy",
     title: msg("Privacy policy"),
     to: "/settings/about",

@@ -85,6 +85,30 @@ export function requestBlockSteps(
   }
 }
 
+/** The same for the device as a whole, where no one machine is meant. */
+export function localNetworkText(
+  cause: Extract<RequestBlockCause, `local_network_${string}`>,
+  resolve: M,
+): { readonly title: string; readonly fix: string } {
+  switch (cause) {
+    case "local_network_macos":
+      return {
+        title: resolve(msg("macOS may be blocking T3 Code from your local network")),
+        fix: resolve(ALLOW_ON_MAC),
+      };
+    case "local_network_ios":
+      return {
+        title: resolve(msg("T3 Code may not be allowed to use your local network")),
+        fix: resolve(ALLOW_ON_IOS),
+      };
+    case "local_network_browser":
+      return {
+        title: resolve(msg("This browser does not let T3 Code use your local network")),
+        fix: resolve(ALLOW_BROWSER),
+      };
+  }
+}
+
 /** The cause with its fix, for places that show only an error's text, such as pairing. */
 export function requestBlockDetail({ cause, address }: RequestBlock): MarkedText {
   switch (cause) {

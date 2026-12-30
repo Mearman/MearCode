@@ -34,6 +34,7 @@ import { ActionRow, ConfirmRow, Note, SettingsPage, TextBlock, ToggleRow } from 
 import { formatStartupCrashReport, type StartupCrashRecord } from "./crashLog.logic.ts";
 import { clearStartupCrashRecords, loadStartupCrashRecords } from "./crashLog.ts";
 import { filterNitroLicenses, findNitroLicense, NITRO_LICENSES } from "./licenses.ts";
+import { PermissionCheckSection } from "./PermissionCheckSection.tsx";
 
 export function AboutScreen() {
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
@@ -556,6 +557,7 @@ export function DiagnosticsScreen() {
 
   return (
     <SettingsPage>
+      <PermissionCheckSection key="permission-check" />
       <GroupedSection
         key="connection-traces"
         title={m(msg("Connection diagnostics"))}

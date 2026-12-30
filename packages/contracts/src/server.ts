@@ -1252,6 +1252,14 @@ export const ServerBlockedPath = Schema.Struct({
 });
 export type ServerBlockedPath = typeof ServerBlockedPath.Type;
 
+/** What the server cannot use, after it asked every listed place and project folder again. */
+export const ServerPermissionCheckResult = Schema.Struct({
+  /** False when a place that does not answer kept others from being checked. */
+  complete: Schema.Boolean,
+  blockedPaths: ForwardCompatibleArray(ServerBlockedPath),
+});
+export type ServerPermissionCheckResult = typeof ServerPermissionCheckResult.Type;
+
 export const ServerConfig = Schema.Struct({
   environment: ExecutionEnvironmentDescriptor,
   auth: ServerAuthDescriptor,
