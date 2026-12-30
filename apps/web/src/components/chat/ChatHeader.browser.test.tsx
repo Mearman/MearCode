@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -136,13 +136,24 @@ it.each([
   ["workflow", "Open workflow run: Archived source"],
 ] as const)("shows a %s origin outside the thread breadcrumb", async (originKind, description) => {
   const openOrigin = vi.fn();
+  const environmentId = EnvironmentId.make("environment");
   await using screen = await render(
     <ChatHeader
-      activeThreadEnvironmentId={EnvironmentId.make("environment")}
+      activeThreadEnvironmentId={environmentId}
       activeThreadId={ThreadId.make("thread")}
       activeThreadTitle="Standalone thread"
       isServerThread
-      activeProject={null}
+      activeProject={{
+        id: ProjectId.make("project"),
+        environmentId,
+        title: "Project",
+        workspaceRoot: "/project",
+        repositoryIdentity: null,
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }}
       originKind={originKind}
       originTitle="Archived source"
       originDescription={description}
@@ -153,10 +164,11 @@ it.each([
 
   const breadcrumb = screen.getByRole("navigation", { name: "Thread breadcrumb" });
   await expect
-    .element(breadcrumb.getByRole("heading", { name: "Standalone thread" }))
+    .element(breadcrumb.getByRole("button", { name: "Thread actions for Standalone thread" }))
     .toBeVisible();
   expect(breadcrumb.element().textContent).not.toContain("Archived source");
-  expect(breadcrumb.element().textContent).not.toContain("/");
+  await expect.element(breadcrumb.getByText("/", { exact: true })).toBeVisible();
+  expect(breadcrumb.element().querySelectorAll("li")).toHaveLength(3);
   const provenance = screen.getByRole("button", { name: description });
   await expect.element(provenance).toHaveTextContent(description);
   await provenance.click();
