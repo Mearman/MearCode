@@ -55,6 +55,7 @@ export function AgentOutputs({
   const [open, setOpen] = useState(false);
   const all = useAtomValue(agentOutputs.outputsAtom);
   const states = useAtomValue(agentOutputs.statesAtom);
+  const writableEnvironments = useAtomValue(agentOutputs.writableEnvironmentsAtom);
   const outputs =
     thread === undefined
       ? all
@@ -109,21 +110,25 @@ export function AgentOutputs({
                       openThread?.(output.ref);
                     }}
                   >{gt`Go to source`}</Button>
-                  {(states[output.key] ?? "unread") === "unread" ? (
+                  {states[output.key] !== "done" ? (
                     <Button
                       variant="ghost"
+                      disabled={!writableEnvironments.has(output.ref.environmentId)}
                       size="sm"
                       onClick={() => {
                         void agentOutputs
-                          .setState(output, "read")
+                          .setState(output, states[output.key] === "read" ? "unread" : "read")
                           .catch(() =>
                             toastManager.add({ title: gt`Could not save output state` }),
                           );
                       }}
-                    >{gt`Mark read`}</Button>
+                    >
+                      {states[output.key] === "read" ? gt`Mark unread` : gt`Mark read`}
+                    </Button>
                   ) : null}
                   <Button
                     variant="ghost"
+                    disabled={!writableEnvironments.has(output.ref.environmentId)}
                     size="sm"
                     onClick={() => {
                       void agentOutputs

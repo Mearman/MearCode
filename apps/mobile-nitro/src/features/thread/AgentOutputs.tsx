@@ -33,6 +33,7 @@ export function AgentOutputs({
   const [open, setOpen] = useState(false);
   const all = useAtomValue(agentOutputs.outputsAtom);
   const states = useAtomValue(agentOutputs.statesAtom);
+  const writableEnvironments = useAtomValue(agentOutputs.writableEnvironmentsAtom);
   const outputs =
     thread === undefined
       ? all
@@ -83,17 +84,23 @@ export function AgentOutputs({
                     openThread?.(output.ref);
                   }}
                 />
-                {(states[output.key] ?? "unread") === "unread" ? (
+                {states[output.key] !== "done" ? (
                   <Button
                     compact
-                    label={m(msg("Mark read"))}
+                    disabled={!writableEnvironments.has(output.ref.environmentId)}
+                    label={
+                      states[output.key] === "read" ? m(msg("Mark unread")) : m(msg("Mark read"))
+                    }
                     onPress={() => {
-                      void agentOutputs.setState(output, "read").catch(() => setError(true));
+                      void agentOutputs
+                        .setState(output, states[output.key] === "read" ? "unread" : "read")
+                        .catch(() => setError(true));
                     }}
                   />
                 ) : null}
                 <Button
                   compact
+                  disabled={!writableEnvironments.has(output.ref.environmentId)}
                   label={
                     states[output.key] === "done" ? m(msg("Mark unread")) : m(msg("Mark done"))
                   }

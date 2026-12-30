@@ -284,5 +284,16 @@ export function createAgentOutputs<R, E>(options: {
     );
   });
 
-  return { start, outputsAtom, statesAtom, unreadThreadsAtom, setState };
+  const writableEnvironmentsAtom = Atom.make((get) => {
+    const ids = new Set(get(outputsAtom).map((output) => output.ref.environmentId));
+    return new Set(
+      [...ids].filter(
+        (environmentId) =>
+          get(options.config(environmentId))?.environment.capabilities.agentOutputs !== true ||
+          get(nativeSetState.permissionAtom(environmentId)),
+      ),
+    );
+  });
+
+  return { start, outputsAtom, statesAtom, unreadThreadsAtom, writableEnvironmentsAtom, setState };
 }
