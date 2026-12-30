@@ -10,7 +10,9 @@ You need at least one installed, authenticated coding agent (provider) before st
 
 Download `MearCode-<version>-android.apk` from [GitHub Releases](https://github.com/Mearman/MearCode/releases). The APK supports Android 8.0 or later on arm64 and x86-64 devices. If the newest release is still building its APK, use the newest release that has one. Each APK has a corresponding line in that release's `SHA256SUMS`.
 
-Open the downloaded APK and allow the browser or file manager to install it if Android prompts. The app appears as **MearCode** and can be installed alongside the upstream T3 Code app. To update MearCode, download the newer APK and open it over the existing installation. Follow [Remote access](./remote-access.md) to connect to your host.
+Open the downloaded APK and allow the browser or file manager to install it if Android prompts. The app appears as **MearCode** and can be installed alongside the upstream T3 Code app. To update MearCode, download the newer APK and open it over the existing installation.
+
+The APK signing key is public, so the signature does not prove where an APK came from. Install MearCode APKs only from this repository's [GitHub Releases](https://github.com/Mearman/MearCode/releases). Follow [Remote access](./remote-access.md) to connect to your host.
 
 ## Command line
 

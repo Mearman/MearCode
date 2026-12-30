@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       dry_run_ref:
-        description: Commit SHA to build with the debug key without publishing.
+        description: Commit SHA to build without publishing.
         default: ""
         type: string
 
@@ -33,17 +33,6 @@ jobs:
     outputs:
       ref: ${{ steps.target.outputs.ref }}
     steps:
-      - name: Require private signing for releases
-        if: inputs.dry_run_ref == ''
-        env:
-          HAS_KEYSTORE: ${{ secrets.MEARCODE_ANDROID_KEYSTORE != '' }}
-          HAS_PASSWORD: ${{ secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD != '' }}
-        run: |
-          if [[ "$HAS_KEYSTORE" != true || "$HAS_PASSWORD" != true ]]; then
-            echo "::error::Set the Android signing secrets documented in docs/operations/03_release.md#mearcode and re-run this job."
-            exit 1
-          fi
-
       - id: target
         name: Resolve the release commit and Android version
         env:
@@ -89,6 +78,10 @@ jobs:
       - name: Drop checkout credentials
         uses: ./.github/actions/drop-checkout-credentials
 
+      - name: Read the public signing key
+        id: key
+        run: printf 'base64=%s\n' "$(base64 -w0 assets/mearcode/mearcode-android.p12)" >> "$GITHUB_OUTPUT"
+
       - name: Build Android release APK
         id: apk
         uses: ./.github/actions/build-nitro-android
@@ -96,10 +89,11 @@ jobs:
           mearcode: "true"
           version-code: ${{ steps.target.outputs.version-code }}
           version-name: ${{ inputs.version }}
-          keystore-base64: ${{ inputs.dry_run_ref == '' && secrets.MEARCODE_ANDROID_KEYSTORE || '' }}
-          keystore-password: ${{ inputs.dry_run_ref == '' && secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD || '' }}
+          keystore-base64: ${{ steps.key.outputs.base64 }}
+          # Public on purpose: see docs/operations/03_release.md#android-signing.
+          keystore-password: android
           key-alias: mearcode
-          key-password: ${{ inputs.dry_run_ref == '' && secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD || '' }}
+          key-password: android
 
       - name: Check the APK identity and stage the file
         env:
@@ -113,6 +107,9 @@ jobs:
           badging="$("$aapt2" dump badging "$APK")"
           grep -F "package: name='uk.mearman.mearcode' versionCode='$VERSION_CODE' versionName='$VERSION'" <<< "$badging"
           grep -Fx "application-label:'MearCode'" <<< "$badging"
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          expected="$(keytool -exportcert -keystore assets/mearcode/mearcode-android.p12 -storepass android -alias mearcode | sha256sum | cut -d' ' -f1)"
+          "$apksigner" verify --print-certs "$APK" | grep -F "certificate SHA-256 digest: $expected"
           mkdir -p "$RUNNER_TEMP/android-assets"
           cp "$APK" "$RUNNER_TEMP/android-assets/$ASSET"
 
@@ -165,3 +162,16 @@ jobs:
         run: |
           node scripts/mearcode-release-assets.ts attach --platform android \
             --version "$VERSION" --ref "$REF" --directory "$RUNNER_TEMP/android-assets"
+
+      - name: Say in the release notes that the signing key is public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          note="**Android APK:** the signing key is public, so its signature does not prove where an APK came from. Install it only from this repository's releases."
+          body="$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body)"
+          if ! grep -qF "$note" <<< "$body"; then
+            printf '%s\n\n%s\n' "$body" "$note" > "$RUNNER_TEMP/notes.md"
+            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
