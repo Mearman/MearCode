@@ -627,10 +627,12 @@ const DAY_MS = 86_400_000;
 function LeftOut({ report }: { readonly report: SlideProps["report"] }) {
   const locale = useLocale();
   return (
-    <T>
-      Counts what T3 Code stored, up to <Var>{format.longDay(report.comparedTo, locale)}</Var>. Not
-      counted: agent sessions never imported, handed-over copies and threads with no saved prompts.
-    </T>
+    <span style={{ display: "block", marginTop: "0.8em", fontSize: "0.6em" }}>
+      <T>
+        Counts what T3 Code stored, up to <Var>{format.longDay(report.comparedTo, locale)}</Var>. Not
+        counted: agent sessions never imported, handed-over copies and threads with no saved prompts.
+      </T>
+    </span>
   );
 }
 
