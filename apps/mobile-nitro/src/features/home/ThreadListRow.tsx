@@ -1,3 +1,5 @@
+import { agentOutputs } from "../../state/agentOutputs.ts";
+import { scopedThreadKey as outputThreadKey } from "@t3tools/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
@@ -1309,6 +1311,9 @@ function ThreadListRowView(props: ThreadRowData) {
   const splitRole = useSplitRole();
   const { item } = props;
   const { thread, variant } = item.item;
+  const hasUnreadOutput = useAtomValue(agentOutputs.unreadThreadsAtom, (keys) =>
+    keys.has(outputThreadKey({ environmentId: thread.environmentId, threadId: thread.id })),
+  );
   const waitsToSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
@@ -1824,6 +1829,7 @@ function ThreadListRowView(props: ThreadRowData) {
               iosRenderer="core-text"
               style={regenerating || folderCard?.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE}
             >
+              {hasUnreadOutput ? m(msg("Unread output")) + " · " : ""}
               {thread.title}
             </Text>
           ) : (

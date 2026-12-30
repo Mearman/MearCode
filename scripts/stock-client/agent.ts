@@ -4,6 +4,8 @@
  * What a person chose is in the reply, because an agent that goes on whatever it is told proves
  * nothing about the answer. `journey.ts` and `../stock-links/journey.ts` send the messages.
  */
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -21,6 +23,12 @@ interface Message {
 
 const answers = new Map<string, (result: unknown) => void>();
 const running = new Map<string, AbortController>();
+interface StdioServer {
+  readonly name: string;
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+}
+const outputServers = new Map<string, StdioServer>();
 const folders = new Map<string, string>();
 let requests = 0;
 
@@ -60,6 +68,67 @@ async function prompt(sessionId: string, text: string, signal: AbortSignal) {
       },
     });
   switch (instruction) {
+    case "output": {
+      const external = outputServers.get(sessionId);
+      const message = "The migration passed.";
+      const title = "Migration report";
+      const input = external ? { title, summary: message } : { message, output: title };
+      const tool = external ? "declare_output" : "send_to_user";
+      const toolCallId = NodeCrypto.randomUUID();
+      const name = external?.name ?? "t3-code";
+      const update = (value: Record<string, unknown>) =>
+        send({ method: "session/update", params: { sessionId, update: { toolCallId, ...value } } });
+      update({
+        sessionUpdate: "tool_call",
+        title: `mcp__${name}__${tool}`,
+        kind: "other",
+        status: "in_progress",
+        rawInput: { server: name, tool, arguments: input },
+        _meta: { is_mcp_tool_call: true },
+      });
+      const result = external
+        ? spawnSync(external.command, external.args, {
+            input:
+              [
+                {
+                  id: 1,
+                  method: "initialize",
+                  params: {
+                    protocolVersion: "2025-06-18",
+                    capabilities: {},
+                    clientInfo: { name: "stock-client-check", version: "1" },
+                  },
+                },
+                { method: "notifications/initialized" },
+                { id: 2, method: "tools/call", params: { name: tool, arguments: input } },
+              ]
+                .map((value) => JSON.stringify({ jsonrpc: "2.0", ...value }))
+                .join("\n") + "\n",
+            encoding: "utf8",
+          })
+        : spawnSync(
+            process.execPath,
+            [
+              fileURLToPath(new URL("../../apps/server/src/bin.ts", import.meta.url)),
+              "acp-mcp-call",
+              tool,
+              JSON.stringify(input),
+            ],
+            { encoding: "utf8" },
+          );
+      if (
+        result.status !== 0 ||
+        !result.stdout.includes(external ? "Output declared." : "sentMessage")
+      ) {
+        throw new Error("The MCP output tool did not accept the declaration.");
+      }
+      update({
+        sessionUpdate: "tool_call_update",
+        status: "completed",
+        rawOutput: external ? { declared: true } : { sentMessage: message },
+      });
+      return say("continued after declaring");
+    }
     case "say":
       return say(`said ${word}`);
     case "ask": {
@@ -158,6 +227,10 @@ async function handle({ method, params = {} }: Message): Promise<unknown> {
     case "session/load": {
       const opened = method === "session/new" ? NodeCrypto.randomUUID() : sessionId;
       folders.set(opened, String(params.cwd));
+      const outputServer = (params.mcpServers as ReadonlyArray<StdioServer> | undefined)?.find(
+        (server) => server.name === "mearcode-outputs" && typeof server.command === "string",
+      );
+      if (outputServer) outputServers.set(opened, outputServer);
       return {
         ...(method === "session/new" ? { sessionId: opened } : {}),
         models: {

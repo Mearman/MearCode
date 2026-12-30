@@ -1,3 +1,4 @@
+import { EnableAgentOutputs } from "../thread/AgentOutputs.tsx";
 import {
   ADDED_SIGN_IN_LIMIT_MS,
   addedServerReport,
@@ -55,6 +56,11 @@ export function ToolsScreen() {
     <View layout={{ flex: 1 }}>
       <SettingsFilterBar title={m(TOOLS_TITLE)} />
       <SettingsPage lazy>
+        {!projectSelected
+          ? online.map((target) => (
+              <EnableAgentOutputs key={target.environmentId} environmentId={target.environmentId} />
+            ))
+          : null}
         {online.length === 0 ? (
           <Note key="none">
             {m(msg("Use the filter above to select a connected environment."))}

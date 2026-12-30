@@ -8026,5 +8026,15 @@
   "b04e043fafe2f780": "Fresh session",
   "feb1fd5956ae6e9b": "Go on without the earlier messages. Sending again fails the same way.",
   "112cff004a42bdbd": "Go on without the earlier messages. Nothing was removed.",
-  "2bb749f34a7bcb45": "Nothing to compact"
+  "2bb749f34a7bcb45": "Nothing to compact",
+  "a6f46b3ff310dda8": "Outputs",
+  "038d5f8936c2a1bc": "Close outputs",
+  "28e85a7d158dd3f9": "Unread output",
+  "df775c9c16c05a75": "No outputs yet.",
+  "2c23f740b8e6c211": "Go to source",
+  "2a8a775041a05483": "Mark read",
+  "a881f20ee1d07f09": "Mark done",
+  "9accf959ce162372": "Could not save output state",
+  "b0072820e6d4ea70": "Enable output declarations",
+  "6a6cdb166a299926": "Install the MearCode CLI on this server before enabling output declarations."
 }

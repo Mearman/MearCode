@@ -1,3 +1,5 @@
+import { agentOutputs } from "../state/agentOutputs";
+import { toastManager } from "../components/ui/toast";
 import { useBroadcastMode } from "~/hooks/useBroadcastMode";
 import { reportClientError } from "~/lib/clientErrorReporting";
 import type { ServerLifecycleWelcomePayload } from "@t3tools/contracts/server";
@@ -176,6 +178,14 @@ function RootRouteView() {
 }
 
 function RootRouteBranch() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Watches output declarations for the lifetime of the application.
+  useEffect(
+    () =>
+      agentOutputs.start((output) => {
+        if (document.visibilityState === "visible") toastManager.add({ title: output.title });
+      }),
+    [],
+  );
   const pathname = useLocation({ select: (location) => location.pathname });
   const { authGateState } = Route.useRouteContext();
   const primaryEnvironmentAuthenticated = authGateState.status === "authenticated";

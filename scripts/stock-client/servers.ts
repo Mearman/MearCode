@@ -165,6 +165,7 @@ export const scriptedServer = Effect.fn("scriptedServer")(function* (options: {
   readonly runtimeMode: "approval-required" | "full-access";
   /** Leave it out for a build without these features. */
   readonly features?: FeatureRun | undefined;
+  readonly stockOutputs?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -179,6 +180,26 @@ export const scriptedServer = Effect.fn("scriptedServer")(function* (options: {
     ...(options.features === undefined ? {} : { featureFlags: options.features.featureFlags }),
     settings: {
       ...options.features?.settings,
+      ...(options.stockOutputs
+        ? {
+            mcpServers: {
+              "mearcode-outputs": {
+                enabled: true,
+                transport: {
+                  type: "stdio",
+                  command: yield* HostProcess.ExecutablePath,
+                  args: [
+                    yield* path.fromFileUrl(
+                      new URL("../../apps/server/src/bin.ts", import.meta.url),
+                    ),
+                    "outputs-mcp",
+                  ],
+                  env: [],
+                },
+              },
+            },
+          }
+        : {}),
       defaultModelSelection: AGENT,
       defaultRuntimeMode: options.runtimeMode,
       providerInstances: {

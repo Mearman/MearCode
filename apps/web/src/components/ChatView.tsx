@@ -1,3 +1,4 @@
+import { AgentOutputs } from "./AgentOutputs";
 import { slowConnectionLabel } from "@t3tools/client-runtime/connection";
 import {
   composerRequiresModifier,
@@ -4331,6 +4332,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
+            {activeThreadRef ? <AgentOutputs thread={activeThreadRef} /> : null}
             <ChatHeader
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}

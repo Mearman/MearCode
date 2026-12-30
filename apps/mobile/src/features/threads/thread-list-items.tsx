@@ -1,3 +1,5 @@
+import { agentOutputs } from "../../state/agentOutputs";
+import { scopedThreadKey as outputThreadKey } from "@t3tools/client-runtime/environment";
 import {
   type HeadingShelf,
   type ThreadHeadingState,
@@ -1661,6 +1663,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onStartMultiSelect,
     onToggleMultiSelect,
   } = props;
+  const hasUnreadOutput = useAtomValue(agentOutputs.unreadThreadsAtom, (keys) =>
+    keys.has(outputThreadKey({ environmentId: thread.environmentId, threadId: thread.id })),
+  );
   const snoozedRow = props.snoozed === true;
   const pinnedRow = props.pinned === true;
   const selectionMode = props.selectionMode === true;
@@ -2850,6 +2855,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               )}
               numberOfLines={1}
             >
+              {hasUnreadOutput ? <Text accessibilityLabel={gt`Unread output`}>◆ </Text> : null}
               {thread.title}
             </Text>
             {!inFolder && providerNameLabel ? (

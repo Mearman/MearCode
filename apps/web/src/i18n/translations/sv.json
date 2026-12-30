@@ -13138,5 +13138,14 @@
   "b04e043fafe2f780": "Ny session",
   "feb1fd5956ae6e9b": "Fortsätt utan de tidigare meddelandena. Att skicka igen misslyckas på samma sätt.",
   "112cff004a42bdbd": "Fortsätt utan de tidigare meddelandena. Inget har tagits bort.",
-  "2bb749f34a7bcb45": "Inget att komprimera"
+  "2bb749f34a7bcb45": "Inget att komprimera",
+  "a6f46b3ff310dda8": "Resultat",
+  "28e85a7d158dd3f9": "Oläst resultat",
+  "df775c9c16c05a75": "Inga resultat ännu.",
+  "2c23f740b8e6c211": "Gå till källan",
+  "2a8a775041a05483": "Markera som läst",
+  "a881f20ee1d07f09": "Markera som klart",
+  "9accf959ce162372": "Det gick inte att spara resultatets status",
+  "b0072820e6d4ea70": "Aktivera resultatrapportering",
+  "6a6cdb166a299926": "Installera MearCodes CLI på den här servern innan du aktiverar resultatrapportering."
 }

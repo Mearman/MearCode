@@ -1,3 +1,4 @@
+import { agentOutputContents } from "@t3tools/shared/agentOutputContents";
 import {
   CheckpointId,
   CheckpointScopeId,
@@ -165,6 +166,36 @@ it("finds text an agent sent with send_to_user by its item id", () => {
   const feed = buildThreadFeed([projected(item, 0)]);
   expect(feed).toMatchObject([{ type: "sent-message", itemId: item.id, text: "Draft plan" }]);
   expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
+});
+
+it("reads native and external declarations and anchors them to the original tool call", () => {
+  const invocation = {
+    ...base("declared-output", "2026-08-29T00:00:00.000Z", 1),
+    type: "dynamic_tool",
+    toolName: "mearcode-outputs.declare_output",
+    input: { title: "Report", summary: "The migration passed.", links: ["docs/report.md"] },
+  } satisfies OrchestrationV2TurnItem;
+  expect(agentOutputContents(invocation)).toEqual(invocation.input);
+  expect(agentOutputContents({ ...invocation, status: "failed" })).toBeUndefined();
+  expect(agentOutputContents({ ...invocation, output: { isError: true } })).toBeUndefined();
+  expect(agentOutputContents({ ...invocation, toolName: "other.declare_output" })).toBeUndefined();
+  const feed = buildThreadFeed([projected(invocation, 0)]);
+  expect(feed).toMatchObject([
+    { type: "sent-message", itemId: invocation.id, text: "The migration passed." },
+  ]);
+  expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, invocation.id))).toBe(true);
+
+  const native = {
+    ...invocation,
+    toolName: "mcp__t3-code__send_to_user",
+    input: { output: "Report", message: "The migration passed." },
+    output: { sentMessage: "The migration passed." },
+  };
+  expect(agentOutputContents(native)).toEqual({
+    title: "Report",
+    summary: "The migration passed.",
+  });
+  expect(agentOutputContents({ ...native, input: { message: "Just an update." } })).toBeUndefined();
 });
 
 it("finds a cited HTML preview by its tool item id", () => {

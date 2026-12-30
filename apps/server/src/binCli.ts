@@ -1,3 +1,5 @@
+import { AGENT_OUTPUT_COMMAND } from "@t3tools/contracts/agentOutput";
+import type { agentOutputsMcpCommand } from "./cli/agentOutputsMcp.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -122,6 +124,7 @@ function makeSubcommandStub(
 }
 
 type LoadedCliSubcommand =
+  | typeof agentOutputsMcpCommand
   | typeof helpCommand
   | typeof acpMcpBridgeCommand
   | typeof acpMcpCallCommand
@@ -173,6 +176,11 @@ function makeSubcommandEntries(
 ): ReadonlyArray<CliSubcommand | LazySubcommandDescriptor> {
   return [
     helpCommand,
+    {
+      name: AGENT_OUTPUT_COMMAND,
+      description: "Run the MearCode Outputs MCP server over standard input and output.",
+      load: () => import("./cli/agentOutputsMcp.ts").then((m) => m.agentOutputsMcpCommand),
+    },
     {
       name: "acp-mcp-bridge",
       description: "Bridge T3 Code's MCP endpoint to stdio for ACP agents.",

@@ -1,4 +1,10 @@
 import {
+  AgentOutputError,
+  AgentOutputStateInput,
+  AgentOutputThreadInput,
+  StoredAgentOutput,
+} from "./agentOutput.ts";
+import {
   OrchestrationV2GetSendPointError,
   OrchestrationV2GetSendPointInput,
   OrchestrationV2SendPoint,
@@ -730,6 +736,8 @@ export const WS_METHODS = {
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
+  agentOutputsList: "agentOutputs.list",
+  agentOutputsSetState: "agentOutputs.setState",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -2755,6 +2763,17 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsAgentOutputsListRpc = Rpc.make(WS_METHODS.agentOutputsList, {
+  payload: AgentOutputThreadInput,
+  success: Schema.Array(StoredAgentOutput),
+  error: Schema.Union([AgentOutputError, EnvironmentAuthorizationError]),
+});
+
+const WsAgentOutputsSetStateRpc = Rpc.make(WS_METHODS.agentOutputsSetState, {
+  payload: AgentOutputStateInput,
+  error: Schema.Union([AgentOutputError, EnvironmentAuthorizationError]),
+});
+
 const WsHomeWidgetsSubscribeRpc = Rpc.make(WS_METHODS.homeWidgetsSubscribe, {
   payload: HomeWidgetListInput,
   success: HomeWidgetListResult,
@@ -2938,6 +2957,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
   WsHomeWidgetsSubscribeRpc,
+  WsAgentOutputsListRpc,
+  WsAgentOutputsSetStateRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
   WsScheduledTasksUpsertRpc,

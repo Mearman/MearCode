@@ -13362,5 +13362,14 @@
   "b04e043fafe2f780": "Nova sessão",
   "feb1fd5956ae6e9b": "Continue sem as mensagens anteriores. Enviar de novo falhará da mesma forma.",
   "112cff004a42bdbd": "Continue sem as mensagens anteriores. Nada foi removido.",
-  "2bb749f34a7bcb45": "Nada para compactar"
+  "2bb749f34a7bcb45": "Nada para compactar",
+  "a6f46b3ff310dda8": "Resultados",
+  "28e85a7d158dd3f9": "Resultado não lido",
+  "df775c9c16c05a75": "Ainda não há resultados.",
+  "2c23f740b8e6c211": "Ir para a origem",
+  "2a8a775041a05483": "Marcar como lido",
+  "a881f20ee1d07f09": "Marcar como concluído",
+  "9accf959ce162372": "Não foi possível salvar o estado do resultado",
+  "b0072820e6d4ea70": "Ativar declarações de resultados",
+  "6a6cdb166a299926": "Instale a CLI do MearCode neste servidor antes de ativar as declarações de resultados."
 }

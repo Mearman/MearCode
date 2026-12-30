@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // oxlint-disable effecttsgo/node-builtin-import
+import { AGENT_OUTPUT_SERVER, DECLARE_OUTPUT_TOOL } from "@t3tools/contracts/agentOutput";
+import { AgentOutputsToolkit } from "../../apps/server/src/mcp/AgentOutputsMcp.ts";
 /**
  * Replays small fake threads on a Claude or Codex model to check T3's MCP tool use. A trimmed
  * harness capture supplies the prompt and native tools; a cheap model plays the shell. See
@@ -445,6 +447,7 @@ export const McpToolUseCase = Schema.Struct({
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
+    stockOutputsMcp: Schema.optional(Schema.Boolean),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -581,6 +584,7 @@ const toolResult = (id: string, content: unknown): Block => ({
 });
 const texts = (content: typeof Content.Type) =>
   typeof content === "string" ? [content] : content.flatMap((block) => block.text ?? []);
+const externalOutputName = `mcp__${AGENT_OUTPUT_SERVER}__${DECLARE_OUTPUT_TOOL}`;
 const isT3Name = (name: string) => name.startsWith(T3_PREFIX) || name.startsWith("mcp__t3_code__");
 const hasTool = (tools: ReadonlyArray<ApiTool>, name: string) =>
   tools.some((tool) => tool.name === name);
@@ -599,6 +603,7 @@ const CODEX_NAMES: Readonly<Record<string, string>> = {
 };
 export const normalizeToolName = (name: string) => {
   const bare = name.slice(name.lastIndexOf(".") + 1);
+  if (bare === externalOutputName) return DECLARE_OUTPUT_TOOL;
   return isT3Name(bare)
     ? bare.slice(T3_PREFIX.length)
     : (CODEX_NAMES[bare] ?? bare.slice(bare.lastIndexOf("_") + 1));
@@ -709,20 +714,31 @@ const forgeToolNames = new Set(
 /** T3's text for an arm: `raw` drops the PR linking block that names T3's PR tools. */
 const forArm = (value: string, arm: Arm | undefined) =>
   arm === "raw" ? value.replace(`\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`, "") : value;
+const externalOutputTool = AgentOutputsToolkit.tools.declare_output;
 const visibleT3Tools = (options: {
+  readonly stockOutputsMcp?: boolean;
   readonly subagent?: boolean;
   readonly forge?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   readonly arm?: Arm;
 }) =>
-  t3Tools.filter(
-    (tool) =>
-      !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
-      ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
-        !hiddenWhileFeedbackOff.has(tool.name)) &&
-      (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
-      !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
-  );
+  options.stockOutputsMcp
+    ? [
+        ...t3Tools.filter((tool) => normalizeToolName(tool.name) !== "send_to_user"),
+        {
+          name: externalOutputName,
+          description: Tool.getDescription(externalOutputTool) ?? "",
+          input_schema: advertisedJsonSchema(externalOutputTool),
+        },
+      ]
+    : t3Tools.filter(
+        (tool) =>
+          !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
+          ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
+            !hiddenWhileFeedbackOff.has(tool.name)) &&
+          (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
+          !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
+      );
 
 /**
  * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
@@ -854,6 +870,7 @@ export const buildBase = (
   template: typeof MessagesRequest.Type,
   options: {
     readonly model: Model;
+    readonly stockOutputsMcp?: boolean;
     readonly keepUserInstructions: boolean;
     readonly subagent?: boolean;
     readonly forge?: boolean;
@@ -957,6 +974,7 @@ export const buildCodexBase = (
   template: typeof ResponsesRequest.Type,
   options: {
     readonly model: Model;
+    readonly stockOutputsMcp?: boolean;
     readonly keepUserInstructions: boolean;
     readonly effort?: string | undefined;
     readonly subagent?: boolean;
@@ -4004,6 +4022,7 @@ const main = Effect.gen(function* () {
     browserAccess: boolean,
     forge: boolean,
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+    stockOutputsMcp = false,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -4011,6 +4030,7 @@ const main = Effect.gen(function* () {
             buildCodexBase(capture.request.provider_native, {
               model: flags.model,
               keepUserInstructions,
+              stockOutputsMcp,
               effort: flags.effort,
               subagent: role === "delegated-child",
               forge,
@@ -4026,6 +4046,7 @@ const main = Effect.gen(function* () {
             const built = buildBase(capture.request.provider_native, {
               model: flags.model,
               keepUserInstructions,
+              stockOutputsMcp,
               subagent: role === "delegated-child",
               nativeSubagent: role === "native-subagent",
               forge,
@@ -4043,14 +4064,15 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.stockOutputsMcp === true}`;
   const base = yield* buildFor("top", true, true, true);
   const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}`, base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role, device, browser, forge, feedback] = key.split(":") as [
+    const [role, device, browser, forge, feedback, stockOutputs] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
+      string,
       string,
       string,
       string,
@@ -4064,6 +4086,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         feedback as AgentFeedbackMode,
+        stockOutputs === "true",
       ),
     );
   }

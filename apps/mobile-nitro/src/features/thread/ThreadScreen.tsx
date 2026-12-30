@@ -1,3 +1,4 @@
+import { AgentOutputs } from "./AgentOutputs.tsx";
 import {
   openingThreadLabel,
   openingThreadRows,
@@ -1463,6 +1464,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       {shouldMountInspector ? <SplitInspector config={inspectorConfig} /> : null}
       {/* Native keyboard avoidance: the composer (last child) rides the keyboard, the list gains inset. */}
       <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
+        <AgentOutputs thread={threadRef} />
         <NavigationBar
           minimization="automatic"
           title={{

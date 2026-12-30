@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./agentOutputContents": "./src/agentOutputContents.ts",
     "./upstreamHome": "./src/upstreamHome.ts",
     "./productIdentity": "./src/productIdentity.ts",
     "./productName": "./src/productName.ts",
