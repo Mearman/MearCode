@@ -40,6 +40,7 @@ import {
   MessageId,
   NodeId,
   RuntimeRequestId,
+  OrchestrationV2Command,
   TurnItemId,
   ProjectId,
   ProviderSessionId,
@@ -2615,21 +2616,27 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         branch: null,
         worktreePath: process.cwd(),
       });
-      const message: (key: string) => Effect.Effect<OrchestrationV2Run, unknown> =
-        Effect.fnUntraced(function* (key: string) {
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            createdBy: "agent",
-            creationSource: "mcp",
-            commandId: CommandId.make(`${threadId}:${key}`),
-            threadId,
-            messageId: MessageId.make(`${threadId}:${key}`),
-            text: "Go ahead.",
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-          });
-          return (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+      const queue = (
+        key: string,
+        sender: Pick<
+          Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
+          "creationSource" | "scheduledTaskId"
+        >,
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "agent",
+          ...sender,
+          commandId: CommandId.make(`${threadId}:${key}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:${key}`),
+          text: "Go ahead.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
         });
+      const latestActiveRun = orchestrator
+        .getThreadProjection(threadId)
+        .pipe(Effect.map(({ runs }) => runs.findLast((run) => run.status !== "queued")!));
       const complete = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
         const now = yield* DateTime.now;
         yield* eventSink.write({
@@ -2656,14 +2663,37 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           ),
           Stream.take(1),
           Stream.runDrain,
-          Effect.forkScoped,
+          Effect.forkScoped({ startImmediately: true }),
         );
 
       const old = yield* seedPendingQuestion(threadId, null, { type: "message" });
       const other = yield* seedPendingQuestion(threadId, null, { type: "message" }, [], ":other");
       yield* TestClock.adjust("1 second");
 
-      // Answering another question starts a run that says nothing about this one.
+      // Completes the active run and waits for the queued one to start, which its reaction
+      // does only after deciding what to expire.
+      const completeBefore = Effect.fnUntraced(function* (nextKey: string) {
+        const started = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.userMessageId === `${threadId}:${nextKey}` &&
+              event.payload.status !== "queued",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* complete(yield* latestActiveRun);
+        yield* Fiber.join(started);
+        const { runtimeRequests } = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          runtimeRequests.find((request) => request.id === old.requestId)?.status,
+          "pending",
+        );
+      });
+
+      // Neither answering another question, a scheduled tick nor a server wake redirects.
       yield* orchestrator.dispatch({
         type: "runtime-request.respond",
         commandId: CommandId.make(`${threadId}:answer`),
@@ -2671,10 +2701,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         requestId: other.requestId,
         answers: { color: "Blue", sizes: [], note: "" },
       });
-      yield* complete((yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!);
-      yield* TestClock.adjust("1 second");
+      yield* queue("scheduled", {
+        creationSource: "mcp",
+        scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
+      });
+      yield* completeBefore("scheduled");
+      yield* queue("wake", { creationSource: "server" });
+      yield* completeBefore("wake");
+      yield* queue("redirect", { creationSource: "mcp" });
+      yield* completeBefore("redirect");
 
-      const run = yield* message("redirect");
       yield* TestClock.adjust("1 second");
       const current = yield* seedPendingQuestion(
         threadId,
@@ -2683,13 +2719,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         [],
         ":current",
       );
-      const before = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(
-        before.runtimeRequests.find((request) => request.id === old.requestId)?.status,
-        "pending",
-      );
       const expired = yield* expiryOf(old.requestId);
-      yield* complete(run);
+      yield* complete(yield* latestActiveRun);
       yield* Fiber.join(expired);
 
       const after = yield* orchestrator.getThreadProjection(threadId);
