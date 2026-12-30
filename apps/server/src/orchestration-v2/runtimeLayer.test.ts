@@ -40,7 +40,6 @@ import {
   MessageId,
   NodeId,
   RuntimeRequestId,
-  OrchestrationV2Command,
   TurnItemId,
   ProjectId,
   ProviderSessionId,
@@ -54,6 +53,7 @@ import {
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
+  OrchestrationV2Command,
   OrchestrationV2Run,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2AppThread,
