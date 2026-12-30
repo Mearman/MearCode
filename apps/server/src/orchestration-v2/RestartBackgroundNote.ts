@@ -23,6 +23,8 @@ import { cancelledBeforeStart, neverStarted } from "@t3tools/shared/threadConver
 import * as DateTime from "effect/DateTime";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
+import { quoteSlashCommands } from "./ContextHandoffDelivery.ts";
+
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 type Attempt = Pick<OrchestrationV2RunAttempt, "id" | "runId">;
 
@@ -164,7 +166,9 @@ export function restartCancelledBackgroundWorkNote(
   const omitted = work.length - MAX_NOTE_ENTRIES;
   return [
     `Note: ${cause === "provider_exit" ? "the agent runtime process exited" : "the T3 server restarted"}, and this background work was cancelled before it finished. It will not report back on its own, so resume or restart what you still need and wait for its result:`,
-    ...work.slice(0, MAX_NOTE_ENTRIES).map((entry) => `- ${entry.kind}: ${entry.label}`),
+    ...work
+      .slice(0, MAX_NOTE_ENTRIES)
+      .map((entry) => `- ${entry.kind}: ${quoteSlashCommands(entry.label)}`),
     ...(omitted > 0 ? [`- and ${omitted} more`] : []),
   ].join("\n");
 }
@@ -259,10 +263,12 @@ export function stoppedDelegatedTasksNote(tasks: ReadonlyArray<OrchestrationV2Su
       .slice(0, MAX_NOTE_ENTRIES)
       .map(
         (task) =>
-          `- ${labelWithId(
+          `- ${quoteSlashCommands(
+            labelWithId(
             compactLabel(task.title) === undefined ? task.prompt : task.title,
             "delegated task",
             ` (task ${task.id})`,
+            ),
           )}`,
       ),
     ...(omitted > 0 ? [`- and ${omitted} more`] : []),

@@ -3,11 +3,55 @@ import {
   latestProviderTurnForAttempt,
   withMessageSenderNote,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+
+import { quoteSlashCommands } from "./ContextHandoffDelivery.ts";
+
+const DELEGATED_RESULT_INLINE_BYTES = 16_000;
+
+/** In the label, so that it is there when the result is too long to be sent along. */
+function delegatedFailureNote({ status, failure }: OrchestrationV2Subagent): string {
+  if (status !== "failed" || failure === undefined) return "";
+  const resets = failure.resetAt == null ? "" : `, resets at ${failure.resetAt}`;
+  return `, a failure, not an answer: ${failure.class}${resets}`;
+}
+
+/**
+ * The provider prompt that wakes a parent for finished tasks. Titles and results are other agents'
+ * text, so their slash commands are quoted; task_status still returns the stored result exactly.
+ */
+export function delegatedCompletionWakeDetail(
+  taskIds: ReadonlyArray<string>,
+  tasks: ReadonlyArray<OrchestrationV2Subagent>,
+): string {
+  let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
+  return taskIds
+    .map((taskId) => {
+      const task = tasks.find((candidate) => candidate.id === taskId);
+      // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
+      const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
+      const title = quoteSlashCommands(task?.title?.replace(/\s+/g, " ").trim() ?? "");
+      const label =
+        task === undefined
+          ? `Delegated task ${taskId} reached a terminal state`
+          : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})${delegatedFailureNote(task)}`;
+      if (task?.result != null) {
+        const detail = `${label}:\n${quoteSlashCommands(task.result)}`;
+        const bytes = Buffer.byteLength(detail);
+        if (bytes <= remainingBytes) {
+          remainingBytes -= bytes;
+          return detail;
+        }
+      }
+      return `${label}. Use task_status with taskId ${taskId} to read the result.`;
+    })
+    .join("\n\n");
+}
 
 export function delegatedCompletionText(taskIds: ReadonlyArray<string>): string {
   return taskIds.length === 1
