@@ -83,6 +83,35 @@ export async function drive(journey: Journey): Promise<void> {
   await send("check:say received");
   await said("said received");
 
+  step("declare an output");
+  await send("check:output");
+  await said("continued after declaring");
+  if (journey.showsHolds) {
+    await row.getByLabel("Unread output").waitFor();
+    await page
+      .getByRole("button", { name: /^Outputs/ })
+      .last()
+      .click();
+    const outputs = page.getByRole("dialog", { name: "Outputs" });
+    await outputs.getByText("Migration report", { exact: true }).waitFor();
+    await outputs.getByRole("button", { name: "Mark done" }).click();
+    await row.getByLabel("Unread output").waitFor({ state: "hidden" });
+    await outputs.getByRole("button", { name: "Go to source" }).click();
+    await page.getByText("The migration passed.", { exact: true }).waitFor();
+    await page.reload();
+    await page
+      .getByRole("button", { name: /^Outputs/ })
+      .last()
+      .click();
+    await page
+      .getByRole("dialog", { name: "Outputs" })
+      .getByRole("button", { name: "Mark unread" })
+      .waitFor();
+    await page.keyboard.press("Escape");
+  } else {
+    await page.getByText("The migration passed.", { exact: true }).waitFor();
+  }
+
   step("answer");
   await send("check:ask");
   // Not the first choice, which could be sent as a default. Choosing is what sends it.

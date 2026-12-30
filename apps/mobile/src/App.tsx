@@ -1,3 +1,4 @@
+import { AgentOutputNotifications } from "./features/threads/AgentOutputs";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installOutboxNotice } from "./features/threads/outboxNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
@@ -431,6 +432,7 @@ function AppContent() {
     <>
       {hasCloudPublicConfig() ? <ConnectLaunch /> : <SplashScreenCoordinator />}
       <QuickActionsLanguage />
+      <AgentOutputNotifications />
       <SubscriptionUsageCoordinator />
       <ConnectDeviceApprovalCoordinator />
       <GestureHandlerRootView

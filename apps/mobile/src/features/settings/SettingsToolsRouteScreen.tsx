@@ -1,3 +1,4 @@
+import { EnableAgentOutputs } from "../threads/AgentOutputs";
 import {
   ADDED_SIGN_IN_LIMIT_MS,
   addedServerReport,
@@ -67,6 +68,14 @@ export function SettingsToolsRouteScreen() {
         ) : (
           <>
             <UnreadToolsSection environments={environments} />
+            {!projectSelected
+              ? online.map((target) => (
+                  <EnableAgentOutputs
+                    key={target.environmentId}
+                    environmentId={target.environmentId}
+                  />
+                ))
+              : null}
             <EnvironmentMatrix
               rows={rows}
               environments={online}

@@ -97,6 +97,7 @@ const ReleaseRepository = Schema.String.check(
 );
 
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
+  agentOutputs: Schema.optionalKey(Schema.Literal(true)),
   repositoryIdentity: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   connectionProbe: Schema.optionalKey(Schema.Boolean),
   /**

@@ -1,3 +1,4 @@
+import { EnableAgentOutputs } from "../AgentOutputs";
 import {
   mcpServerTransportSummary,
   suggestMcpServerName,
@@ -183,6 +184,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
 
   return (
     <SettingsPageContainer>
+      {projectScoped ? null : <EnableAgentOutputs environmentId={environmentId} />}
       {canManage && settings && failures.length > 0 ? (
         <SettingsSection id="mcp-failures" title={gt`Needs attention`}>
           {failures.map((failure) => {

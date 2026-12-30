@@ -147,11 +147,44 @@ const quotaHistory: ForkMigration = [
   }),
 ];
 
+const agentOutputs: ForkMigration = [
+  10,
+  "AgentOutputs",
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE fork_agent_outputs (
+        thread_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        content_json TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'unread' CHECK (state IN ('unread', 'read', 'done')),
+        PRIMARY KEY (thread_id, item_id)
+      ) WITHOUT ROWID
+    `;
+    yield* sql`
+      CREATE TRIGGER fork_agent_outputs_forget
+      AFTER UPDATE OF deleted_at ON orchestration_v2_projection_threads
+      WHEN NEW.deleted_at IS NOT NULL
+      BEGIN
+        DELETE FROM fork_agent_outputs WHERE thread_id = NEW.thread_id;
+      END
+    `;
+  }),
+];
+
 /** The fork's own migrations, in id order. A reference so that tests can supply their own. */
 export const ForkMigrations = Context.Reference<ReadonlyArray<ForkMigration>>(
   "t3/persistence/ForkMigrations",
   {
-    defaultValue: () => [commandRefusals, peerSends, peerSendUploads, storedCommands, quotaHistory],
+    defaultValue: () => [
+      commandRefusals,
+      peerSends,
+      peerSendUploads,
+      storedCommands,
+      quotaHistory,
+      agentOutputs,
+    ],
   },
 );
 

@@ -1,3 +1,6 @@
+import { agentOutputs } from "./state/agentOutputs.ts";
+import { showToast as showOutputToast } from "./ui/uikit.ts";
+import { currentAppState } from "./platform/deviceSignals.ts";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
@@ -170,6 +173,20 @@ const ROUTE_FOR_TAB: Readonly<Record<NavigationTab, keyof TabRoutes>> = {
 };
 
 export function App() {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Watches output declarations while the application is open.
+  useEffect(
+    () =>
+      agentOutputs.start((output) => {
+        if (currentAppState() === "active")
+          showOutputToast({
+            message: output.title,
+            actionTitle: "",
+            onAction: () => {},
+            onDismiss: () => {},
+          });
+      }),
+    [],
+  );
   // Restore unsent threads once navigation mounts.
   useEffect(() => {
     installAppLinks();

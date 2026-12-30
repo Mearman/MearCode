@@ -1,3 +1,4 @@
+import { AgentOutputTitle } from "@t3tools/contracts/agentOutput";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import * as Schema from "effect/Schema";
@@ -12,8 +13,11 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 // It affects only the caller's thread, so read-only sandboxes and plan mode may use it.
 const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
   description:
-    "Show the user a Markdown message in this thread, exactly as written, before your turn ends. Use it for content the user must read in full mid-turn, such as a draft, a code block, or what a question you are about to ask refers to. Don't repeat it in your reply.",
+    "Show the user a Markdown message in this thread, exactly as written, before your turn ends. Use it for content the user must read in full mid-turn, such as a draft, a code block, or what a question you are about to ask refers to. For a completed deliverable or a result that needs the user's action, set output to a short title so the user can find it later. Leave output unset for drafts shown before a question and routine updates. Continue working after sending when the task calls for it. Don't repeat the message in your reply.",
   parameters: Schema.Struct({
+    output: Schema.optionalKey(AgentOutputTitle).annotate({
+      description: "Short title for a deliverable to add to Outputs.",
+    }),
     message: Schema.String.check(
       Schema.isMinLength(1),
       Schema.isMaxLength(SEND_TO_USER_MAX_LENGTH),

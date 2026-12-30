@@ -145,6 +145,7 @@ const checkWith = Effect.fn("checkWith")(function* (options: {
       program: options.programs[name],
       // Any other mode lets the agent act without asking.
       runtimeMode: "approval-required",
+      stockOutputs: name === "stock",
       features: name === "mearcode" ? features : undefined,
     });
   const { environments: servers, link } = yield* Topology.make({

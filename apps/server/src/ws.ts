@@ -1,3 +1,4 @@
+import { readAgentOutputs, writeAgentOutputState } from "./orchestration-v2/agentOutputStorage.ts";
 import {
   AcpRegistryOperationError,
   type AcpRegistryDisableProviderInput,
@@ -4191,6 +4192,8 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.setEnabled(input)),
             ),
+          [WS_METHODS.agentOutputsList]: ({ threadId }) => readAgentOutputs(sql, threadId),
+          [WS_METHODS.agentOutputsSetState]: (input) => writeAgentOutputState(sql, input),
           [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(

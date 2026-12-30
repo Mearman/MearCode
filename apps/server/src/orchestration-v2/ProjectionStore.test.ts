@@ -1,3 +1,4 @@
+import { readAgentOutputs, writeAgentOutputState } from "./agentOutputStorage.ts";
 import * as NodeSqlite from "node:sqlite";
 
 import { assert, it, vi } from "@effect/vitest";
@@ -3351,6 +3352,56 @@ const sendPointFindsTheCallThatSent = Effect.gen(function* () {
 
 it.effect("finds where a thread sent a message", () =>
   sendPointFindsTheCallThatSent.pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "stores declarations separately and preserves read state when a tool result is replayed",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:declared-output");
+      yield* store.apply(recordsThreadCreated(threadId));
+      const stamp = recordsAt(2);
+      const item = {
+        id: TurnItemId.make("item:declared-output"),
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        type: "dynamic_tool",
+        status: "completed",
+        title: null,
+        toolName: "t3-code.send_to_user",
+        input: { message: "Migration passed.", output: "Report" },
+        output: { sentMessage: "Migration passed." },
+        startedAt: stamp,
+        completedAt: stamp,
+        updatedAt: stamp,
+      } satisfies OrchestrationV2TurnItem;
+      yield* store.apply(turnItemUpdatedEvent("output-declared", item, stamp));
+      const itemId = MessageId.make(item.id);
+      assert.deepEqual(
+        (yield* readAgentOutputs(sql, threadId)).map(({ state }) => state),
+        ["unread"],
+      );
+      yield* writeAgentOutputState(sql, { threadId, itemId, state: "done" });
+      yield* store.apply(turnItemUpdatedEvent("output-replayed", item, stamp));
+      assert.deepEqual(
+        (yield* readAgentOutputs(sql, threadId)).map(({ state }) => state),
+        ["done"],
+      );
+      const original = yield* store.getTurnItem({ threadId, itemId: item.id });
+      assert.strictEqual(original?.type, "dynamic_tool");
+      if (original?.type === "dynamic_tool") {
+        assert.deepEqual(original.input, item.input);
+        assert.deepEqual(original.output, item.output);
+      }
+    }).pipe(Effect.provide(layerTest)),
 );
 
 // Each message's first item orders it, not the stored message order (the assistant reply is stored

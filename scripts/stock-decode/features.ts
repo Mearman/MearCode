@@ -114,6 +114,7 @@ export const FEATURES: Readonly<Record<string, Feature>> = {
   "capabilities.serverUpdateStaging": flag,
   "capabilities.serverUpdateThreadContinuation": flag,
   "capabilities.agentActivityPublishing": flag,
+  "capabilities.agentOutputs": flag,
   "capabilities.projectCloneTracking": flag,
   "capabilities.projectOrganization": flag,
   "capabilities.threadWorkspaceMoves": flag,

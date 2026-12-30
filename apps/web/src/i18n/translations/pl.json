@@ -14245,5 +14245,14 @@
   "b04e043fafe2f780": "Nowa sesja",
   "feb1fd5956ae6e9b": "Kontynuuj bez wcześniejszych wiadomości. Ponowne wysłanie zakończy się tak samo.",
   "112cff004a42bdbd": "Kontynuuj bez wcześniejszych wiadomości. Nic nie zostało usunięte.",
-  "2bb749f34a7bcb45": "Nie ma czego kompaktować"
+  "2bb749f34a7bcb45": "Nie ma czego kompaktować",
+  "a6f46b3ff310dda8": "Wyniki",
+  "28e85a7d158dd3f9": "Nieprzeczytany wynik",
+  "df775c9c16c05a75": "Brak wyników.",
+  "2c23f740b8e6c211": "Przejdź do źródła",
+  "2a8a775041a05483": "Oznacz jako przeczytane",
+  "a881f20ee1d07f09": "Oznacz jako ukończone",
+  "9accf959ce162372": "Nie udało się zapisać stanu wyniku",
+  "b0072820e6d4ea70": "Włącz zgłaszanie wyników",
+  "6a6cdb166a299926": "Zainstaluj interfejs CLI MearCode na tym serwerze, zanim włączysz zgłaszanie wyników."
 }

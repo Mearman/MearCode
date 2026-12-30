@@ -1,3 +1,4 @@
+import { appendAgentOutputWrite } from "./agentOutputStorage.ts";
 import { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   isSilentRunForShell,
@@ -4721,6 +4722,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               } else {
                 writes.push(sql`${insert} VALUES (${row}) ${full}`);
               }
+              appendAgentOutputWrite(sql, writes, event.payload);
               break;
             }
             case "checkpoint-scope.created": {

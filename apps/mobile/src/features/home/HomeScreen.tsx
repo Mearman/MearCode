@@ -1,3 +1,6 @@
+import { AgentOutputs } from "../threads/AgentOutputs";
+import { environmentThreadShells } from "../../state/threads";
+import { appAtomRegistry } from "../../state/atom-registry";
 import {
   createListedThreadGroupsCache,
   createThreadGroupDestinationsCache,
@@ -1166,6 +1169,16 @@ export function HomeScreen(props: HomeScreenProps) {
 
   return (
     <View className={containerClassName}>
+      <AgentOutputs
+        openThread={(ref) => {
+          const thread = appAtomRegistry
+            .get(environmentThreadShells.threadShellsAtom)
+            .find(
+              (thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId,
+            );
+          if (thread) selectThread(thread);
+        }}
+      />
       <ScreenContent surface="screen">
         <View
           ref={bindContainer}

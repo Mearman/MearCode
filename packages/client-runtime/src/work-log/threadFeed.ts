@@ -1,3 +1,4 @@
+import { agentOutputContents } from "@t3tools/shared/agentOutputContents";
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { CutOffRun, ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
@@ -3670,7 +3671,7 @@ export function buildThreadFeed(
     }
     const sentMessage =
       item.type === "dynamic_tool" && item.status === "completed"
-        ? sentMessageFromToolItem(item)
+        ? (sentMessageFromToolItem(item) ?? agentOutputContents(item)?.summary)
         : undefined;
     if (sentMessage !== undefined) {
       const entry: RawThreadFeedEntry = {

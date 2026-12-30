@@ -13655,5 +13655,14 @@
   "b04e043fafe2f780": "Neue Sitzung",
   "feb1fd5956ae6e9b": "Mach ohne die früheren Nachrichten weiter. Erneutes Senden schlägt genauso fehl.",
   "112cff004a42bdbd": "Mach ohne die früheren Nachrichten weiter. Es wurde nichts entfernt.",
-  "2bb749f34a7bcb45": "Nichts zu komprimieren"
+  "2bb749f34a7bcb45": "Nichts zu komprimieren",
+  "a6f46b3ff310dda8": "Ergebnisse",
+  "28e85a7d158dd3f9": "Ungelesenes Ergebnis",
+  "df775c9c16c05a75": "Noch keine Ergebnisse.",
+  "2c23f740b8e6c211": "Zur Quelle",
+  "2a8a775041a05483": "Als gelesen markieren",
+  "a881f20ee1d07f09": "Als erledigt markieren",
+  "9accf959ce162372": "Der Ergebnisstatus konnte nicht gespeichert werden",
+  "b0072820e6d4ea70": "Ergebnismeldungen aktivieren",
+  "6a6cdb166a299926": "Installieren Sie die MearCode-CLI auf diesem Server, bevor Sie Ergebnismeldungen aktivieren."
 }

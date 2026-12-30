@@ -1,3 +1,5 @@
+import { AgentOutputs } from "./AgentOutputs";
+import { agentOutputContents } from "@t3tools/shared/agentOutputContents";
 import { openingThreadRows } from "@t3tools/client-runtime/state/opening-thread";
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
@@ -1190,7 +1192,8 @@ function ThreadDetailBody(
           (item.type === "proposed_plan" ||
             (item.type === "dynamic_tool" &&
               item.status === "completed" &&
-              htmlRenderFromToolItem(item) !== undefined))
+              (htmlRenderFromToolItem(item) !== undefined ||
+                agentOutputContents(item) !== undefined)))
         );
       }),
     [jumpMessageId],
@@ -1961,6 +1964,9 @@ function ThreadDetailBody(
   return (
     <View className="flex-1" onLayout={handleScreenLayout}>
       <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
+      {props.selectedThreadDetailRef ? (
+        <AgentOutputs thread={props.selectedThreadDetailRef} />
+      ) : null}
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {props.draftMode ? (
         props.draftMode.content(
