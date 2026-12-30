@@ -25,3 +25,30 @@ it("walks to the root, and stops at a thread it does not know or has seen", () =
   expect(titles("x")).toEqual(["Y"]);
   expect(titles("z")).toEqual([]);
 });
+
+it("stops breadcrumbs at a fork source while keeping side-chat context", () => {
+  const source = ThreadId.make("source");
+  const fork = ThreadId.make("fork");
+  const read = ({ threadId }: { threadId: ThreadId }) => ({
+    title: threadId,
+    lineage: {
+      rootThreadId: source,
+      parentThreadId: threadId === source ? null : threadId === fork ? source : fork,
+      relationshipToParent:
+        threadId === source
+          ? null
+          : threadId === fork || threadId === "side"
+            ? ("fork" as const)
+            : ("subagent" as const),
+      ...(threadId === "side" ? { sideChat: true } : {}),
+    },
+  });
+
+  expect(threadAncestors(ref("child"), read, "breadcrumb").map(({ title }) => title)).toEqual([
+    "fork",
+  ]);
+  expect(threadAncestors(ref("child"), read).map(({ title }) => title)).toEqual(["fork", "source"]);
+  expect(threadAncestors(ref("side"), read, "breadcrumb").map(({ title }) => title)).toEqual([
+    "fork",
+  ]);
+});

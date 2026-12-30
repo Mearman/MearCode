@@ -960,8 +960,10 @@ export function readResponseSubagents(
 }
 const threadAncestorsAtom = Atom.family((threadKey: string) =>
   Atom.make((get) =>
-    threadAncestors(parseScopedThreadKey(threadKey)!, (ref) =>
-      get(environmentThreadShells.threadShellAtom(ref)),
+    threadAncestors(
+      parseScopedThreadKey(threadKey)!,
+      (ref) => get(environmentThreadShells.threadShellAtom(ref)),
+      "breadcrumb",
     ),
   ),
 );
