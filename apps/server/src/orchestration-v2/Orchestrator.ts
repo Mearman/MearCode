@@ -4616,7 +4616,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   /**
-   * A message from a person or agent sent after an async question, whose run then completed, has moved the thread past that question. Automatic wakes and answers to other questions have not, so their runs leave it open. Callers hold the thread lock, so an answer cannot race this.
+   * A message from a person or agent sent after an async question, whose run then completed, has
+   * moved the thread past that question. Callers hold the thread lock, so an answer cannot race.
    */
   const expireSupersededQuestions = Effect.fn("Orchestrator.expireSupersededQuestions")(function* (
     threadId: ThreadId,
@@ -4644,10 +4645,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     );
     const message = messages.find((candidate) => candidate.id === completed.userMessageId);
+    // Only a client or agent tool sends on someone's behalf; the server's own wakes and
+    // continuations, and scheduled ticks, redirect nothing.
     if (
       message === undefined ||
-      (message.createdBy !== "user" && message.createdBy !== "agent") ||
-      message.notification !== undefined ||
+      message.creationSource === "server" ||
+      message.creationSource === "provider" ||
+      message.scheduledTaskId !== undefined ||
       message.id.startsWith("async-answer:")
     )
       return;
@@ -4681,7 +4685,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ...(item.runId === null ? {} : { runId: item.runId }),
                 ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
                 occurredAt: now,
-                payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
+                payload: {
+                  ...item,
+                  status: "cancelled" as const,
+                  completedAt: now,
+                  updatedAt: now,
+                },
               },
             ]
           : [],
