@@ -63,7 +63,17 @@ const records: Record<string, { runs: unknown[]; messages: unknown[] }> = {
       message("00000000-0000-4000-8000-000000000000", RUN_FROM, { runId: "run" }),
     ],
   },
-  "import:elsewhere": { runs: [], messages: [message("e", "2026-09-01T10:00:00.000Z")] },
+  "import:elsewhere": {
+    runs: [],
+    messages: [
+      message("e", "2026-09-01T10:00:00.000Z"),
+      // The same session brought in twice, a block the agent added, and a prompt T3 Code stored.
+      message("f", "2026-09-01T10:00:01.000Z"),
+      message("g", "2026-09-02T10:00:00.000Z", { text: "<system-reminder>" }),
+      message("h", "2026-10-15T10:00:05.000Z"),
+    ],
+  },
+  "thread:import:copy": { runs: [], messages: [message("i", "2026-08-01T10:00:00.000Z")] },
 };
 
 const client = {
@@ -75,6 +85,7 @@ const client = {
           shell("old", "2026-10-15T09:00:00.000Z"),
           shell("continued", "2026-11-01T09:00:00.000Z"),
           shell("import:elsewhere", "2026-09-01T09:00:00.000Z"),
+          shell("thread:import:copy", "2026-08-01T09:00:00.000Z"),
         ],
       },
     }),
@@ -117,6 +128,7 @@ it.effect("counts prompts from before a machine stored runs", () =>
       Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     );
     expect(history?.prompts.map(({ at }) => DateTime.formatIso(DateTime.makeUnsafe(at)))).toEqual([
+      "2026-09-01T10:00:00.000Z",
       "2026-10-15T10:00:00.000Z",
       "2026-11-01T10:00:00.000Z",
       RUN_FROM,

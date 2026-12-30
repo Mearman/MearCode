@@ -11,6 +11,11 @@ import {
   WRAPPED_UNTIL,
 } from "@t3tools/shared/wrappedEveryone";
 import {
+  countedPrompts,
+  type WrappedImportable,
+  WRAPPED_OPENING_LENGTH,
+} from "@t3tools/shared/wrappedImported";
+import {
   retiredVendorName,
   WRAPPED_VENDOR_NAMES,
   wrappedFamilyOf,
@@ -151,6 +156,9 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
     else addTurn(shell.id, shell.latestRunStartedAt, shell.latestRunCompletedAt);
   }
 
+  // Prompts that runs stand for carry no text here, so only imports are compared with each other.
+  const stored: Array<WrappedImportable & { readonly prompt: WrappedHistory["prompts"][number] }> =
+    [];
   // Prompts older than a machine's stored runs exist only as messages with no run.
   const runless: Array<OrchestrationV2ThreadShell["id"]> = [];
   const firstRunAt = new Map<string, number>();
@@ -196,8 +204,8 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
   });
   /** The prompts of a thread that no run stands for, counted as the server's own read counts them. */
   const readRunlessPrompts = Effect.fnUntraced(function* (id: OrchestrationV2ThreadShell["id"]) {
-    // Imported history was typed in another app or on another computer.
-    if (id.startsWith("import:") || id.startsWith("thread:import:")) return;
+    // A thread handed over from elsewhere is a copy of prompts counted where they were typed.
+    if (id.startsWith("thread:import:")) return;
     const projection = yield* readThread(id, ["messages"]);
     if (projection === null) {
       isComplete = false;
@@ -209,14 +217,19 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
       if (message.role !== "user" || message.createdBy !== "user" || message.runId !== null)
         continue;
       if (message.scheduledTaskId !== undefined || !within(at, FROM)) continue;
-      const untyped =
-        message.text.trimStart().startsWith("/") || message.id.startsWith("async-answer:");
-      prompts.push({
-        t: thread(id),
+      const opening = message.text.trimStart().slice(0, WRAPPED_OPENING_LENGTH);
+      const untyped = opening.startsWith("/") || message.id.startsWith("async-answer:");
+      stored.push({
         at,
-        f: familyOf(driver, projection.thread.modelSelection.model),
-        ...(message.creationSource === "mobile" ? { phone: 1 } : {}),
-        ...(untyped ? { untyped: 1 } : {}),
+        opening,
+        imported: id.startsWith("import:"),
+        prompt: {
+          t: thread(id),
+          at,
+          f: familyOf(driver, projection.thread.modelSelection.model),
+          ...(message.creationSource === "mobile" ? { phone: 1 } : {}),
+          ...(untyped ? { untyped: 1 } : {}),
+        },
       });
     }
   });
@@ -227,12 +240,17 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
   // threads without runs, and threads made before the machine stored its first run.
   const runsFrom = [...firstRunAt.values()].reduce((a, b) => Math.min(a, b), Infinity);
   const older = own.filter(
-    (id) => firstRunAt.has(id) && millis(shells.get(id)!.createdAt)! < runsFrom,
+    // An imported thread carried on here has runs, and prompts from before them.
+    (id) =>
+      firstRunAt.has(id) &&
+      (id.startsWith("import:") || millis(shells.get(id)!.createdAt)! < runsFrom),
   );
   yield* Effect.forEach([...runless, ...older], readRunlessPrompts, {
     concurrency: THREADS_AT_ONCE,
     discard: true,
   });
+
+  for (const { prompt } of countedPrompts(stored)) prompts.push(prompt);
 
   return {
     threads: Array.from(threads.keys()),

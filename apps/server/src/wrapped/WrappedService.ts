@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/wrapped";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import { COMPARED_FROM, WRAPPED_FROM, WRAPPED_UNTIL } from "@t3tools/shared/wrappedEveryone";
+import { countedPrompts, WRAPPED_OPENING_LENGTH } from "@t3tools/shared/wrappedImported";
 import { wrappedFamilyOf } from "@t3tools/shared/wrappedReport";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -39,7 +40,8 @@ interface PromptRow {
   readonly threadId: string;
   readonly sentAt: string;
   readonly source: string | null;
-  readonly firstCharacter: string | null;
+  readonly opening: string | null;
+  readonly imported: number;
   readonly runId: string | null;
   readonly driver: string | null;
   readonly model: string | null;
@@ -84,7 +86,9 @@ const make = Effect.gen(function* () {
       message.thread_id AS "threadId",
       message.created_at AS "sentAt",
       json_extract(message.payload_json, '$.creationSource') AS "source",
-      substr(ltrim(json_extract(message.payload_json, '$.text')), 1, 1) AS "firstCharacter",
+      substr(ltrim(json_extract(message.payload_json, '$.text')), 1, ${WRAPPED_OPENING_LENGTH})
+        AS "opening",
+      run.run_id IS NULL AND message.thread_id LIKE 'import:%' AS "imported",
       run.run_id AS "runId",
       COALESCE(run.provider, thread.default_provider) AS "driver",
       json_extract(COALESCE(run.payload_json, thread.payload_json), '$.modelSelection.model')
@@ -98,11 +102,8 @@ const make = Effect.gen(function* () {
       AND json_extract(message.payload_json, '$.createdBy') = 'user'
       -- A scheduled task sends its prompt as the person who made it.
       AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-      -- Imported history was typed in another app or on another computer.
-      AND NOT (
-        run.run_id IS NULL
-        AND (message.thread_id LIKE 'import:%' OR message.thread_id LIKE 'thread:import:%')
-      )
+      -- A thread handed over from elsewhere is a copy of prompts counted where they were typed.
+      AND NOT (run.run_id IS NULL AND message.thread_id LIKE 'thread:import:%')
   `;
 
   const readSettledThreads = sql<{ readonly threadId: string; readonly settledAt: string }>`
@@ -283,16 +284,23 @@ const make = Effect.gen(function* () {
               .filter(([, , usd]) => usd > 0),
           };
 
-    const prompts = promptRows
+    const prompts = countedPrompts(
+      promptRows.map((row) => ({
+        ...row,
+        at: Date.parse(row.sentAt),
+        opening: row.opening ?? "",
+        imported: row.imported === 1,
+      })),
+    )
       .map((row): WrappedHistory["prompts"][number] => {
         const named = model(row.driver, row.model);
         const typed =
-          row.firstCharacter !== "/" &&
+          !row.opening.startsWith("/") &&
           !row.messageId.startsWith("async-answer:") &&
           (row.source !== "server" || row.runId === null);
         return {
           t: thread(row.threadId),
-          at: Date.parse(row.sentAt),
+          at: row.at,
           f:
             named === undefined
               ? wrappedFamilyOf(row.driver, row.model ?? "")

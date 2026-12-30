@@ -12661,6 +12661,7 @@
   "9795aa5688b8618d": [["share"], " dos seus prompts foram nos fins de semana, mais que ", ["beat"], " das pessoas."],
   "02db2d554b2f27d2": [["share"], " dos seus prompts vieram do celular, mais que ", ["beat"], " das pessoas."],
   "1b261e3e504c11a0": ["Top ", { "i": 1, "v": "v" }, "."],
+  "60b804e5dc1d48e3": ["Conta o que o T3 Code armazenou, até ", {"i": 1, "v": "v"}, ". Não entram: sessões de agentes nunca importadas, cópias repassadas e threads sem prompts salvos."],
   "11e403ef7282e9d9": [{ "t": "Key", "i": 1, "c": [{ "i": 2, "v": "v" }, " ", { "t": "Plural", "i": 3, "d": { "b": { "one": "prompt", "other": "prompts" }, "t": "p" } }] }, " desde ", { "i": 4, "v": "v" }, "."],
   "dacdb3a8f6e5e704": ["Você começou antes de ", { "t": "Key", "i": 1, "c": { "i": 2, "v": "v" } }, " das pessoas."],
   "1819ecd71d2df58f": ["Desde então, você enviou ", { "t": "b", "i": 1, "c": { "i": 2, "v": "v" } }, " prompts."],

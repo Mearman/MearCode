@@ -12952,6 +12952,7 @@
   "9795aa5688b8618d": [["share"], " deiner Prompts kamen am Wochenende, mehr als bei ", ["beat"], " aller Nutzer."],
   "02db2d554b2f27d2": [["share"], " deiner Prompts kamen vom Smartphone, mehr als bei ", ["beat"], " aller Nutzer."],
   "1b261e3e504c11a0": ["Top ", { "i": 1, "v": "v" }, "."],
+  "60b804e5dc1d48e3": ["Zählt, was T3 Code gespeichert hat, bis ", {"i": 1, "v": "v"}, ". Nicht gezählt: nie importierte Agentensitzungen, übergebene Kopien und Threads ohne gespeicherte Prompts."],
   "11e403ef7282e9d9": [{ "t": "Key", "i": 1, "c": [{ "i": 2, "v": "v" }, " ", { "t": "Plural", "i": 3, "d": { "b": { "one": "Prompt", "other": "Prompts" }, "t": "p" } }] }, " seit dem ", { "i": 4, "v": "v" }, "."],
   "dacdb3a8f6e5e704": ["Du warst vor ", { "t": "Key", "i": 1, "c": { "i": 2, "v": "v" } }, " der Leute da."],
   "1819ecd71d2df58f": ["Seitdem hast du ", { "t": "b", "i": 1, "c": { "i": 2, "v": "v" } }, " Prompts gesendet."],
