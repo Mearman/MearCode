@@ -8,8 +8,8 @@ cask "mearcode-app" do
       sha256 "b7e14bb4fcb1fa8f721bef9a3170d4405fdb8b48b39bce48cf1304264127ac15"
     end
     on_intel do
-      version "0.36.2"
-      sha256 "6e5daeba330c11d82ecc246363ac41ec99f59036d456db4d9571801cb62486e5"
+      version "0.37.0"
+      sha256 "7e525e0d8cdb6d13efd58db5447d62a99c7081df41e0a5662ff771803f3114dc"
     end
 
     url "https://github.com/Mearman/MearCode/releases/download/v#{version}/MearCode-#{version}-#{arch}.dmg"
