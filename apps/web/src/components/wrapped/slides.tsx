@@ -629,8 +629,9 @@ function LeftOut({ report }: { readonly report: SlideProps["report"] }) {
   return (
     <span style={{ display: "block", marginTop: "0.8em", fontSize: "0.6em" }}>
       <T>
-        Counts what T3 Code stored, up to <Var>{format.longDay(report.comparedTo, locale)}</Var>. Not
-        counted: agent sessions never imported, handed-over copies and threads with no saved prompts.
+        Counts what T3 Code stored, up to <Var>{format.longDay(report.comparedTo, locale)}</Var>.
+        Not counted: agent sessions never imported, handed-over copies and threads with no saved
+        prompts.
       </T>
     </span>
   );

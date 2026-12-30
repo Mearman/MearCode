@@ -13469,7 +13469,7 @@
   "9795aa5688b8618d": [["share"], " Twoich promptów wysłano w weekendy, więcej niż u ", ["beat"], " osób."],
   "02db2d554b2f27d2": [["share"], " Twoich promptów wysłano z telefonu, więcej niż u ", ["beat"], " osób."],
   "1b261e3e504c11a0": ["Top ", { "i": 1, "v": "v" }, "."],
-  "60b804e5dc1d48e3": ["Liczone jest to, co zapisał T3 Code, do ", {"i": 1, "v": "v"}, ". Nie są liczone: nigdy niezaimportowane sesje agentów, przekazane kopie i wątki bez zapisanych promptów."],
+  "60b804e5dc1d48e3": ["Liczone jest to, co zapisał T3 Code, do ", { "i": 1, "v": "v" }, ". Nie są liczone: nigdy niezaimportowane sesje agentów, przekazane kopie i wątki bez zapisanych promptów."],
   "11e403ef7282e9d9": [{ "t": "Key", "i": 1, "c": [{ "i": 2, "v": "v" }, " ", { "t": "Plural", "i": 3, "d": { "b": { "one": "prompt", "few": "prompty", "many": "promptów", "other": "promptu" }, "t": "p" } }] }, " od ", { "i": 4, "v": "v" }, "."],
   "dacdb3a8f6e5e704": ["Zacząłeś przed ", { "t": "Key", "i": 1, "c": { "i": 2, "v": "v" } }, " osób."],
   "1819ecd71d2df58f": ["Od tego czasu wysłane prompty: ", { "t": "b", "i": 1, "c": { "i": 2, "v": "v" } }, "."],
