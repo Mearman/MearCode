@@ -12439,7 +12439,7 @@
   "9795aa5688b8618d": [["share"], " av dina promptar kom på helger, mer än ", ["beat"], " av alla användare."],
   "02db2d554b2f27d2": [["share"], " av dina promptar kom från mobilen, mer än ", ["beat"], " av alla användare."],
   "1b261e3e504c11a0": ["Topp ", { "i": 1, "v": "v" }, "."],
-  "60b804e5dc1d48e3": ["Räknar det som T3 Code har sparat, till och med ", {"i": 1, "v": "v"}, ". Räknas inte: agentsessioner som aldrig importerats, överlämnade kopior och trådar utan sparade promptar."],
+  "60b804e5dc1d48e3": ["Räknar det som T3 Code har sparat, till och med ", { "i": 1, "v": "v" }, ". Räknas inte: agentsessioner som aldrig importerats, överlämnade kopior och trådar utan sparade promptar."],
   "11e403ef7282e9d9": [{ "t": "Key", "i": 1, "c": [{ "i": 2, "v": "v" }, " ", { "t": "Plural", "i": 3, "d": { "b": { "one": "prompt", "other": "prompter" }, "t": "p" } }] }, " sedan ", { "i": 4, "v": "v" }, "."],
   "dacdb3a8f6e5e704": ["Du började före ", { "t": "Key", "i": 1, "c": { "i": 2, "v": "v" } }, " av alla."],
   "1819ecd71d2df58f": ["Sedan dess har du skickat ", { "t": "b", "i": 1, "c": { "i": 2, "v": "v" } }, " prompter."],
