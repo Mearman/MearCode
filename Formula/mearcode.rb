@@ -9,14 +9,14 @@ class Mearcode < Formula
     depends_on arch: :arm64
 
     on_arm do
-      version "0.38.3"
-      url "https://github.com/Mearman/MearCode/releases/download/v0.38.3/t3-0.38.3-darwin-arm64.tar.gz"
-      sha256 "d48fbd2306c1192d339fcdc1e3240756871f3f4c482f4870bb365a0ad1e1be5c"
+      version "0.38.4"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.38.4/t3-0.38.4-darwin-arm64.tar.gz"
+      sha256 "41f3576610af10b00aa0c0b15e1746413b561e8df7269391faf386f09df35fd7"
     end
     on_intel do
-      version "0.38.3"
-      url "https://github.com/Mearman/MearCode/releases/download/v0.38.3/t3-0.38.3-darwin-arm64.tar.gz"
-      sha256 "d48fbd2306c1192d339fcdc1e3240756871f3f4c482f4870bb365a0ad1e1be5c"
+      version "0.38.4"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.38.4/t3-0.38.4-darwin-arm64.tar.gz"
+      sha256 "41f3576610af10b00aa0c0b15e1746413b561e8df7269391faf386f09df35fd7"
     end
   end
 
