@@ -33,14 +33,8 @@
         <action android:name="android.intent.action.VIEW" />
         <category android:name="android.intent.category.DEFAULT" />
         <category android:name="android.intent.category.BROWSABLE" />
-        <data android:scheme="t3nitro" />
-        <data android:scheme="t3nitro-dev" />
-      </intent-filter>
-      <intent-filter android:autoVerify="true">
-        <action android:name="android.intent.action.VIEW" />
-        <category android:name="android.intent.category.DEFAULT" />
-        <category android:name="android.intent.category.BROWSABLE" />
-        <data android:scheme="https" android:host="app.t3.codes" />
+        <data android:scheme="${nitroScheme}" />
+        <data android:scheme="${nitroDevScheme}" />
       </intent-filter>
       <intent-filter>
         <action android:name="android.intent.action.SEND" />
@@ -53,6 +47,19 @@
         <data android:mimeType="*/*" />
       </intent-filter>
     </activity>
+
+    <activity-alias
+      android:name=".UpstreamAppLinks"
+      android:enabled="${upstreamAppLinks}"
+      android:exported="true"
+      android:targetActivity=".MainActivity">
+      <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data android:scheme="https" android:host="app.t3.codes" />
+      </intent-filter>
+    </activity-alias>
 
     <provider
       android:name="androidx.core.content.FileProvider"

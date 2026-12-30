@@ -72,7 +72,7 @@ jobs:
           if [[ -n "$DRY_RUN_REF" ]]; then
             printf 'ref=%s\narm64=true\nx64=true\n' "$DRY_RUN_REF" >> "$GITHUB_OUTPUT"
           else
-            node scripts/mearcode-macos-assets.ts plan --version "$VERSION" | tee -a "$GITHUB_OUTPUT"
+            node scripts/mearcode-release-assets.ts plan --version "$VERSION" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # From the commit being built, as its bundle was.
@@ -159,7 +159,7 @@ jobs:
     needs: [plan, desktop_mac_arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # Both architectures rewrite the release's SHA256SUMS, so they take turns.
+    # Android and both macOS architectures take turns writing SHA256SUMS.
     concurrency:
       group: mearcode-release-macos-attach
       cancel-in-progress: false
@@ -219,7 +219,7 @@ jobs:
     needs: [plan, desktop_mac_x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # Both architectures rewrite the release's SHA256SUMS, so they take turns.
+    # Android and both macOS architectures take turns writing SHA256SUMS.
     concurrency:
       group: mearcode-release-macos-attach
       cancel-in-progress: false

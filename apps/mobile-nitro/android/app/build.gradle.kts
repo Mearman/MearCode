@@ -9,12 +9,18 @@ if (file("google-services.json").exists()) {
   apply(plugin = "com.google.gms.google-services")
 }
 
+val mearcode = providers.gradleProperty("nitroMearCode").orNull == "true"
+
 android {
   namespace = "com.t3tools.nitrotrial"
   compileSdk = 36
   ndkVersion = "29.0.14206865"
   defaultConfig {
-    applicationId = "com.t3tools.nitrotrial"
+    applicationId = if (mearcode) "uk.mearman.mearcode" else "com.t3tools.nitrotrial"
+    resValue("string", "app_name", if (mearcode) "MearCode" else "T3 Code")
+    manifestPlaceholders["nitroScheme"] = if (mearcode) "mearcode-nitro" else "t3nitro"
+    manifestPlaceholders["nitroDevScheme"] = if (mearcode) "mearcode-nitro-dev" else "t3nitro-dev"
+    manifestPlaceholders["upstreamAppLinks"] = (!mearcode).toString()
     minSdk = 26
     targetSdk = 36
     versionCode = providers.gradleProperty("nitroVersionCode").orNull?.toInt() ?: 1

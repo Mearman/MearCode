@@ -3,7 +3,7 @@ name: MearCode Release
 # semantic-release (release.config.ts) once CI passes on main: preflight picks the commit and version,
 # the jobs build the Linux and Windows assets, and the release job tags and publishes them. macOS
 # runners are scarce, so mearcode-release-macos.yml adds the macOS assets to the published release
-# in a run of its own, which the next release does not wait for. Windows is unsigned.
+# in a run of its own. The Android APK also follows in a separate run. Windows is unsigned.
 # See docs/operations/03_release.md#mearcode.
 
 on:
@@ -448,8 +448,12 @@ jobs:
           GITHUB_REF="refs/heads/$RELEASE_BRANCH" \
             packaging/release-tools/node_modules/.bin/semantic-release --branches "$RELEASE_BRANCH"
 
-  macos_assets:
-    name: Start the macOS builds
+  deferred_assets:
+    name: Start the ${{ matrix.platform }} builds
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos, android]
     needs: [preflight, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -458,26 +462,30 @@ jobs:
       contents: read
     steps:
       # A run that found its version superseded published nothing, so it has no tag to build for.
-      - name: Start mearcode-release-macos.yml
+      - name: Dispatch the platform workflow
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
           PUBLISH: ${{ needs.preflight.outputs.publish }}
           REF: ${{ needs.preflight.outputs.ref }}
           VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           set -euo pipefail
-          inputs=(-f "version=$VERSION" -f "bundle_run=$GITHUB_RUN_ID")
+          inputs=(-f "version=$VERSION")
+          if [[ "$PLATFORM" == macos ]]; then
+            inputs+=(-f "bundle_run=$GITHUB_RUN_ID")
+          fi
           if [[ "$PUBLISH" == "true" ]]; then
             tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" \
               --jq ".[] | select(.ref == \"refs/tags/v$VERSION\") | .object.sha")"
             if [[ "$tagged" != "$REF" ]]; then
-              echo "::notice::This run did not release v$VERSION, so it starts no macOS builds."
+              echo "::notice::This run did not release v$VERSION, so it starts no $PLATFORM builds."
               exit 0
             fi
           else
             inputs+=(-f "dry_run_ref=$REF")
           fi
-          gh workflow run mearcode-release-macos.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" "${inputs[@]}"
+          gh workflow run "mearcode-release-$PLATFORM.yml" --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" "${inputs[@]}"
 
   # The repository is its own Homebrew tap (Formula/, Casks/) and Scoop bucket (bucket/). Every
   # publishing run writes them from the published releases, so a re-run repairs what an earlier run

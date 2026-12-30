@@ -12,6 +12,8 @@ const MOBILE_PAIRING_DEEP_LINK_PROTOCOLS = new Set([
   "mearcode-dev:",
   "t3code-dev:",
   "t3code-preview:",
+  "mearcode-nitro:",
+  "mearcode-nitro-dev:",
   "t3nitro:",
   "t3nitro-dev:",
 ]);

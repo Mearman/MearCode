@@ -49,8 +49,8 @@ runs:
         VERSION: ${{ inputs.version }}
       run: |
         assets() {
-          node scripts/mearcode-macos-assets.ts "$1" \
-            --version "$VERSION" --arch "$ARCH" --ref "$REF" --directory "$RUNNER_TEMP/macos-assets"
+          node scripts/mearcode-release-assets.ts "$1" \
+            --version "$VERSION" --platform "$ARCH" --ref "$REF" --directory "$RUNNER_TEMP/macos-assets"
         }
         assets check
         if [[ "$DRY_RUN" != "true" ]]; then

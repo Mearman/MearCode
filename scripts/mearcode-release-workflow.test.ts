@@ -38,6 +38,7 @@ const readWorkflow = (name: string) => {
 };
 const release = readWorkflow("mearcode-release.yml");
 const macos = readWorkflow("mearcode-release-macos.yml");
+const android = readWorkflow("mearcode-release-android.yml");
 
 const packaged = [release, macos].flatMap(({ jobs }) =>
   Object.values(jobs).flatMap((job) => (job.with?.platform === undefined ? [] : [job.with])),
@@ -78,11 +79,12 @@ it("publishes without a macOS runner, and never holds the next release for one",
   expect(macos.concurrency.group).not.toBe(release.concurrency.group);
 });
 
-it("lets the two architectures change a release's checksums only in turn", () => {
+it("lets Android and macOS change a release's checksums only in turn", () => {
   const groups = ["attach_arm64", "attach_x64"].map((name) => macos.jobs[name]?.concurrency);
   // Without queue: max, GitHub cancels a job that waits while another joins the queue.
   expect(groups[0]).toMatchObject({ queue: "max" });
   expect(groups[1]).toEqual(groups[0]);
+  expect(android.jobs.attach?.concurrency).toEqual(groups[0]);
   expect(macos.concurrency.queue).toBe("max");
 });
 
@@ -92,8 +94,8 @@ it.each([
   ["no release it did not publish", "true", "b".repeat(40), undefined],
   ["no release that has no tag", "true", "", undefined],
   ["a dry run", "false", "", ["version=1.2.3", "bundle_run=7", `dry_run_ref=${ref}`]],
-])("starts the macOS builds for %s", (_name, publish, tagged, inputs) => {
-  const script = release.jobs.macos_assets?.steps?.at(-1)?.run ?? "";
+])("starts the platform builds for %s", (_name, publish, tagged, inputs) => {
+  const script = release.jobs.deferred_assets?.steps?.at(-1)?.run ?? "";
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mearcode-start-macos-"));
   try {
     const started = NodePath.join(root, "started");
@@ -102,26 +104,68 @@ it.each([
       '#!/bin/sh\nif [ "$1" = api ]; then echo "$TAGGED"; else printf "%s\\n" "$@" > "$STARTED"; fi\n',
       { mode: 0o755 },
     );
-    NodeChildProcess.execFileSync("bash", ["-c", script], {
-      stdio: "pipe",
-      env: {
-        PATH: `${root}:${process.env.PATH}`,
-        STARTED: started,
-        TAGGED: tagged,
-        PUBLISH: publish,
-        REF: ref,
-        VERSION: "1.2.3",
-        GITHUB_REPOSITORY: "owner/repo",
-        GITHUB_REF_NAME: "main",
-        GITHUB_RUN_ID: "7",
-      },
+    for (const [platform, workflow] of [
+      ["macos", macos],
+      ["android", android],
+    ] as const) {
+      NodeChildProcess.execFileSync("bash", ["-c", script], {
+        stdio: "pipe",
+        env: {
+          PATH: `${root}:${process.env.PATH}`,
+          STARTED: started,
+          TAGGED: tagged,
+          PLATFORM: platform,
+          PUBLISH: publish,
+          REF: ref,
+          VERSION: "1.2.3",
+          GITHUB_REPOSITORY: "owner/repo",
+          GITHUB_REF_NAME: "main",
+          GITHUB_RUN_ID: "7",
+        },
+      });
+      const args = NodeFS.existsSync(started)
+        ? NodeFS.readFileSync(started, "utf8").trim().split("\n")
+        : undefined;
+      const expected = inputs?.filter(
+        (input) => platform === "macos" || !input.startsWith("bundle_run="),
+      );
+      expect(args?.filter((arg) => arg.includes("="))).toEqual(expected);
+      if (expected !== undefined) {
+        expect(args).toContain(`mearcode-release-${platform}.yml`);
+        NodeFS.unlinkSync(started);
+      }
+      for (const input of expected ?? []) {
+        expect(Object.keys(workflow.on.workflow_dispatch.inputs)).toContain(input.split("=")[0]);
+      }
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ["0.0.0", 1],
+  ["1.2.999", 1003000],
+  ["1.3.0", 1003001],
+  ["1.999.999", 2000000],
+  ["2.0.0", 2000001],
+  ["1.1000.0", undefined],
+  ["2100.0.0", undefined],
+])("derives a stable version code for %s", (version, code) => {
+  const script =
+    android.jobs.build?.steps?.find(({ name }) => name?.includes("Android version"))?.run ?? "";
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mearcode-android-version-"));
+  try {
+    const output = NodePath.join(root, "output");
+    const result = NodeChildProcess.spawnSync("bash", ["-c", script], {
+      env: { VERSION: version, DRY_RUN_REF: ref, GITHUB_OUTPUT: output },
     });
-    const args = NodeFS.existsSync(started)
-      ? NodeFS.readFileSync(started, "utf8").trim().split("\n")
-      : undefined;
-    expect(args?.filter((arg) => arg.includes("="))).toEqual(inputs);
-    for (const input of inputs ?? []) {
-      expect(Object.keys(macos.on.workflow_dispatch.inputs)).toContain(input.split("=")[0]);
+    if (code === undefined) {
+      expect(result.status).toBe(1);
+      expect(NodeFS.existsSync(output)).toBe(false);
+    } else {
+      expect(result.status).toBe(0);
+      expect(NodeFS.readFileSync(output, "utf8")).toContain(`version-code=${code}\n`);
     }
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });

@@ -4,6 +4,14 @@ import { parseAppLink } from "./appLinks.ts";
 import { notificationLinkFromBody } from "./notificationLinks.ts";
 
 describe("parseAppLink", () => {
+  it("opens a MearCode Android thread link", () => {
+    expect(parseAppLink("mearcode-nitro://threads/env-1/thread-2")).toEqual({
+      kind: "thread",
+      environmentId: "env-1",
+      threadId: "thread-2",
+    });
+  });
+
   it("maps apps/mobile paths across t3nitro, t3code, and https://app.t3.codes", () => {
     expect(parseAppLink("t3nitro://threads/env%201/thread-1")).toEqual({
       kind: "thread",

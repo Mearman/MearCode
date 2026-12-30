@@ -6,13 +6,15 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 /**
- * Adds macOS files to a release that mearcode-release.yml published without them. It only ever adds
+ * Adds platform files to a release that mearcode-release.yml published without them. It only ever adds
  * files to the release of its own version: which release is the latest, and every file already
  * published, stay as they are, so it can run late, twice, or after a newer release.
  */
 
 const ARCHES = ["arm64", "x64"] as const;
 type Arch = (typeof ARCHES)[number];
+const PLATFORMS = [...ARCHES, "android"] as const;
+type Platform = (typeof PLATFORMS)[number];
 
 const CHECKSUMS = "SHA256SUMS";
 // GitHub cannot replace a release file in place. The new checksums are uploaded under one name and
@@ -50,6 +52,13 @@ export function macAssetNames(version: string, arch: Arch): ReadonlyArray<string
     // Last, because `mearcode update` offers a release once this is there.
     ...(arch === "arm64" ? [`t3-${version}-darwin-arm64.tar.gz`] : []),
   ];
+}
+
+/** The files a deferred platform build publishes. */
+export function platformAssetNames(version: string, platform: Platform): ReadonlyArray<string> {
+  return platform === "android"
+    ? [`MearCode-${version}-android.apk`]
+    : macAssetNames(version, platform);
 }
 
 const isUploaded = (asset: Asset) => asset.state === "uploaded";
@@ -176,14 +185,14 @@ async function publishChecksums(api: GitHub) {
   throw new Error(`${CHECKSUMS} did not settle. Run this again.`);
 }
 
-/** Uploads one architecture's files from `directory`, then lists them in the release's checksums. */
-export async function attachMacAssets(
+/** Uploads a platform's files from `directory`, then lists them in the release's checksums. */
+export async function attachPlatformAssets(
   target: Target,
   {
-    arch,
+    platform,
     ref,
     directory,
-  }: { readonly arch: Arch; readonly ref: string; readonly directory: string },
+  }: { readonly platform: Platform; readonly ref: string; readonly directory: string },
 ) {
   const api = github(target);
   const commit = await api.commit();
@@ -191,7 +200,7 @@ export async function attachMacAssets(
     throw new Error(`v${target.version} is ${commit}, but these files were built from ${ref}.`);
   }
   const release = await api.release();
-  for (const name of macAssetNames(target.version, arch)) {
+  for (const name of platformAssetNames(target.version, platform)) {
     const existing = named(release, name);
     if (existing !== undefined && isUploaded(existing)) {
       process.stdout.write(`${name} is already published.\n`);
@@ -218,7 +227,7 @@ if (import.meta.main) {
     allowPositionals: true,
     options: {
       version: { type: "string" },
-      arch: { type: "string" },
+      platform: { type: "string" },
       ref: { type: "string" },
       directory: { type: "string" },
     },
@@ -240,17 +249,23 @@ if (import.meta.main) {
     process.stdout.write(`ref=${ref}\n`);
     for (const arch of ARCHES) process.stdout.write(`${arch}=${missing.includes(arch)}\n`);
   } else {
-    const arch = ARCHES.find((candidate) => candidate === values.arch);
-    if (arch === undefined) throw new Error(`--arch must be ${ARCHES.join(" or ")}.`);
+    const platform = PLATFORMS.find((candidate) => candidate === values.platform);
+    if (platform === undefined) throw new Error(`--platform must be ${PLATFORMS.join(", ")}.`);
     const directory = required("--directory", values.directory);
-    const absent = macAssetNames(version, arch).filter(
+    const absent = platformAssetNames(version, platform).filter(
       (name) => !NodeFS.existsSync(NodePath.join(directory, name)),
     );
     if (absent.length > 0) throw new Error(`The build made no ${absent.join(", ")}.`);
     if (command === "attach") {
-      await attachMacAssets(target(), { arch, ref: required("--ref", values.ref), directory });
+      await attachPlatformAssets(target(), {
+        platform,
+        ref: required("--ref", values.ref),
+        directory,
+      });
     } else if (command !== "check") {
-      throw new Error("Usage: mearcode-macos-assets.ts plan|check|attach --version <version> ...");
+      throw new Error(
+        "Usage: mearcode-release-assets.ts plan|check|attach --version <version> ...",
+      );
     }
   }
 }

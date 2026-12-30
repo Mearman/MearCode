@@ -6,6 +6,12 @@ MearCode runs coding agents on your computer (or server) and lets you control th
 
 You need at least one installed, authenticated coding agent (provider) before starting a thread. You can launch MearCode first and set up providers from the [Welcome page](./welcome-page.md) or **Settings → Providers**.
 
+## Android
+
+Download `MearCode-<version>-android.apk` from [GitHub Releases](https://github.com/Mearman/MearCode/releases). The APK supports Android 8.0 or later on arm64 and x86-64 devices. If the newest release is still building its APK, use the newest release that has one. Each APK has a corresponding line in that release's `SHA256SUMS`.
+
+Open the downloaded APK and allow the browser or file manager to install it if Android prompts. The app appears as **MearCode** and can be installed alongside T3 Code. To update MearCode, download the newer APK and open it over the existing installation. Follow [Remote access](./remote-access.md) to connect to your host.
+
 ## Command line
 
 Get MearCode from [GitHub Releases](https://github.com/Mearman/MearCode/releases) or the packages below. Upstream's installers and packages install T3 Code, not MearCode.
