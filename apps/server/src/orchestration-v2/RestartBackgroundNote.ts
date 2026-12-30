@@ -265,9 +265,9 @@ export function stoppedDelegatedTasksNote(tasks: ReadonlyArray<OrchestrationV2Su
         (task) =>
           `- ${quoteSlashCommands(
             labelWithId(
-            compactLabel(task.title) === undefined ? task.prompt : task.title,
-            "delegated task",
-            ` (task ${task.id})`,
+              compactLabel(task.title) === undefined ? task.prompt : task.title,
+              "delegated task",
+              ` (task ${task.id})`,
             ),
           )}`,
       ),
