@@ -1,6 +1,6 @@
 {
   "##": "Written by scripts/mearcode-package-manifests.ts; do not edit by hand.",
-  "version": "0.36.2",
+  "version": "0.37.0",
   "description": "Unofficial T3 Code fork for running coding agents on your own machines",
   "homepage": "https://github.com/Mearman/MearCode",
   "license": "MIT",
@@ -10,14 +10,14 @@
   ],
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Mearman/MearCode/releases/download/v0.36.2/t3-0.36.2-win32-x64.zip",
-      "hash": "0eb749623f236cf3f7ab3cc5d8eeabcfa95877221e1b3a82a53077ac57750587",
-      "extract_dir": "t3-0.36.2-win32-x64"
+      "url": "https://github.com/Mearman/MearCode/releases/download/v0.37.0/t3-0.37.0-win32-x64.zip",
+      "hash": "d44c3ac2966b59da2eba82d73b9df831bd6feb66b5c90f8623dd9c1c24b85723",
+      "extract_dir": "t3-0.37.0-win32-x64"
     },
     "arm64": {
-      "url": "https://github.com/Mearman/MearCode/releases/download/v0.36.2/t3-0.36.2-win32-arm64.zip",
-      "hash": "fac46b9778602e85222bd0abe2cafdd39c614a1cb9aabf5816edf62ea2e4c62a",
-      "extract_dir": "t3-0.36.2-win32-arm64"
+      "url": "https://github.com/Mearman/MearCode/releases/download/v0.37.0/t3-0.37.0-win32-arm64.zip",
+      "hash": "8590cf00828cca66487d23cf22beed575e1a41c705d0b0d02d6772e027988bf4",
+      "extract_dir": "t3-0.37.0-win32-arm64"
     }
   },
   "bin": [
