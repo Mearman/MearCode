@@ -7,7 +7,12 @@ import * as NodePath from "node:path";
 
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 
-import { attachMacAssets, macAssetNames, missingMacBuilds } from "./mearcode-macos-assets.ts";
+import {
+  attachPlatformAssets,
+  macAssetNames,
+  missingMacBuilds,
+  platformAssetNames,
+} from "./mearcode-release-assets.ts";
 
 const version = "1.2.3";
 const ref = "a".repeat(40);
@@ -112,8 +117,8 @@ let github: FakeGitHub;
 let directory: string;
 
 const target = () => ({ apiUrl: github.url, token: "t", repository: "o/r", version });
-const attach = (arch: "arm64" | "x64", builtFrom = ref) =>
-  attachMacAssets(target(), { arch, ref: builtFrom, directory });
+const attach = (platform: "arm64" | "x64" | "android", builtFrom = ref) =>
+  attachPlatformAssets(target(), { platform, ref: builtFrom, directory });
 /** What `sha256sum` prints for every published file. */
 const everyChecksum = () =>
   github.assets
@@ -129,9 +134,11 @@ beforeEach(async () => {
   github.add("MearCode-x86_64.AppImage", "linux app");
   github.add(`t3-${version}-linux-x64.tar.gz`, "linux cli");
   github.add("SHA256SUMS", everyChecksum());
-  directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mearcode-macos-assets-"));
-  for (const name of [...macAssetNames(version, "arm64"), ...macAssetNames(version, "x64")]) {
-    NodeFS.writeFileSync(NodePath.join(directory, name), `built ${name}`);
+  directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mearcode-release-assets-"));
+  for (const platform of ["arm64", "x64", "android"] as const) {
+    for (const name of platformAssetNames(version, platform)) {
+      NodeFS.writeFileSync(NodePath.join(directory, name), `built ${name}`);
+    }
   }
 });
 
@@ -221,4 +228,16 @@ it("refuses to list a file whose published checksum it does not match", async ()
   github.assets = github.assets.filter(({ name }) => !name.endsWith(".AppImage"));
   github.add("MearCode-x86_64.AppImage", "swapped");
   await expect(attach("arm64")).rejects.toThrow("changed since SHA256SUMS was written");
+});
+
+it("repairs checksums after an APK upload and preserves the macOS files", async () => {
+  await attach("x64");
+  const apk = `MearCode-${version}-android.apk`;
+  github.failAt = github.writes.length + 1;
+  await expect(attach("android")).rejects.toThrow("502");
+  expect(github.read(apk)).toBe(`built ${apk}`);
+  expect(github.read("SHA256SUMS")).not.toContain(apk);
+  await attach("android");
+  expect(github.read("SHA256SUMS")).toBe(everyChecksum());
+  expect(github.writes.filter((write) => write === `upload ${apk}`)).toHaveLength(1);
 });

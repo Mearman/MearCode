@@ -4,6 +4,12 @@ description: >
   repository. Signs with the release key when one is given, else with the debug key.
 
 inputs:
+  blacksmith-cache:
+    description: Enable the runner's Blacksmith sticky disk.
+    default: "false"
+  mearcode:
+    description: Build with MearCode's Android identity and launcher icon.
+    default: "false"
   task-cache-read-token:
     description: Read token for the shared task cache.
     required: false
@@ -63,6 +69,7 @@ runs:
         } >> "$GITHUB_ENV"
 
     - name: Mount Android build cache
+      if: inputs.blacksmith-cache == 'true'
       uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
       with:
         key: ${{ github.repository }}-nitro-android-apk
@@ -70,10 +77,14 @@ runs:
 
     - name: Configure Gradle and ccache
       shell: bash
+      env:
+        BLACKSMITH_CACHE: ${{ inputs.blacksmith-cache }}
       run: |
         mkdir -p "$GRADLE_USER_HOME" "$CCACHE_DIR"
         printf 'org.gradle.caching=true\norg.gradle.daemon=false\n' > "$GRADLE_USER_HOME/gradle.properties"
-        sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+        if [[ "$BLACKSMITH_CACHE" == "true" ]]; then
+          sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+        fi
         sudo apt-get update -qq && sudo apt-get install -y -qq ccache ninja-build
         ccache --zero-stats
 
@@ -102,6 +113,11 @@ runs:
       shell: bash
       run: vp run --filter @t3tools/mobile-nitro prepare:native
 
+    - name: Use the MearCode launcher icon
+      if: inputs.mearcode == 'true'
+      shell: bash
+      run: cp assets/mearcode/mearcode-android-foreground.png apps/mobile-nitro/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png
+
     - name: Write the Firebase config
       if: inputs.google-services-json != ''
       shell: bash
@@ -117,6 +133,7 @@ runs:
         VERSION_CODE: ${{ inputs.version-code }}
         VERSION_NAME: ${{ inputs.version-name }}
         ABIS: ${{ inputs.abis }}
+        MEARCODE: ${{ inputs.mearcode }}
         KEYSTORE: ${{ inputs.keystore-base64 }}
         NITRO_ANDROID_KEYSTORE_PASSWORD: ${{ inputs.keystore-password }}
         NITRO_ANDROID_KEY_ALIAS: ${{ inputs.key-alias }}
@@ -127,6 +144,7 @@ runs:
         args=(-PnitroVersionCode="$VERSION_CODE")
         [ -n "$VERSION_NAME" ] && args+=(-PnitroVersionName="$VERSION_NAME")
         [ -n "$ABIS" ] && args+=(-PnitroUIAbis="$ABIS")
+        [ "$MEARCODE" = "true" ] && args+=(-PnitroMearCode=true)
         if [ -n "$KEYSTORE" ]; then
           (umask 077 && printf '%s' "$KEYSTORE" | base64 --decode > "$keystore")
           export NITRO_ANDROID_KEYSTORE_PATH="$keystore"

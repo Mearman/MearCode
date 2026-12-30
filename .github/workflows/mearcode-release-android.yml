@@ -1,0 +1,167 @@
+name: MearCode Android APK
+run-name: Android APK for ${{ inputs.dry_run_ref == '' && 'v' || 'a dry run of ' }}${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version, without the v.
+        required: true
+        type: string
+      dry_run_ref:
+        description: Commit SHA to build with the debug key without publishing.
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: mearcode-release-android-${{ inputs.version }}-${{ inputs.dry_run_ref }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  build:
+    name: Build the Android APK
+    if: >-
+      github.repository == 'Mearman/MearCode' &&
+      (inputs.dry_run_ref != '' || github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      ref: ${{ steps.target.outputs.ref }}
+    steps:
+      - name: Require private signing for releases
+        if: inputs.dry_run_ref == ''
+        env:
+          HAS_KEYSTORE: ${{ secrets.MEARCODE_ANDROID_KEYSTORE != '' }}
+          HAS_PASSWORD: ${{ secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD != '' }}
+        run: |
+          if [[ "$HAS_KEYSTORE" != true || "$HAS_PASSWORD" != true ]]; then
+            echo "::error::Set the Android signing secrets documented in docs/operations/03_release.md#mearcode and re-run this job."
+            exit 1
+          fi
+
+      - id: target
+        name: Resolve the release commit and Android version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          DRY_RUN_REF: ${{ inputs.dry_run_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+            echo "::error::Expected a stable version with at most three digits each for minor and patch."
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          # Preserve SemVer ordering even when an older release is built after a newer one.
+          code=$((major * 1000000 + minor * 1000 + patch + 1))
+          if (( code > 2100000000 )); then
+            echo "::error::The release version exceeds Android's versionCode limit."
+            exit 1
+          fi
+          if [[ -n "$DRY_RUN_REF" ]]; then
+            ref="$DRY_RUN_REF"
+          else
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" --silent
+            ref="$(gh api "repos/$GITHUB_REPOSITORY/commits/v$VERSION" --jq .sha)"
+          fi
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a full commit SHA."
+            exit 1
+          fi
+          printf 'ref=%s\nversion-code=%s\nasset=MearCode-%s-android.apk\n' "$ref" "$code" "$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the Android source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Build Android release APK
+        id: apk
+        uses: ./.github/actions/build-nitro-android
+        with:
+          mearcode: "true"
+          version-code: ${{ steps.target.outputs.version-code }}
+          version-name: ${{ inputs.version }}
+          keystore-base64: ${{ inputs.dry_run_ref == '' && secrets.MEARCODE_ANDROID_KEYSTORE || '' }}
+          keystore-password: ${{ inputs.dry_run_ref == '' && secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD || '' }}
+          key-alias: mearcode
+          key-password: ${{ inputs.dry_run_ref == '' && secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD || '' }}
+
+      - name: Check the APK identity and stage the file
+        env:
+          APK: ${{ steps.apk.outputs.apk }}
+          ASSET: ${{ steps.target.outputs.asset }}
+          VERSION: ${{ inputs.version }}
+          VERSION_CODE: ${{ steps.target.outputs.version-code }}
+        run: |
+          set -euo pipefail
+          aapt2="$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)"
+          badging="$("$aapt2" dump badging "$APK")"
+          grep -F "package: name='uk.mearman.mearcode' versionCode='$VERSION_CODE' versionName='$VERSION'" <<< "$badging"
+          grep -Fx "application-label:'MearCode'" <<< "$badging"
+          mkdir -p "$RUNNER_TEMP/android-assets"
+          cp "$APK" "$RUNNER_TEMP/android-assets/$ASSET"
+
+      - name: Upload the APK for this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-apk
+          path: ${{ runner.temp }}/android-assets/${{ steps.target.outputs.asset }}
+          retention-days: 30
+          if-no-files-found: error
+
+  attach:
+    name: Add the APK to the release
+    needs: build
+    if: inputs.dry_run_ref == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      # The Android and macOS jobs use the same checksum writer and take turns.
+      group: mearcode-release-macos-attach
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the release tools
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Download the APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-apk
+          path: ${{ runner.temp }}/android-assets
+
+      - name: Publish the APK and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.build.outputs.ref }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/mearcode-release-assets.ts attach --platform android \
+            --version "$VERSION" --ref "$REF" --directory "$RUNNER_TEMP/android-assets"
