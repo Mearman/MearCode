@@ -1,3 +1,4 @@
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import {
   legacyThreadPullRequestKey,
   threadPullRequestKeyOf,
@@ -335,9 +336,11 @@ export function useBranches(input: {
   readonly environmentId: EnvironmentId | null;
   readonly cwd: string | null;
   readonly query?: string | null;
+  /** For a view that nobody opened to see the branches. */
+  readonly unasked?: boolean;
 }) {
   const query = trimAsciiWhitespace(input.query ?? "");
-  return useEnvironmentQuery(
+  const branches =
     input.environmentId !== null && input.cwd !== null
       ? vcsEnvironment.listRefs({
           environmentId: input.environmentId,
@@ -347,16 +350,24 @@ export function useBranches(input: {
             limit: VCS_REF_LIST_LIMIT,
           },
         })
-      : null,
+      : null;
+  return useEnvironmentQuery(
+    input.unasked === true && input.environmentId !== null && branches !== null
+      ? inBackground(input.environmentId, branches)
+      : branches,
   );
 }
 
 export function usePaginatedBranches(
-  target: VcsRefTarget & { readonly refKind?: VcsListRefsInput["refKind"] },
+  target: VcsRefTarget & {
+    readonly refKind?: VcsListRefsInput["refKind"];
+    /** See `useBranches`. */
+    readonly unasked?: boolean;
+  },
 ) {
   const resolve = useMessages();
   const query = trimAsciiWhitespace(target.query ?? "");
-  const { refKind } = target;
+  const { refKind, unasked = false } = target;
   const targetKey =
     target.environmentId !== null && target.cwd !== null
       ? JSON.stringify([target.environmentId, target.cwd, query, refKind])
@@ -372,8 +383,8 @@ export function usePaginatedBranches(
   const pageAtoms = useMemo(
     () =>
       target.environmentId !== null && target.cwd !== null
-        ? cursors.map((cursor) =>
-            vcsEnvironment.listRefs({
+        ? cursors.map((cursor) => {
+            const page = vcsEnvironment.listRefs({
               environmentId: target.environmentId!,
               input: {
                 cwd: target.cwd!,
@@ -382,10 +393,11 @@ export function usePaginatedBranches(
                 ...(refKind === undefined ? {} : { refKind }),
                 limit: VCS_REF_LIST_LIMIT,
               },
-            }),
-          )
+            });
+            return unasked ? inBackground(target.environmentId!, page) : page;
+          })
         : [],
-    [target.environmentId, target.cwd, query, refKind, cursors],
+    [target.environmentId, target.cwd, query, refKind, cursors, unasked],
   );
   const pagesAtom = useMemo(
     () =>

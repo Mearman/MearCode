@@ -41,6 +41,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { inBackground } from "./lowData.ts";
 import { persistPullRequestStats } from "./pullRequestStatsPersistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import * as Option from "effect/Option";
@@ -1415,19 +1416,22 @@ export function createLinkedPullRequestSummaryAtomFamily<R, E>(
   const refRefreshTrigger = refRefreshTriggerFor(refreshes);
   const label = "environment-data:pull-requests:linked-summary";
   const persistence = persistQuery(PullRequestSummary);
+  const summary = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label,
+    persistence,
+    tag: WS_METHODS.pullRequestsSummary,
+    execute: (input) => routedRequest(WS_METHODS.pullRequestsSummary, input),
+    staleTimeMs: 60_000,
+    refreshIntervalMs: 60_000,
+    idleTtlMs: LINKED_PULL_REQUEST_IDLE_TTL_MS,
+    refreshTrigger: refRefreshTrigger,
+    isFinal: (value) => value.state === "merged",
+    ...(onAnswer === undefined ? {} : { onAnswer }),
+  });
   return actionPatchedQuery(
-    createEnvironmentRpcQueryAtomFamily(runtime, {
-      label,
-      persistence,
-      tag: WS_METHODS.pullRequestsSummary,
-      execute: (input) => routedRequest(WS_METHODS.pullRequestsSummary, input),
-      staleTimeMs: 60_000,
-      refreshIntervalMs: 60_000,
-      idleTtlMs: LINKED_PULL_REQUEST_IDLE_TTL_MS,
-      refreshTrigger: refRefreshTrigger,
-      isFinal: (summary) => summary.state === "merged",
-      ...(onAnswer === undefined ? {} : { onAnswer }),
-    }),
+    // Rows show it unasked, beside the snapshot that the thread list carries.
+    (target: Parameters<typeof summary>[0]) =>
+      inBackground(target.environmentId, summary(target), { settles: true }),
     {
       label,
       persistence,

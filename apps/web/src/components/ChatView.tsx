@@ -5209,6 +5209,6 @@ function preventMiddleClickPasteOutsideEditable(event: ReactMouseEvent) {
 }
 
 function PreviewSessionSync(props: { readonly threadRef: ScopedThreadRef }) {
-  usePreviewSession(props.threadRef);
+  usePreviewSession(props.threadRef, true);
   return null;
 }

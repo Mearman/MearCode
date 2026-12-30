@@ -14,6 +14,7 @@ describe("decodePreferences", () => {
     expect(DEFAULT_PREFERENCES.streamingHapticsEnabled).toBe(false);
     expect(DEFAULT_PREFERENCES.resizeImageAttachments).toBe(true);
     expect(DEFAULT_PREFERENCES.saveThreadsAhead).toBe(false);
+    expect(DEFAULT_PREFERENCES.lowDataMode).toBe("off");
     expect(decodePreferences(undefined)).toEqual(DEFAULT_PREFERENCES);
     expect(decodePreferences(JSON.stringify({})).streamingHapticsEnabled).toBe(false);
     expect(decodePreferences("{not json")).toEqual(DEFAULT_PREFERENCES);
@@ -160,6 +161,7 @@ describe("decodePreferences", () => {
       resizeImageAttachments: false,
       openThreadsAtLastUserMessage: true,
       saveThreadsAhead: true,
+      lowDataMode: "automatic",
       usageLimitsShowUsed: true,
     } as const;
     expect(decodePreferences(encodePreferences(preferences))).toEqual(preferences);

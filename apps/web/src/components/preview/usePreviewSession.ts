@@ -4,6 +4,7 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
+import { inBackground, lowDataAtom } from "@t3tools/client-runtime/state/low-data";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewEvent, PreviewListResult } from "@t3tools/contracts/preview";
@@ -108,9 +109,18 @@ export function createPreviewSessionSyncAtom<EList = unknown, EEvents = unknown>
 }
 
 const previewSessionSyncAtom = createPreviewSessionSyncAtom(previewEnvironment);
+const waitingPreviewSessionSyncAtom = createPreviewSessionSyncAtom({
+  list: (target) => inBackground(target.environmentId, previewEnvironment.list(target)),
+  events: (target) =>
+    inBackground(target.environmentId, previewEnvironment.events(target), { skipsSync: true }),
+});
 
-export function usePreviewSession(threadRef: ScopedThreadRef): void {
-  useAtomValue(previewSessionSyncAtom(scopedThreadKey(threadRef)));
+/** `unasked` is for a thread whose previews nobody opened. */
+export function usePreviewSession(threadRef: ScopedThreadRef, unasked = false): void {
+  const waits = useAtomValue(lowDataAtom(threadRef.environmentId)) && unasked;
+  useAtomValue(
+    (waits ? waitingPreviewSessionSyncAtom : previewSessionSyncAtom)(scopedThreadKey(threadRef)),
+  );
 }
 
 const inactiveAtom = Atom.make(() => undefined);

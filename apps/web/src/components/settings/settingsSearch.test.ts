@@ -97,6 +97,7 @@ describe("searchSettings", () => {
       "open-threads-at-last-user-message",
       "save-threads-ahead",
     ]);
+    expect(ids("tethering")).toEqual(["low-data-mode"]);
     expect(ids("checkouts")).toContain("project-overview");
   });
 

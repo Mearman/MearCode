@@ -1,3 +1,4 @@
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { sourceControlInstallHintText } from "@t3tools/client-runtime/contract-labels";
 import { mSource, msg, T, useGT, useMessages, Var, select } from "gt-react";
@@ -1107,19 +1108,22 @@ function CheckoutGitActionsControl({
       changesStatusRevision !== null &&
       activeEnvironmentId !== null &&
       gitCwd !== null
-      ? revisionedQuery(
-          reviewEnvironment.diffPreview({
-            environmentId: activeEnvironmentId,
-            input: {
-              cwd: gitCwd,
-              ...(changesBaseRef ? { baseRef: changesBaseRef } : {}),
-              ignoreWhitespace,
-              metadataOnly: true,
-              sourceKind: "branch-range",
-            },
-          }),
-          workspaceMutationId,
-          { detail: changesStatusRevision },
+      ? inBackground(
+          activeEnvironmentId,
+          revisionedQuery(
+            reviewEnvironment.diffPreview({
+              environmentId: activeEnvironmentId,
+              input: {
+                cwd: gitCwd,
+                ...(changesBaseRef ? { baseRef: changesBaseRef } : {}),
+                ignoreWhitespace,
+                metadataOnly: true,
+                sourceKind: "branch-range",
+              },
+            }),
+            workspaceMutationId,
+            { detail: changesStatusRevision },
+          ),
         )
       : null,
   );

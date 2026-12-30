@@ -1,12 +1,22 @@
+import { lowDataAnywhereAtom, type Metered, syncNow } from "@t3tools/client-runtime/state/low-data";
+import {
+  automaticLowDataNote,
+  LOW_DATA_DESCRIPTION,
+  LOW_DATA_MODE_LABELS,
+  LOW_DATA_MODES,
+} from "@t3tools/client-runtime/state/low-data-copy";
 import { useAtomValue } from "@effect/atom-react";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, type Msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 
 import { SUPPORTED_LOCALES, useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import { meteredAtom } from "../../state/lowData.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
 import {
   preferencesAtom,
   preferencesLoadedAtom,
@@ -202,9 +212,15 @@ const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   },
 ];
 
+const NOT_ASKED_ATOM = Atom.make<Metered>("asking");
+
 export function ChatScreen() {
   const m = useMessages();
   const preferences = useAtomValue(preferencesAtom);
+  const lowDataWaits = useAtomValue(lowDataAnywhereAtom);
+  const automaticNote = automaticLowDataNote(
+    useAtomValue(preferences.lowDataMode === "automatic" ? meteredAtom : NOT_ASKED_ATOM),
+  );
   const preferencesLoaded = useAtomValue(preferencesLoadedAtom);
   return (
     <SettingsPage>
@@ -248,6 +264,28 @@ export function ChatScreen() {
           onChange={(saveThreadsAhead) => void savePreferences({ saveThreadsAhead })}
         />
       </GroupedSection>
+      <GroupedSection title={m(msg("Low-data mode"))}>
+        {LOW_DATA_MODES.map((mode) => (
+          <ChoiceRow
+            key={mode}
+            title={m(LOW_DATA_MODE_LABELS[mode])}
+            selected={preferences.lowDataMode === mode}
+            onPress={() => void savePreferences({ lowDataMode: mode })}
+          />
+        ))}
+        {lowDataWaits ? (
+          <ActionRow
+            icon="arrow.clockwise"
+            title={m(msg("Sync now"))}
+            onPress={() => syncNow(appAtomRegistry)}
+          />
+        ) : null}
+      </GroupedSection>
+      <Note>
+        {[LOW_DATA_DESCRIPTION, ...(automaticNote === null ? [] : [automaticNote])]
+          .map((text) => m(text))
+          .join(" ")}
+      </Note>
       <GroupedSection title={m(msg("Attachments"))}>
         <ToggleRow
           title={m(msg("Resize image attachments"))}

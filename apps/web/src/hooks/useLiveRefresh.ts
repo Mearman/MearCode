@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { lowDataAnywhereAtom } from "@t3tools/client-runtime/state/low-data";
 import { useEffect, useEffectEvent, useId } from "react";
 
 export const LIVE_REFRESH_MIN_INTERVAL_MS = 10_000;
@@ -89,9 +91,10 @@ export function useLiveRefresh(
   const {
     enabled = true,
     key,
-    intervalMs = LIVE_REFRESH_INTERVAL_MS,
+    intervalMs: givenIntervalMs = LIVE_REFRESH_INTERVAL_MS,
     refreshOnShow = false,
   } = options;
+  const intervalMs = useAtomValue(lowDataAnywhereAtom) ? null : givenIntervalMs;
   const runRefresh = useEffectEvent((viewId: string, now: number) => {
     if (refresh !== null && refresh() !== false) lastRefreshedAtByView.set(viewId, now);
   });

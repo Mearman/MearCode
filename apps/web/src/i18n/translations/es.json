@@ -13402,5 +13402,13 @@
   "b04e043fafe2f780": "Sesión nueva",
   "feb1fd5956ae6e9b": "Continúa sin los mensajes anteriores. Si la envías de nuevo, fallará igual.",
   "112cff004a42bdbd": "Continúa sin los mensajes anteriores. No se eliminó nada.",
-  "2bb749f34a7bcb45": "No hay nada que compactar"
+  "2bb749f34a7bcb45": "No hay nada que compactar",
+  "c128f17a85858ee3": "Modo de datos reducidos",
+  "ea9332c4741b2afe": "Sincronizar ahora",
+  "479491b31c58c0f4": "Aplaza lo que no has pedido: guardar hilos por adelantado, actualizar y los extras alrededor de un hilo. Los hilos que abres, los mensajes, las respuestas y las preguntas en espera siempre se cargan al instante.",
+  "48eedecd72b1693c": "Automático se activa mientras la conexión de este dispositivo sea de uso medido, y para un entorno cuya conexión sea lenta.",
+  "67fedb460bd39a9f": "Automático se activa para un entorno cuya conexión sea lenta. Este dispositivo no indica si su conexión es de uso medido.",
+  "769e4c61df2e42da": "Restablecer el modo de datos reducidos al valor predeterminado",
+  "a0c3d808e99f3b1c": "Uso de datos",
+  "c14894860a3ab81c": "uso medido conexión lenta ancho de banda segundo plano sincronizar compartir internet ahorro"
 }

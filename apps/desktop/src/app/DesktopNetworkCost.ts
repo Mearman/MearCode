@@ -9,6 +9,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 export class DesktopNetworkCost extends Context.Service<
   DesktopNetworkCost,
   {
+    /** Null when the OS cannot say. */
+    readonly readMetered: () => Effect.Effect<boolean | null>;
     /** False when the OS cannot say, so background work runs as it did before. */
     readonly isMetered: () => Effect.Effect<boolean>;
   }
@@ -46,31 +48,33 @@ const make = Effect.gen(function* () {
     commandOptions,
   );
 
-  const isMetered = Effect.fn("DesktopNetworkCost.isMetered")(
+  const readMetered = Effect.fn("DesktopNetworkCost.readMetered")(
     function* () {
       if (platform === "win32") {
         const [costType, roaming, overDataLimit] = (yield* spawner.string(windowsCostQuery))
           .trim()
           .split(" ");
-        return (
-          costType === "Fixed" ||
-          costType === "Variable" ||
-          roaming === "True" ||
-          overDataLimit === "True"
-        );
+        if (costType === "Fixed" || costType === "Variable") return true;
+        if (roaming === "True" || overDataLimit === "True") return true;
+        return costType === "Unrestricted" ? false : null;
       }
       if (platform === "linux") {
         const metered = (yield* spawner.string(networkManagerMeteredQuery)).trim();
-        return metered === "u 1" || metered === "u 3";
+        return metered === "u 0" ? null : metered === "u 1" || metered === "u 3";
       }
-      return false;
+      return null;
     },
     // Windows PowerShell often needs several seconds to cold-start.
     Effect.timeout("15 seconds"),
-    Effect.orElseSucceed(() => false),
+    Effect.orElseSucceed(() => null),
   );
 
-  return DesktopNetworkCost.of({ isMetered });
+  return DesktopNetworkCost.of({
+    readMetered,
+    isMetered: Effect.fn("DesktopNetworkCost.isMetered")(function* () {
+      return (yield* readMetered()) === true;
+    }),
+  });
 });
 
 export const layer = Layer.effect(DesktopNetworkCost, make);

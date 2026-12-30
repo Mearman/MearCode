@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { inBackground, lowDataAtom } from "@t3tools/client-runtime/state/low-data";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { PREVIEW_STREAM_BASE_PATH } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { createPreviewEnvironmentAtoms } from "@t3tools/client-runtime/state/preview";
@@ -69,14 +70,16 @@ function applyEvent(current: ThreadPreviewTabs, event: PreviewEvent): ThreadPrev
 
 const PREVIEW_TABS_IDLE_TTL_MS = 5 * 60_000;
 
-const threadPreviewTabsAtom = Atom.family((threadKey: string) => {
+const makeThreadPreviewTabs = (unasked: boolean) => (threadKey: string) => {
   const ref = parseScopedThreadKey(threadKey);
   if (ref === null) return emptyTabsAtom;
-  const listAtom = previewEnvironment.list({
-    environmentId: ref.environmentId,
-    input: { threadId: ref.threadId },
-  });
-  const eventsAtom = previewEnvironment.events({ environmentId: ref.environmentId, input: {} });
+  const { environmentId, threadId } = ref;
+  const liveListAtom = previewEnvironment.list({ environmentId, input: { threadId } });
+  const liveEventsAtom = previewEnvironment.events({ environmentId, input: {} });
+  const listAtom = unasked ? inBackground(environmentId, liveListAtom) : liveListAtom;
+  const eventsAtom = unasked
+    ? inBackground(environmentId, liveEventsAtom, { skipsSync: true })
+    : liveEventsAtom;
   return Atom.make((get) => {
     let disposed = false;
     let sawLiveList = false;
@@ -134,7 +137,9 @@ const threadPreviewTabsAtom = Atom.family((threadKey: string) => {
     Atom.setIdleTTL(PREVIEW_TABS_IDLE_TTL_MS),
     Atom.withLabel(`mobile-preview-tabs:${threadKey}`),
   );
-});
+};
+const threadPreviewTabsAtom = Atom.family(makeThreadPreviewTabs(false));
+const waitingPreviewTabsAtom = Atom.family(makeThreadPreviewTabs(true));
 
 interface ServerBrowserTabs {
   readonly tabs: ReadonlyArray<PreviewSessionSnapshot>;
@@ -148,18 +153,30 @@ const sameServerBrowserTabs = (previous: ServerBrowserTabs, next: ServerBrowserT
 
 // A list or event that leaves the thread's server tabs as they were notifies no one, so the
 // thread screen does not re-render each time it reads the list again.
-export const serverBrowserTabsAtom = Atom.family((threadKey: string) =>
+const makeServerBrowserTabs = (tabsAtom: typeof threadPreviewTabsAtom) => (threadKey: string) =>
   Atom.make((get): ServerBrowserTabs => {
-    const tabs = get(threadPreviewTabsAtom(threadKey));
+    const tabs = get(tabsAtom(threadKey));
     return {
       tabs: tabs.sessions.filter((session) => session.runtime === "server"),
       loaded: tabs.listed,
     };
-  }).pipe(Atom.withEquality(sameServerBrowserTabs), Atom.setIdleTTL(1_000)),
-);
+  }).pipe(Atom.withEquality(sameServerBrowserTabs), Atom.setIdleTTL(1_000));
+export const serverBrowserTabsAtom = Atom.family(makeServerBrowserTabs(threadPreviewTabsAtom));
+const waitingServerBrowserTabsAtom = Atom.family(makeServerBrowserTabs(waitingPreviewTabsAtom));
+/** The tabs for a thread screen, which nobody opened to see them. */
+const unaskedServerBrowserTabsAtom = Atom.family((threadKey: string) => {
+  const ref = parseScopedThreadKey(threadKey);
+  return Atom.make((get) =>
+    get(
+      ref !== null && get(lowDataAtom(ref.environmentId))
+        ? waitingServerBrowserTabsAtom(threadKey)
+        : serverBrowserTabsAtom(threadKey),
+    ),
+  );
+});
 const emptyServerBrowserTabsAtom = Atom.make<ServerBrowserTabs>({ tabs: [], loaded: false });
 const serverBrowserTabCountAtom = Atom.family((threadKey: string) =>
-  Atom.make((get) => get(serverBrowserTabsAtom(threadKey)).tabs.length),
+  Atom.make((get) => get(unaskedServerBrowserTabsAtom(threadKey)).tabs.length),
 );
 const noServerBrowserTabsAtom = Atom.make(0);
 
@@ -167,10 +184,12 @@ export function useThreadServerBrowserTabs(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly enabled: boolean;
+  /** For a view that nobody opened to see the tabs. */
+  readonly unasked?: boolean;
 }): ServerBrowserTabs {
   return useAtomValue(
     input.enabled
-      ? serverBrowserTabsAtom(
+      ? (input.unasked === true ? unaskedServerBrowserTabsAtom : serverBrowserTabsAtom)(
           scopedThreadKey({ environmentId: input.environmentId, threadId: input.threadId }),
         )
       : emptyServerBrowserTabsAtom,

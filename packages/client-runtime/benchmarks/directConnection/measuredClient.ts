@@ -19,6 +19,7 @@ import { makeBackgroundActivity } from "../../src/rpc/backgroundActivity.ts";
 import { createProjectFaviconUrlAtomFamily } from "../../src/state/assets.ts";
 import { createAuthEnvironmentAtoms } from "../../src/state/auth.ts";
 import { createEnvironmentCatalogAtoms } from "../../src/state/connections.ts";
+import { createLowDataModeAtom, startLowDataMode } from "../../src/state/lowData.ts";
 import { createOlderSettledThreadAtoms } from "../../src/state/olderSettledThreads.ts";
 import { createOrchestrationEnvironmentAtoms } from "../../src/state/orchestration.ts";
 import { createPeerLinkEnvironmentAtoms } from "../../src/state/peerLinks.ts";
@@ -39,6 +40,7 @@ import { createThreadEnvironmentAtoms } from "../../src/state/threadCommands.ts"
 import { createEnvironmentThreadDetailAtoms } from "../../src/state/threadDetail.ts";
 import { createThreadFamilyAtoms } from "../../src/state/threadFamilies.ts";
 import { createEnvironmentThreadStateAtoms } from "../../src/state/threads.ts";
+import { createThreadPageSaverAtom } from "../../src/state/threadPageSaver.ts";
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "../../src/state/threadState.ts";
 import { createEnvironmentThreadShellAtoms } from "../../src/state/threadShell.ts";
 import { createVcsEnvironmentAtoms } from "../../src/state/vcs.ts";
@@ -210,8 +212,10 @@ export const startMeasuredClient = Effect.fn("DirectConnection.startMeasuredClie
     readonly slowAnswer?: Parameters<typeof makeRequestLog>[0]["slowAnswer"];
     /** Turns the flag off in each description, which a client reads as a server without it. */
     readonly withoutThreadPaging?: boolean;
+    /** Runs with low-data mode on, and with saving threads ahead on, which the mode holds back. */
+    readonly lowData?: boolean;
   }) {
-    const { screen, environments, openThread } = input;
+    const { screen, environments, openThread, lowData = false } = input;
     const { log, runtime } = yield* makeRuntime(input);
     const atoms = makeEnvironmentAtoms(runtime);
     const registry = yield* Effect.acquireRelease(
@@ -253,6 +257,30 @@ export const startMeasuredClient = Effect.fn("DirectConnection.startMeasuredClie
     );
 
     const release = [
+      startLowDataMode(
+        registry,
+        createLowDataModeAtom({
+          runtime,
+          modeAtom: Atom.make(lowData ? "on" : "off"),
+          meteredAtom: Atom.make(null),
+          presentationsAtom: atoms.presentations.presentationsAtom,
+        }),
+      ),
+      ...(lowData
+        ? [
+            registry.mount(
+              createThreadPageSaverAtom({
+                runtime,
+                threadsAtom: atoms.threadShells.liveNavigationThreadShellsAtom,
+                allThreadsAtom: atoms.threadShells.threadShellsAtom,
+                aheadAtom: Atom.make(true),
+                shellStatusAtom: atoms.shell.statusAtom,
+                requestLoadingAtom: atoms.pendingRequests.readingAtom,
+                unsentThreadsAtom: atoms.threadCommands.storedThreadKeysAtom,
+              }),
+            ),
+          ]
+        : []),
       startPendingRequestLoader({
         registry,
         threadsAtom: atoms.threadShells.threadShellsAtom,

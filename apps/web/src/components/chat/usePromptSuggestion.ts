@@ -1,3 +1,4 @@
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { useSyncExternalStore } from "react";
@@ -41,10 +42,13 @@ export function usePromptSuggestion(
   const { data } = useEnvironmentQuery(
     // A local draft has no run, and so no suggestion, until its first send.
     enabled && thread?.latestRun
-      ? orchestrationEnvironment.v2.promptSuggestion({
+      ? inBackground(
           environmentId,
-          input: { threadId: thread.id },
-        })
+          orchestrationEnvironment.v2.promptSuggestion({
+            environmentId,
+            input: { threadId: thread.id },
+          }),
+        )
       : null,
   );
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed);

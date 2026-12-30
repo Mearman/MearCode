@@ -379,6 +379,10 @@ export type HtmlPreviewWidth = typeof HtmlPreviewWidth.Type;
 export const EffortDisplay = Schema.Literals(["label", "bars"]);
 export type EffortDisplay = typeof EffortDisplay.Type;
 
+/** Whether this device holds back background work: never, always, or while its link is poor. */
+export const LowDataMode = Schema.Literals(["off", "on", "automatic"]);
+export type LowDataMode = typeof LowDataMode.Type;
+
 export const ToolCallVisibility = Schema.Literals(["showAll", "hideSuccessful", "hideAll", "zen"]);
 export type ToolCallVisibility = typeof ToolCallVisibility.Type;
 
@@ -623,6 +627,7 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   saveThreadsAhead: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  lowDataMode: LowDataMode.pipe(Schema.withDecodingDefault(Effect.succeed("off" as const))),
   screenReaderAnnouncements: ScreenReaderAnnouncements.pipe(
     Schema.withDecodingDefault(Effect.succeed("status" as const)),
   ),

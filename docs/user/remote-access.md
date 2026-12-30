@@ -69,6 +69,18 @@ A machine that is overloaded can look the same, because its replies are late too
 
 To keep recent, unread and waiting threads from every connected environment on this device before you open them, turn on **Save threads before you open them** in the chat settings. They then open at once, also on a slow connection, and stay readable when the environment is offline. This uses more data, about 32 MB an hour for each environment at most, not counting threads that just finished or wait for you. While it is off, which is the default, only threads that finish while the app is open are saved. The setting applies to this device.
 
+### Use less data
+
+On a phone hotspot, a train or any other slow or metered connection, set **Low-data mode** in the chat settings to **On**. The app then stops saving threads ahead, refreshing by itself, and loading extras such as project icons, pull request states, suggested prompts and lists of running servers. The thread list, threads you open, messages, answers and questions that wait for you load as usual.
+
+To load once what was held back, choose **Sync now** in the settings or the command palette.
+
+- **On** stays until you change it.
+- **Automatic** holds back everything while the connection of this device is metered, and otherwise only the environments whose connection is slow. It ends after two good minutes. Phones count mobile data as metered, but not a Wi-Fi network that is a hotspot. macOS and most browsers do not say whether a connection is metered, so there only slow connections count.
+- **Off** is the default.
+
+The setting applies to this device.
+
 ### Tailscale HTTPS
 
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled (on Linux, grant [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)).

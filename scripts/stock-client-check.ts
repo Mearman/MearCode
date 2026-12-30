@@ -32,7 +32,7 @@ import {
   STEP_LIMIT,
   StockCheckError,
 } from "./stock-client/servers.ts";
-import type { FeatureRun } from "./stock-client/settings.ts";
+import { valueAt, type FeatureRun } from "./stock-client/settings.ts";
 
 const PRODUCTS = ["mearcode", "stock"] as const;
 type Product = (typeof PRODUCTS)[number];
@@ -47,11 +47,16 @@ interface Run {
   readonly link: Effect.Success<ReturnType<typeof Topology.make>>["link"];
   readonly browser: Browser;
   readonly artifacts: string;
+  readonly features: FeatureRun;
 }
+
+const CLIENT_SETTINGS_KEY = "t3code:client-settings:v1";
+const encodeClientSettings = (settings: Record<string, unknown>) => JSON.stringify(settings);
+const decodeClientSettings = (stored: string | null): unknown => JSON.parse(stored ?? "{}");
 
 /** One client, served by its own server, against the other product's server. */
 const driveClient = Effect.fn("driveClient")(function* (
-  { servers, agents, link, browser, artifacts }: Run,
+  { servers, agents, link, browser, artifacts, features }: Run,
   product: Product,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -76,6 +81,17 @@ const driveClient = Effect.fn("driveClient")(function* (
     (opened) => Effect.promise(() => opened.close()),
   );
   context.setDefaultTimeout(STEP_TIMEOUT_MS);
+  const clientSettings = product === "mearcode" ? Object.entries(features.clientSettings) : [];
+  if (clientSettings.length > 0) {
+    yield* Effect.promise(() =>
+      context.addInitScript(
+        ([key, settings]) => {
+          if (localStorage.getItem(key) === null) localStorage.setItem(key, settings);
+        },
+        [CLIENT_SETTINGS_KEY, encodeClientSettings(features.clientSettings)] as const,
+      ),
+    );
+  }
   const page = yield* Effect.promise(() => context.newPage());
   const ownCode = yield* pairingCode(servers[product]);
   const otherCode = yield* pairingCode(servers[other]);
@@ -105,6 +121,14 @@ const driveClient = Effect.fn("driveClient")(function* (
           step = name;
         },
       });
+      step = "keep the client's settings";
+      const kept: unknown = decodeClientSettings(
+        await page.evaluate((key) => localStorage.getItem(key), CLIENT_SETTINGS_KEY),
+      );
+      for (const [name, value] of clientSettings) {
+        const now = valueAt(kept, [name]);
+        if (now !== value) throw new Error(`${name} is ${String(now)}, not ${String(value)}.`);
+      }
     },
     catch: (cause) =>
       new StockCheckError({
@@ -174,7 +198,7 @@ const checkWith = Effect.fn("checkWith")(function* (options: {
   const { browser, artifacts } = options;
   // Both directions finish, so that one failure does not hide what the other would have shown. One at a time: each client lists the thread that the other one works in, whose activity moves the rows.
   const [, failures] = yield* Effect.partition(PRODUCTS, (product) =>
-    driveClient({ servers, agents, link, browser, artifacts }, product),
+    driveClient({ servers, agents, link, browser, artifacts, features }, product),
   );
   if (failures.length > 0) {
     return yield* new StockCheckError({

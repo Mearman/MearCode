@@ -1,3 +1,4 @@
+import { lowDataAnywhereAtom, syncNow } from "@t3tools/client-runtime/state/low-data";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
@@ -54,6 +55,7 @@ import {
   useProjects,
   useQuietThreadShell,
 } from "../../state/entities";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { environmentPresentations } from "../../state/presentation";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -262,6 +264,7 @@ export function CommandPalette(props: {
   const activeThread = useQuietThreadShell(activeThreadRef);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const savePreferences = useAtomCommand(saveMobilePreferences);
+  const lowDataWaits = useAtomValue(lowDataAnywhereAtom);
   const boringSidebarEnabled = useAtomValue(mobilePreferencesAtom, (prefs) =>
     AsyncResult.isSuccess(prefs) ? prefs.value.boringSidebarEnabled === true : null,
   );
@@ -380,6 +383,18 @@ export function CommandPalette(props: {
         ],
         run: () => openSettings(navigation, "SettingsThreadRows"),
       },
+      ...(lowDataWaits
+        ? [
+            {
+              key: "syncNow",
+              kind: "action" as const,
+              title: gt`Sync now`,
+              detail: gt`Low-data mode`,
+              searchTerms: ["sync", "refresh", "low-data mode", "background"],
+              run: () => syncNow(appAtomRegistry),
+            },
+          ]
+        : []),
       {
         key: "environments",
         kind: "action",
@@ -599,6 +614,7 @@ export function CommandPalette(props: {
     );
     return [...actions, ...projectItems, ...threadItems];
   }, [
+    lowDataWaits,
     selectTab,
     activeThread,
     activeThreadRef,

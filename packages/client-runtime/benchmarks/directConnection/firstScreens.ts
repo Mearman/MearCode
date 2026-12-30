@@ -15,6 +15,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Option from "effect/Option";
 
 import { offersLinkedEnvironments } from "../../src/linkRequest.ts";
+import { inBackground } from "../../src/state/lowData.ts";
 import type { ConnectionLayerOptions } from "../../src/connection/layer.ts";
 import type { EnvironmentAtoms } from "./measuredClient.ts";
 
@@ -119,11 +120,13 @@ const projectClones: FirstScreen["everyEnvironment"] = (atoms, environmentId) =>
   ),
 ];
 
-const terminals = (atoms: EnvironmentAtoms, environmentId: EnvironmentId) =>
-  when(
+const terminals = (atoms: EnvironmentAtoms, environmentId: EnvironmentId, unasked: boolean) => {
+  const metadata = atoms.terminal.metadata({ environmentId, input: null });
+  return when(
     mayUse(atoms, environmentId, AuthTerminalReadScope),
-    atoms.terminal.metadata({ environmentId, input: null }),
+    unasked ? inBackground(environmentId, metadata) : metadata,
   );
+};
 
 /** Each row of web's thread list shows whether its terminals run something. The phones' do not. */
 const listedTerminals: FirstScreen["everyEnvironment"] = (atoms, environmentId) => {
@@ -131,7 +134,7 @@ const listedTerminals: FirstScreen["everyEnvironment"] = (atoms, environmentId) 
   return [
     when(
       Atom.make((get) => (get(snapshotAtom)?.threads.length ?? 0) > 0),
-      terminals(atoms, environmentId),
+      terminals(atoms, environmentId, true),
     ),
   ];
 };
@@ -145,14 +148,17 @@ const openThread: FirstScreen["openThread"] = (atoms, thread) => {
       Atom.make((get) => get(threadAtom) !== undefined),
       atoms.vcs.status({ environmentId, input: { cwd } }),
     ),
-    terminals(atoms, environmentId),
+    terminals(atoms, environmentId, false),
     when(
       Atom.make(
         (get) =>
           get(configAtom)?.settings.promptSuggestionsEnabled === true &&
           (get(threadAtom)?.latestRunId ?? null) !== null,
       ),
-      atoms.orchestration.v2.promptSuggestion({ environmentId, input: { threadId } }),
+      inBackground(
+        environmentId,
+        atoms.orchestration.v2.promptSuggestion({ environmentId, input: { threadId } }),
+      ),
     ),
   ];
 };
@@ -187,8 +193,16 @@ const browserTabs = (
   { environmentId, threadId }: ShownThread,
   ready: Atom.Atom<boolean>,
 ) => [
-  when(ready, atoms.preview.list({ environmentId, input: { threadId } })),
-  when(ready, atoms.preview.events({ environmentId, input: {} })),
+  when(
+    ready,
+    inBackground(environmentId, atoms.preview.list({ environmentId, input: { threadId } })),
+  ),
+  when(
+    ready,
+    inBackground(environmentId, atoms.preview.events({ environmentId, input: {} }), {
+      skipsSync: true,
+    }),
+  ),
 ];
 
 /** The phones read the open thread's checkout again once per connection. */
@@ -247,8 +261,14 @@ export const WEB: FirstScreen = {
         thread,
         Atom.make((get) => get(mayPreviewAtom) && get(servesBrowserAtom)),
       ),
-      when(listedAtom, atoms.preview.discoveredServers({ environmentId, input: {} })),
-      when(listedAtom, atoms.server.scheduledTasksLive({ environmentId, input: {} })),
+      when(
+        listedAtom,
+        inBackground(environmentId, atoms.preview.discoveredServers({ environmentId, input: {} })),
+      ),
+      when(
+        listedAtom,
+        inBackground(environmentId, atoms.server.scheduledTasksLive({ environmentId, input: {} })),
+      ),
       Atom.make((get) => {
         const instanceId = get(threadAtom)?.modelSelection.instanceId;
         const offered = get(atoms.server.configValueAtom(environmentId))?.providers.some(
@@ -282,8 +302,17 @@ export const MOBILE: FirstScreen = {
       ...linksAndTheme(atoms, thread),
       ...browserTabs(atoms, thread, servesBrowser(atoms, environmentId)),
       ...refreshedStatus(atoms, thread),
-      when(listedAtom, atoms.sourceControl.discovery({ environmentId, input: {} })),
-      when(listedAtom, atoms.vcs.listRefs({ environmentId, input: { cwd, limit: 100 } })),
+      when(
+        listedAtom,
+        inBackground(environmentId, atoms.sourceControl.discovery({ environmentId, input: {} })),
+      ),
+      when(
+        listedAtom,
+        inBackground(
+          environmentId,
+          atoms.vcs.listRefs({ environmentId, input: { cwd, limit: 100 } }),
+        ),
+      ),
     ];
   },
 };
@@ -301,8 +330,14 @@ export const MOBILE_NITRO: FirstScreen = {
     const connectedAtom = connected(atoms, environmentId);
     return [
       ...everyEnvironment(atoms, environmentId),
-      when(connectedAtom, atoms.server.homeWidgetsLive({ environmentId, input: {} })),
-      when(connectedAtom, atoms.server.scheduledTasksLive({ environmentId, input: {} })),
+      when(
+        connectedAtom,
+        inBackground(environmentId, atoms.server.homeWidgetsLive({ environmentId, input: {} })),
+      ),
+      when(
+        connectedAtom,
+        inBackground(environmentId, atoms.server.scheduledTasksLive({ environmentId, input: {} })),
+      ),
     ];
   },
   openThread: (atoms, thread) => [

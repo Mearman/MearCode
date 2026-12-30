@@ -1,6 +1,7 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { inBackground, lowDataAtom } from "@t3tools/client-runtime/state/low-data";
 import { waitingChangeText } from "@t3tools/client-runtime/state/outbox-notices";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
@@ -1082,6 +1083,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();
   const runningTerminalIds = useThreadRunningTerminalIds({
+    unasked: true,
     environmentId: thread.environmentId,
     threadId: thread.id,
   });
@@ -1111,12 +1113,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const gitStatus = useEnvironmentQuery(
     branchTarget === null
       ? null
-      : vcsEnvironment.branch({
-          environmentId: branchTarget.environmentId,
-          input: { cwd: branchTarget.cwd },
-        }),
+      : inBackground(
+          branchTarget.environmentId,
+          vcsEnvironment.branch({
+            environmentId: branchTarget.environmentId,
+            input: { cwd: branchTarget.cwd },
+          }),
+        ),
   );
-  useAtomMount(vcsBranchRevalidation(branchTarget));
+  const waitsForSync = useAtomValue(lowDataAtom(thread.environmentId));
+  useAtomMount(vcsBranchRevalidation(waitsForSync ? null : branchTarget));
   const visibleGitStatus = useRetainedValue(
     JSON.stringify([thread.environmentId, gitCwd]),
     gitStatus.data,
@@ -2444,12 +2450,16 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const gitStatus = useEnvironmentQuery(
     branchTarget === null
       ? null
-      : vcsEnvironment.branch({
-          environmentId: branchTarget.environmentId,
-          input: { cwd: branchTarget.cwd },
-        }),
+      : inBackground(
+          branchTarget.environmentId,
+          vcsEnvironment.branch({
+            environmentId: branchTarget.environmentId,
+            input: { cwd: branchTarget.cwd },
+          }),
+        ),
   );
-  useAtomMount(vcsBranchRevalidation(branchTarget));
+  const waitsForSync = useAtomValue(lowDataAtom(thread.environmentId));
+  useAtomMount(vcsBranchRevalidation(waitsForSync ? null : branchTarget));
   const visibleGitStatus = useRetainedValue(
     JSON.stringify([thread.environmentId, gitCwd]),
     gitStatus.data,
@@ -2474,6 +2484,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
     ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
     : thread.modelSelection.model;
   const runningTerminalIds = useThreadRunningTerminalIds({
+    unasked: true,
     environmentId: thread.environmentId,
     threadId: thread.id,
   });

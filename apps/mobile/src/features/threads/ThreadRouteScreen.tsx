@@ -793,8 +793,8 @@ function ThreadRouteContent(
     startSideChat,
     workspaceMissing: missingWorkspace !== null,
   });
-  const gitState = useSelectedThreadGitState();
-  const gitActions = useSelectedThreadGitActions();
+  const gitState = useSelectedThreadGitState(undefined, true);
+  const gitActions = useSelectedThreadGitActions(undefined, true);
   const requests = useSelectedThreadRequests();
   useThreadStatusAnnouncements({
     threadKey:

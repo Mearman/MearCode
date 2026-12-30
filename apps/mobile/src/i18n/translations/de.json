@@ -8685,5 +8685,10 @@
   "b04e043fafe2f780": "Neue Sitzung",
   "feb1fd5956ae6e9b": "Mach ohne die früheren Nachrichten weiter. Erneutes Senden schlägt genauso fehl.",
   "112cff004a42bdbd": "Mach ohne die früheren Nachrichten weiter. Es wurde nichts entfernt.",
-  "2bb749f34a7bcb45": "Nichts zu komprimieren"
+  "2bb749f34a7bcb45": "Nichts zu komprimieren",
+  "c128f17a85858ee3": "Datensparmodus",
+  "ea9332c4741b2afe": "Jetzt synchronisieren",
+  "479491b31c58c0f4": "Hält zurück, was du nicht angefordert hast: das Vorabspeichern von Threads, das Aktualisieren und das Beiwerk rund um einen Thread. Threads, die du öffnest, Nachrichten, Antworten und wartende Fragen laden immer sofort.",
+  "48eedecd72b1693c": "Automatisch ist aktiv, solange die Verbindung dieses Geräts getaktet ist, und für eine Umgebung mit langsamer Verbindung.",
+  "67fedb460bd39a9f": "Automatisch ist für eine Umgebung mit langsamer Verbindung aktiv. Dieses Gerät gibt nicht an, ob seine Verbindung getaktet ist."
 }

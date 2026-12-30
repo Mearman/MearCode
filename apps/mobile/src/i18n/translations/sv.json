@@ -8282,5 +8282,10 @@
   "b04e043fafe2f780": "Ny session",
   "feb1fd5956ae6e9b": "Fortsätt utan de tidigare meddelandena. Att skicka igen misslyckas på samma sätt.",
   "112cff004a42bdbd": "Fortsätt utan de tidigare meddelandena. Inget har tagits bort.",
-  "2bb749f34a7bcb45": "Inget att komprimera"
+  "2bb749f34a7bcb45": "Inget att komprimera",
+  "c128f17a85858ee3": "Lågdataläge",
+  "ea9332c4741b2afe": "Synkronisera nu",
+  "479491b31c58c0f4": "Håller tillbaka det du inte har bett om: att spara trådar i förväg, uppdateringar och det extra runt en tråd. Trådar du öppnar, meddelanden, svar och väntande frågor laddas alltid direkt.",
+  "48eedecd72b1693c": "Automatiskt är på medan enhetens anslutning har datapriser, och för en miljö vars anslutning är långsam.",
+  "67fedb460bd39a9f": "Automatiskt är på för en miljö vars anslutning är långsam. Enheten anger inte om dess anslutning har datapriser."
 }

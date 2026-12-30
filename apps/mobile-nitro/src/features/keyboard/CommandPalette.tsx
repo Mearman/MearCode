@@ -1,3 +1,4 @@
+import { lowDataAnywhereAtom, syncNow } from "@t3tools/client-runtime/state/low-data";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { threadCanChangeProject } from "@t3tools/client-runtime/state/peerLinks";
@@ -302,6 +303,7 @@ function OpenCommandPaletteContent() {
   const projectOrder = useAtomValue(projectOrderFamily(m));
   const insets = useSafeArea("left", "right");
   const bottomInset = useBottomInset();
+  const lowDataWaits = useAtomValue(lowDataAnywhereAtom);
   const query = useAtomValue(queryAtom);
   const now = useAtomValue(openedAtAtom);
   const activeRoute = useAtomValue(activeNavigationRouteAtom);
@@ -446,6 +448,18 @@ function OpenCommandPaletteContent() {
         ],
         run: () => openAppLink({ kind: "settings", screen: { name: "ThreadRows" } }),
       },
+      ...(lowDataWaits
+        ? [
+            {
+              key: "syncNow",
+              kind: "action" as const,
+              title: m(msg("Sync now")),
+              detail: m(msg("Low-data mode")),
+              searchTerms: ["sync", "refresh", "low-data mode", "background"],
+              run: () => syncNow(appAtomRegistry),
+            },
+          ]
+        : []),
       {
         key: "environments",
         kind: "action",
@@ -667,6 +681,7 @@ function OpenCommandPaletteContent() {
     );
     return [...actions, ...projectItems, ...threadItems];
   }, [
+    lowDataWaits,
     activeThread,
     activeThreadRef,
     boringSidebarEnabled,

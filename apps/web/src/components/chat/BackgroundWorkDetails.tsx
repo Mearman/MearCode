@@ -1,6 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
+import { lowDataAtom } from "@t3tools/client-runtime/state/low-data";
 import { commandDisplayText } from "@t3tools/client-runtime/work-log/command-label";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
@@ -191,8 +193,10 @@ export function BackgroundWorkDetailsTrigger(props: BackgroundWorkCommonProps) {
   const [outputSeenFor, setOutputSeenFor] = useState<TurnItemId | null>(null);
   // Only the output says whether a running command has printed anything, so watch it until the
   // first text arrives, then stop. A silent command sends nothing after the first frame.
+  // It may be long, so in low-data mode it waits for the person to open Details.
+  const waits = useAtomValue(lowDataAtom(props.environmentId));
   const probedItemId =
-    !open && only && !only.addsToLine && only.outputItemId !== outputSeenFor
+    !waits && !open && only && !only.addsToLine && only.outputItemId !== outputSeenFor
       ? only.outputItemId
       : undefined;
   const probe = useEnvironmentQuery<CommandOutputView, unknown>(
@@ -210,7 +214,9 @@ export function BackgroundWorkDetailsTrigger(props: BackgroundWorkCommonProps) {
     setOutputSeenFor(probedItemId);
   }
   const repeatsLine =
-    !!only && !only.addsToLine && (!only.outputItemId || only.outputItemId !== outputSeenFor);
+    !!only &&
+    !only.addsToLine &&
+    (!only.outputItemId || (!waits && only.outputItemId !== outputSeenFor));
   return (
     <InlineButton
       aria-expanded={open}

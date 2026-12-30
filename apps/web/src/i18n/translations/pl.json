@@ -14245,5 +14245,13 @@
   "b04e043fafe2f780": "Nowa sesja",
   "feb1fd5956ae6e9b": "Kontynuuj bez wcześniejszych wiadomości. Ponowne wysłanie zakończy się tak samo.",
   "112cff004a42bdbd": "Kontynuuj bez wcześniejszych wiadomości. Nic nie zostało usunięte.",
-  "2bb749f34a7bcb45": "Nie ma czego kompaktować"
+  "2bb749f34a7bcb45": "Nie ma czego kompaktować",
+  "c128f17a85858ee3": "Tryb oszczędzania danych",
+  "ea9332c4741b2afe": "Synchronizuj teraz",
+  "479491b31c58c0f4": "Wstrzymuje to, o co nie prosisz: zapisywanie wątków z wyprzedzeniem, odświeżanie i dodatki wokół wątku. Otwierane wątki, wiadomości, odpowiedzi i oczekujące pytania zawsze ładują się od razu.",
+  "48eedecd72b1693c": "Tryb automatyczny działa, gdy połączenie tego urządzenia jest taryfowe, oraz dla środowiska z wolnym połączeniem.",
+  "67fedb460bd39a9f": "Tryb automatyczny działa dla środowiska z wolnym połączeniem. To urządzenie nie podaje, czy jego połączenie jest taryfowe.",
+  "769e4c61df2e42da": "Przywróć domyślne ustawienie trybu oszczędzania danych",
+  "a0c3d808e99f3b1c": "Użycie danych",
+  "c14894860a3ab81c": "taryfowe wolne połączenie przepustowość w tle synchronizacja tethering oszczędzanie"
 }

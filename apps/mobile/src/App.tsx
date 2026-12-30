@@ -69,6 +69,7 @@ import {
   installIdleThreadPages,
   threadEnvironment,
 } from "./state/threads";
+import { installLowDataMode } from "./state/low-data";
 import { saveThreadsAheadAtom } from "./state/preferences";
 import { environmentShell, shellCachesReadAtom } from "./state/shell";
 import { OverlayPortalHost } from "./components/ui/OverlayPortal";
@@ -270,6 +271,8 @@ function installForegroundReturns(): () => void {
 }
 
 const appServiceDisposers = [
+  // First: the services after it mount what waits in low-data mode.
+  installLowDataMode(),
   installUiRuntimeMemoryWarningGc(),
   installForegroundReturns(),
   subscribeComposerDraftModelReconciliation({

@@ -1,3 +1,10 @@
+import { lowDataAnywhereAtom, type Metered, syncNow } from "@t3tools/client-runtime/state/low-data";
+import {
+  automaticLowDataNote,
+  LOW_DATA_DESCRIPTION,
+  LOW_DATA_MODE_LABELS,
+  LOW_DATA_MODES,
+} from "@t3tools/client-runtime/state/low-data-copy";
 import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { IS_FORK_PRODUCT, IS_PROVABLY_UPSTREAM_BUILD } from "@t3tools/shared/productName";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -27,6 +34,7 @@ import {
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
+  LowDataMode,
   ToolCallVisibility,
   type IdleCompactionMode,
   type SidebarProjectGroupingMode,
@@ -42,6 +50,7 @@ import { desktopDownloadPage, desktopUpdateChannelOf } from "@t3tools/shared/cli
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import { HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
@@ -100,6 +109,8 @@ import {
   usePrimaryEnvironmentId,
 } from "../../state/environments";
 import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { meteredAtom } from "../../state/lowData";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
@@ -624,6 +635,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.saveThreadsAhead !== DEFAULT_UNIFIED_SETTINGS.saveThreadsAhead
       ? [gt`Save threads before you open them`]
       : []),
+    ...(settings.lowDataMode !== DEFAULT_UNIFIED_SETTINGS.lowDataMode ? [gt`Low-data mode`] : []),
     ...(settings.screenReaderAnnouncements !== DEFAULT_UNIFIED_SETTINGS.screenReaderAnnouncements
       ? [gt`Screen reader announcements`]
       : []),
@@ -763,6 +775,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
       openThreadsAtLastUserMessage: DEFAULT_UNIFIED_SETTINGS.openThreadsAtLastUserMessage,
       saveThreadsAhead: DEFAULT_UNIFIED_SETTINGS.saveThreadsAhead,
+      lowDataMode: DEFAULT_UNIFIED_SETTINGS.lowDataMode,
       screenReaderAnnouncements: DEFAULT_UNIFIED_SETTINGS.screenReaderAnnouncements,
       screenReaderWindowTitle: DEFAULT_UNIFIED_SETTINGS.screenReaderWindowTitle,
       environmentIdentificationMode: DEFAULT_UNIFIED_SETTINGS.environmentIdentificationMode,
@@ -1708,6 +1721,10 @@ export function ChatSettingsPanel() {
         />
       </SettingsSection>
 
+      <SettingsSection id="data-use" title={gt`Data use`}>
+        <LowDataModeRow />
+      </SettingsSection>
+
       <SettingsSection id="activity" title={gt`Activity`}>
         <ToolCallVisibilityRow />
       </SettingsSection>
@@ -1720,6 +1737,8 @@ export function ChatSettingsPanel() {
   );
 }
 
+const NOT_ASKED_ATOM = Atom.make<Metered>("asking");
+
 const TOOL_CALL_VISIBILITY_LABELS: Record<ToolCallVisibility, string | Msg> = {
   showAll: msg("Show all"),
   hideSuccessful: msg("Hide successful"),
@@ -1728,6 +1747,60 @@ const TOOL_CALL_VISIBILITY_LABELS: Record<ToolCallVisibility, string | Msg> = {
 };
 
 const isToolCallVisibility = Schema.is(ToolCallVisibility);
+
+const isLowDataMode = Schema.is(LowDataMode);
+
+function LowDataModeRow() {
+  const messages = useMessages();
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const waits = useAtomValue(lowDataAnywhereAtom);
+  const isAutomatic = settings.lowDataMode === "automatic";
+  const note = automaticLowDataNote(useAtomValue(isAutomatic ? meteredAtom : NOT_ASKED_ATOM));
+  return (
+    <SettingsRow
+      {...setting("low-data-mode")}
+      description={messages(LOW_DATA_DESCRIPTION)}
+      status={note === null ? undefined : messages(note)}
+      resetAction={
+        settings.lowDataMode !== DEFAULT_UNIFIED_SETTINGS.lowDataMode ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset low-data mode to default`}
+            onClick={() => updateSettings({ lowDataMode: DEFAULT_UNIFIED_SETTINGS.lowDataMode })}
+          />
+        ) : null
+      }
+      control={
+        <>
+          {waits ? (
+            <Button size="sm" variant="outline" onClick={() => syncNow(appAtomRegistry)}>
+              {gt`Sync now`}
+            </Button>
+          ) : null}
+          <Select
+            value={settings.lowDataMode}
+            onValueChange={(value) => {
+              if (isLowDataMode(value)) updateSettings({ lowDataMode: value });
+            }}
+          >
+            <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Low-data mode`}>
+              <SelectValue>{messages(LOW_DATA_MODE_LABELS[settings.lowDataMode])}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              {LOW_DATA_MODES.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {messages(LOW_DATA_MODE_LABELS[value])}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </>
+      }
+    />
+  );
+}
 
 function ToolCallVisibilityRow() {
   const messages = useMessages();

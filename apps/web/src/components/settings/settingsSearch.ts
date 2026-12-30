@@ -625,6 +625,15 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("Opening threads"), msg("offline cache preload background data bandwidth")],
   },
   {
+    id: "low-data-mode",
+    title: msg("Low-data mode"),
+    to: "/settings/chat",
+    searchTerms: [
+      msg("Data use"),
+      msg("metered slow connection bandwidth background sync tethering saver"),
+    ],
+  },
+  {
     id: "tool-call-visibility",
     title: msg("Tool calls in chat"),
     to: "/settings/chat",

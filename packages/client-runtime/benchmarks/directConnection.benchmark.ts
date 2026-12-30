@@ -17,6 +17,7 @@ import {
   makeSkippableTime,
   TIME_SKIP,
 } from "../../../apps/server/testkit/topology/skippableTime.ts";
+import { syncNow } from "../src/state/lowData.ts";
 import * as Topology from "../../../apps/server/testkit/topology/Topology.ts";
 import {
   type AppReads,
@@ -26,6 +27,7 @@ import {
 } from "./directConnection/firstScreenReads.ts";
 import * as FirstScreens from "./directConnection/firstScreens.ts";
 import { startMeasuredClient } from "./directConnection/measuredClient.ts";
+import { type LoggedRequest, SILENT_SUBSCRIPTION } from "./directConnection/requestLog.ts";
 import {
   type ConnectBudget,
   countsOf,
@@ -59,6 +61,8 @@ const CORE_REQUESTS = new Set([
 ]);
 /** Whether a screen asked for it: HTTP requests, whose names hold a path, serve the connection. */
 const isScreenRpc = (name: string) => !name.includes("/") && !CORE_REQUESTS.has(name);
+/** Whether it fetches a page of a thread, which saving ahead does and opening one does not. */
+const isThreadPage = (name: string) => name.startsWith("GET /api/orchestration/threads/");
 
 /**
  * Exact, so that a saving is recorded like a cost: change these with the code that moves them.
@@ -163,7 +167,7 @@ const seededTopology = Effect.gen(function* () {
     conditions: LinkConditions,
     options: Pick<
       Parameters<typeof startMeasuredClient>[0],
-      "screen" | "slowAnswer" | "withoutThreadPaging"
+      "screen" | "slowAnswer" | "withoutThreadPaging" | "lowData"
     >,
   ) {
     const saved = yield* Effect.forEach(seeded, ({ environment, ...rest }) =>
@@ -218,11 +222,20 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
 
       const askedWhenIdle = yield* Effect.gen(function* () {
         const time = makeSkippableTime();
-        const idle = yield* Effect.forEach(CLIENTS, ({ name, screen }) =>
-          connect({}, { screen }).pipe(
-            Effect.provideService(Clock.Clock, clockOf(time)),
-            Effect.map(({ client }) => ({ name, client })),
-          ),
+        const idle = yield* Effect.forEach(
+          [
+            ...CLIENTS.map(({ name, screen }) => ({ name, screen, lowData: false })),
+            ...CLIENTS.map(({ name, screen }) => ({
+              name: `${name}, low-data mode`,
+              screen,
+              lowData: true,
+            })),
+          ],
+          ({ name, screen, lowData }) =>
+            connect({}, { screen, lowData }).pipe(
+              Effect.provideService(Clock.Clock, clockOf(time)),
+              Effect.map(({ client }) => ({ name, client })),
+            ),
         );
         const skipTime = Effect.gen(function* () {
           yield* Effect.forEach(Object.values(environments), (server) => server.skipTime, {
@@ -249,11 +262,21 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
             }),
           ),
         );
-        return before.map(({ requests }) =>
-          requests
-            .filter(({ name }) => isScreenRpc(name))
-            .map(({ environment, name }) => `${environment} ${name}`),
-        );
+        const after = idle.map(({ client }) => client.wire());
+        for (const { client } of idle.slice(CLIENTS.length)) syncNow(client.registry);
+        yield* skipTime;
+        const named = (requests: ReadonlyArray<LoggedRequest>) =>
+          requests.map(({ environment, name }) => `${environment} ${name}`);
+        return idle.map(({ client }, index) => {
+          const connecting = before[index]!.requests;
+          const waiting = after[index]!.requests;
+          return {
+            screen: named(connecting.filter(({ name }) => isScreenRpc(name))),
+            pages: named(connecting.filter(({ name }) => isThreadPage(name))),
+            meanwhile: named(waiting.slice(connecting.length)),
+            afterSync: named(client.log.requests().slice(waiting.length)),
+          };
+        });
       }).pipe(Effect.scoped);
 
       const [desktop] = CLIENTS;
@@ -269,21 +292,57 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("a direct conne
       );
       publish([formatConnect(older)]);
 
+      const inOrder = (requests: ReadonlyArray<string>) => [...new Set(requests)].toSorted();
+      /** What the machines are asked for when an app mounts `reads`. */
+      const sent = (reads: AppReads["firstScreen"]) =>
+        inOrder(
+          reads.flatMap(({ sends, everyMachine }) =>
+            (everyMachine ? Object.keys(environments) : [OPEN_MACHINE]).map(
+              (machine) => `${machine} ${sends}`,
+            ),
+          ),
+        );
       for (const [index, { name, budget, reads }] of CLIENTS.entries()) {
         assert.deepStrictEqual(countsOf(measured[index]!), budget, name);
         // The reads are checked against the apps' sources, so the screens have to match them.
         assert.deepStrictEqual(
-          [...new Set(askedWhenIdle[index]!)].toSorted(),
-          [
-            ...new Set(
-              reads.firstScreen.flatMap(({ sends, everyMachine }) =>
-                (everyMachine ? Object.keys(environments) : [OPEN_MACHINE]).map(
-                  (machine) => `${machine} ${sends}`,
-                ),
-              ),
-            ),
-          ].toSorted(),
+          inOrder(askedWhenIdle[index]!.screen),
+          sent(reads.firstScreen),
           name,
+        );
+
+        const lowData = askedWhenIdle[CLIENTS.length + index]!;
+        const waits = reads.firstScreen.filter((read) => read.waits !== undefined);
+        const stays = reads.firstScreen.flatMap(({ everyMachine, ...read }) =>
+          read.waits === undefined
+            ? [{ ...read, ...(everyMachine === undefined ? {} : { everyMachine }) }]
+            : read.openThreadNeedsIt === true
+              ? [read]
+              : [],
+        );
+        assert.deepStrictEqual(inOrder(lowData.screen), sent(stays), `${name}, low-data mode`);
+        assert.deepStrictEqual(lowData.pages, [], `${name} saved threads ahead`);
+        assert.deepStrictEqual(
+          inOrder(lowData.meanwhile),
+          Object.keys(environments)
+            .map((machine) => `${machine} server.reportClientActivity`)
+            .toSorted(),
+          `${name}, idle in low-data mode`,
+        );
+        // Asked to sync, it loads all that waited: what the screen left out, and the pages.
+        const synced = new Set(lowData.afterSync);
+        assert.deepStrictEqual(
+          sent(waits.filter(({ sends }) => sends !== SILENT_SUBSCRIPTION)).filter(
+            (request) => !synced.has(request) && !lowData.screen.includes(request),
+          ),
+          [],
+          `${name}, asked to sync`,
+        );
+        assert.isTrue(
+          lowData.afterSync.some((request) =>
+            isThreadPage(request.slice(request.indexOf(" ") + 1)),
+          ),
+          `${name} saved no thread when asked to sync`,
         );
       }
 

@@ -130,6 +130,13 @@ active connections stay manageable without extending the credential's lifetime.
   ever. Whether a copy is current is read from a note beside it and never from the copy, so a store
   must write both. A row that names a new run or request makes its copy old; streaming does not, or
   a thread at work would be fetched with every change.
+- Work that nobody asked for goes through
+  [`lowData.ts`](../../packages/client-runtime/src/state/lowData.ts). Gate the reader and not the
+  subscription or query it reads: the same atom also serves a view that a person opens, which must
+  load at once. Commands and the outbox never ask it. A reader that a composer needs before it can
+  send, such as a project's clone state, must not wait either.
+- Automatic low-data mode outlasts the slow label. A lost connection or a change of network drops
+  the label at once, and the work let through by that would land on the same poor link.
 - The transfer budget counts decompressed bytes, because a browser does not say what the link
   carried. That is never less than what it did.
 - Attachment bytes travel on their own HTTP request, so a running upload must outlive a lost socket:

@@ -11,6 +11,7 @@ import { AuthTerminalReadScope, AuthTerminalOperateScope } from "@t3tools/contra
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { TerminalAttachInput, type TerminalSummary } from "@t3tools/contracts/terminal";
 
+import { inBackground } from "@t3tools/client-runtime/state/low-data";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -204,15 +205,20 @@ const decodeKnownSessionsKey = Schema.decodeUnknownOption(
 );
 
 // Derived per thread, so a terminal update elsewhere in the environment notifies no one here.
-const knownTerminalSessionsFamily = Atom.family((key: string) => {
-  const [environmentId, threadId] = Option.getOrThrow(decodeKnownSessionsKey(key));
-  return Atom.make((get) => {
-    const metadata = get(terminalEnvironment.metadata({ environmentId, input: null }));
-    return metadata._tag === "Success"
-      ? selectKnownTerminalSessions(metadata.value, environmentId, threadId)
-      : null;
-  }).pipe(Atom.withLabel(`web-known-terminal-sessions:${key}`));
-});
+const makeKnownTerminalSessionsFamily = (unasked: boolean) =>
+  Atom.family((key: string) => {
+    const [environmentId, threadId] = Option.getOrThrow(decodeKnownSessionsKey(key));
+    const metadataAtom = terminalEnvironment.metadata({ environmentId, input: null });
+    const readAtom = unasked ? inBackground(environmentId, metadataAtom) : metadataAtom;
+    return Atom.make((get) => {
+      const metadata = get(readAtom);
+      return metadata._tag === "Success"
+        ? selectKnownTerminalSessions(metadata.value, environmentId, threadId)
+        : null;
+    }).pipe(Atom.withLabel(`web-known-terminal-sessions:${key}`));
+  });
+const knownTerminalSessionsFamily = makeKnownTerminalSessionsFamily(false);
+const listedTerminalSessionsFamily = makeKnownTerminalSessionsFamily(true);
 
 export function knownTerminalSessionsAtom(
   environmentId: EnvironmentId,
@@ -272,12 +278,16 @@ const EMPTY_RUNNING_TERMINAL_IDS: ReadonlyArray<string> = [];
 export function useThreadRunningTerminalIds(input: {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | null;
+  /** For a row of a list, which shows them beside a thread that nobody opened. */
+  readonly unasked?: boolean;
 }): ReadonlyArray<string> {
   const canRead = useEnvironmentScope(input.environmentId, AuthTerminalReadScope);
   const encoded = useAtomValue(
     input.environmentId === null || !canRead
       ? NO_KNOWN_TERMINAL_SESSIONS_ATOM
-      : knownTerminalSessionsAtom(input.environmentId, input.threadId),
+      : input.unasked === true
+        ? listedTerminalSessionsFamily(JSON.stringify([input.environmentId, input.threadId]))
+        : knownTerminalSessionsAtom(input.environmentId, input.threadId),
     (sessions) => {
       const ids = selectRunningSubprocessTerminalIds(sessions ?? []);
       return ids.length === 0 ? "" : JSON.stringify(ids);
@@ -291,7 +301,9 @@ export function useThreadRunningTerminalIds(input: {
 // A string so status updates that keep every label notify no one.
 const terminalLabelsFamily = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
-    const metadata = get(terminalEnvironment.metadata({ environmentId, input: null }));
+    const metadata = get(
+      inBackground(environmentId, terminalEnvironment.metadata({ environmentId, input: null })),
+    );
     if (metadata._tag !== "Success") return "[]";
     return JSON.stringify(
       Array.from(terminalMetadataIndex(metadata.value).byThreadId, ([threadId, summaries]) => [

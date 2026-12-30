@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { lowDataAtom } from "@t3tools/client-runtime/state/low-data";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
@@ -78,7 +79,9 @@ const refreshableEnvironmentsAtom = Atom.make((get) =>
   [...get(environmentPresentations.presentationsAtom)]
     .filter(
       ([environmentId, presentation]) =>
-        presentation.connection.phase === "connected" && get(shellSettledAtom(environmentId)),
+        presentation.connection.phase === "connected" &&
+        get(shellSettledAtom(environmentId)) &&
+        !get(lowDataAtom(environmentId)),
     )
     .map(([environmentId]) => environmentId),
 );

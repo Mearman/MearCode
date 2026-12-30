@@ -28,6 +28,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { ProjectFaviconCache, ProjectFaviconTarget } from "../projectFaviconCache.ts";
 import * as AssetUrlMinter from "./assetUrlMinter.ts";
 import { resolveAssetUrl } from "./assetUrlMinter.ts";
+import { inBackground } from "./lowData.ts";
 import * as ProjectFaviconUrls from "./projectFaviconUrls.ts";
 import { createEnvironmentQueryAtomFamily, createRuntimeCommand } from "./runtime.ts";
 
@@ -321,6 +322,8 @@ export function createAssetEnvironmentAtoms<R, E>(
     staleTimeMs: ASSET_URL_REFRESH_INTERVAL_MS,
     idleTtlMs: ASSET_URL_IDLE_TTL_MS,
     refreshIntervalMs: ASSET_URL_REFRESH_INTERVAL_MS,
+    // A shown image or video stops loading once its URL has expired.
+    refreshesInLowData: true,
     refreshTrigger: ({ input }) =>
       input.resource._tag === "media-file" ? localMediaEnvironment : undefined,
   });
@@ -371,11 +374,13 @@ export function createProjectFaviconUrlAtomFamily<R, E>(input: {
   const family = Atom.family((key: string) => {
     const [environmentId, cwd, path] = decodeKey(JSON.parse(key));
     const target = { environmentId, cwd, faviconPath: path };
-    const urlResult = runtime.atom(
-      Stream.unwrap(
-        Effect.map(ProjectFaviconUrls.ProjectFaviconUrls, (urls) => urls.changes(target)),
+    const urlResult = inBackground(
+      environmentId,
+      runtime.atom(
+        Stream.unwrap(
+          Effect.map(ProjectFaviconUrls.ProjectFaviconUrls, (urls) => urls.changes(target)),
+        ),
       ),
-      { initialValue: null },
     );
     // A cloned project exists before its files do, and the server reports its
     // icon missing until the clone lands. Ask again whenever the clone's phase

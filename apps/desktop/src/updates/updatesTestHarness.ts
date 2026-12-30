@@ -348,6 +348,9 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
         isMetered: Effect.fn("DesktopNetworkCost.isMetered")(function* () {
           return yield* Effect.succeed(options.metered === true);
         }),
+        readMetered: Effect.fn("DesktopNetworkCost.readMetered")(function* () {
+          return yield* Effect.succeed(options.metered ?? null);
+        }),
       }),
     ),
     Layer.provideMerge(layerUpdater),

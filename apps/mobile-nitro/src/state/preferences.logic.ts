@@ -15,7 +15,11 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueInvolvement, IssueListSort, IssueListState } from "@t3tools/contracts/issue";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
-import { SidebarProjectGroupingMode, ToolCallVisibility } from "@t3tools/contracts/settings";
+import {
+  LowDataMode,
+  SidebarProjectGroupingMode,
+  ToolCallVisibility,
+} from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { MOBILE_THEME_IDS, type MobileThemeId } from "@t3tools/shared/mobileTheme";
@@ -237,6 +241,8 @@ const NavigationTabSchema = Schema.Literals(NAVIGATION_TAB_ORDER);
 
 const ThreadRowLayoutSchema = Schema.Record(Schema.String, Schema.Array(Schema.String));
 
+const isLowDataMode = Schema.is(LowDataMode);
+
 const Preferences = Schema.Struct({
   /** The client `language` setting: a locale code or "system", as apps/mobile saves it. */
   language: Schema.String,
@@ -317,6 +323,7 @@ const Preferences = Schema.Struct({
   /** Open a thread at its last user message instead of its end. */
   openThreadsAtLastUserMessage: Schema.Boolean,
   saveThreadsAhead: Schema.Boolean,
+  lowDataMode: LowDataMode,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
 });
@@ -382,6 +389,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   saveThreadsAhead: false,
+  lowDataMode: "off",
   usageLimitsShowUsed: false,
 };
 
@@ -655,6 +663,9 @@ export function decodePreferences(raw: string | undefined): Preferences {
       DEFAULT_PREFERENCES.resizeImageAttachments,
     ),
     saveThreadsAhead: boolOr(record.saveThreadsAhead, DEFAULT_PREFERENCES.saveThreadsAhead),
+    lowDataMode: isLowDataMode(record.lowDataMode)
+      ? record.lowDataMode
+      : DEFAULT_PREFERENCES.lowDataMode,
     openThreadsAtLastUserMessage: boolOr(
       record.openThreadsAtLastUserMessage,
       DEFAULT_PREFERENCES.openThreadsAtLastUserMessage,

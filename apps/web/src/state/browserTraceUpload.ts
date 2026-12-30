@@ -1,3 +1,4 @@
+import { lowDataAtom } from "@t3tools/client-runtime/state/low-data";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Option from "effect/Option";
@@ -19,7 +20,7 @@ const legacyPolicy = { gzip: false, sampleRoutineSpans: false };
 
 export const browserTraceUploadAtom = Atom.make((get) => {
   const id = get(primaryEnvironmentIdAtom);
-  if (id === null || get(syncingViews) > 0) return null;
+  if (id === null || get(syncingViews) > 0 || get(lowDataAtom(id))) return null;
   const connection = AsyncResult.getOrElse(get(environmentCatalog.stateAtom(id)), () => null);
   if (connection?.phase !== "connected") return null;
   const config = get(environmentSession.initialConfigValueAtom(id));

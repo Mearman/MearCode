@@ -1,7 +1,15 @@
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAtomValue } from "@effect/atom-react";
+import { lowDataAnywhereAtom, type Metered, syncNow } from "@t3tools/client-runtime/state/low-data";
+import {
+  automaticLowDataNote,
+  LOW_DATA_DESCRIPTION,
+  LOW_DATA_MODE_LABELS,
+  LOW_DATA_MODES,
+} from "@t3tools/client-runtime/state/low-data-copy";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -14,9 +22,14 @@ import {
 } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { meteredAtom } from "../../state/low-data";
+import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
+
+const NOT_ASKED_ATOM = Atom.make<Metered>("asking");
 
 const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   readonly behavior: FollowUpBehavior;
@@ -54,6 +67,13 @@ export function SettingsFollowUpRouteScreen() {
   const saveThreadsAhead = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value.saveThreadsAhead === true
     : false;
+  const lowDataMode = AsyncResult.isSuccess(preferencesResult)
+    ? (preferencesResult.value.lowDataMode ?? "off")
+    : null;
+  const lowDataWaits = useAtomValue(lowDataAnywhereAtom);
+  const automaticNote = automaticLowDataNote(
+    useAtomValue(lowDataMode === "automatic" ? meteredAtom : NOT_ASKED_ATOM),
+  );
   const resizeImageAttachments = AsyncResult.isSuccess(preferencesResult)
     ? resizeImageAttachmentsFromPreferences(preferencesResult.value)
     : true;
@@ -110,6 +130,33 @@ export function SettingsFollowUpRouteScreen() {
           }}
         />
       </SettingsSection>
+      <View className="gap-3">
+        <SettingsSection title={gt`Low-data mode`}>
+          {LOW_DATA_MODES.map((mode, index) => (
+            <SettingsChoiceRow
+              key={mode}
+              label={m(LOW_DATA_MODE_LABELS[mode])}
+              selected={lowDataMode === mode}
+              separated={index > 0}
+              disabled={!preferencesReady}
+              onPress={() => {
+                void savePreferences({ lowDataMode: mode });
+              }}
+            />
+          ))}
+          {lowDataMode !== null && lowDataWaits ? (
+            <SettingsRow
+              icon="arrow.clockwise"
+              label={gt`Sync now`}
+              onPress={() => syncNow(appAtomRegistry)}
+            />
+          ) : null}
+        </SettingsSection>
+        <Text className="px-2 text-sm text-foreground-muted">
+          {m(LOW_DATA_DESCRIPTION)}
+          {automaticNote === null ? null : ` ${m(automaticNote)}`}
+        </Text>
+      </View>
       <SettingsSection title={gt`Attachments`}>
         <SettingsSwitchRow
           label={gt`Resize image attachments`}
