@@ -4254,7 +4254,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const reportLostWork = Effect.fnUntraced(function* () {
           const context = yield* Ref.get(activeTurn);
           for (const thread of (yield* Ref.get(providerThreadByNativeSessionId)).values()) {
-            if (thread.ownerNodeId !== null) continue;
             const tasks = [...(thread.pendingBackgroundTasks ?? [])];
             if (context?.input.providerThread.id === thread.id) {
               for (const { task } of context.subagents.values()) {
