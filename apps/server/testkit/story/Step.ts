@@ -100,7 +100,7 @@ export type Step =
   | { readonly _tag: "UpdateSettings"; readonly patch: ServerSettingsPatch }
   | {
       readonly _tag: "FailWrites";
-      readonly failing: boolean;
+      readonly failing: boolean | "refused";
       readonly effectType?: OrchestrationEffectRequestV2["type"];
     }
   | { readonly _tag: "ChangeMode"; readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode }
@@ -276,11 +276,11 @@ export const backUpDatabase = (): Step => ({ _tag: "BackUpDatabase" });
 export const restoreDatabase = (): Step => ({ _tag: "RestoreDatabase" });
 
 /**
- * While `failing`, every event write fails with SQLITE_FULL or, with `effectType`, every attempt to
- * queue an effect of that type is refused.
+ * While `failing`, every event write fails with SQLITE_FULL, with a constraint when "refused" or,
+ * with `effectType`, every attempt to queue an effect of that type is refused.
  */
 export const failWrites = (
-  failing: boolean,
+  failing: boolean | "refused",
   effectType?: OrchestrationEffectRequestV2["type"],
 ): Step => ({ _tag: "FailWrites", failing, ...(effectType === undefined ? {} : { effectType }) });
 

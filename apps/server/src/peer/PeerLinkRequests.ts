@@ -4,6 +4,7 @@
  * `PeerLinks.link`, never into the transcript or the agent's context. Asking does not wait
  * (provider CLIs abandon a long tool call): the answer reaches the agent as a notification.
  */
+import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import {
   CommandId,
   MessageId,
@@ -36,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
+import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -60,6 +62,17 @@ type LinkRequestOutcome = Pick<
   LinkRequestItem,
   "linkStatus" | "linkedEnvironmentId" | "linkedLabel" | "linkedAccess" | "failure"
 >;
+
+/**
+ * Whether a link already allows the access an agent asks for, so a card would change nothing. Reads
+ * the recorded level, which is what linking again replaces; a policy here lowers a new link too.
+ */
+const grantsRequestedAccess = (link: PeerLink, requested: AuthMcpClientAccess | undefined) =>
+  requested === undefined ||
+  requested === "read-only" ||
+  (link.access !== "read-only" &&
+    // oxlint-disable-next-line t3code/no-raw-link-level -- linking again replaces the recorded level.
+    runtimeModeRank(requested) <= runtimeModeRank(link.access));
 
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : typeof error === "string" ? error : "unknown error";
@@ -215,7 +228,8 @@ const make = Effect.gen(function* () {
             "Pass either environmentId or url, not both. Pass neither to let the user pick the machine.",
         });
       }
-      // A machine already linked needs no card: the agent can use it now.
+      // A machine already linked needs no card, unless the agent asks for more access than the
+      // link has: then the card asks the user, and linking again replaces the link.
       if (input.environmentId !== undefined) {
         const linked = yield* usableLink(input.environmentId).pipe(
           Effect.mapError(
@@ -223,7 +237,7 @@ const make = Effect.gen(function* () {
               new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
           ),
         );
-        if (Option.isSome(linked)) {
+        if (Option.isSome(linked) && grantsRequestedAccess(linked.value, input.requestedAccess)) {
           if (input.clientRequestId !== undefined) {
             yield* closeAsLinked(
               threadId,

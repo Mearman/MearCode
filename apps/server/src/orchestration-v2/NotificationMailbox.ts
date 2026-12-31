@@ -10,6 +10,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 
+import { openQuestionsOpening, openQuestionsText } from "../peer/remoteQuestion.ts";
 import { quoteSlashCommands } from "./ContextHandoffDelivery.ts";
 
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
@@ -30,7 +31,7 @@ export function delegatedCompletionWakeDetail(
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ): string {
   let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
-  return taskIds
+  const results = taskIds
     .map((taskId) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
       // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
@@ -51,6 +52,7 @@ export function delegatedCompletionWakeDetail(
       return `${label}. Use task_status with taskId ${taskId} to read the result.`;
     })
     .join("\n\n");
+  return openQuestionsText(tasks.filter((task) => taskIds.includes(task.id))) + results;
 }
 
 export function delegatedCompletionText(taskIds: ReadonlyArray<string>): string {
@@ -97,7 +99,12 @@ export function withMessageReferences<Message extends PromptMessage>(
 ): Message {
   if (session.prefersMessageReferences !== true) return message;
   if ("delegatedCompletion" in message && message.delegatedCompletion !== undefined) {
-    return { ...message, text: delegatedCompletionText(message.delegatedCompletion.taskIds) };
+    return {
+      ...message,
+      text:
+        openQuestionsOpening(message.text) +
+        delegatedCompletionText(message.delegatedCompletion.taskIds),
+    };
   }
   if (!isThreadMessage(message, opensThread)) return message;
   const text = threadMessageReference(message);
@@ -133,6 +140,14 @@ export function isUnreadSteer(item: OrchestrationV2TurnItem) {
   );
 }
 
+/** A question notice shares the source kind, but only it reports `updated`. */
+export function isDelegatedResultItem(item: OrchestrationV2TurnItem) {
+  return (
+    item.type === "notification" &&
+    item.source.kind === "delegated_task" &&
+    item.outcome !== "updated"
+  );
+}
 /** Acceptance and receipts cannot commit atomically; reuse message ids for at-least-once delivery. */
 export function isUndeliveredMailboxSteer(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,

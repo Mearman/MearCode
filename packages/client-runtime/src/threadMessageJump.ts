@@ -6,6 +6,7 @@ import {
   messageFoldRunId,
   threadFeedEntryMatchesSource,
   type ThreadFeedEntry,
+  type ThreadFeedFoldDisplay,
   type ThreadFeedLatestRun,
 } from "./work-log/threadFeed.ts";
 
@@ -56,8 +57,10 @@ export function threadMessageJumpStep(input: {
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly presented: ReadonlyArray<ThreadFeedEntry>;
   readonly latestRun: ThreadFeedLatestRun | null;
+  /** The settings `presented` was built with. */
+  readonly display: ThreadFeedFoldDisplay;
 }) {
-  const { sourceId, feed, presented, latestRun } = input;
+  const { sourceId, feed, presented, latestRun, display } = input;
   // The jump would end on a row the thread's detail is about to replace.
   if (provisionalFeedMessageId(feed) === sourceId) return { _tag: "load" } as const;
   const entry = presented.find((row) => threadFeedEntryMatchesSource(row, sourceId));
@@ -65,7 +68,7 @@ export function threadMessageJumpStep(input: {
   if (!feed.some((row) => threadFeedEntryMatchesSource(row, sourceId))) {
     return { _tag: "load" } as const;
   }
-  const runId = messageFoldRunId(feed, sourceId, presented, latestRun);
+  const runId = messageFoldRunId(feed, sourceId, presented, latestRun, display);
   const fold = presented.find(
     (row): row is Extract<ThreadFeedEntry, { type: "run-fold" }> =>
       row.type === "run-fold" && row.runId === runId && !row.expanded,

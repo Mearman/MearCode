@@ -199,6 +199,8 @@ export interface OpenHarnessOptions {
 }
 
 export interface StartTurnOptions {
+  /** The thread as the server stored it, when that is behind the adapter's latest event. */
+  readonly providerThread?: OrchestrationV2ProviderThread;
   readonly runId?: RunId;
   readonly attemptId?: RunAttemptId;
   readonly rootNodeId?: NodeId;
@@ -216,6 +218,7 @@ export interface StartTurnOptions {
   readonly inlineContextLength?: number;
   readonly onPromptOffer?: ProviderAdapter.ProviderAdapterTurnInput["onPromptOffer"];
   readonly onStartRefused?: ProviderAdapter.ProviderAdapterTurnInput["onStartRefused"];
+  readonly bareCommand?: ProviderAdapter.ProviderAdapterTurnInput["bareCommand"];
   readonly nativeThreadHasTurns?: boolean;
   readonly restartContinuationOfRunId?: RunId;
   readonly carriedSteerMessageIds?: ReadonlyArray<MessageId>;
@@ -725,7 +728,7 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
         readonly runOrdinal: number;
         readonly providerTurnOrdinal: number;
       } => {
-        const latest = refreshProviderThread();
+        const latest = turnOptions.providerThread ?? refreshProviderThread();
         const ordinal = turnOptions.runOrdinal ?? ++ordinalCounter;
         if (ordinal > ordinalCounter) {
           ordinalCounter = ordinal;
@@ -778,6 +781,9 @@ export const open = Effect.fn("AdapterHarness.open")(function* (
           ...(turnOptions.onStartRefused === undefined
             ? {}
             : { onStartRefused: turnOptions.onStartRefused }),
+          ...(turnOptions.bareCommand === undefined
+            ? {}
+            : { bareCommand: turnOptions.bareCommand }),
           ...(turnOptions.nativeThreadHasTurns === undefined
             ? {}
             : { nativeThreadHasTurns: turnOptions.nativeThreadHasTurns }),

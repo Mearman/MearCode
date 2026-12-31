@@ -40,11 +40,14 @@ const shippedText = (text: string) =>
 const readShippedText = (path: string | URL) => shippedText(NodeFS.readFileSync(path, "utf8"));
 
 const sourceDir = NodePath.join(import.meta.dirname, "src");
-const serverAssets = Object.fromEntries(
-  NodeFS.globSync("**/*.raw.{html,js,mjs,cjs}", { cwd: sourceDir })
-    .sort()
-    .map((file) => [file.replaceAll("\\", "/"), readShippedText(NodePath.join(sourceDir, file))]),
-);
+// Vitest also loads this config. Walking src here makes every cached test task
+// depend on unrelated files. Read the embedded assets only when packing the CLI.
+const readServerAssets = () =>
+  Object.fromEntries(
+    NodeFS.globSync("**/*.raw.{html,js,mjs,cjs}", { cwd: sourceDir })
+      .sort()
+      .map((file) => [file.replaceAll("\\", "/"), readShippedText(NodePath.join(sourceDir, file))]),
+  );
 
 const serverManifestPath = NodePath.join(import.meta.dirname, "package.json");
 // The desktop packager passes APP_VERSION; it can equal the manifest at a commit tagged otherwise.
@@ -216,12 +219,16 @@ export default mergeConfig(
         js: "#!/usr/bin/env node\n",
       },
       define: {
-        __T3CODE_SERVER_ASSETS__: JSON.stringify(serverAssets),
-        __T3CODE_PI_MCP_EXTENSION__: JSON.stringify(
-          readShippedText(
-            new URL("../../packages/provider-pi/src/server/mcpExtension.ts", import.meta.url),
-          ),
-        ),
+        get __T3CODE_SERVER_ASSETS__() {
+          return JSON.stringify(readServerAssets());
+        },
+        get __T3CODE_PI_MCP_EXTENSION__() {
+          return JSON.stringify(
+            readShippedText(
+              new URL("../../packages/provider-pi/src/server/mcpExtension.ts", import.meta.url),
+            ),
+          );
+        },
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
         ...releaseRepositoryDefine(repoEnv),

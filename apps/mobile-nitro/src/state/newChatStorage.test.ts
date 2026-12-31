@@ -8,7 +8,7 @@ import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-import { cacheOutboxFiles } from "./commandOutboxFiles.ts";
+import { documentOutboxFiles } from "./commandOutboxFiles.ts";
 import { canReadNewChat, createNewChatStorage } from "./newChatStorage.ts";
 
 const OLD_FILE = "thread-outbox.json";
@@ -17,9 +17,10 @@ const OLD_FILE = "thread-outbox.json";
 const device = (stored: Record<string, string>) => {
   const disk = new Map(Object.entries(stored));
   const failing = new Set<"write" | "remove">();
-  const files = cacheOutboxFiles(() => ({
+  const files = documentOutboxFiles(() => ({
     readCacheFile: async (name) => disk.get(name),
-    writeCacheFile: async (name, text) => {
+    readDocumentFile: async (name) => disk.get(name),
+    writeDocumentFile: async (name, text) => {
       if (failing.has("write")) throw new Error("disk full");
       disk.set(name, text);
     },
@@ -32,10 +33,7 @@ const device = (stored: Record<string, string>) => {
     disk,
     failing,
     start: () => {
-      const store = makeCommandOutboxStore(
-        fileCommandOutboxStorage(files, "may-be-removed"),
-        canReadNewChat,
-      );
+      const store = makeCommandOutboxStore(fileCommandOutboxStorage(files, "kept"), canReadNewChat);
       return { store, chats: createNewChatStorage(store, files) };
     },
   };

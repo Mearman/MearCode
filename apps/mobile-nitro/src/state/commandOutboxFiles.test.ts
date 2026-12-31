@@ -2,13 +2,14 @@ import { fileCommandOutboxStorage, makeCommandOutboxStore } from "@t3tools/clien
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { cacheOutboxFiles } from "./commandOutboxFiles.ts";
+import { documentOutboxFiles } from "./commandOutboxFiles.ts";
 
 const LEGACY = "thread-triage-outbox.json";
 
 it.effect("moves what the version before stored into its own file", () =>
   Effect.gen(function* () {
     const disk = new Map<string, string>();
+    const documents = new Map<string, string>();
     disk.set(
       LEGACY,
       JSON.stringify({
@@ -25,18 +26,34 @@ it.effect("moves what the version before stored into its own file", () =>
         ],
       }),
     );
-    const files = cacheOutboxFiles(() => ({
+    const files = documentOutboxFiles(() => ({
       readCacheFile: async (name) => disk.get(name),
-      writeCacheFile: async (name, text) => {
-        disk.set(name, text);
+      readDocumentFile: async (name) => documents.get(name),
+      writeDocumentFile: async (name, text) => {
+        documents.set(name, text);
       },
       removeCacheFiles: async (name) => {
         disk.delete(name);
       },
     }));
-    const store = makeCommandOutboxStore(fileCommandOutboxStorage(files, "may-be-removed"));
+    const store = makeCommandOutboxStore(fileCommandOutboxStorage(files, "kept"));
     const { entries } = yield* store.update((stored) => stored);
     expect(entries).toMatchObject([{ commandId: "settle", state: "waiting" }]);
-    expect([...disk.keys()]).toEqual(["command-outbox.json"]);
+    expect([...documents.keys()]).toEqual(["command-outbox.json"]);
+    expect(disk.size).toBe(0);
   }),
 );
+
+it("moves the outbox that an earlier version kept in the cache", async () => {
+  const cache = new Map([["command-outbox.json", "saved"]]);
+  const documents = new Map<string, string>();
+  const files = documentOutboxFiles(() => ({
+    readCacheFile: async (name) => cache.get(name),
+    readDocumentFile: async (name) => documents.get(name),
+    writeDocumentFile: async (name, text) => void documents.set(name, text),
+    removeCacheFiles: async (name) => void cache.delete(name),
+  }));
+  expect(await files.read("command-outbox.json")).toBe("saved");
+  expect([...documents]).toEqual([["command-outbox.json", "saved"]]);
+  expect(cache.size).toBe(0);
+});

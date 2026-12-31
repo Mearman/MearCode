@@ -25,6 +25,7 @@ export function decide(
     stock_decode: boolean;
     stock_clients: boolean;
     stock_links: boolean;
+    ghostty: boolean;
     mobile_native: boolean;
     mobile_bundle: boolean;
   };

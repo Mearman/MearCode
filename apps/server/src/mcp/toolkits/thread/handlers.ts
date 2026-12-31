@@ -2,6 +2,7 @@ import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
 import {
   type CommandId,
+  MessageId,
   type RuntimeRequestId,
   type RunId,
   ThreadId,
@@ -44,6 +45,7 @@ import {
 } from "../../threadQueue.ts";
 import { readPendingRequests } from "../../../orchestration-v2/PendingRequestsRead.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -476,15 +478,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           Effect.gen(function* () {
             const requestId = yield* required(input.requestId, "requestId");
             const answers = yield* required(input.answers, "answers");
-            const answeredBy = McpInvocationContext.callerThread(
-              yield* McpInvocationContext.McpInvocationContext,
-            );
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const answeredBy = McpInvocationContext.callerThread(scope);
             const { threads, projection, item } = yield* readQuestion({
               threadId: input.threadId,
               requestId,
             });
             const questionIds = new Set(item.questions.map((question) => question.id));
-            const result = yield* threads
+            const { sequence, storedEvents } = yield* threads
               .dispatch({
                 type: "runtime-request.respond",
                 threadId: projection.thread.id,
@@ -496,7 +497,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 ...(answeredBy === undefined ? {} : { answeredBy }),
               })
               .pipe(Effect.mapError(dispatchFailure));
-            return { sequence: result.sequence };
+            if (scope.client?.linked !== true) return { sequence };
+            const events = storedEvents.map(({ event }) => event);
+            const run = events.find((event) => event.type === "run.created")?.payload;
+            const message = events
+              .filter((event) => event.type === "message.updated")
+              .find(({ payload }) => payload.id === run?.userMessageId)?.payload;
+            if (run === undefined || message === undefined) return { sequence };
+            return {
+              sequence,
+              started: { runId: run.id, status: run.status, message: message.text },
+            };
           }),
         ),
         McpToolAccess.recordsForCaller((input) =>
@@ -516,7 +527,32 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     ),
     (input, environmentId, answered) =>
       Effect.gen(function* () {
-        if (input.action !== "relay") return answered;
+        if (input.action !== "relay") {
+          // The answer started its run on the other machine. Only this side can record it as a task.
+          if (
+            !("started" in answered) ||
+            answered.started === undefined ||
+            input.threadId === undefined ||
+            input.requestId === undefined
+          )
+            return answered;
+          const { runId, status, message } = answered.started;
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const remote = yield* RemoteDelegation.RemoteDelegation;
+          const { taskId } = yield* remote.followUp(
+            scope,
+            environmentId,
+            { message, answeredRequestId: input.requestId },
+            {
+              threadId: input.threadId,
+              messageId: MessageId.make(`async-answer:${input.requestId}`),
+              runId,
+              status,
+              delivery: status === "queued" ? "queued" : "started",
+            },
+          );
+          return { sequence: answered.sequence, ...(taskId === undefined ? {} : { taskId }) };
+        }
         const threadId = yield* required(input.threadId, "threadId");
         const requestId = yield* required(input.requestId, "requestId");
         const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -578,6 +614,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           return base === undefined ? [] : [{ ...base, ...queueEntryDetails(entry) }];
         };
         if (input.action === "list") {
+          const active = projection.runs.find((run) => run.status === "running");
           const cursor = offsetOf(input.cursor);
           const end = cursor + (input.limit ?? 20);
           const shell = yield* threads
@@ -595,6 +632,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           });
           return {
             ...(hold === null ? {} : { hold: queueHoldDetails(hold) }),
+            ...(active?.activeAttemptId
+              ? { targetRunId: active.id, restartForSkillAttemptId: active.activeAttemptId }
+              : {}),
             items: entries.slice(cursor, end).flatMap((entry) => detailed(entry, 1000)),
             nextCursor: end < entries.length ? end : null,
           };
@@ -636,7 +676,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   : dispatchFailure(error),
               ),
             );
-            const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+            const result = yield* threads
+              .dispatch({ ...command, keepContextLinks: true })
+              .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence };
           }
           case "reorder": {
@@ -649,7 +691,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             }));
           }
           case "promote_to_steer": {
-            const { targetRunId } = input;
+            const { restartForSkillAttemptId } = input;
+            const targetRunId =
+              restartForSkillAttemptId === undefined
+                ? input.targetRunId
+                : yield* required(input.targetRunId, "targetRunId");
             if (targetRunId === undefined) {
               const { threads, projection } = yield* readThread(input.threadId);
               const steered = yield* threads
@@ -671,6 +717,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               type: "queued-message.promote-to-steer",
               queuedRunId: runId,
               targetRunId,
+              ...(restartForSkillAttemptId === undefined ? {} : { restartForSkillAttemptId }),
             }));
           }
           default:

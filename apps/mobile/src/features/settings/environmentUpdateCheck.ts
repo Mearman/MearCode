@@ -23,7 +23,7 @@ import { findEnvironmentUpdate } from "./environment-maintenance";
 
 // app.config.ts records the build's release repository; Metro substitutes no bundle defines.
 const configuredReleaseRepository: unknown = Constants.expoConfig?.extra?.releaseRepository;
-const buildReleaseRepository =
+export const buildReleaseRepository =
   typeof configuredReleaseRepository === "string"
     ? configuredReleaseRepository
     : CLI_RELEASE_REPOSITORY;

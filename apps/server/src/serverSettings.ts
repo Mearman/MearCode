@@ -480,8 +480,10 @@ export class ServerSettingsService extends Context.Service<
       patch?: ProjectSettingsOverrides,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** `requireDecoded` fails where reads give defaults or leave out an instance with a bad key. */
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
+      options?: { readonly requireDecoded?: boolean },
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
 
     readonly streamChanges: Stream.Stream<ServerSettings>;
@@ -1517,6 +1519,19 @@ const make = Effect.gen(function* () {
   const reloadSettings = Cache.invalidate(settingsCache, cacheKey).pipe(
     Effect.andThen(Cache.get(settingsCache, cacheKey)),
   );
+  const reloadDecodedSettings = reloadSettings.pipe(
+    Effect.tap(({ parseFailure }) =>
+      Option.isSome(parseFailure)
+        ? Effect.fail(
+            new ServerSettingsError({
+              settingsPath,
+              operation: "read-file",
+              cause: parseFailure.value,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
 
   const materializeSettingsSecrets = Effect.fn("serverSettings.materializeSettingsSecrets")(
     function* (settings: ServerSettings): Effect.fn.Return<ServerSettings, ServerSettingsError> {
@@ -1809,21 +1824,9 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const reloadForUpdate = Effect.gen(function* () {
-    const loaded = yield* reloadSettings;
-    if (Option.isSome(loaded.parseFailure)) {
-      return yield* new ServerSettingsError({
-        settingsPath,
-        operation: "read-file",
-        cause: loaded.parseFailure.value,
-      });
-    }
-    return loaded;
-  });
-
   /** What a save would write, or why it is refused. Changes nothing itself. */
   const planUpdate = Effect.fnUntraced(function* (
-    { settings: current, skipped, guarded }: Effect.Success<typeof reloadForUpdate>,
+    { settings: current, skipped, guarded }: Effect.Success<typeof reloadDecodedSettings>,
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
     projectsDeleted: boolean,
@@ -1915,7 +1918,7 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const loaded = yield* reloadForUpdate;
+        const loaded = yield* reloadDecodedSettings;
         if (guard) {
           // Stored settings contain redaction markers in place of the credentials being compared.
           const snapshot = yield* getMaterializedSettings;
@@ -1963,8 +1966,26 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
+  const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (
+    use,
+    options,
+  ) =>
+    writeSemaphore.withPermits(1)(
+      (options?.requireDecoded
+        ? reloadDecodedSettings.pipe(
+            Effect.filterOrFail(
+              ({ skipped }) => !skipped.some(({ path }) => path[0] === "providerInstances"),
+              () =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: "read-file",
+                  cause: "Invalid provider instance keys",
+                }),
+            ),
+          )
+        : Effect.void
+      ).pipe(Effect.andThen(getMaterializedSettings), Effect.flatMap(use)),
+    );
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
@@ -2130,7 +2151,7 @@ const make = Effect.gen(function* () {
       updateAndPersistSettings(patch, applyPatch(patch), guard, options?.projectsDeleted),
     checkUpdate: (patch) =>
       writeSemaphore.withPermits(1)(
-        reloadForUpdate.pipe(
+        reloadDecodedSettings.pipe(
           Effect.flatMap((loaded) => planUpdate(loaded, patch, applyPatch(patch), false)),
           Effect.asVoid,
         ),

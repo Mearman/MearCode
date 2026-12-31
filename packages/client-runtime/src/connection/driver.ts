@@ -3,13 +3,17 @@ import { translatableDetail } from "../errors/translatable.ts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
@@ -17,6 +21,7 @@ import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import type {
   ConnectionAttemptError,
   ConnectionAttemptStage,
+  ConnectionTarget,
   PreparedConnection,
 } from "./model.ts";
 import { ConnectionTransientError } from "./model.ts";
@@ -42,11 +47,14 @@ import { issueRemoteWebSocketTicket } from "../authorization/remote.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import { RequestPatience } from "../rpc/http.ts";
 import * as RpcSession from "../rpc/session.ts";
+import * as Connectivity from "./connectivity.ts";
+import * as ConnectionWakeups from "./wakeups.ts";
 import { fetchRemoteEnvironmentDescriptor } from "../environment/descriptor.ts";
 
 export type ConnectionDriverProgress =
   | {
       readonly stage: "preparing";
+      readonly target?: ConnectionTarget;
     }
   | {
       readonly stage: Exclude<ConnectionAttemptStage, "preparing">;
@@ -106,9 +114,16 @@ const ASK_AGAIN_AFTER_MS = 2_500;
 /** Someone is approving this device on the host, so it asks at a steady pace and does not back off. */
 export const APPROVAL_PENDING_RETRY_DELAY_MS = 4_000;
 
+const TICKET_ADDRESS_TTL_NANOS = Duration.toNanosUnsafe("1 hour");
+// How long a socket with headers has to open, and then to become ready, before a socket with a
+// ticket opens beside it. This is the most that a host which cannot handle one adds to a connect.
+const HEADER_SOCKET_PATIENCE = "1 second";
+
 export interface ConnectionConnectOptions {
   /** Routes dialled only while no other route has answered. */
   readonly cooledDownRouteIds?: ReadonlySet<string>;
+  /** SSH routes whose preparation used up the last setup go last, even after cooled-down routes. */
+  readonly stalledSshRouteIds?: ReadonlySet<string>;
   /** Multiplies how long a silent machine and each request to it are waited for. */
   readonly patience?: number;
   /** The next attempt waits longer, so a refusal does not end the retries while a route is silent. */
@@ -170,7 +185,8 @@ interface Candidate {
   readonly kind: ConnectionRouteKind;
   /** Neighbours of one kind share a group: the first of them to answer is dialled first. */
   readonly group: number;
-  readonly cooledDown: boolean;
+  /** Dialled only while no route with a lower rank has answered: 1 is cooled down, 2 stalled. */
+  readonly rank: 0 | 1 | 2;
   state: RouteState;
   answered: boolean;
   /** Its latest failure, kept while it is asked again. */
@@ -205,28 +221,28 @@ function routeCandidates(
   routeOrder: RouteOrder,
   options: ConnectionConnectOptions,
 ): ReadonlyArray<Candidate> {
-  const isCooledDown = (route: ConnectionRoute) =>
-    options.cooledDownRouteIds?.has(connectionRouteId(route.target)) === true;
-  const ordered = [
-    ...routes.filter((route) => !isCooledDown(route)),
-    ...routes.filter(isCooledDown),
-  ];
+  const rankOf = (route: ConnectionRoute): Candidate["rank"] => {
+    const id = connectionRouteId(route.target);
+    if (options.stalledSshRouteIds?.has(id) === true) return 2;
+    return options.cooledDownRouteIds?.has(id) === true ? 1 : 0;
+  };
+  const ordered = [...routes].sort((left, right) => rankOf(left) - rankOf(right));
   const candidates: Array<Candidate> = [];
   for (const route of ordered) {
     const previous = candidates.at(-1);
     const kind = connectionRouteKind(route);
-    const cooledDown = isCooledDown(route);
+    const rank = rankOf(route);
     const sharesGroup =
       routeOrder === "responsive" &&
       previous?.kind === kind &&
-      previous.cooledDown === cooledDown &&
+      previous.rank === rank &&
       previous.routeId !== options.prioritizedRouteId;
     candidates.push({
       route,
       routeId: connectionRouteId(route.target),
       kind,
       group: previous === undefined ? 0 : previous.group + (sharesGroup ? 0 : 1),
-      cooledDown,
+      rank,
       // A lone route has nothing to be ranked against, and only an address can be checked.
       state: routes.length === 1 || routeHttpBaseUrl(route) === null ? "ready" : "checking",
       answered: false,
@@ -402,10 +418,10 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
     // Preparing SSH can ask for a password or install a server, so nothing runs beside it.
     if (candidate.kind === "ssh" && dials.length > 0) return false;
     if (
-      candidate.cooledDown &&
+      candidate.rank > 0 &&
       candidates.some(
         (other) =>
-          !other.cooledDown &&
+          other.rank < candidate.rank &&
           (other.state === "ready" ||
             other.state === "dialling" ||
             (other.state === "checking" && now < ROUTE_CHECK_LIMIT_MS)),
@@ -591,6 +607,42 @@ export const make = Effect.gen(function* () {
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
   const routeOrder = yield* ConnectionRouteOrder;
   const httpClient = yield* HttpClient.HttpClient;
+  const connectivity = yield* Connectivity.Connectivity;
+  const { appState, changes: wakeups } = yield* ConnectionWakeups.ConnectionWakeups;
+
+  // One subscription for as long as the driver lives: a new one first has to learn which network
+  // the device is on, and misses a change until then.
+  let networkChange = yield* Deferred.make<void>();
+  const leaveNetwork = () => {
+    const changed = networkChange;
+    networkChange = Deferred.makeUnsafe();
+    return Deferred.succeed(changed, undefined);
+  };
+  yield* wakeups.pipe(
+    Stream.filter((wakeup) => wakeup === "network-changed"),
+    Stream.runForEach(leaveNetwork),
+    Effect.forkScoped,
+  );
+  // Some connects go on while the device is offline, and it can come back on another network.
+  yield* connectivity.changes.pipe(
+    Stream.filter((status) => status === "offline"),
+    Stream.runForEach(leaveNetwork),
+    Effect.forkScoped,
+  );
+
+  const appClosed =
+    appState === undefined
+      ? Effect.never
+      : Effect.callback<void>((resume) => {
+          const check = (current: string | null | undefined) => {
+            if (current !== "background") return;
+            stop();
+            resume(Effect.void);
+          };
+          const stop = appState.onChange(check);
+          check(appState.current());
+          return Effect.sync(stop);
+        });
 
   // The descriptor is public, so this sends no credential to whatever
   // answers at a saved LAN address on a different network.
@@ -706,6 +758,20 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  // Addresses where a DPoP upgrade with headers did not connect, such as behind a proxy that drops
+  // them. Later connects use a ticket at once. The reason can pass, so each address expires.
+  const ticketAddresses = new Map<string, bigint>();
+  const needsTicket = Effect.fnUntraced(function* (address: string) {
+    const since = ticketAddresses.get(address);
+    if (since === undefined) return false;
+    if ((yield* Clock.monotonicTimeNanos) - since < TICKET_ADDRESS_TTL_NANOS) return true;
+    ticketAddresses.delete(address);
+    return false;
+  });
+
+  const dpopToken = ({ httpAuthorization }: PreparedConnection) =>
+    httpAuthorization?._tag === "Dpop" ? httpAuthorization.accessToken : undefined;
+
   const probeDirectBearerHandshakeFailure = (
     prepared: PreparedConnection,
     bearerToken: string,
@@ -738,6 +804,132 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  type ReportProgress = (progress: ConnectionDriverProgress) => Effect.Effect<void>;
+
+  const open = Effect.fnUntraced(function* (
+    reportProgress: ReportProgress,
+    prepared: PreparedConnection,
+  ) {
+    const directBearerToken =
+      prepared.socketHeaders !== undefined && prepared.httpAuthorization?._tag === "Bearer"
+        ? prepared.httpAuthorization.token
+        : undefined;
+    const session = yield* Effect.gen(function* () {
+      yield* reportProgress({ stage: "opening", prepared });
+      const opened = yield* sessions.connect(prepared);
+      yield* reportProgress({ stage: "synchronizing", prepared, session: opened });
+      yield* opened.ready;
+      return opened;
+    }).pipe(
+      Effect.catchIf(
+        (error) =>
+          directBearerToken !== undefined &&
+          error._tag === "ConnectionTransientError" &&
+          error.reason === "transport",
+        (transportError) =>
+          probeDirectBearerHandshakeFailure(prepared, directBearerToken!, transportError),
+      ),
+    );
+    return { prepared, session } satisfies RouteConnection;
+  });
+
+  // No request has shown that the host accepts a DPoP credential before an upgrade carries it, and
+  // a refused upgrade does not say why. So the ticket path runs as it does without headers, and
+  // only its socket waits, until the one with headers has failed or is slow.
+  const openWithHeadersOrTicket = Effect.fnUntraced(function* (
+    reportProgress: ReportProgress,
+    address: string,
+    network: Deferred.Deferred<void>,
+    { withHeaders, withTicket }: RemoteEnvironmentAuthorization.HeadersOrTicket<PreparedConnection>,
+  ) {
+    const scope = yield* Scope.Scope;
+    const headerScope = yield* Scope.fork(scope);
+    const ticketScope = yield* Scope.fork(scope);
+    let first: RouteConnection | undefined;
+    let ticketOpens = false;
+    // First, so that it signs and leaves at the moment it would without headers. "synchronizing"
+    // gives the attempt more time, once per route. It is reported when the ticket is there, as
+    // without headers, and not again for the socket that uses it.
+    const ticket = yield* withTicket.pipe(
+      Effect.tap((prepared) =>
+        reportProgress({
+          stage: "synchronizing",
+          prepared,
+          ...(first === undefined ? {} : { session: first.session }),
+        }),
+      ),
+      Effect.forkIn(ticketScope, { startImmediately: true }),
+    );
+    const socketScope = yield* Scope.fork(headerScope);
+    const headerSocket = yield* Effect.gen(function* () {
+      const prepared = yield* withHeaders;
+      // Signing took longer than this socket may be late.
+      if (ticketOpens) return Option.none();
+      const session = yield* sessions.connect(prepared).pipe(Scope.provide(socketScope));
+      first = { prepared, session };
+      yield* reportProgress({ stage: "opening", prepared, session });
+      yield* session.socketOpened;
+      return Option.some(first);
+    }).pipe(
+      // The address may be another machine's now, so a token that has not arrived stays here. The
+      // ticket path sends none after its request.
+      Effect.raceFirst(
+        Deferred.await(network).pipe(
+          Effect.andThen(Scope.close(socketScope, Exit.void)),
+          Effect.as(Option.none()),
+        ),
+      ),
+      Effect.flatMap(Effect.fromOption),
+      Effect.forkIn(headerScope, { startImmediately: true }),
+    );
+
+    const inTime = Effect.timeoutOption(HEADER_SOCKET_PATIENCE);
+    const failedOrSlow = Fiber.join(headerSocket).pipe(
+      inTime,
+      Effect.flatMap((opened) =>
+        Option.isNone(opened) ? Effect.succeedNone : opened.value.session.ready.pipe(inTime),
+      ),
+      Effect.catch(() => Effect.succeedNone),
+      Effect.flatMap((ready) => (Option.isNone(ready) ? Clock.monotonicTimeNanos : Effect.never)),
+      Effect.map((now) => {
+        // Leaving the network says nothing about the headers.
+        if (!Deferred.isDoneUnsafe(network)) ticketAddresses.set(address, now);
+      }),
+      // A closed Android app has no timers, so there the socket with the ticket does not wait.
+      Effect.raceFirst(appClosed),
+    );
+    const ticketSocket = Effect.gen(function* () {
+      const [prepared] = yield* Effect.all([Fiber.join(ticket), failedOrSlow], {
+        concurrency: "unbounded",
+      });
+      // A token that had to be replaced was the reason, not the headers.
+      if (first !== undefined && dpopToken(prepared) !== dpopToken(first.prepared)) {
+        ticketAddresses.delete(address);
+      }
+      ticketOpens = true;
+      const session = yield* sessions.connect(prepared);
+      yield* reportProgress({ stage: "opening", prepared, session });
+      yield* session.socketOpened;
+      return { prepared, session } satisfies RouteConnection;
+    });
+
+    const { opened, loser } = yield* Effect.raceFirst(
+      ticketSocket.pipe(
+        Scope.provide(ticketScope),
+        Effect.map((opened) => ({ opened, loser: headerScope })),
+      ),
+      Fiber.join(headerSocket).pipe(
+        Effect.tap(({ session }) => session.ready),
+        Effect.map((opened) => ({ opened, loser: ticketScope })),
+        Effect.catch(() => Effect.never),
+      ),
+    );
+    yield* Scope.close(loser, Exit.void);
+    if (loser === ticketScope) ticketAddresses.delete(address);
+    yield* opened.session.ready;
+    return opened;
+  });
+
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
     reportProgress: (progress: ConnectionDriverProgress) => Effect.Effect<void>,
@@ -754,28 +946,23 @@ export const make = Effect.gen(function* () {
       entry,
       (route) => readRoute(entry, route),
       Effect.fnUntraced(function* (route, reportProgress) {
-        yield* reportProgress({ stage: "preparing" });
-        const prepared = yield* resolver.prepare(routeEntry(entry, route));
-        const directBearerToken =
-          prepared.socketHeaders !== undefined && prepared.httpAuthorization?._tag === "Bearer"
-            ? prepared.httpAuthorization.token
-            : undefined;
-        const session = yield* Effect.gen(function* () {
-          yield* reportProgress({ stage: "opening", prepared });
-          const opened = yield* sessions.connect(prepared);
-          yield* reportProgress({ stage: "synchronizing", prepared, session: opened });
-          yield* opened.ready;
-          return opened;
-        }).pipe(
-          Effect.catchIf(
-            (error) =>
-              directBearerToken !== undefined &&
-              error._tag === "ConnectionTransientError" &&
-              error.reason === "transport",
-            (transportError) =>
-              probeDirectBearerHandshakeFailure(prepared, directBearerToken!, transportError),
-          ),
-        );
+        yield* reportProgress({ stage: "preparing", target: route.target });
+        // From before the address is checked, so that a renewed token does not outlive the check.
+        const network = networkChange;
+        // A failed route must not be blamed for time the next route's check spends.
+        const socket = yield* resolver
+          .prepare(routeEntry(entry, route))
+          .pipe(Effect.tapError(() => reportProgress({ stage: "preparing" })));
+        const address = routeHttpBaseUrl(route);
+        const { prepared, session } =
+          "withHeaders" in socket &&
+          address !== null &&
+          !(yield* needsTicket(address)) &&
+          !Deferred.isDoneUnsafe(network) &&
+          // There the socket with the ticket does not wait, so this one would be wasted.
+          appState?.current() !== "background"
+            ? yield* openWithHeadersOrTicket(reportProgress, address, network, socket)
+            : yield* open(reportProgress, yield* ConnectionResolver.withTicket(socket));
         // The server closes a socket when its session expires, unless the same key renewed it.
         if (prepared.httpAuthorization?._tag === "Dpop") {
           yield* remote
@@ -816,7 +1003,9 @@ export const make = Effect.gen(function* () {
         : checkRoute(entry, route, (error) => {
             silence = error;
           }),
-      resolver.prepare(routeEntry(entry, route)),
+      resolver
+        .prepare(routeEntry(entry, route))
+        .pipe(Effect.flatMap(ConnectionResolver.withTicket)),
       (error, answered) =>
         // A route no connect may use was never tried, so it has no failure.
         unusable

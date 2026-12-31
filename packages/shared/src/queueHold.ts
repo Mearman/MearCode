@@ -9,7 +9,7 @@ import type {
 import * as DateTime from "effect/DateTime";
 
 import { isLiveProviderSession } from "./orchestrationV2PendingBackgroundWork.ts";
-import { latestExecutedRun } from "./orchestrationV2ThreadError.ts";
+import { latestExecutedRun, orchestrationV2WorktreePending } from "./orchestrationV2ThreadError.ts";
 import {
   followsCurrentConversation,
   queuedRunModelSelection,
@@ -31,20 +31,20 @@ interface WorktreeSetupProjection {
 }
 
 /**
- * The run whose worktree setup failed or was stopped, while the thread still has no worktree.
- * It keeps the queue held, so queued messages cannot start in the project checkout.
- * A run that started had its worktree, so ending it later is not a failed setup.
+ * The run whose worktree setup failed or was stopped, while the thread still has no worktree and no
+ * later run went past it. It keeps the queue held, so queued messages cannot start in the project
+ * checkout. While setup is still preparing, the queue waits behind that run instead.
  */
 export function pendingWorktreeSetupRun(
   projection: WorktreeSetupProjection,
 ): OrchestrationV2Run | undefined {
-  if (projection.thread.worktreePath !== null) return undefined;
-  return projection.runs.findLast(
-    (run) =>
-      (run.status === "failed" || run.status === "interrupted") &&
-      run.startedAt === null &&
-      run.workspacePreparation?.type === "worktree",
-  );
+  if (
+    projection.runs.some((run) => run.status === "preparing") ||
+    !orchestrationV2WorktreePending(projection.thread.worktreePath, projection.runs)
+  ) {
+    return undefined;
+  }
+  return latestExecutedRun(projection.runs) ?? undefined;
 }
 
 /** The held runs that a new message from a person releases. */

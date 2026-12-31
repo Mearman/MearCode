@@ -1,3 +1,4 @@
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadShell,
@@ -218,7 +219,9 @@ export const readWrappedThreadHistory = Effect.fn("WrappedThreadHistory.read")(f
         continue;
       if (message.scheduledTaskId !== undefined || !within(at, FROM)) continue;
       const opening = message.text.trimStart().slice(0, WRAPPED_OPENING_LENGTH);
-      const untyped = opening.startsWith("/") || message.id.startsWith("async-answer:");
+      const untyped =
+        isSlashCommand({ text: opening, attachments: [] }) ||
+        message.id.startsWith("async-answer:");
       stored.push({
         at,
         opening,

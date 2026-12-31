@@ -1,6 +1,7 @@
 import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
   COMPACT_THREAD_CACHE_SCHEMA_VERSION,
+  decodeStoredServerConfig,
   decodeSavedThreadCopy,
   decodeSyncStamp,
   describeStoredThreadCopy,
@@ -9,6 +10,7 @@ import {
   encodeSyncStamp,
   decodeStoredThreadSnapshot,
   Persistence,
+  StoredServerConfig,
   makeServerConfigReuse,
   makeStoredShellSnapshotEncoder,
   makeStoredThreadSnapshotEncoder,
@@ -20,7 +22,7 @@ import {
 import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { VcsListRefsResult } from "@t3tools/contracts/git";
-import { ServerConfig, ServerProviders } from "@t3tools/contracts/server";
+import { ServerProviders } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -54,11 +56,6 @@ const syncStampRow = (threadId: string | null) =>
 /** What a saved copy holds, under its kind for the same reason. */
 const threadNoteKey = (threadId: string) => `${threadId}:note`;
 
-const StoredServerConfig = Schema.Struct({
-  schemaVersion: Schema.Literal(SERVER_CONFIG_CACHE_SCHEMA_VERSION),
-  environmentId: Schema.String,
-  config: ServerConfig,
-});
 const StoredVcsRefs = Schema.Struct({
   schemaVersion: Schema.Literal(VCS_REFS_CACHE_SCHEMA_VERSION),
   environmentId: Schema.String,
@@ -66,9 +63,6 @@ const StoredVcsRefs = Schema.Struct({
   refs: VcsListRefsResult,
 });
 
-const decodeStoredServerConfig = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(StoredServerConfig),
-);
 const encodeProvider = Schema.encodeEffect(ServerProviders);
 type EncodedProviders = typeof ServerProviders.Encoded;
 const encodeServerConfigEnvelope = Schema.encodeEffect(
@@ -398,11 +392,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         operation: "load-server-config",
         decode: (raw) =>
           serverConfigReuse.load(environmentId, raw, (text) =>
-            decodeStoredServerConfig(text).pipe(
-              Effect.map((stored) =>
-                stored.environmentId === environmentId ? Option.some(stored.config) : Option.none(),
-              ),
-            ),
+            decodeStoredServerConfig(text, environmentId),
           ),
         select: (config) => config,
       }),

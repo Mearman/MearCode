@@ -1,7 +1,9 @@
 import {
   ORCHESTRATION_CACHE_SCHEMA_VERSION,
   Persistence,
+  StoredServerConfig,
   decodeOrDiscardOrchestrationCache,
+  decodeStoredServerConfig,
   decodeStoredThreadSnapshot,
   describeThreadCopy,
   makeServerConfigReuse,
@@ -15,7 +17,7 @@ import { EnvironmentQueryStore } from "@t3tools/client-runtime/state/query-persi
 import { decodeStoredShellSnapshot } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadDetailSnapshot } from "@t3tools/contracts/orchestrationV2";
-import { ServerConfig, ServerProviders } from "@t3tools/contracts/server";
+import { type ServerConfig, ServerProviders } from "@t3tools/contracts/server";
 import { ServerSettingsFullWire } from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -58,14 +60,6 @@ const persistenceError = (operation: Operation) => (cause: unknown) =>
     message: `Could not ${operation.replaceAll("-", " ")}: ${String(cause)}`,
   });
 
-const StoredServerConfig = Schema.Struct({
-  schemaVersion: Schema.Literal(1),
-  environmentId: EnvironmentId,
-  config: ServerConfig,
-});
-const decodeStoredServerConfig = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(StoredServerConfig),
-);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettingsFullWire);
 
 type CachedShellSnapshot = Persistence.CachedShellSnapshot;
@@ -509,13 +503,7 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
             serverConfigReuse.load(environmentId, raw, (text) => {
               const fast = tryFastDecodeStoredServerConfig(text, environmentId);
               if (fast !== null) return Effect.succeed(fast);
-              return decodeStoredServerConfig(text).pipe(
-                Effect.map((stored) =>
-                  stored.environmentId === environmentId
-                    ? Option.some(stored.config)
-                    : Option.none(),
-                ),
-              );
+              return decodeStoredServerConfig(text, environmentId);
             }),
             remove(paths.serverConfig(environmentId), "load-server-config"),
           );
