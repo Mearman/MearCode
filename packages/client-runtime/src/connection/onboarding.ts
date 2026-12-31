@@ -66,6 +66,11 @@ export interface PairingConnectionInput {
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
   /**
+   * Pairs again: the routes of `expectedEnvironmentId` whose host refuses this device go as this
+   * one is added.
+   */
+  readonly replaceRefusedRoutes?: boolean;
+  /**
    * How the person gave the address. Defaults to a pairing link when `pairingUrl` is set, so a
    * form that builds that URL from typed fields says "typed".
    */
@@ -76,6 +81,8 @@ export interface SshConnectionInput {
   readonly target: DesktopSshEnvironmentTarget;
   readonly label?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /** See `PairingConnectionInput.replaceRefusedRoutes`. */
+  readonly replaceRefusedRoutes?: boolean;
 }
 
 export interface DirectPairingInput {
@@ -243,13 +250,23 @@ const preparePairingRegistration = Effect.fn(
   Effect.provideService(RequestPatience, PAIRING_REQUEST_PATIENCE),
 );
 
+/** Runs before the one-time code is sent: a silent host would otherwise hold up saving its session. */
+const refusedRoutesToReplace = Effect.fnUntraced(function* (
+  input: Pick<PairingConnectionInput, "expectedEnvironmentId" | "replaceRefusedRoutes">,
+) {
+  if (input.replaceRefusedRoutes !== true || input.expectedEnvironmentId === undefined) return {};
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  return { refusedRouteIds: yield* registry.findRefusedRoutes(input.expectedEnvironmentId) };
+});
+
 const registerPairingConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerPairingConnection",
 )(function* (input: PairingConnectionInput) {
+  const replaced = yield* refusedRoutesToReplace(input);
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const knownAddressOnly = input.expectedEnvironmentId === undefined;
-  if (!(yield* registry.register(registration, { knownAddressOnly }))) {
+  if (!(yield* registry.register(registration, { knownAddressOnly, ...replaced }))) {
     return registration.target.environmentId;
   }
   yield* registry.setCompatibility(registration.target.environmentId, null);
@@ -421,7 +438,7 @@ const updateBearerConnection = Effect.fn(
     entry: Option.fromUndefinedOr(entry),
     credential,
   });
-  yield* registry.register(registration);
+  yield* registry.register(registration, { editsRoute: true });
 });
 
 export const prepareBearerConnectionUpdate = Effect.fn(
@@ -495,23 +512,35 @@ const provisionSshRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.prepareSshRegistration",
 )(function* (input: SshConnectionInput) {
   const gateway = yield* ClientCapabilities.SshEnvironmentGateway;
-  const provisioned = yield* gateway.provision(input.target, input.expectedEnvironmentId);
-  const connectionId = `ssh:${provisioned.environmentId}:${sshTargetKey(provisioned.bootstrap.target)}`;
-  const label = input.label?.trim() || provisioned.label || provisioned.bootstrap.target.alias;
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const routeTo = (reached: ClientCapabilities.ReachedSshEnvironment) => {
+    const { environmentId, target } = reached;
+    const connectionId = `ssh:${environmentId}:${sshTargetKey(target)}`;
+    const label = input.label?.trim() || reached.label || target.alias;
+    return {
+      target: new SshConnectionTarget({ environmentId, label, connectionId }),
+      profile: new SshConnectionProfile({
+        connectionId,
+        environmentId,
+        label,
+        target,
+        source: "typed",
+      }),
+    };
+  };
+  const provisioned = yield* gateway.provision(
+    input.target,
+    input.expectedEnvironmentId,
+    input.expectedEnvironmentId === undefined
+      ? (reached) => {
+          const route = routeTo(reached);
+          return registry.assertKnownAddress({ ...route, profile: Option.some(route.profile) });
+        }
+      : undefined,
+  );
 
   const registration = new SshConnectionRegistration({
-    target: new SshConnectionTarget({
-      environmentId: provisioned.environmentId,
-      label,
-      connectionId,
-    }),
-    profile: new SshConnectionProfile({
-      connectionId,
-      environmentId: provisioned.environmentId,
-      label,
-      target: provisioned.bootstrap.target,
-      source: "typed",
-    }),
+    ...routeTo({ ...provisioned, target: provisioned.bootstrap.target }),
     credential: new BearerConnectionCredential({ token: provisioned.bearerToken }),
   });
   return {
@@ -525,6 +554,7 @@ const registerSshConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerSshConnection",
 )(function* (input: SshConnectionInput) {
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const replaced = yield* refusedRoutesToReplace(input);
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const { registration, finishTunnelClaim, sshTunnelClaim } = yield* restore(
@@ -541,6 +571,7 @@ const registerSshConnection = Effect.fn(
         }
         return yield* registry.register(registration, {
           knownAddressOnly: input.expectedEnvironmentId === undefined,
+          ...replaced,
           ...(sshTunnelClaim === undefined ? {} : { sshTunnelClaim }),
         });
       }).pipe(

@@ -3559,9 +3559,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
         SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
       );
 
-      yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
-        manager.disconnectEnvironment(target),
-      ).pipe(Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.disconnectEnvironment(target, { keepServer: true });
+        assert.isTrue(yield* fs.exists(`${stateDir}/pid`), "closing the tunnel stopped the server");
+        yield* manager.disconnectEnvironment(target);
+      }).pipe(Effect.provide(layer));
       assert.isFalse(yield* fs.exists(`${stateDir}/pid`), "the stopped server is still on record");
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

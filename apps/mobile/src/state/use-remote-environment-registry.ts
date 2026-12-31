@@ -1,5 +1,11 @@
 import * as Dialog from "../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  type SavedEnvironmentChoice,
+  type SavedEnvironmentClaim,
+  pairAskingAboutSaved,
+  savedEnvironmentAlert,
+} from "@t3tools/client-runtime/connection";
 import { useAtomValue } from "@effect/atom-react";
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -54,25 +60,57 @@ export interface PairingOutcome {
   readonly ok: boolean;
   /** Shown beside the pairing form; null when the failure got its own dialog. */
   readonly error: string | null;
+  /** The person chose not to pair, which is not a failure to report. */
+  readonly cancelled?: true;
 }
 
-/** Pairs with the environment behind a pairing link and saves it. */
+/** Resolves null when the person cancels, or another dialog replaces this one. */
+function askAboutSavedEnvironment(
+  claim: SavedEnvironmentClaim,
+  m: M,
+): Promise<SavedEnvironmentChoice | null> {
+  const alert = savedEnvironmentAlert(claim, m);
+  return new Promise((resolve) => {
+    Dialog.alert(
+      alert.title,
+      alert.message,
+      alert.buttons.map(({ label, choice }) => ({
+        text: label,
+        onPress: () => resolve(choice),
+        ...(choice === null ? { style: "cancel" as const } : {}),
+      })),
+      { cancelable: true, onDismiss: () => resolve(null) },
+    );
+  });
+}
+
+/**
+ * Pairs with the environment behind a pairing link and saves it. When the link's address says it is
+ * a machine saved already, the person chooses what to do before the one-time code is sent.
+ */
 export async function pairEnvironment(
   pairingUrl: string,
   expectedEnvironmentId?: EnvironmentId,
   source?: "typed" | "pairing-link",
 ): Promise<PairingOutcome> {
   const m = await getMessages();
-  const result = await runAtomCommand(
-    appAtomRegistry,
-    connectPairingUrlCommand,
-    {
-      pairingUrl,
-      ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }),
-      ...(source === undefined ? {} : { source }),
-    },
-    { reportFailure: false },
+  const input = {
+    pairingUrl,
+    ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }),
+    ...(source === undefined ? {} : { source }),
+  };
+  const outcome = await pairAskingAboutSaved(
+    (answer) =>
+      runAtomCommand(
+        appAtomRegistry,
+        connectPairingUrlCommand,
+        { ...input, ...answer },
+        { reportFailure: false },
+      ),
+    (claim) => askAboutSavedEnvironment(claim, m),
   );
+  if (outcome === null) return { ok: false, error: null, cancelled: true };
+  const { result } = outcome;
   if (AsyncResult.isSuccess(result)) {
     appAtomRegistry.set(connectionPairingUrlAtom, "");
     return { ok: true, error: null };

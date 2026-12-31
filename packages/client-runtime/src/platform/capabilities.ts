@@ -2,6 +2,7 @@ import type { AuthClientPresentationMetadata } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   DesktopSshEnvironmentBootstrap,
+  DesktopSshEnvironmentDisconnectOptions,
   DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts/ipc";
 import * as Context from "effect/Context";
@@ -13,6 +14,12 @@ import type { ConnectionAttemptError } from "../connection/model.ts";
 export interface PreparedSshEnvironment {
   readonly bootstrap: DesktopSshEnvironmentBootstrap;
   readonly bearerToken: string;
+}
+
+export interface ReachedSshEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly target: DesktopSshEnvironmentTarget;
 }
 
 export interface ProvisionedSshEnvironment extends PreparedSshEnvironment {
@@ -85,11 +92,15 @@ export class SshEnvironmentGateway extends Context.Service<
   {
     /**
      * With `expectedEnvironmentId`, a server that is a different machine fails
-     * before its one-time pairing credential is spent.
+     * before its one-time pairing credential is spent. `beforePairing` hears which
+     * machine was reached at that point too, and its failure ends the setup.
      */
     readonly provision: (
       target: DesktopSshEnvironmentTarget,
       expectedEnvironmentId?: EnvironmentId,
+      beforePairing?: (
+        reached: ReachedSshEnvironment,
+      ) => Effect.Effect<void, ConnectionAttemptError>,
     ) => Effect.Effect<ProvisionedSshEnvironment, ConnectionAttemptError>;
     /**
      * Starts or reuses the remote server for a saved connection. Returns
@@ -103,8 +114,10 @@ export class SshEnvironmentGateway extends Context.Service<
       readonly target: DesktopSshEnvironmentTarget;
       readonly bearerToken?: string;
     }) => Effect.Effect<PreparedSshEnvironment, ConnectionAttemptError>;
+    /** Closes the tunnel and stops the server this desktop launched, unless `keepServer`. */
     readonly disconnect: (
       target: DesktopSshEnvironmentTarget,
+      options?: DesktopSshEnvironmentDisconnectOptions,
     ) => Effect.Effect<void, ConnectionAttemptError>;
   }
 >()("@t3tools/client-runtime/platform/capabilities/SshEnvironmentGateway") {}

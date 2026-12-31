@@ -55,6 +55,8 @@ Free T3 Connect accounts can link up to **3 host machines** (phones and browsers
 
 A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connect). MearCode learns LAN and Tailscale routes from any host that has T3 Connect or network access on. It reconnects over the route that worked last, then moves to a higher-priority route once that one is connected, so switching never interrupts your session. Reorder or add routes in **Settings → Environments** (**Add route**).
 
+A pairing link for a machine you already saved asks what to do before it uses the one-time code. **Add as a route** keeps the saved pairing and adds the address. **Pair again** also removes the routes where the machine refused this device; a saved route that only did not answer stays, unless this device found it by itself and it signs in with a pairing that was removed. Any address can claim to be your machine, so check the one shown first.
+
 Routes MearCode finds for a machine you added through T3 Connect still sign in through T3 Connect, so they stop working within an hour if T3 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through T3 Connect. The button appears only when the machine runs a MearCode version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of T3 Connect, or switching accounts, removes these routes from the device.
 
 ### Slow connections

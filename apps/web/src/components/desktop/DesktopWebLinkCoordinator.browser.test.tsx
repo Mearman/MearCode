@@ -1,9 +1,12 @@
+import { ConnectionBlockedError } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render, stubGlobal } from "../../../test/render";
 
@@ -15,7 +18,11 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(async (): Promise<void> => undefined),
   openScratchProject: vi.fn(async () => null),
   confirm: vi.fn(async (_message: string) => true),
-  connectPairing: vi.fn(async (_input: { pairingUrl: string }) => ({ _tag: "Success" })),
+  connectPairing: vi.fn(
+    async (_input: { pairingUrl: string }): Promise<{ readonly _tag: string }> => ({
+      _tag: "Success",
+    }),
+  ),
   localEnvironmentDisabled: false,
 }));
 
@@ -282,4 +289,62 @@ it("does not spend the pairing token when the user declines", async () => {
     pairingUrl: otherPairingUrl,
     source: "pairing-link",
   });
+});
+
+const refuseAsSaved = () =>
+  state.connectPairing.mockResolvedValueOnce(
+    AsyncResult.failure(
+      Cause.fail(
+        new ConnectionBlockedError({
+          reason: "configuration",
+          detail: "Already saved",
+          savedEnvironment: {
+            environmentId: EnvironmentId.make("vm"),
+            label: "Study Box",
+            claimedLabel: "Renamed Box",
+            address: "https://vps.example.com",
+          },
+        }),
+      ),
+    ),
+  );
+
+it("asks what to do after the person adds a backend that is already saved", async () => {
+  setup();
+  refuseAsSaved();
+  await using _coordinator = await mount(pairLink);
+  const dialog = page.getByRole("alertdialog", { name: "Study Box is already saved" });
+  await expect
+    .element(dialog.getByText(/https:\/\/vps\.example\.com calls itself Renamed Box/))
+    .toBeVisible();
+  expect(state.connectPairing).toHaveBeenCalledOnce();
+
+  // Without the app's stylesheet Base UI's inert layer covers the popup, so a click cannot land.
+  await act(() => dialog.getByRole("button", { name: "Pair again" }).element().focus());
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(state.connectPairing).toHaveBeenCalledTimes(2));
+  expect(state.connectPairing).toHaveBeenLastCalledWith({
+    pairingUrl,
+    source: "pairing-link",
+    expectedEnvironmentId: "vm",
+    replaceRefusedRoutes: true,
+  });
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it("leaves a saved machine alone on Escape, then handles the next link", async () => {
+  setup();
+  refuseAsSaved();
+  const nextUrl = "https://next.example.com/pair#token=NEXT12";
+  await using _coordinator = await mount(
+    pairLink,
+    `t3code://pair?pairingUrl=${encodeURIComponent(nextUrl)}`,
+  );
+  await expect.element(page.getByRole("alertdialog")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(state.connectPairing).toHaveBeenCalledTimes(2));
+  expect(state.connectPairing.mock.calls.map(([input]) => input.pairingUrl)).toEqual([
+    pairingUrl,
+    nextUrl,
+  ]);
 });

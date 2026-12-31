@@ -504,4 +504,361 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
       Onboarding.expectRouteSources(prefilled, { "https://prefilled.example.test": null }),
     );
   });
+
+  // Neither saved route connects: one never answers, and the host refuses this device at the other.
+  for (const choice of ["add-route", "pair-again"] as const) {
+    it.effect(`a refused pairing link for a saved machine still works for "${choice}"`, () => {
+      const silent = "http://192.168.1.90:3773";
+      const refusing = "http://100.101.102.90:3773";
+      const paired = "https://saved-again.example.test";
+      const box = Story.Host.define(`env-saved-${choice}`, {
+        label: "Study Box",
+        httpBaseUrl: silent,
+        aliasOrigins: [refusing, paired],
+      });
+
+      return Story.make({
+        name: `pairing-link-for-a-saved-machine-${choice}`,
+        initialNetworkStatus: "offline",
+        hosts: [box],
+      })(
+        Connection.setEndpoint(box, { origin: silent, httpSilent: true }),
+        Connection.refuseSignIn(box, refusing),
+        Story.Client.registerBearer(box, { httpBaseUrl: silent, bearerToken: "saved-silent" }),
+        Story.Client.registerBearer(box, { httpBaseUrl: refusing, bearerToken: "saved-refused" }),
+        Story.settle(),
+        Story.Network.setStatus("online"),
+        Story.settle(),
+        Story.advance("1 second"),
+        Story.advance("5 seconds"),
+        Story.settle(),
+
+        Story.Host.configure(box, "rename itself", (host) => {
+          host.descriptor = { ...host.descriptor, label: "Renamed Box" };
+        }),
+        Onboarding.expectPairBlocked(box, {
+          host: paired,
+          pairingCode: "link-code",
+          reason: "configuration",
+          expectZeroTokenExchanges: true,
+          savedEnvironment: {
+            environmentId: box.environmentId,
+            label: "Study Box",
+            claimedLabel: "Renamed Box",
+            address: paired,
+          },
+        }),
+        Onboarding.expectRouteTokens(box, {
+          [silent]: "saved-silent",
+          [refusing]: "saved-refused",
+        }),
+
+        Story.Client.pair(box, {
+          host: paired,
+          pairingCode: "link-code",
+          expectedEnvironmentId: box.environmentId,
+          ...(choice === "pair-again" ? { replaceRefusedRoutes: true } : {}),
+        }),
+        Story.settle(),
+        Story.advance("1 second"),
+        Story.Client.awaitConnected(box, { minGeneration: 1 }),
+        Onboarding.expectRouteTokens(box, {
+          [silent]: "saved-silent",
+          ...(choice === "add-route" ? { [refusing]: "saved-refused" } : {}),
+          [paired]: `access-1-${box.environmentId}`,
+        }),
+        Onboarding.expectRedeemedOnce(box, {
+          code: "link-code",
+          origin: paired,
+          savedTokens: ["saved-silent", "saved-refused"],
+        }),
+      );
+    });
+  }
+
+  it.effect.each([
+    ["with ticket sockets", false],
+    ["with header sockets", true],
+  ] as const)(
+    "pairing again after a restart removes a refused route %s",
+    ([, directWebSocketHeaders]) => {
+      const accepting = "https://still-paired.example.test";
+      const refusing = "http://100.101.102.91:3773";
+      const paired = "https://after-restart.example.test";
+      const box = Story.Host.define("env-saved-restart", {
+        label: "Study Box",
+        httpBaseUrl: accepting,
+        aliasOrigins: [refusing, paired],
+      });
+
+      return Story.make({
+        name: "pair-again-after-restart",
+        connection: { directWebSocketHeaders },
+        initialNetworkStatus: "offline",
+        hosts: [box],
+      })(
+        Connection.refuseSignIn(box, refusing),
+        Story.Client.registerBearer(box, { httpBaseUrl: accepting, bearerToken: "saved-accepted" }),
+        Story.Client.registerBearer(box, { httpBaseUrl: refusing, bearerToken: "saved-refused" }),
+        Story.Client.restart(),
+
+        Story.Client.pair(box, {
+          host: paired,
+          pairingCode: "restart-code",
+          expectedEnvironmentId: box.environmentId,
+          replaceRefusedRoutes: true,
+        }),
+        Onboarding.expectRouteTokens(box, {
+          [accepting]: "saved-accepted",
+          [paired]: `access-1-${box.environmentId}`,
+        }),
+        Story.settle(),
+        Story.Network.setStatus("online"),
+        Story.settle(),
+        Story.advance("1 second"),
+        Story.Client.awaitConnected(box),
+        Onboarding.expectRedeemedOnce(box, {
+          code: "restart-code",
+          origin: paired,
+          savedTokens: ["saved-accepted", "saved-refused"],
+        }),
+      );
+    },
+  );
+
+  // An edited route keeps the id of the address it was first paired at.
+  for (const [answer, options, edited] of [
+    ["added as a route", {}, "accepted"],
+    ["paired again", { replaceRefusedRoutes: true }, "accepted"],
+    ["paired again", { replaceRefusedRoutes: true }, "refused"],
+  ] as const) {
+    it.effect(`a link to the first address of an edited, ${edited} route is ${answer}`, () => {
+      const first = "https://first-address.example.test";
+      const second = "https://second-address.example.test";
+      const box = Story.Host.define(`env-edited-${edited}-${answer.replaceAll(" ", "-")}`, {
+        label: "Study Box",
+        httpBaseUrl: first,
+        aliasOrigins: [second],
+      });
+
+      return Story.make({ name: `pair-at-an-edited-away-address-${edited}`, hosts: [box] })(
+        Story.Client.pair(box, { host: first, pairingCode: "first-code" }),
+        Onboarding.editAddress(box, second),
+        edited === "refused" && Connection.refuseSignIn(box, second),
+        edited === "refused" && Story.Client.restart(),
+        Story.Client.pair(box, {
+          host: first,
+          pairingCode: "second-code",
+          expectedEnvironmentId: box.environmentId,
+          ...options,
+        }),
+        Onboarding.expectRouteTokens(box, {
+          ...(edited === "accepted" ? { [second]: `access-1-${box.environmentId}` } : {}),
+          [first]: `access-2-${box.environmentId}`,
+        }),
+      );
+    });
+  }
+
+  // The learned route signs in with the token of the route it was learned over.
+  for (const again of ["first", "current"] as const) {
+    it.effect(`pairing again at an edited route's ${again} address keeps its learned route`, () => {
+      const first = "http://192.168.1.95:3773";
+      const second = "http://192.168.1.96:3773";
+      const learned = "http://192.168.1.97:3773";
+      const pairedAgain = again === "first" ? first : second;
+      const box = Story.Host.define(`env-edited-learned-${again}`, {
+        label: "Study Box",
+        httpBaseUrl: first,
+        aliasOrigins: [second, learned],
+      });
+      const pairAgain = (pairingCode: string) =>
+        Story.Client.pair(box, {
+          host: pairedAgain,
+          pairingCode,
+          expectedEnvironmentId: box.environmentId,
+        });
+
+      return Story.make({ name: `pair-again-keeps-learned-${again}`, hosts: [box] })(
+        Story.Client.pair(box, { host: first, pairingCode: "first-code" }),
+        Onboarding.editAddress(box, second),
+        again === "first" && pairAgain("second-code"),
+        Story.settle(),
+        Story.advance("1 second"),
+        Story.Client.awaitConnected(box),
+        Connection.pushDiscovery(box, {
+          directEndpoints: [{ httpBaseUrl: learned, kind: "lan" }],
+        }),
+        Story.settle(2),
+        Onboarding.expectLearnedRouteToken(
+          box,
+          learned,
+          `access-${again === "first" ? 2 : 1}-${box.environmentId}`,
+        ),
+
+        pairAgain("last-code"),
+        Onboarding.expectLearnedRouteToken(
+          box,
+          learned,
+          `access-${again === "first" ? 3 : 2}-${box.environmentId}`,
+        ),
+      );
+    });
+  }
+
+  it.effect("a silent saved route holds up the question to it, never a code already sent", () => {
+    const silent = "http://192.168.1.94:3773";
+    const paired = "https://past-the-silent.example.test";
+    const box = Story.Host.define("env-saved-silent", {
+      label: "Study Box",
+      httpBaseUrl: silent,
+      aliasOrigins: [paired],
+    });
+
+    return Story.make({
+      name: "pair-again-past-a-silent-route",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+    })(
+      Connection.setEndpoint(box, { origin: silent, httpSilent: true }),
+      Story.Client.registerBearer(box, { httpBaseUrl: silent, bearerToken: "saved-silent" }),
+      Onboarding.startPairing(box, {
+        host: paired,
+        pairingCode: "held-code",
+        expectedEnvironmentId: box.environmentId,
+        replaceRefusedRoutes: true,
+      }),
+      Story.advance("1 second"),
+      Onboarding.expectTokenExchanges(box, 0),
+      Story.advance("2 seconds"),
+      Story.settle(12),
+      Onboarding.expectTokenExchanges(box, 1),
+      Onboarding.expectRouteTokens(box, {
+        [silent]: "saved-silent",
+        [paired]: `access-1-${box.environmentId}`,
+      }),
+    );
+  });
+
+  it.effect(
+    "a machine saved while its code is being exchanged offers no answer for the spent code",
+    () => {
+      const saved = "https://saved-first.example.test";
+      const paired = "https://saved-second.example.test";
+      const box = Story.Host.define("env-overtaken", {
+        label: "Study Box",
+        httpBaseUrl: saved,
+        aliasOrigins: [paired],
+      });
+
+      return Story.make({ name: "pairing-overtaken-by-another-save", hosts: [box] })(
+        Onboarding.expectPairOvertaken(box, {
+          host: paired,
+          pairingCode: "overtaken-code",
+          saving: Story.Client.registerBearer(box, {
+            httpBaseUrl: saved,
+            bearerToken: "saved-first",
+          }),
+        }),
+        Onboarding.expectRouteTokens(box, { [saved]: "saved-first" }),
+      );
+    },
+  );
+
+  it.effect("adding a saved machine over SSH asks before the host issues a session", () => {
+    const saved = "https://saved-over-ssh.example.test";
+    const box = Story.Host.define("env-saved-ssh", { label: "Study Box", httpBaseUrl: saved });
+
+    return Story.make({ name: "ssh-to-a-saved-machine", hosts: [box] })(
+      Story.Client.registerBearer(box, { bearerToken: "saved-bearer" }),
+      Onboarding.configureSsh(box, {
+        provision: { label: "Renamed Box", bearerToken: "ssh-token", tunnelClaim: "claim" },
+        prepare: {},
+      }),
+      Onboarding.registerSsh({
+        expectSavedEnvironment: {
+          environmentId: box.environmentId,
+          label: "Study Box",
+          claimedLabel: "Renamed Box",
+          address: "devbox",
+        },
+      }),
+      Onboarding.expectSsh({ issuedTokens: [], tunnelClaims: [false] }),
+
+      Onboarding.registerSsh({ expectedEnvironmentId: box.environmentId }),
+      Onboarding.expectSsh({ issuedTokens: ["ssh-token"], tunnelClaims: [false, true] }),
+      Onboarding.expectStorage(box, { routeCount: 2 }),
+    );
+  });
+
+  it.effect("pairing again removes a refused SSH route and closes only its tunnel", () => {
+    const tunnel = "http://127.0.0.1:4310";
+    const paired = "https://replaces-ssh.example.test";
+    const box = Story.Host.define("env-refused-ssh", {
+      label: "Study Box",
+      httpBaseUrl: tunnel,
+      aliasOrigins: [paired],
+    });
+
+    return Story.make({
+      name: "pair-again-removes-ssh",
+      initialNetworkStatus: "offline",
+      hosts: [box],
+    })(
+      Onboarding.configureSsh(box, {
+        provision: { label: "Study Box", bearerToken: "ssh-token" },
+        prepare: {},
+      }),
+      Onboarding.registerSsh(),
+      Connection.refuseSignIn(box, tunnel),
+      Story.settle(),
+      Story.Network.setStatus("online"),
+      Story.settle(),
+      Story.advance("1 second"),
+      Story.advance("5 seconds"),
+      Story.settle(),
+      Connection.expectState(box, { phase: "blocked" }),
+
+      Story.Client.pair(box, {
+        host: paired,
+        pairingCode: "ssh-again-code",
+        expectedEnvironmentId: box.environmentId,
+        replaceRefusedRoutes: true,
+      }),
+      Onboarding.expectRouteTokens(box, { [paired]: `access-1-${box.environmentId}` }),
+      Onboarding.expectSsh({ disconnects: 1, serverStops: 0 }),
+    );
+  });
+
+  it.effect("pairing again removes a learned route that signs in with a removed credential", () => {
+    const refusing = "http://192.168.1.93:3773";
+    const learned = "http://192.168.1.92:3773";
+    const paired = "https://replaces-learned.example.test";
+    const box = Story.Host.define("env-refused-learned", {
+      label: "Study Box",
+      httpBaseUrl: refusing,
+      aliasOrigins: [learned, paired],
+    });
+
+    return Story.make({ name: "pair-again-removes-learned", hosts: [box] })(
+      Story.Client.registerBearer(box, { httpBaseUrl: refusing, bearerToken: "saved-refused" }),
+      Story.Client.awaitConnected(box, { minGeneration: 1 }),
+      Connection.pushDiscovery(box, {
+        directEndpoints: [{ httpBaseUrl: learned, kind: "lan" }],
+      }),
+      Story.settle(2),
+      Connection.expectStorage(box, { learnedProfile: { httpBaseUrlPrefix: learned } }),
+      Story.Network.setStatus("offline"),
+      Connection.refuseSignIn(box, refusing),
+      Story.Client.restart(),
+
+      Story.Client.pair(box, {
+        host: paired,
+        pairingCode: "learned-again-code",
+        expectedEnvironmentId: box.environmentId,
+        replaceRefusedRoutes: true,
+      }),
+      Onboarding.expectRouteTokens(box, { [paired]: `access-1-${box.environmentId}` }),
+    );
+  });
 });

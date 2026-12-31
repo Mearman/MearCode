@@ -14,6 +14,7 @@ export * from "./presentation.ts";
 export * as ProfileStore from "./profileStore.ts";
 export * from "./routeHealth.ts";
 export * from "./routes.ts";
+export * from "./savedEnvironment.ts";
 export { type RouteCheck } from "./driver.ts";
 export * as EnvironmentRegistry from "./registry.ts";
 // Flat so consumers' inferred types can name them.

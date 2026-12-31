@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { hasRelayRoute } from "@t3tools/client-runtime/connection";
+import {
+  hasRelayRoute,
+  pairAskingAboutSaved,
+  savedEnvironmentAlert,
+} from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import { msg } from "gt-i18n";
@@ -36,6 +40,33 @@ const SCAN_RETICLE_RADIUS = 28;
 function firstError(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Pairs, asking first when the address says it is a machine saved already. Null when the person
+ * cancels; the one-time code is then still unused.
+ */
+async function pair(input: {
+  readonly pairingUrl: string;
+  readonly source?: "typed" | "pairing-link";
+}) {
+  const outcome = await pairAskingAboutSaved(
+    (answer) => runAtomCommand(appAtomRegistry, connectPairingUrl, { ...input, ...answer }),
+    async (claim) => {
+      const { title, message, buttons } = savedEnvironmentAlert(claim, mNow);
+      const chosen = await showAlert(
+        title,
+        message,
+        buttons.map(({ label, choice }) => ({
+          title: label,
+          ...(choice === null ? { style: "cancel" as const } : {}),
+        })),
+      );
+      // -1 when the alert could not be shown.
+      return buttons[chosen]?.choice ?? null;
+    },
+  );
+  return outcome && outcome.result;
 }
 
 export function AddEnvironmentScreen() {
@@ -136,12 +167,13 @@ export function AddEnvironmentScreen() {
     dismissKeyboard();
     setConnecting(true);
     setError(null);
-    void runAtomCommand(appAtomRegistry, connectPairingUrl, {
+    void pair({
       pairingUrl: buildPairingUrl(host, code),
       ...(source === undefined ? {} : { source }),
     }).then((result) => {
       if (!mountedRef.current) return;
       setConnecting(false);
+      if (result === null) return;
       if (result._tag !== "Success") {
         setError(firstError(result.cause));
         return;

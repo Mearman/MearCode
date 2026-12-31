@@ -309,6 +309,7 @@ export const Client = {
       readonly pairingUrl?: string;
       readonly pairingCode?: string;
       readonly expectedEnvironmentId?: EnvironmentId;
+      readonly replaceRefusedRoutes?: boolean;
       readonly source?: "typed" | "pairing-link";
     },
   ): StoryStep {
@@ -325,6 +326,9 @@ export const Client = {
           ...(options?.expectedEnvironmentId === undefined
             ? {}
             : { expectedEnvironmentId: options.expectedEnvironmentId }),
+          ...(options?.replaceRefusedRoutes === undefined
+            ? {}
+            : { replaceRefusedRoutes: options.replaceRefusedRoutes }),
           ...(options?.source === undefined ? {} : { source: options.source }),
         })
         .pipe(Effect.asVoid),

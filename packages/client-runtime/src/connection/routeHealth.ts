@@ -6,7 +6,13 @@ import * as Option from "effect/Option";
 import { resolveMarkedText } from "../errors/translatable.ts";
 import { formatRelativeTimeLabel } from "../relativeTime.ts";
 import type { ConnectionRoute, ConnectionRouteSource } from "./catalog.ts";
-import type { ConnectionAttemptError, RouteFailure, RouteHealth } from "./model.ts";
+import { isHostCredentialRefusal } from "./errors.ts";
+import type {
+  ConnectionAttemptError,
+  RouteFailure,
+  RouteHealth,
+  SupervisorConnectionState,
+} from "./model.ts";
 import { isLearned } from "./routes.ts";
 
 /** How much a failure says about why the machine is out of reach; a higher rank explains more. */
@@ -92,6 +98,20 @@ export function explainingFailure(
     }
   }
   return shown;
+}
+
+/**
+ * Saved routes whose host refused this device's credential when last tried. `refusedRouteIds`
+ * alone is empty while disconnected, which is when a person pairs again.
+ */
+export function hostRefusedRouteIds(
+  state: Pick<SupervisorConnectionState, "refusedRouteIds" | "routeHealth">,
+): ReadonlySet<string> {
+  const refused = new Set(state.refusedRouteIds);
+  for (const [routeId, failure] of state.routeHealth?.failures ?? []) {
+    if (isHostCredentialRefusal(failure.error)) refused.add(routeId);
+  }
+  return refused;
 }
 
 export type RouteOrigin = ConnectionRouteSource | "t3-connect" | "unknown";

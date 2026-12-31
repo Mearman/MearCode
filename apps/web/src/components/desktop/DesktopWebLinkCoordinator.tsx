@@ -1,5 +1,12 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
+import {
+  type SavedEnvironmentChoice,
+  type SavedEnvironmentClaim,
+  pairAskingAboutSaved,
+  savedEnvironmentDoneText,
+  savedEnvironmentOfferText,
+} from "@t3tools/client-runtime/connection";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -15,7 +22,7 @@ import { useRouter } from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Stream from "effect/Stream";
-import { useMessages, useGT } from "gt-react";
+import { T, useMessages, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { openFileInPreview, openUrlInPreview } from "../../browser/openFileInPreview";
@@ -38,6 +45,17 @@ import { previewEnvironment } from "../../state/preview";
 import { allReachableShellsLiveAtom } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
+import { SavedEnvironmentChoices } from "../SavedEnvironmentChoices";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 /** A link handed over by the OS is a plain click: nothing about it asks for the browser. */
@@ -102,6 +120,12 @@ export function DesktopWebLinkCoordinator() {
   const httpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironment?.environmentId ?? null);
   const queueRef = useRef(Promise.resolve());
   const pairedUrlsRef = useRef(new Set<string>());
+  // Kept while the dialog closes, so its text does not vanish first.
+  const [savedOffer, setSavedOffer] = useState<{
+    readonly claim: SavedEnvironmentClaim;
+    readonly open: boolean;
+    readonly answer: (choice: SavedEnvironmentChoice | null) => void;
+  } | null>(null);
   const webLinks = window.desktopBridge?.webLinks;
   // A sync IPC read; the setting only changes across a relaunch.
   const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
@@ -127,6 +151,19 @@ export function DesktopWebLinkCoordinator() {
       }),
     );
 
+  // Later links wait in the queue until this is answered or dismissed.
+  const askAboutSavedEnvironment = (claim: SavedEnvironmentClaim) =>
+    new Promise<SavedEnvironmentChoice | null>((resolve) => {
+      setSavedOffer({
+        claim,
+        open: true,
+        answer: (choice) => {
+          setSavedOffer((offer) => offer && { ...offer, open: false });
+          resolve(choice);
+        },
+      });
+    });
+
   // Any page can open a pairing link, so the user confirms the host before its one-time token is spent.
   const pairFromLink = async (pairingUrl: string) => {
     // A repeated click would only ask again and then fail on the spent one-time token.
@@ -141,17 +178,27 @@ export function DesktopWebLinkCoordinator() {
     }
     const confirmed = (await requestConfirmDialog(gt`Add the backend at ${{ origin }}?`)) ?? false;
     if (!confirmed) return;
-    const result = await connectPairingEnvironment({ pairingUrl, source: "pairing-link" });
+    const input = { pairingUrl, source: "pairing-link" } as const;
+    const outcome = await pairAskingAboutSaved(
+      (answer) => connectPairingEnvironment({ ...input, ...answer }),
+      askAboutSavedEnvironment,
+    );
+    if (!outcome) return;
+    const { result, answered } = outcome;
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) reportPairingFailure(squashAtomCommandFailure(result));
       return;
     }
     pairedUrlsRef.current.add(pairingUrl);
-    toastManager.add({
-      type: "success",
-      title: gt`Backend added`,
-      description: gt`The environment is saved and will reconnect on app startup.`,
-    });
+    toastManager.add(
+      answered
+        ? { type: "success", ...savedEnvironmentDoneText(answered.claim, answered.choice, m) }
+        : {
+            type: "success",
+            title: gt`Backend added`,
+            description: gt`The environment is saved and will reconnect on app startup.`,
+          },
+    );
   };
 
   const startThread = async (
@@ -283,5 +330,29 @@ export function DesktopWebLinkCoordinator() {
     };
   }, [ready, webLinks]);
 
-  return null;
+  if (!savedOffer) return null;
+  const offer = savedEnvironmentOfferText(savedOffer.claim, m);
+  return (
+    <AlertDialog
+      open={savedOffer.open}
+      onOpenChange={(open) => {
+        if (!open) savedOffer.answer(null);
+      }}
+    >
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{offer.title}</AlertDialogTitle>
+          <AlertDialogDescription className="whitespace-pre-line">
+            {`${offer.claim}\n\n${offer.choices}`}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogClose render={<Button size="sm" variant="ghost" />}>
+            <T>Cancel</T>
+          </AlertDialogClose>
+          <SavedEnvironmentChoices claim={savedOffer.claim} onChoose={savedOffer.answer} />
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
 }

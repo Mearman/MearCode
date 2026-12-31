@@ -2,6 +2,7 @@ import { routineSpan } from "@t3tools/shared/routineSpan";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopSshEnvironmentDisconnectOptions } from "@t3tools/contracts/ipc";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -37,7 +38,7 @@ import type {
   PersistedConnectionTarget,
   SupervisorConnectionState,
 } from "./model.ts";
-import { ConnectionBlockedError } from "./model.ts";
+import { AVAILABLE_CONNECTION_STATE, ConnectionBlockedError } from "./model.ts";
 import { CommandOutboxStore } from "../platform/commandOutboxStore.ts";
 import * as Persistence from "../platform/persistence.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
@@ -47,7 +48,9 @@ import {
   PullRequestRoutingPermissions,
   pullRequestRoutingConnectionKey,
 } from "./pullRequestRoutingPermissions.ts";
+import { hostRefusedRouteIds } from "./routeHealth.ts";
 import {
+  connectionRouteAddress,
   connectionRouteId,
   connectionRoutes,
   credentialConnectionId,
@@ -60,7 +63,9 @@ import {
   routesAfterRemoving,
   routesAfterSignOut,
   routesWithLabel,
+  signsInThroughConnect,
   upsertRoute,
+  withOwnRouteId,
   handOrderedRoute,
   type ReportedEndpoint,
 } from "./routes.ts";
@@ -108,6 +113,10 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
 
 interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
+  /** Moves the saved route with the same id to this address, instead of adding a route. */
+  readonly editsRoute?: boolean;
+  /** Dropped in the write that adds this route; see `findRefusedRoutes`. */
+  readonly refusedRouteIds?: ReadonlySet<string>;
   readonly sshTunnelClaim?: string;
   readonly adopt?: number;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
@@ -140,6 +149,15 @@ export class EnvironmentRegistry extends Context.Service<
     readonly assertKnownAddress: (
       route: ConnectionRoute,
     ) => Effect.Effect<void, ConnectionBlockedError>;
+    /**
+     * The saved routes whose host refuses this device, without T3 Connect sign-ins, which pairing
+     * does not replace. Outcomes are kept only while the app runs, so a route without one is asked
+     * now, at its own address, which can wait on a silent host: call it before spending a code. An
+     * SSH route is not asked, since connecting over it pairs again by itself.
+     */
+    readonly findRefusedRoutes: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<ReadonlySet<string>>;
     readonly reconcilePlatform: (
       registrations: ReadonlyArray<PlatformConnectionRegistration>,
     ) => Effect.Effect<void>;
@@ -670,8 +688,9 @@ export const make = Effect.gen(function* () {
     return { entry: rest, addressesChanged: true };
   };
 
-  const assertKnownAddress = Effect.fn("EnvironmentRegistry.assertKnownAddress")(function* (
+  const requireKnownAddress = Effect.fnUntraced(function* (
     route: ConnectionRoute,
+    codeUnspent: boolean,
   ) {
     const environmentId = route.target.environmentId;
     if ((yield* Ref.get(platformEnvironmentIds)).has(environmentId)) return;
@@ -680,38 +699,100 @@ export const make = Effect.gen(function* () {
       saved !== undefined &&
       findRouteToSameAddress(connectionRoutes(saved), route) === undefined
     ) {
+      const address = connectionRouteAddress(route);
       return yield* new ConnectionBlockedError({
         reason: "configuration",
         ...translatableDetail(
           msg`That address claims to be ${{ host: saved.target.label }}, which is already saved. Add it as a route from that environment's settings instead.`,
         ),
+        // An answer repeats the pairing, so it is offered only while the code can still be sent.
+        ...(address === null || !codeUnspent
+          ? {}
+          : {
+              savedEnvironment: {
+                environmentId,
+                label: saved.target.label,
+                claimedLabel: route.target.label,
+                address: address.replace(/\/+$/, ""),
+              },
+            }),
       });
     }
   });
+
+  const assertKnownAddress = Effect.fn("EnvironmentRegistry.assertKnownAddress")(
+    (route: ConnectionRoute) => requireKnownAddress(route, true),
+  );
 
   // A sign-out cleanup waits for an adoption save in flight, then ends that listing's generation.
   const relayGeneration = yield* Ref.make(0);
   const relayAdoptionLock = yield* Semaphore.make(1);
 
+  const findRefusedRoutes = Effect.fn("EnvironmentRegistry.findRefusedRoutes")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const entry = (yield* SubscriptionRef.get(entries)).get(environmentId);
+    if (entry === undefined) return new Set<string>();
+    const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
+    const state =
+      lease === undefined
+        ? AVAILABLE_CONNECTION_STATE
+        : yield* SubscriptionRef.get(lease.supervisor.state);
+    const known = hostRefusedRouteIds(state);
+    const refused = yield* Effect.filter(
+      connectionRoutes(entry).filter((route) => !signsInThroughConnect(route)),
+      (route) => {
+        const id = connectionRouteId(route.target);
+        if (known.has(id)) return Effect.succeed(true);
+        if (state.routeHealth?.failures.has(id) === true) return Effect.succeed(false);
+        return driver.preflight(entry, route).pipe(Effect.map((outcome) => outcome === "refused"));
+      },
+      { concurrency: "unbounded" },
+    );
+    return new Set(refused.map((route) => connectionRouteId(route.target)));
+  });
+
+  const withoutRefusedRoutes = (
+    routes: ReadonlyArray<ConnectionRoute>,
+    refused: ReadonlySet<string>,
+    keptId: string,
+  ) =>
+    routes
+      .filter((route) => {
+        const id = connectionRouteId(route.target);
+        return id !== keptId && refused.has(id);
+      })
+      .reduce(
+        (remaining, route) => routesAfterRemoving(remaining, connectionRouteId(route.target)),
+        routes,
+      );
+
   const register = Effect.fn("EnvironmentRegistry.register")(function* (
     registration: ConnectionRegistration,
     options?: RegistrationOptions,
   ) {
-    const registered = connectionRegistrationCatalogEntry(registration);
-    const environmentId = registered.target.environmentId;
-    const incoming: ConnectionRoute = { target: registered.target, profile: registered.profile };
+    const environmentId = registration.target.environmentId;
     // A registration's label is the name the server reported.
-    const reported = registered.target.label;
+    const reported = registration.target.label;
+    const refusedRouteIds = options?.refusedRouteIds;
     const save = withLeaseLock(
       environmentId,
       Effect.gen(function* () {
         if ((yield* Ref.get(platformEnvironmentIds)).has(environmentId)) {
           return false;
         }
-        if (options?.knownAddressOnly === true) {
-          yield* assertKnownAddress(incoming);
-        }
         const previous = (yield* SubscriptionRef.get(entries)).get(environmentId);
+        const existing = previous === undefined ? [] : connectionRoutes(previous);
+        const placed =
+          options?.editsRoute === true ? registration : withOwnRouteId(registration, existing);
+        const registered = connectionRegistrationCatalogEntry(placed);
+        const incoming: ConnectionRoute = {
+          target: registered.target,
+          profile: registered.profile,
+        };
+        if (options?.knownAddressOnly === true) {
+          yield* requireKnownAddress(incoming, false);
+        }
         if (
           options?.adopt !== undefined &&
           (options.adopt !== (yield* Ref.get(relayGeneration)) ||
@@ -720,7 +801,6 @@ export const make = Effect.gen(function* () {
         ) {
           return false;
         }
-        const existing = previous === undefined ? [] : connectionRoutes(previous);
         const sameAddress = findRouteToSameAddress(existing, incoming);
         const pairing = options?.directPairing;
         if (pairing !== undefined) {
@@ -738,28 +818,37 @@ export const make = Effect.gen(function* () {
         }
         const pinned = (yield* Ref.get(pinnedEnvironmentIds)).has(environmentId);
         let entry: ConnectionCatalogEntry = pinned ? { ...registered, pinned: true } : registered;
+        let refused: ReadonlyArray<ConnectionRoute> = [];
         if (previous !== undefined) {
           const routes = existing.filter(
             (existing) =>
               existing !== sameAddress ||
               connectionRouteId(existing.target) === connectionRouteId(incoming.target),
           );
-          const next = withRoutes(previous, upsertRoute(routes, incoming));
+          const kept =
+            refusedRouteIds === undefined
+              ? routes
+              : withoutRefusedRoutes(routes, refusedRouteIds, connectionRouteId(incoming.target));
+          refused = routes.filter((route) => !kept.includes(route));
+          const next = withRoutes(previous, upsertRoute(kept, incoming));
           if (next.addressesChanged) {
             yield* forgetRoutingTrust(environmentId, "register-connection");
           }
           entry = entryWithLabel(next.entry, reported);
         }
-        yield* registrations.register(
-          registration,
-          persistedRoutes(entry),
-          options?.sshTunnelClaim,
-        );
+        yield* registrations.register(placed, persistedRoutes(entry), options?.sshTunnelClaim);
         yield* Ref.update(persistedEnvironmentIds, (current) =>
           new Set(current).add(environmentId),
         );
         yield* forgetLastConnectedRoute(environmentId);
         yield* installEntryLocked(entry);
+        for (const route of refused) {
+          const profile = Option.getOrNull(route.profile);
+          if (profile !== null && isSshConnectionProfile(profile)) {
+            // The new route may reach the same server, so only this route's tunnel closes.
+            yield* disconnectSsh(environmentId, profile, { keepServer: true });
+          }
+        }
         return true;
       }),
     );
@@ -1100,8 +1189,12 @@ export const make = Effect.gen(function* () {
     return yield* withLeaseLock(environmentId, removeLocked(environmentId));
   });
 
-  const disconnectSsh = (environmentId: EnvironmentId, profile: SshConnectionProfile) =>
-    ssh.disconnect(profile.target).pipe(
+  const disconnectSsh = (
+    environmentId: EnvironmentId,
+    profile: SshConnectionProfile,
+    options?: DesktopSshEnvironmentDisconnectOptions,
+  ) =>
+    ssh.disconnect(profile.target, options).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Could not disconnect the managed SSH environment.", {
           environmentId,
@@ -1500,6 +1593,7 @@ export const make = Effect.gen(function* () {
     register,
     relayGeneration: Ref.get(relayGeneration),
     assertKnownAddress,
+    findRefusedRoutes,
     reconcilePlatform,
     remove,
     removeRoute,

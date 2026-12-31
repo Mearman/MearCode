@@ -602,7 +602,11 @@ export interface FakePlatform {
   readonly appState: AppStateSource & { readonly set: (state: string) => void };
   readonly ssh: {
     readonly disconnectCalls: Array<DesktopSshEnvironmentTarget>;
+    /** Disconnects that also stop the server this desktop launched. */
+    readonly serverStops: Array<DesktopSshEnvironmentTarget>;
     readonly tunnelClaims: Array<boolean>;
+    /** Tokens issued by provisioning, each one a session on the host. */
+    readonly issuedTokens: Array<string>;
     readonly prepareCalls: Array<{
       readonly connectionId: string;
       readonly expectedEnvironmentId: EnvironmentId;
@@ -699,7 +703,9 @@ export const makeFakePlatform = Effect.fn("ClientTestkit.makeFakePlatform")(func
   };
 
   const disconnectCalls: Array<DesktopSshEnvironmentTarget> = [];
+  const serverStops: Array<DesktopSshEnvironmentTarget> = [];
   const tunnelClaims: Array<boolean> = [];
+  const issuedTokens: Array<string> = [];
   const prepareCalls: FakePlatform["ssh"]["prepareCalls"] = [];
   let provisionHandler: ClientCapabilities.SshEnvironmentGateway["Service"]["provision"] = () =>
     Effect.die(new Error("SSH provision handler not configured for this test"));
@@ -767,8 +773,7 @@ export const makeFakePlatform = Effect.fn("ClientTestkit.makeFakePlatform")(func
       Layer.succeed(
         ClientCapabilities.SshEnvironmentGateway,
         ClientCapabilities.SshEnvironmentGateway.of({
-          provision: (target, expectedEnvironmentId) =>
-            provisionHandler(target, expectedEnvironmentId),
+          provision: (...input) => provisionHandler(...input),
           prepare: (input) => {
             prepareCalls.push({
               connectionId: input.connectionId,
@@ -778,9 +783,10 @@ export const makeFakePlatform = Effect.fn("ClientTestkit.makeFakePlatform")(func
             });
             return prepareHandler(input);
           },
-          disconnect: (target) =>
+          disconnect: (target, options) =>
             Effect.sync(() => {
               disconnectCalls.push(target);
+              if (options?.keepServer !== true) serverStops.push(target);
             }),
         }),
       ),
@@ -814,7 +820,9 @@ export const makeFakePlatform = Effect.fn("ClientTestkit.makeFakePlatform")(func
     appState,
     ssh: {
       disconnectCalls,
+      serverStops,
       tunnelClaims,
+      issuedTokens,
       prepareCalls,
       setProvisionHandler: (handler) => {
         provisionHandler = handler;
