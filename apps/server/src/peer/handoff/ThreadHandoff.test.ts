@@ -27,7 +27,7 @@ import { ClaudeSettings } from "@t3tools/contracts/settings";
 import type { TaskFolder } from "@t3tools/contracts/workspaceFolders";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -1013,9 +1013,34 @@ const makeClaudeAgent = (home: string, saves: boolean) =>
       idAllocator: yield* IdAllocator.IdAllocatorV2,
       queryRunner: fake.runner,
     });
+    const move = makeClaudeSessionMove({ configDir: home, fileSystem, path });
     const agent: ProviderAdapter.ProviderAdapter["Service"] = {
       ...adapter,
-      sessionMove: makeClaudeSessionMove({ configDir: home, fileSystem, path }),
+      // Some providers send another entry than the thread names, and give it a new id there.
+      sessionMove: {
+        ...move,
+        exportSession: (input) =>
+          // Only a rewound thread has a head here, and the export is told that it was rewound.
+          (input.headId !== undefined && input.rewound !== true
+            ? Effect.fail(new ProviderAdapter.ProviderSessionMoveError({ reason: "Not told." }))
+            : move.exportSession(input)
+          ).pipe(
+              Effect.map((file) =>
+                input.headId === undefined ? file : { ...file, headId: `sent:${input.headId}` },
+              ),
+            ),
+        importSession: ({ headId: sent, ...input }) => {
+          if (sent === undefined) return move.importSession(input);
+          const headId = sent.replace(/^sent:/, "");
+          return headId === sent
+            ? Effect.fail(
+                new ProviderAdapter.ProviderSessionMoveError({ reason: "It names another entry." }),
+              )
+            : move
+                .importSession({ ...input, headId })
+                .pipe(Effect.map((imported) => ({ ...imported, headId })));
+        },
+      },
     };
     return { agent, claude: fake.controller };
   }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)));
@@ -1037,7 +1062,11 @@ it.live.each([
         const here = yield* makeClaudeAgent(path.join(root, "laptop-claude"), true);
         const there = yield* makeClaudeAgent(boxHome, false);
         const { sessionMove } = there.agent;
-        if (sessionMove === undefined || sessionMove === "unsupported") {
+        if (
+          sessionMove === undefined ||
+          sessionMove === "unsupported" ||
+          Effect.isEffect(sessionMove)
+        ) {
           return yield* Effect.die("Claude sessions move");
         }
         const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);

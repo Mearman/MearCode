@@ -36,7 +36,10 @@ import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { ProviderSessionMoveError } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  ProviderSessionMoveError,
+  resolveSessionMove,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
@@ -683,12 +686,13 @@ const make = Effect.gen(function* () {
         ["runs", "providerThreads", "providerTurns"],
       );
       const instanceId = thread.modelSelection.instanceId;
-      const { driver, sessionMove } = yield* adapters.get(instanceId);
+      const adapter = yield* adapters.get(instanceId);
+      const { driver } = adapter;
       const native = providerThreads.find(({ id }) => id === thread.activeProviderThreadId);
       const nativeThreadId = native?.nativeThreadRef?.nativeId;
-      if (sessionMove === undefined || native === undefined || nativeThreadId == null) {
-        return undefined;
-      }
+      if (native === undefined || nativeThreadId == null) return undefined;
+      const sessionMove = yield* resolveSessionMove(adapter);
+      if (sessionMove === undefined) return undefined;
       if (sessionMove === "unsupported") {
         return { left: "This agent's sessions cannot move to another machine." };
       }
@@ -696,6 +700,11 @@ const make = Effect.gen(function* () {
       const lastRun = runs.findLast(
         (run) =>
           run.status !== "rolled_back" && !(run.status === "cancelled" && run.startedAt === null),
+      );
+      const rewound = runs.some(
+        (run) =>
+          run.status === "rolled_back" &&
+          (lastRun === undefined || run.ordinal > lastRun.ordinal),
       );
       const lastTurn = latestProviderTurnForAttempt(providerTurns, lastRun?.activeAttemptId);
       // A failed or stopped start, or a change of agent, leaves the session behind the thread.
@@ -715,6 +724,7 @@ const make = Effect.gen(function* () {
         nativeThreadId,
         ...(headId === undefined ? {} : { headId }),
         ...(lastNativeTurnId === undefined ? {} : { lastNativeTurnId }),
+        ...(rewound ? { rewound } : {}),
         directory: folder,
         maxBytes: HandoffGit.MAX_HANDOFF_BUNDLE_BYTES,
       });
@@ -723,13 +733,14 @@ const make = Effect.gen(function* () {
         bundleBytes: file.sizeBytes,
         file: { name: "session.jsonl", mimeType: "application/x-ndjson" },
       }).pipe(Effect.retry(BRIEF_FAILURE_RETRY));
+      const sentHeadId = file.headId ?? headId;
       return {
         attachmentId,
         driver,
         format: sessionMove.format,
         version: sessionMove.version,
         sha256: file.sha256,
-        ...(headId === undefined ? {} : { headId }),
+        ...(sentHeadId === undefined ? {} : { headId: sentHeadId }),
       };
     }).pipe(
       // What breaks on a session keeps the session here, not the thread.

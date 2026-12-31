@@ -41,6 +41,8 @@
     "./server/randomUuid": "./src/server/randomUuid.ts",
     "./server/runtimeInstructions": "./src/server/runtimeInstructions.ts",
     "./server/selectionTransition": "./src/server/selectionTransition.ts",
+    "./server/sessionFileMove": "./src/server/sessionFileMove.ts",
+    "./server/sessionTranscript": "./src/server/sessionTranscript.ts",
     "./server/snapshot": "./src/server/snapshot.ts",
     "./server/snapshotProbe": "./src/server/snapshotProbe.ts",
     "./server/snapshotSettings": "./src/server/snapshotSettings.ts",

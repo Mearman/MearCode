@@ -52,7 +52,7 @@ import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 import * as Context from "effect/Context";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import type * as Stream from "effect/Stream";
 
@@ -1220,10 +1220,18 @@ export interface ProviderAdapterSessionMove {
     readonly lastNativeTurnId?: string;
     /** The entry the conversation was rewound to, which the file must hold. */
     readonly headId?: string;
+    /** Nothing ran since a rewind to that turn, which can have given what was kept new ids. */
+    readonly rewound?: boolean;
     readonly directory: string;
     readonly maxBytes: number;
   }) => Effect.Effect<
-    { readonly path: string; readonly sizeBytes: number; readonly sha256: string },
+    {
+      readonly path: string;
+      readonly sizeBytes: number;
+      readonly sha256: string;
+      /** The entry the file goes on from, when `headId` itself stayed behind. */
+      readonly headId?: string;
+    },
     ProviderSessionMoveError
   >;
   /**
@@ -1241,10 +1249,20 @@ export interface ProviderAdapterSessionMove {
     /** The most that is written here, whatever the size of the file. */
     readonly maxBytes: number;
   }) => Effect.Effect<
-    { readonly nativeThreadId: string; readonly undo: Effect.Effect<void> },
+    {
+      readonly nativeThreadId: string;
+      /** What `headId` is called in the imported session, when its entries got new ids. */
+      readonly headId?: string;
+      readonly undo: Effect.Effect<void>;
+    },
     ProviderSessionMoveError
   >;
 }
+
+export const resolveSessionMove = ({
+  sessionMove,
+}: Pick<ProviderAdapter["Service"], "sessionMove">) =>
+  Effect.isEffect(sessionMove) ? sessionMove : Effect.succeed(sessionMove);
 
 export interface ViewedIdlePolicy {
   readonly timeoutMs: number;
@@ -1273,7 +1291,11 @@ export class ProviderAdapter extends Context.Service<
      */
     readonly superseded?: Effect.Effect<void>;
     /** Every built-in driver answers through `makeLazyProviderAdapter`, which requires it. */
-    readonly sessionMove?: ProviderAdapterSessionMove | "unsupported";
+    readonly sessionMove?:
+      | ProviderAdapterSessionMove
+      | "unsupported"
+      /** Where only the installed version tells. */
+      | Effect.Effect<ProviderAdapterSessionMove | "unsupported", ProviderSessionMoveError>;
     /** The running process loads helpers from the installation that an update replaces. */
     readonly requiresInstallationWhileRunning?: boolean;
     /**

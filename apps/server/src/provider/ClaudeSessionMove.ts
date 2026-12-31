@@ -1,39 +1,25 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- An incremental digest, so a session file is never held whole.
-import * as NodeCrypto from "node:crypto";
-
+import type { ProviderAdapterSessionMove } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
-  type ProviderAdapterSessionMove,
-  ProviderSessionMoveError,
-} from "@t3tools/provider-core/server/ProviderAdapter";
+  forEachLine,
+  importedSessionId,
+  incompleteSession,
+  makeSessionFiles,
+  missingSession,
+  sessionMoveFailed,
+  untilSaved,
+} from "@t3tools/provider-core/server/sessionFileMove";
+import { makeToolCalls } from "@t3tools/provider-core/server/sessionTranscript";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
-import { collectToolCalls, noToolCalls, portableClaudeLine } from "./claudeSessionTranscript.ts";
+import { collectToolCalls, portableClaudeLine } from "./claudeSessionTranscript.ts";
+import { sessionSecrets } from "./sessionSecrets.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const LINES_PER_WRITE = 256;
-// Claude saves a turn's last message after it reports the turn done.
-const SAVE_CHECKS = 20;
-const SAVE_CHECK_INTERVAL = "250 millis";
 const PROJECT_SCAN_CONCURRENCY = 16;
-
-const failed = (reason: string) => (cause: unknown) =>
-  new ProviderSessionMoveError({ reason, cause });
-
-/** The id a thread's imported session gets: its own, since the source may be this machine too. */
-const importedSessionId = (threadId: string) => {
-  const hex = NodeCrypto.createHash("sha256").update(`claude-session\n${threadId}`).digest("hex");
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    `4${hex.slice(13, 16)}`,
-    `8${hex.slice(17, 20)}`,
-    hex.slice(20, 32),
-  ].join("-");
-};
 
 /**
  * Moves a Claude session as its transcript, `projects/<folder>/<session>.jsonl`. The folders beside
@@ -50,6 +36,7 @@ export const makeClaudeSessionMove = ({
   readonly path: Path.Path;
 }): ProviderAdapterSessionMove => {
   const projectsDir = path.join(configDir, "projects");
+  const files = makeSessionFiles({ fileSystem, path });
 
   /** The session's transcript, the newest where several folders have one. Links are not followed. */
   const locate = Effect.fn("ClaudeSessionMove.locate")(function* (sessionId: string) {
@@ -76,18 +63,6 @@ export const makeClaudeSessionMove = ({
       .toSorted((left, right) => right.savedAt - left.savedAt)[0];
   });
 
-  // Reading a set number of bytes keeps out what Claude appends meanwhile.
-  const lines = (file: string, size: number) =>
-    fileSystem.stream(file, { bytesToRead: size }).pipe(Stream.decodeText(), Stream.splitLines);
-
-  const toolCalls = Effect.fnUntraced(function* (file: string, size: number) {
-    const calls = noToolCalls();
-    yield* lines(file, size).pipe(
-      Stream.runForEach((line) => Effect.sync(() => collectToolCalls(line, calls))),
-    );
-    return calls;
-  });
-
   /** Writes the portable lines of `source` to the new file `target`. */
   const rewrite = Effect.fn("ClaudeSessionMove.rewrite")(function* (input: {
     readonly source: string;
@@ -101,50 +76,27 @@ export const makeClaudeSessionMove = ({
     /** Counted without what `as` adds, so that a session which could leave can arrive. */
     readonly maxBytes: number;
   }) {
-    const calls = yield* toolCalls(input.source, input.size);
+    const calls = makeToolCalls(sessionSecrets);
+    const lines = files.lines(input.source, input.size);
+    yield* forEachLine(lines, (line) => collectToolCalls(line, calls));
     let hasHead = input.headId === undefined;
     let hasLast = input.lastId === undefined;
-    const hash = NodeCrypto.createHash("sha256");
-    let sizeBytes = 0;
     let conversation = false;
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const file = yield* fileSystem.open(input.target, { flag: "wx", mode: 0o600 });
-        yield* lines(input.source, input.size).pipe(
-          Stream.grouped(LINES_PER_WRITE),
-          Stream.runForEach((group) =>
-            Effect.gen(function* () {
-              let text = "";
-              let placeBytes = 0;
-              for (const line of group) {
-                const portable = portableClaudeLine(line, calls, input.as);
-                if (portable === undefined) continue;
-                conversation ||= portable.conversation;
-                hasHead ||= portable.conversation && portable.uuid === input.headId;
-                hasLast ||= [portable.uuid, portable.copyOf].includes(input.lastId);
-                text += `${portable.line}\n`;
-                placeBytes += portable.targetBytes;
-              }
-              const bytes = Buffer.from(text);
-              sizeBytes += bytes.byteLength - placeBytes;
-              if (sizeBytes > input.maxBytes) {
-                return yield* new ProviderSessionMoveError({
-                  reason: `Its session is over the ${Math.floor(input.maxBytes / 1024 / 1024)} MB a move carries.`,
-                });
-              }
-              hash.update(bytes);
-              yield* file.writeAll(bytes);
-            }),
-          ),
-        );
-      }),
-    );
-    if (!conversation || !hasHead || !hasLast) {
-      return yield* new ProviderSessionMoveError({
-        reason: "Its session file does not hold the whole conversation.",
-      });
-    }
-    return { sizeBytes, sha256: hash.digest("hex") };
+    const written = yield* files.rewrite({
+      lines,
+      target: input.target,
+      maxBytes: input.maxBytes,
+      portable: (line) => {
+        const portable = portableClaudeLine(line, calls, input.as);
+        if (portable === undefined) return undefined;
+        conversation ||= portable.conversation;
+        hasHead ||= portable.conversation && portable.uuid === input.headId;
+        hasLast ||= [portable.uuid, portable.copyOf].includes(input.lastId);
+        return portable;
+      },
+    });
+    if (!conversation || !hasHead || !hasLast) return yield* incompleteSession();
+    return written;
   });
 
   const exportSession: ProviderAdapterSessionMove["exportSession"] = Effect.fn(
@@ -157,77 +109,58 @@ export const makeClaudeSessionMove = ({
           ? lastNativeTurnId
           : undefined;
       const awaited = headId ?? lastId;
+      const { source } = yield* untilSaved(
+        Effect.gen(function* () {
+          const found = yield* locate(nativeThreadId);
+          if (found === undefined) return yield* missingSession();
+          const saved = yield* Stream.runFold(
+            files.lines(found.file, found.size),
+            () => awaited === undefined,
+            (seen, line) => seen || (awaited !== undefined && line.includes(awaited)),
+          );
+          return { saved, source: found };
+        }),
+      );
       const target = path.join(directory, "session.jsonl");
-      for (let check = 1; ; check += 1) {
-        const source = yield* locate(nativeThreadId);
-        if (source === undefined) {
-          return yield* new ProviderSessionMoveError({
-            reason: "Its session file is not on the machine it came from.",
-          });
-        }
-        const saved = yield* Stream.runFold(
-          lines(source.file, source.size),
-          () => awaited === undefined,
-          (found, line) => found || (awaited !== undefined && line.includes(awaited)),
-        );
-        if (saved || check === SAVE_CHECKS) {
-          const written = yield* rewrite({
-            source: source.file,
-            size: source.size,
-            target,
-            headId,
-            lastId,
-            maxBytes,
-          });
-          return { path: target, ...written };
-        }
-        yield* Effect.sleep(SAVE_CHECK_INTERVAL);
-      }
+      const written = yield* rewrite({
+        source: source.file,
+        size: source.size,
+        target,
+        headId,
+        lastId,
+        maxBytes,
+      });
+      return { path: target, ...written };
     },
-    Effect.catchTags({ PlatformError: failed("Its session file could not be read.") }),
+    Effect.catchTags({ PlatformError: sessionMoveFailed("Its session file could not be read.") }),
   );
 
   const importSession: ProviderAdapterSessionMove["importSession"] = Effect.fn(
     "ClaudeSessionMove.importSession",
   )(
     function* ({ threadId, path: source, sha256, headId, cwd, maxBytes }) {
-      const hash = yield* fileSystem.stream(source).pipe(
-        Stream.runFold(
-          () => NodeCrypto.createHash("sha256"),
-          (digest, chunk) => digest.update(chunk),
-        ),
-      );
-      if (hash.digest("hex") !== sha256) {
-        return yield* new ProviderSessionMoveError({
-          reason: "Its session file was damaged on the way.",
-        });
-      }
-      const nativeThreadId = importedSessionId(threadId);
+      const size = yield* files.verify(source, sha256);
+      const nativeThreadId = importedSessionId("claude-session", threadId);
       const folder = yield* fileSystem.realPath(cwd);
       // Claude looks a session up by its id in every folder, so a cut name is found too.
       const directory = path.join(projectsDir, folder.replace(/[^a-zA-Z0-9]/g, "-").slice(0, 200));
-      const target = path.join(directory, `${nativeThreadId}.jsonl`);
-      const partial = `${target}.partial`;
-      const { size } = yield* fileSystem.stat(source);
-      yield* fileSystem.makeDirectory(directory, { recursive: true, mode: 0o700 });
-      yield* fileSystem.remove(partial, { force: true });
-      yield* rewrite({
-        source,
-        size: Number(size),
-        target: partial,
-        as: { sessionId: nativeThreadId, cwd: folder },
-        headId,
-        maxBytes,
-      }).pipe(
-        Effect.andThen(fileSystem.rename(partial, target)),
-        Effect.onError(() => fileSystem.remove(partial, { force: true }).pipe(Effect.ignore)),
+      const { undo } = yield* files.place(
+        path.join(directory, `${nativeThreadId}.jsonl`),
+        (partial) =>
+          rewrite({
+            source,
+            size,
+            target: partial,
+            as: { sessionId: nativeThreadId, cwd: folder },
+            headId,
+            maxBytes,
+          }),
       );
-      return {
-        nativeThreadId,
-        undo: fileSystem.remove(target, { force: true }).pipe(Effect.ignore),
-      };
+      return { nativeThreadId, undo };
     },
-    Effect.catchTags({ PlatformError: failed("Its session could not be saved on this machine.") }),
+    Effect.catchTags({
+      PlatformError: sessionMoveFailed("Its session could not be saved on this machine."),
+    }),
   );
 
   return {
