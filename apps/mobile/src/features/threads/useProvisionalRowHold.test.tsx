@@ -5,8 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { useProvisionalRowHold } from "./useProvisionalRowHold";
 
-vi.mock("../../lib/appState", () => ({ useAppForeground: () => true }));
-
 const reply = MessageId.make("reply");
 type HoldInput = Parameters<typeof useProvisionalRowHold>[0];
 
@@ -48,6 +46,7 @@ function openThread(initial: Partial<HoldInput> = {}) {
   let input: HoldInput = {
     listRef: { current: list },
     threadKey: "thread",
+    appOpen: true,
     provisionalId: reply,
     rows,
     opensAtEnd: true,

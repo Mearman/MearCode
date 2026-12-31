@@ -202,7 +202,7 @@ import {
 } from "react-native";
 import { Image as ExpoImage } from "expo-image";
 import { useResolveClassNames } from "uniwind";
-import { useReduceMotionEnabled } from "../../lib/appState";
+import { useAppForeground, useReduceMotionEnabled } from "../../lib/appState";
 import { useFilePreviewGallery, FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { assetImageSource } from "../../lib/assetImageSource";
 import {
@@ -4951,6 +4951,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const provisionalHold = useProvisionalRowHold({
     listRef,
     threadKey: feedThreadKey,
+    appOpen: useAppForeground(),
     provisionalId,
     rows: groupedFeed,
     // Undefined until the loaded rows have said whether it opens at the last user message.
