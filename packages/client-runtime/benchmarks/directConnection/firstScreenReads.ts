@@ -200,11 +200,6 @@ export const MOBILE_READS: AppReads = {
       sends: "subscribePreviewEvents",
     },
     {
-      file: "state/use-selected-thread-git-state.ts",
-      read: "sourceControlEnvironment.discovery",
-      sends: "server.discoverSourceControl",
-    },
-    {
       file: "state/queries.ts",
       read: "vcsEnvironment.listRefs",
       sends: "vcs.listRefs",

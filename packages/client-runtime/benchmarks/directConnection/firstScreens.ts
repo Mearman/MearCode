@@ -303,7 +303,6 @@ export const MOBILE: FirstScreen = {
       ...browserTabs(atoms, thread, servesBrowser(atoms, environmentId)),
       ...stoppableServers(atoms, thread),
       ...refreshedStatus(atoms, thread),
-      when(listedAtom, atoms.sourceControl.discovery({ environmentId, input: {} })),
       when(listedAtom, atoms.vcs.listRefs({ environmentId, input: { cwd, limit: 100 } })),
     ];
   },
