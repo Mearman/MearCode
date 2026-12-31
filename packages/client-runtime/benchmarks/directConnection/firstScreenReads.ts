@@ -188,6 +188,11 @@ export const MOBILE_READS: AppReads = {
       read: "previewEnvironment.htmlPreviewTheme",
       sends: "subscribeHtmlPreviewTheme",
     },
+    {
+      file: "features/threads/useThreadServersMenu.ts",
+      read: "previewEnvironment.discoveredServers",
+      sends: "subscribeDiscoveredLocalServers",
+    },
     { file: "state/preview.ts", read: "previewEnvironment.list", sends: "preview.list" },
     {
       file: "state/preview.ts",
@@ -281,6 +286,11 @@ export const MOBILE_NITRO_READS: AppReads = {
       file: "features/thread/usePromptSuggestion.ts",
       read: "orchestrationEnvironment.v2.promptSuggestion",
       sends: "orchestration.subscribePromptSuggestion",
+    },
+    {
+      file: "features/terminal/useThreadTerminalMenu.ts",
+      read: "previewEnvironment.discoveredServers",
+      sends: "subscribeDiscoveredLocalServers",
     },
     { file: "state/preview.ts", read: "previewEnvironment.list", sends: "preview.list" },
     {
