@@ -15851,7 +15851,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "Retry worktree setup or choose a workspace before resuming the queue.",
         });
       }
-      return { ...queuedRun, queueHeld: false };
+      return releaseQueuedRun(queuedRun);
     });
     // The running turn can take a steer whose own provider could not start it, so that one only
     // keeps its hold in case the steer misses the turn.
@@ -19463,7 +19463,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               runId: run.id,
               providerInstanceId: run.providerInstanceId,
               occurredAt: now,
-              payload: { ...run, queueHeld: true },
+              payload: holdQueuedRun(run, "provider_failed"),
             });
           }
         }
@@ -19572,7 +19572,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: { ...run, queueHeld: false },
+          payload: releaseQueuedRun(run),
         });
       }
     },
