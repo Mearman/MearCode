@@ -9,6 +9,10 @@ const types = [
 const notice =
   "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc. The macOS builds are added after the release is published, are signed ad hoc and are not notarised.";
 
+// GitHub refuses a release body longer than this, and by then the tag is pushed. An upstream merge can pass it.
+const bodyLimit = 125_000;
+const shortenedEnding = `\n\nThis list is cut short because GitHub limits its length. The version at the top links to every commit.\n\n${notice}\n`;
+
 export default {
   // mearcode-release.yml passes its own release branch when it publishes.
   branches: ["main"],
@@ -43,6 +47,7 @@ export default {
       "@semantic-release/github",
       {
         assets: ["release-assets/*"],
+        releaseBodyTemplate: `<%= nextRelease.notes.length <= ${bodyLimit} ? nextRelease.notes : nextRelease.notes.slice(0, nextRelease.notes.lastIndexOf("\\n", ${bodyLimit - shortenedEnding.length})) + ${JSON.stringify(shortenedEnding)} %>`,
         successComment: false,
         failComment: false,
         failTitle: false,
