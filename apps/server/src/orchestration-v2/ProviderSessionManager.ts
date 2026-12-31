@@ -1588,7 +1588,10 @@ export const layerWithOptions = (
         providerSessionId,
         providerThreadId,
         taskIds,
-      }: ReleasedProviderThread) {
+      }: Pick<
+        ReleasedProviderThread,
+        "threadId" | "providerSessionId" | "providerThreadId" | "taskIds"
+      >) {
         if (taskIds.size === 0) return;
         for (let attempt = 0; attempt < 3; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
@@ -4002,6 +4005,17 @@ export const layerWithOptions = (
                     entry.backgroundTaskRuns.ordinalOf(nativeEvent.providerThreadId, taskId),
                 },
               ).pipe(
+                // The provider's own shorter list is refused once a newer run has ended, and the
+                // task that owns the work would wait for it for good. The note comes first: a task
+                // whose run lists nothing ends before the loss can hold it.
+                Effect.andThen(
+                  writeReleasedRosterEvents({
+                    threadId: nativeEvent.threadId,
+                    providerSessionId: entry.runtime.providerSessionId,
+                    providerThreadId: nativeEvent.providerThreadId,
+                    taskIds: new Set(nativeEvent.tasks.map((task) => task.taskId)),
+                  }),
+                ),
                 Effect.mapError(
                   (cause) =>
                     new ProviderAdapter.ProviderAdapterEventStreamError({
