@@ -29,6 +29,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { type GuestShareListResult, pendingGuestMessageCount } from "@t3tools/contracts/guestShare";
 import {
+  hasUnreadResult,
   isIntermediateCheckpointBaseline,
   isOrchestrationV2WorkActive,
   findProviderHandoffAtRewindBoundary,
@@ -349,6 +350,26 @@ export type ProjectionSettlementCandidate = Pick<
 
 const epochMillis = (value: DateTime.Utc | null | undefined) =>
   value == null ? null : DateTime.toEpochMillis(value);
+
+/**
+ * Whether unread output keeps the thread open against automatic settlement. A subagent's result
+ * goes to its parent, so it is output for the user only once the user has written to it.
+ */
+export function holdsUnreadOutput(
+  thread: Pick<
+    ProjectionSettlementCandidate,
+    | "lineage"
+    | "userHasMessaged"
+    | "status"
+    | "lastVisitedAt"
+    | "latestRunQuiet"
+    | "lastResultAt"
+    | "latestRunCompletedAt"
+  >,
+): boolean {
+  if (thread.lineage.relationshipToParent === "subagent" && !thread.userHasMessaged) return false;
+  return hasUnreadResult(thread);
+}
 
 /** Match client effectiveSnoozed so agents and sidebar agree. */
 export function isSnoozed(

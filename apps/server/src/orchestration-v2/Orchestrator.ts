@@ -294,7 +294,6 @@ import {
   runtimeModeCeilingRefusal,
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
-import { holdsUnreadOutput } from "./ThreadSettlementService.ts";
 import {
   applyToProjection,
   emptyProjection,
@@ -21359,7 +21358,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const [candidate] = yield* projectionStore
           .getSettlementCandidates(command.threadId)
           .pipe(mapDispatchError(command));
-        if (candidate !== undefined && holdsUnreadOutput(candidate)) {
+        if (candidate !== undefined && ProjectionStore.holdsUnreadOutput(candidate)) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
