@@ -9,6 +9,12 @@ const types = [
 const notice =
   "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc. The macOS builds are added after the release is published, are signed ad hoc and are not notarised.";
 
+// GitHub refuses a release body over 125,000 characters, and by then the tag is already pushed. The rest is left for what mearcode-release-android.yml adds.
+const longestNotes = 120_000;
+const cutShort = `\n\nThese notes are cut short to fit GitHub's limit. The version at the top links to every change.\n\n${notice}`;
+// A Lodash template, so the check runs on the notes of the release being published. It cuts between lines.
+const releaseBodyTemplate = `<%= nextRelease.notes.length <= ${longestNotes} ? nextRelease.notes : nextRelease.notes.slice(0, nextRelease.notes.lastIndexOf("\\n", ${longestNotes - cutShort.length})) + ${JSON.stringify(cutShort)} %>`;
+
 export default {
   // mearcode-release.yml passes its own release branch when it publishes.
   branches: ["main"],
@@ -43,6 +49,7 @@ export default {
       "@semantic-release/github",
       {
         assets: ["release-assets/*"],
+        releaseBodyTemplate,
         successComment: false,
         failComment: false,
         failTitle: false,
