@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { useProvisionalRowHold } from "./useProvisionalRowHold";
 
+vi.mock("../../lib/appState", () => ({ useAppForeground: () => true }));
+
 const reply = MessageId.make("reply");
 type HoldInput = Parameters<typeof useProvisionalRowHold>[0];
 
