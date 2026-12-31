@@ -1331,14 +1331,15 @@ function messageAnswer(
 }
 
 /**
- * A run waiting on a question never reaches a message queued behind it, so the
- * message answers the question instead, as the app's composer does.
+ * A thread's question is a person's to answer, and scripts send reports to threads, so a
+ * message becomes the answer only when the sender asks for that with `--answer`. Returns null
+ * when no question waits and the message can be sent.
  */
 const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(function* (
   tools: ThreadTools,
   threadId: ThreadId,
   message: string,
-  fresh: boolean,
+  { answer, fresh }: { readonly answer: boolean; readonly fresh: boolean },
 ) {
   const { requestIds, moved } = yield* tools.call(
     "t3_pending_request",
@@ -1347,10 +1348,21 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   );
   const [requestId, ...others] = requestIds;
   // A moved thread's questions are answered where it is; the send that follows says where.
-  if (requestId === undefined || moved !== undefined) return null;
+  if (moved !== undefined) return null;
+  if (requestId === undefined) {
+    if (!answer) return null;
+    return yield* new ThreadUsageError({
+      detail: `Thread ${threadId} is not waiting on a question, so there is nothing to answer. To send this as a message, leave out --answer.`,
+    });
+  }
+  if (!answer) {
+    return yield* new ThreadUsageError({
+      detail: `Thread ${threadId} is waiting on a question, so nothing was sent. Send again once it is answered. To answer the question with this message, pass --answer.`,
+    });
+  }
   if (fresh) {
     return yield* new ThreadUsageError({
-      detail: `Thread ${threadId} is waiting on a question, so --fresh can't start a new session. Answer the question first (send without --fresh, or in T3 Code).`,
+      detail: `Thread ${threadId} is waiting on a question, so --fresh can't start a new session. Answer the question first (without --fresh, or in T3 Code).`,
     });
   }
   if (others.length > 0) {
@@ -1393,6 +1405,12 @@ const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
+  answer: Flag.Boolean("answer").pipe(
+    Flag.withDescription(
+      "Answer the question the thread waits on with this message. Without it, a thread waiting on a question gets nothing and the command fails.",
+    ),
+    Flag.withDefault(false),
+  ),
   fresh: Flag.Boolean("fresh").pipe(
     Flag.withDescription(
       "Start a new provider session without the thread's earlier context, like /clear in the composer.",
@@ -1410,7 +1428,7 @@ const threadSendCommand = Command.make("send", {
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. By default a busy thread gets it as a turn of its own once the whole running turn ends; --mode changes that. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. By default a busy thread gets it as a turn of its own once the whole running turn ends; --mode changes that. A thread waiting on a question gets nothing unless you pass --answer.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1422,7 +1440,7 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message, flags.fresh);
+          const requestId = yield* answerPendingQuestion(tools, threadId, message, flags);
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(

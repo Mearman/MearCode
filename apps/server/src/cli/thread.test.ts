@@ -352,7 +352,7 @@ it.effect("list shows that a thread is waiting for an answer, not only that it i
   ),
 );
 
-it.effect("send answers the question a thread waits on instead of queuing behind it", () =>
+it.effect("send answers the question a thread waits on only with --answer", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -422,7 +422,7 @@ it.effect("send answers the question a thread waits on instead of queuing behind
       },
     ]) {
       questions = [question];
-      yield* send(message);
+      yield* send(message, "--answer");
       assert.deepStrictEqual(calls.at(-1)?.args, {
         action: "respond",
         threadId,
@@ -431,6 +431,14 @@ it.effect("send answers the question a thread waits on instead of queuing behind
       });
     }
     assert.strictEqual((yield* TestConsole.logLines).at(-1), "Answered.");
+
+    // The question is a person's to answer, so a script's message must never become the answer.
+    questions = [{ ...fixed, allowCustomAnswer: true }];
+    for (const message of ["Nightly report", "Blue"]) {
+      const refused = yield* Effect.flip(send(message));
+      assert.match(refused.message, /waiting on a question, so nothing was sent.*--answer/);
+      assert.deepStrictEqual(calls.at(-1)?.args, { action: "list", threadId });
+    }
 
     const unanswered = `Thread ${threadId} is waiting on a question this message does not answer. Answer it in T3 Code.`;
     for (const { pending, message, detail } of [
@@ -456,7 +464,7 @@ it.effect("send answers the question a thread waits on instead of queuing behind
       },
     ]) {
       questions = pending;
-      const error = yield* Effect.flip(send(message));
+      const error = yield* Effect.flip(send(message, "--answer"));
       assert.strictEqual(error.message, detail);
       assert.deepStrictEqual(calls.at(-1)?.args, {
         action: "read",
@@ -467,11 +475,13 @@ it.effect("send answers the question a thread waits on instead of queuing behind
 
     // An answer would continue the session --fresh asks to leave.
     questions = [{ id: "color", options: [] }];
-    const refused = yield* Effect.flip(send("blue", "--fresh"));
+    const refused = yield* Effect.flip(send("blue", "--answer", "--fresh"));
     assert.match(refused.message, /waiting on a question.*--fresh/);
     assert.deepStrictEqual(calls.at(-1)?.args, { action: "list", threadId });
 
     requestIds = [];
+    const late = yield* Effect.flip(send("blue", "--answer"));
+    assert.match(late.message, /not waiting on a question/);
     yield* send("Start over", "--fresh");
     assert.deepStrictEqual(calls.at(-1), {
       tool: "t3_thread_send",
