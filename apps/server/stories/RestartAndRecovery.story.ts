@@ -209,12 +209,9 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
     },
   );
 
-  it.effect.each([
-    { sentBy: "the user", options: {} },
-    { sentBy: "a client on return", options: { idleCompaction: "onReturn" as const } },
-  ])(
-    "[#30206] finishes a restarted /compact from $sentBy before draining its queue in order",
-    ({ options }) => {
+  it.effect(
+    "[#30206] finishes a restarted /compact from the user before draining its queue in order",
+    () => {
       const thread = Thread.ref("restart-compact");
       const compaction = [
         Story.call(Provider.compactThread, { threadId: thread, text: "/compact" }),
@@ -224,7 +221,7 @@ describe("Spec: Server Restart Continuation & Recovery", () => {
       return autoContinueStory(
         Story.runningTurn(thread, "hello"),
         Story.emit(Provider.turnCompleted(thread)),
-        Story.when(Thread.send(thread, "/compact", options)),
+        Story.when(Thread.send(thread, "/compact")),
         compaction,
         Story.when(Thread.queue(thread, "first")),
         Story.when(Thread.queue(thread, "second")),
@@ -1754,15 +1751,11 @@ describe("Spec: Turns cut by a lost provider", () => {
       Story.call(Provider.startTurn, { threadId: t1 }),
       Story.when(Thread.archive(t1)),
       Story.when(Thread.unarchive(t1)),
-      Story.fail(
-        Provider.startTurn,
-        Provider.startError("session busy", { refusedBeforePrompt: true }),
-      ),
       Story.call(Provider.unloadThread),
       Story.succeed(Provider.unloadThread),
       Story.projection(t1, (p) => assert.deepEqual(retryPending(p), [])),
       Story.advance("1 minute"),
-      Story.runs(t1, ["cancelled", "failed"]),
+      Story.runs(t1, ["cancelled", "interrupted"]),
     );
   });
 

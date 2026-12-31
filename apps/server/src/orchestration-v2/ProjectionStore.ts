@@ -8095,7 +8095,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ON run.run_id = extra_run.value
                   CROSS JOIN orchestration_v2_projection_messages AS message
                     ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
-                  WHERE run.thread_id = ${threadId}
+                  -- The unary plus keeps this a lookup by the run's id.
+                  WHERE +run.thread_id = ${threadId}
                     AND message.thread_id = ${threadId}
                 `);
           }
@@ -8650,7 +8651,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${refusedSourceOf("c3", "c2")}
           WHERE t.deleted_at IS NULL
             -- An imported copy takes no turns, so there is nothing to resume.
-            AND json_extract(t.payload_json, '$.importedCopy') IS NULL
+            AND CASE WHEN json_valid(t.payload_json)
+              THEN json_extract(t.payload_json, '$.importedCopy') END IS NULL
             AND ${options.threadId === undefined ? sql`1` : sql`t.thread_id = ${options.threadId}`}
             AND t.provider_instance_id = r.provider_instance_id
             -- The sweep runs every scheduler tick. Without this list the latest-run
@@ -14198,27 +14200,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const distances =
         intervals.length === 0
           ? []
-          : // One join, so that the lists of ids in `where` are read once and not for every interval.
-            yield* sql<{ distance: number }>`
-              SELECT COUNT(*) AS distance
+          : yield* sql<{ distance: number }>`
+              SELECT (
+                SELECT COUNT(*) FROM (
+                  SELECT 1 ${allItems}
+                  AND (ordinal, turn_item_id) ${past} (
+                    COALESCE(json_extract(gap.value, '$.from.ordinal'), ${descending ? Number.POSITIVE_INFINITY : -1}),
+                    json_extract(gap.value, '$.from.turn_item_id'))
+                  AND (ordinal, turn_item_id) ${through} (
+                    json_extract(gap.value, '$.to.ordinal'), json_extract(gap.value, '$.to.turn_item_id'))
+                  LIMIT ${ORDINAL_FINE_BUCKET_SIZE}
+                )
+              ) AS distance
               FROM json_each(${yield* encodeTimelineIntervals(intervals)}) AS gap
-              CROSS JOIN (SELECT ordinal, turn_item_id ${allItems}) AS item
-                ON (item.ordinal, item.turn_item_id) ${past} (
-                  COALESCE(json_extract(gap.value, '$.from.ordinal'), ${descending ? Number.POSITIVE_INFINITY : -1}),
-                  json_extract(gap.value, '$.from.turn_item_id'))
-                AND (item.ordinal, item.turn_item_id) ${through} (
-                  json_extract(gap.value, '$.to.ordinal'), json_extract(gap.value, '$.to.turn_item_id'))
-              GROUP BY gap.key ORDER BY gap.key`;
+              ORDER BY gap.key`;
       let position = descending ? Math.min(edge, segment.count) : edge;
-      const rows = selected.map((key, i): TimelinePageRow => {
-        position += (descending ? -1 : 1) * (distances[i]?.distance ?? 1);
-        return {
+      const rows: Array<TimelinePageRow> = [];
+      for (const [i, key] of selected.entries()) {
+        const distance = distances[i]?.distance ?? 1;
+        // Once a gap fills a bucket, use the existing rank index instead of scanning the rest.
+        position =
+          distance === ORDINAL_FINE_BUCKET_SIZE
+            ? yield* segment.before(key)
+            : position + (descending ? -distance : distance);
+        rows.push({
           sourceThreadId: segment.threadId,
           sourceItemId: TurnItemId.make(key.turn_item_id),
           position,
           visibility: segment.visibility,
-        };
-      });
+        });
+      }
       return { rows, more: keys.length > selected.length, opposite };
     });
 

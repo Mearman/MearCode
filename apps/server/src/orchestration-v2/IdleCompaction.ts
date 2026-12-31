@@ -178,7 +178,9 @@ export function isStaleReturnCompaction(
   }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "attempts" | "providerTurns">,
   nowMs: number,
 ): boolean {
-  if (runs.some((run) => run.status === "queued" || isActiveRun(run))) return true;
+  // A held message waits for a person, so the thread is idle around it.
+  if (runs.some((run) => (run.status === "queued" && run.queueHeld !== true) || isActiveRun(run)))
+    return true;
   const latestRun = runs
     .filter((run) => run.startedAt !== null)
     .reduce<(typeof runs)[number] | null>(

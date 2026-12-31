@@ -165,7 +165,9 @@ it.effect(
             checkpointStoreTestLayer({
               isGitRepository: () => Effect.succeed(true),
               hasCheckpointRef: ({ checkpointRef }) =>
-                Effect.succeed(checkpointRef.endsWith("/0") || headRefs.has(checkpointRef)),
+                Effect.succeed(
+                  /\/0(?:-[0-9a-f]+)?$/.test(checkpointRef) || headRefs.has(checkpointRef),
+                ),
               resolveCleanHead: () => Ref.get(cleanHead),
               copyCheckpointRefIfUnchanged: () => Effect.succeed(false),
               captureHeadCheckpoint: ({ checkpointRef }) =>
@@ -182,7 +184,9 @@ it.effect(
               captureCheckpoint: ({ cwd, checkpointRef, anySize }) =>
                 Effect.gen(function* () {
                   const name = checkpointRef.slice(checkpointRef.lastIndexOf("/") + 1);
-                  yield* Ref.update(captures, (seen) => [...seen, name]);
+                  // Without the run that follows the ordinal.
+                  const step = name.replace(/^(\d+)-[0-9a-f]+$/, "$1");
+                  yield* Ref.update(captures, (seen) => [...seen, step]);
                   if ((yield* Ref.get(oversized)) && !anySize) {
                     return yield* new VcsCheckpointSizeLimitError({
                       operation: "test.capture",

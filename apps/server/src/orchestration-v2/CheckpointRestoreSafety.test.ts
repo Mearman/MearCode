@@ -1151,7 +1151,7 @@ it.effect.each([
         const baselineRef = yield* CheckpointService.checkpointRefForScopeOrdinal({
           scopeId,
           ordinalWithinScope: 0,
-          runId: null,
+          runId: RunId.make(`${mode}-run`),
         });
         if (mode === "missing-ref" || mode === "conversation-only") {
           yield* git("update-ref", "-d", baselineRef);

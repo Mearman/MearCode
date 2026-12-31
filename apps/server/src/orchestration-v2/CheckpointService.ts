@@ -1524,7 +1524,7 @@ export const layer: Layer.Layer<
             previousRunId: input.previousRunId,
           };
           // A failed lookup is a baseline that is not there.
-          const baseline =
+          const resolved =
             known?.ref === undefined
               ? yield* resolveBaselineRef(baselineRuns).pipe(
                   Effect.catch(() =>
@@ -1535,8 +1535,8 @@ export const layer: Layer.Layer<
                     }).pipe(Effect.map((ref) => ({ ref, exists: false }))),
                   ),
                 )
-              : { ref: known.ref, exists: true };
-          const baselineRef = baseline.ref;
+              : { ref: known.ref };
+          const baselineRef = resolved.ref;
           // Uncommitted work the turn left alone is the baseline's snapshot again, so its ref is
           // copied instead of every file being staged: most repositories of a turn are untouched.
           if (
@@ -1560,9 +1560,15 @@ export const layer: Layer.Layer<
           // The turn before this one was recorded without its snapshot, or this one started without
           // one. Such a turn is always recorded: a rewind reads no record as no change, and would
           // restore a later turn's files. The record outlives a restart and a retry; the set doesn't.
+          const baselineExists =
+            "exists" in resolved
+              ? resolved.exists
+              : yield* checkpointStore
+                  .hasCheckpointRef({ cwd, checkpointRef: baselineRef })
+                  .pipe(Effect.orElseSucceed(() => false));
           let unknownStart =
-            wasOversized || (input.baselineRecorded && !baseline.exists && cleanAtStart === null);
-          if (!baseline.exists) {
+            wasOversized || (input.baselineRecorded && !baselineExists && cleanAtStart === null);
+          if (!baselineExists) {
             // The turn started on a clean folder; its snapshot was left until one was needed.
             if (known !== undefined && cleanAtStart !== null) {
               yield* checkpointStore

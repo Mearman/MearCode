@@ -10894,7 +10894,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const cutRun = projection.runs.find((run) => run.id === continuation?.sourceRunId);
     const pendingMergeBackTransfers = pendingMergeBackTransfersForThread(projection);
     const queueBehindRun =
-      activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun ?? limitedRun;
+      activeRun ?? worktreeMissingRun ?? steerFollowUpSource ?? deferredRun ?? limitedRun ?? cutRun;
     const startsOrQueuesRun =
       dispatchMode.type === "defer_start" ||
       dispatchMode.type === "start_immediately" ||
@@ -21567,13 +21567,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
           if (sideChat !== undefined) abandoned.set(threadId, sideChat.effectTypes);
         }
-        if (abandoned.size > 0) {
-          cancelUnsettledEffects = {
-            threadIds: [...abandoned.keys()],
-            effectTypes: [...new Set([...abandoned.values()].flat())],
-            reason: "Thread archived.",
-          };
-        }
         if (command.type === "thread.archive") {
           const archivedIds = (yield* Ref.get(events)).flatMap((event) =>
             event.type === "thread.archived" ? [event.threadId] : [],
@@ -21583,7 +21576,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Unarchiving before a retry is due must not resume the turn.
           cancelUnsettledEffects = {
             threadIds: archivedIds,
-            effectTypes: ["provider-runtime.continue"],
+            effectTypes: [...new Set([...abandoned.values()].flat()), "provider-runtime.continue"],
             reason: "Thread archived.",
           };
         }
@@ -21927,12 +21920,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
   });
 
+  const isRemoteTaskStop = (type: string) =>
+    type === "delegated_task.remote.complete" || type === "delegated_task.remote.stop";
+
   /** Fails when the receipt was recorded for a command of another type. */
   const refuseOtherCommandType = Effect.fnUntraced(function* (
     command: DispatchCommand,
     receipt: CommandReceiptV2,
   ) {
     if (receipt.commandType === sentCommandType(command)) return;
+    // One Stop ends a running remote task or stops a finished one, and its retry can find the other.
+    if (isRemoteTaskStop(receipt.commandType) && isRemoteTaskStop(command.type)) return;
     return yield* new OrchestratorCommandIdConflictError({
       commandId: command.commandId,
       commandType: sentCommandType(command),
