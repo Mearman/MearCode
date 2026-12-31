@@ -246,6 +246,7 @@ import {
   subscribeClipboardWriteStart,
 } from "../../lib/clipboardWriteObserver";
 import { useDeadlinePassed } from "../../lib/clock";
+import { useCopyFeedback } from "../../lib/useCopyFeedback";
 import { useProvisionalRowHold } from "./useProvisionalRowHold";
 import { copyTextWithHaptic, tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
@@ -3876,7 +3877,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const focused = useIsFocused();
   if (!focused && retainedMediaRowId !== null) setRetainedMediaRowId(null);
   const { themeAppearance } = useAppearancePreferences();
-  const copyFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copiedRowId, showRowCopied] = useCopyFeedback();
   const workRowCopyRef = useRef<WorkRowCopyCoordinator | null>(null);
   const headerMaterialVisibleRef = useRef(false);
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -3907,20 +3908,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const reflowFrameRef = useRef<number | null>(null);
   const reduceMotion = useReduceMotionEnabled();
   const [interactionState, setInteractionState] = useState<{
-    readonly copiedRowId: string | null;
     readonly expandedWorkGroups: Record<string, boolean>;
     readonly expandedWorkRows: Record<string, boolean>;
     readonly runFolds: RunFolds;
     readonly revealedMessageId: MessageId | null;
   }>({
-    copiedRowId: null,
     expandedWorkGroups: {},
     expandedWorkRows: {},
     runFolds: INITIAL_RUN_FOLDS,
     revealedMessageId: null,
   });
-  const { copiedRowId, expandedWorkGroups, expandedWorkRows, runFolds, revealedMessageId } =
-    interactionState;
+  const { expandedWorkGroups, expandedWorkRows, runFolds, revealedMessageId } = interactionState;
   const expandedTurnIds = runFolds.expandedRunIds;
   const markdownLinkRequest = useRef<AbortController | null>(null);
   const onInlinePlaybackStart = () => {
@@ -5247,11 +5245,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears copy feedback, pending copy fetches, disclosure animation timers, and disclosure and reflow frames on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending copy fetches, disclosure animation timers, and disclosure and reflow frames on unmount
   useEffect(
     () => () => {
       workRowCopyRef.current?.cancel();
-      if (copyFeedbackTimeoutRef.current) clearTimeout(copyFeedbackTimeoutRef.current);
       if (disclosureMotionTimer.current !== null) clearTimeout(disclosureMotionTimer.current);
       if (disclosureSettleFrameRef.current !== null) {
         cancelAnimationFrame(disclosureSettleFrameRef.current);
@@ -5388,16 +5385,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       target: "thread-work-row",
       feedback: "selection",
     });
-    setInteractionState((current) => ({ ...current, copiedRowId: rowId }));
-    if (copyFeedbackTimeoutRef.current) {
-      clearTimeout(copyFeedbackTimeoutRef.current);
-    }
-    copyFeedbackTimeoutRef.current = setTimeout(() => {
-      setInteractionState((current) =>
-        current.copiedRowId === rowId ? { ...current, copiedRowId: null } : current,
-      );
-      copyFeedbackTimeoutRef.current = null;
-    }, 1200);
+    showRowCopied(rowId);
   };
 
   const onCopyWorkRow = (request: WorkRowCopyRequest) => {

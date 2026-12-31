@@ -46,7 +46,7 @@ import type { SettingsRoutes } from "../../routes.ts";
 import { copyText } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
-import { useDeadlinePassed } from "../../state/threadList.ts";
+import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { middleEllipsis } from "../../ui/middleEllipsis.ts";
@@ -525,10 +525,7 @@ export function TextGeneratorModelsScreen() {
     setRefreshing(false);
     setRefreshProblem(textGeneratorFailure(outcome, cells.length === 1, m));
   };
-  const [copied, setCopied] = useState<{ readonly id: string; readonly untilMs: number } | null>(
-    null,
-  );
-  const copiedEnded = useDeadlinePassed(copied?.untilMs ?? null);
+  const [copiedId, showCopied] = useCopyFeedback();
   const radius = Platform.OS === "android" ? 28 : 24;
   const empty = loading
     ? m(msg("Loading…"))
@@ -570,7 +567,7 @@ export function TextGeneratorModelsScreen() {
           const first = index === 0;
           const last = index === rows.length - 1;
           const value = model.where && m(model.where);
-          const showsCopied = copied?.id === model.id && !copiedEnded;
+          const showsCopied = copiedId === model.id;
           return (
             <View
               key={`model:${model.id}`}
@@ -610,7 +607,7 @@ export function TextGeneratorModelsScreen() {
                 }
                 onPress={() => {
                   copyText(model.id);
-                  setCopied({ id: model.id, untilMs: Date.now() + 1_200 });
+                  showCopied(model.id);
                 }}
               />
             </View>

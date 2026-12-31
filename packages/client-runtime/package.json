@@ -10,6 +10,7 @@
     "./access-matrix": "./src/accessMatrix.ts",
     "./access-settings": "./src/accessSettings.ts",
     "./scoped-switch": "./src/scopedSwitch.ts",
+    "./copy-feedback": "./src/copyFeedback.ts",
     "./machine-symbols": "./src/machineSymbols.ts",
     "./machine-fingerprint": "./src/machineFingerprint.ts",
     "./scoped-choice": "./src/scopedChoice.ts",

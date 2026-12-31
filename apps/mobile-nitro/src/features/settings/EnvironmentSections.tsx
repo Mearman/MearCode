@@ -43,6 +43,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { serverArchivePlatformKey } from "@t3tools/shared/cliRelease";
+import { DIRECTION_MARK } from "@t3tools/shared/textDirection";
 import * as Option from "effect/Option";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
@@ -246,10 +247,11 @@ export function FingerprintSection(props: {
     >
       {fingerprint.kind === "known" ? (
         <>
-          {/* One text, so that a screen reader has one stop. It may also wrap after any group. */}
+          {/* One text, so that a screen reader has one stop. It may also wrap after any group. The
+              marks keep the hyphen that ends a line at its end in a right-to-left layout. */}
           <TextBlock
             title={machineFingerprintLines(text)
-              .map((groups) => groups.join("\u200B"))
+              .map((groups) => DIRECTION_MARK.ltr + groups.join("\u200B") + DIRECTION_MARK.ltr)
               .join("\n")}
             lines={[]}
           />

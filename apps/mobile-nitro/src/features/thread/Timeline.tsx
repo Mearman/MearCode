@@ -76,14 +76,13 @@ import {
   createContext,
   memo,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
   type ComponentProps,
 } from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
-import { COPY_FEEDBACK_MS, useCopyFeedback } from "../../lib/useCopyFeedback.ts";
+import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
@@ -1719,19 +1718,7 @@ const WorkRow = memo(function WorkRow(props: {
   const m = useMessages();
   const { copyWorkRow, toggleRow, threadRef } = useActions();
   const { row, expanded } = props;
-  const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
-  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copyFeedbackTimerRef.current !== null) {
-        clearTimeout(copyFeedbackTimerRef.current);
-        copyFeedbackTimerRef.current = null;
-      }
-    };
-  }, []);
+  const [copiedRowId, showCopied] = useCopyFeedback();
   const copied = copiedRowId === row.id;
   const item = row.projectedItem.item;
   const liveReasoningText = useAtomValue(
@@ -1810,19 +1797,7 @@ const WorkRow = memo(function WorkRow(props: {
             fetchedItem,
             isRead: toolGroupAction(row.workEntry) === "read",
           },
-          (copiedId) => {
-            if (!mountedRef.current) return;
-            setCopiedRowId(copiedId);
-            if (copyFeedbackTimerRef.current !== null) {
-              clearTimeout(copyFeedbackTimerRef.current);
-            }
-            copyFeedbackTimerRef.current = setTimeout(() => {
-              copyFeedbackTimerRef.current = null;
-              if (mountedRef.current) {
-                setCopiedRowId((current) => (current === copiedId ? null : current));
-              }
-            }, COPY_FEEDBACK_MS);
-          },
+          showCopied,
         );
       }}
       layout={readTarget !== null && readTitle ? WORK_READ_ROW : WORK_TOGGLE_ROW}

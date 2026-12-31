@@ -21,6 +21,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
+import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -30,7 +31,6 @@ import { copyText, shareUrl, showAlert } from "../../ui/uikit.ts";
 const PENDING_MESSAGES_NOTICE = msg(
   "Send or dismiss pending guest messages in the thread before creating a new link.",
 );
-const COPY_FEEDBACK_MS = 1200;
 
 type CreateState =
   | { readonly status: "idle" }
@@ -83,9 +83,8 @@ export function ThreadGuestShareScreen() {
     guestShare?.messages.some((message) => message.status === "pending") ?? false;
   const canCreate = useAtomValue(serverEnvironment.createGuestShare.permissionAtom(environmentId));
   const [state, setState] = useState<CreateState>({ status: "idle" });
-  const [copiedAt, setCopiedAt] = useState<number | null>(null);
-  const copyEnded = useDeadlinePassed(copiedAt === null ? null : copiedAt + COPY_FEEDBACK_MS);
-  const copied = copiedAt !== null && !copyEnded;
+  const [copiedUrl, showCopied] = useCopyFeedback();
+  const copied = copiedUrl !== null;
   const creating = state.status === "creating";
   const threadLoaded = thread !== null;
 
@@ -161,7 +160,7 @@ export function ThreadGuestShareScreen() {
                   fullWidth
                   onPress={() => {
                     copyText(createdLink.url);
-                    setCopiedAt(Date.now());
+                    showCopied(createdLink.url);
                   }}
                 />
               </View>
