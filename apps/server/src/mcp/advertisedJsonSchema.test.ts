@@ -227,6 +227,8 @@ it.effect("names every parameter that takes a thread id", () =>
       "t3_thread_launch.delegatedFrom.threadId",
       "t3_thread_import.source.threadId",
       "t3_thread_import.relayedQuestions.items.threadId",
+      "t3_thread_import.messages.items.sender.senderThreadId",
+      "t3_thread_import.messages.items.sender.linkedSender.threadId",
     ];
     const unknown = [...found].filter(
       (parameter) =>
