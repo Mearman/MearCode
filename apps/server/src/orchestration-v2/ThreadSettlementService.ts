@@ -8,7 +8,6 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  hasUnreadResult,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   type OrchestrationV2DomainEvent,
@@ -253,26 +252,6 @@ function pullRequestSettles(
   return pullRequestAtMs >= userAnchorMs;
 }
 
-/**
- * Whether unread output keeps the thread open against automatic settlement. A subagent's result
- * goes to its parent, so it is output for the user only once the user has written to it.
- */
-export function holdsUnreadOutput(
-  thread: Pick<
-    ProjectionStore.ProjectionSettlementCandidate,
-    | "lineage"
-    | "userHasMessaged"
-    | "status"
-    | "lastVisitedAt"
-    | "latestRunQuiet"
-    | "lastResultAt"
-    | "latestRunCompletedAt"
-  >,
-): boolean {
-  if (thread.lineage.relationshipToParent === "subagent" && !thread.userHasMessaged) return false;
-  return hasUnreadResult(thread);
-}
-
 export function isAutoSettlementCandidate(
   thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">,
   nowMs: number,
@@ -289,7 +268,7 @@ export function isAutoSettlementCandidate(
   // Blocked tool calls wait until the user has seen them. A delegated thread's outcome goes to
   // its parent instead.
   if (thread.hasUnseenPermissionDenial === true && !isDelegatedAppThread(thread)) return false;
-  if (holdsUnreadOutput(thread)) return false;
+  if (ProjectionStore.holdsUnreadOutput(thread)) return false;
   // A guest is waiting on the owner; settling would hide the Request.
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
   if (thread.activityRunStatus != null) return false;
