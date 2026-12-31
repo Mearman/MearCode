@@ -294,6 +294,7 @@ import {
   runtimeModeCeilingRefusal,
   threadsStartingWork,
 } from "./DispatchModeLimit.ts";
+import { holdsUnreadOutput } from "./ThreadSettlementService.ts";
 import {
   applyToProjection,
   emptyProjection,
@@ -21352,6 +21353,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: command.commandId,
             commandType: command.type,
             cause: `Thread ${command.threadId} changed before automatic settlement.`,
+          });
+        }
+        // Marking unread rewinds the visit without moving updatedAt, so the check above misses it.
+        const [candidate] = yield* projectionStore
+          .getSettlementCandidates(command.threadId)
+          .pipe(mapDispatchError(command));
+        if (candidate !== undefined && holdsUnreadOutput(candidate)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Thread ${command.threadId} has output the user has not read.`,
           });
         }
         const { runs, runtimeRequests } = yield* loadProjectionForCommand(
