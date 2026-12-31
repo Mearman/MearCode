@@ -3274,6 +3274,23 @@ it.effect.each(["thread.settle", "thread.auto-settle"] as const)(
       const threadId = ThreadId.make("thread:settle-long-history");
       yield* finishedThreadToSettle(threadId, false);
       const base = { commandId: CommandId.make("settle-long-history"), threadId };
+      if (type === "thread.auto-settle") {
+        const refused = yield* orchestrator
+          .dispatch({
+            type,
+            commandId: CommandId.make("settle-unread"),
+            threadId,
+            snapshotAt: (yield* projections.getThread(threadId)).updatedAt,
+          })
+          .pipe(Effect.flip);
+        assert.include(String(refused.cause), "has output the user has not read");
+        yield* orchestrator.dispatch({
+          type: "thread.visit",
+          commandId: CommandId.make("read-before-settle"),
+          threadId,
+          visitedAt: "2026-01-01T00:00:00.000Z",
+        });
+      }
       yield* orchestrator.dispatch(
         type === "thread.settle"
           ? { type, ...base }
