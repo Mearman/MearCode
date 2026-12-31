@@ -129,6 +129,12 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
+  /** The name a run gives the snapshot it started from. */
+  const baselineRefFor = (scopeId: CheckpointScopeId, ordinalWithinScope: number, runId: RunId) =>
+    checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope, runId }).pipe(
+      Effect.provideService(Digest.Digest, digest),
+    );
+
   interface Comparison {
     readonly cwd: string;
     readonly fromCheckpointRef: CheckpointRef;
@@ -223,24 +229,42 @@ export const make = Effect.gen(function* () {
         const recorded = input.projection.checkpoints.filter(
           (checkpoint) => checkpoint.scopeId === scope.id,
         );
-        // The turn after a failed snapshot can save its start under that ref; the record stays.
+        // The turn after a failed snapshot can save its start under that ref or its own run's name;
+        // the record stays.
         const failedStart = recorded.find(
           (checkpoint) =>
             checkpoint.status === "error" && checkpoint.ordinalWithinScope === input.fromTurnCount,
         );
-        const startSaved =
-          failedStart !== undefined &&
-          (yield* checkpointStore
-            .hasCheckpointRef({ cwd: scope.cwd, checkpointRef: failedStart.ref })
-            .pipe(Effect.orElseSucceed(() => false)));
+        const nextRun = input.projection.runs.find(
+          (run) => run.ordinal === input.fromTurnCount + 1,
+        );
+        const startRefs =
+          failedStart === undefined
+            ? []
+            : [
+                failedStart.ref,
+                ...(nextRun === undefined
+                  ? []
+                  : [yield* baselineRefFor(scope.id, input.fromTurnCount, nextRun.id)]),
+              ];
+        let savedStart: CheckpointRef | undefined;
+        for (const checkpointRef of startRefs) {
+          const exists = yield* checkpointStore
+            .hasCheckpointRef({ cwd: scope.cwd, checkpointRef })
+            .pipe(Effect.orElseSucceed(() => false));
+          if (!exists) continue;
+          savedStart = checkpointRef;
+          break;
+        }
+        const startRef = savedStart;
         const range = repositoryDiffRange(
-          startSaved
-            ? recorded.map((checkpoint) =>
+          startRef === undefined
+            ? recorded
+            : recorded.map((checkpoint) =>
                 checkpoint === failedStart
-                  ? { ...checkpoint, status: "ready" as const }
+                  ? { ...checkpoint, ref: startRef, status: "ready" as const }
                   : checkpoint,
-              )
-            : recorded,
+              ),
           input,
         );
         if (range === undefined) return [];
@@ -489,14 +513,6 @@ export const make = Effect.gen(function* () {
         input.fromTurnCount === 0
           ? projection.checkpointScopes.find((scope) => scope.kind === "root_run")
           : undefined;
-      const baselineRefFor = (
-        scopeId: CheckpointScopeId,
-        ordinalWithinScope: number,
-        runId: RunId,
-      ) =>
-        checkpointRefForScopeOrdinal({ scopeId, ordinalWithinScope, runId }).pipe(
-          Effect.provideService(Digest.Digest, digest),
-        );
       // With no ready checkpoint before the turn, the turn's run took its own starting snapshot.
       let ownBaselineRef: CheckpointRef | undefined;
       if (isSingleTurn && parentCheckpoint?.status !== "ready" && toCheckpoint.runId !== null) {
