@@ -46,6 +46,7 @@ function openThread(initial: Partial<HoldInput> = {}) {
   let input: HoldInput = {
     listRef: { current: list },
     threadKey: "thread",
+    appOpen: true,
     provisionalId: reply,
     rows,
     opensAtEnd: true,

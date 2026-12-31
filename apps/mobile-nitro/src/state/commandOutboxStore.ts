@@ -1,7 +1,7 @@
 import { fileCommandOutboxStorage, makeCommandOutboxStore } from "@t3tools/client-runtime/platform";
 
 import { t3Platform } from "../platform/native.ts";
-import { cacheOutboxFiles } from "./commandOutboxFiles.ts";
+import { documentOutboxFiles } from "./commandOutboxFiles.ts";
 import { canReadNewChat } from "./newChatStorage.ts";
 
 /**
@@ -9,7 +9,6 @@ import { canReadNewChat } from "./newChatStorage.ts";
  * launch too: the first sync has to add to it before it is applied.
  */
 export const nitroCommandOutboxStore = makeCommandOutboxStore(
-  // The system may clear the app's cache directory when it runs out of space.
-  fileCommandOutboxStorage(cacheOutboxFiles(t3Platform), "may-be-removed"),
+  fileCommandOutboxStorage(documentOutboxFiles(t3Platform), "kept"),
   canReadNewChat,
 );

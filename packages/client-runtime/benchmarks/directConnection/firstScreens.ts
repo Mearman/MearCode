@@ -2,6 +2,7 @@ import {
   AuthAccessWriteScope,
   type AuthEnvironmentScope,
   AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
   AuthTerminalReadScope,
   sessionGrantsScope,
@@ -191,6 +192,25 @@ const browserTabs = (
   when(ready, atoms.preview.events({ environmentId, input: {} })),
 ];
 
+/** The phones' terminal menu lists the open thread's local servers where they can be stopped. */
+const stoppableServers: FirstScreen["openThread"] = (atoms, thread) => {
+  const { environmentId } = thread;
+  const threadAtom = listedThread(atoms, thread);
+  const mayReadAtom = mayUse(atoms, environmentId, AuthOrchestrationReadScope);
+  const configAtom = atoms.server.configValueAtom(environmentId);
+  return [
+    when(
+      Atom.make(
+        (get) =>
+          get(threadAtom) !== undefined &&
+          get(mayReadAtom) &&
+          get(configAtom)?.environment.capabilities.localServerStop === true,
+      ),
+      atoms.preview.discoveredServers({ environmentId, input: {} }),
+    ),
+  ];
+};
+
 /** The phones read the open thread's checkout again once per connection. */
 const refreshedStatus: FirstScreen["openThread"] = (atoms, thread) => {
   const threadAtom = listedThread(atoms, thread);
@@ -281,8 +301,8 @@ export const MOBILE: FirstScreen = {
       ...openThread(atoms, thread),
       ...linksAndTheme(atoms, thread),
       ...browserTabs(atoms, thread, servesBrowser(atoms, environmentId)),
+      ...stoppableServers(atoms, thread),
       ...refreshedStatus(atoms, thread),
-      when(listedAtom, atoms.sourceControl.discovery({ environmentId, input: {} })),
       when(listedAtom, atoms.vcs.listRefs({ environmentId, input: { cwd, limit: 100 } })),
     ];
   },
@@ -308,6 +328,7 @@ export const MOBILE_NITRO: FirstScreen = {
   openThread: (atoms, thread) => [
     ...openThread(atoms, thread),
     ...browserTabs(atoms, thread, servesBrowser(atoms, thread.environmentId)),
+    ...stoppableServers(atoms, thread),
     ...refreshedStatus(atoms, thread),
   ],
 };

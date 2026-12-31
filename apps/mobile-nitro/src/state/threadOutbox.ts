@@ -1,5 +1,7 @@
+import { setBackgroundUse } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { visibleThreadRefs } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { currentThreadGroup } from "@t3tools/client-runtime/state/thread-groups";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -24,8 +26,8 @@ import { OutboxPairings } from "../connection/storage.ts";
 import { m as mNow } from "../i18n/messages.ts";
 import { onAppStateChange } from "../platform/deviceSignals.ts";
 import { t3Platform } from "../platform/native.ts";
-import { discardAttachmentFiles } from "./attachmentCache.ts";
-import { cacheOutboxFiles } from "./commandOutboxFiles.ts";
+import { discardAttachmentFiles, keepAttachmentFiles } from "./attachmentCache.ts";
+import { documentOutboxFiles } from "./commandOutboxFiles.ts";
 import { nitroCommandOutboxStore } from "./commandOutboxStore.ts";
 import { unsentAttachmentsAtom, uploadAttachmentsForSend } from "./composerAttachments.ts";
 import { environmentShell } from "./environments.ts";
@@ -46,9 +48,10 @@ import { clearWhenEnvironmentRemoved } from "../connection/environmentOwnedData.
 /**
  * apps/mobile's thread outbox, for new threads only: a new thread is saved here first and sent
  * once its environment is connected, its thread list live and this session may operate it, so a
- * task typed offline starts when the machine is back.
+ * task typed offline starts when the machine is back. It is kept in the
+ * documents directory, which the OS never purges.
  */
-const storage = createNewChatStorage(nitroCommandOutboxStore, cacheOutboxFiles(t3Platform));
+const storage = createNewChatStorage(nitroCommandOutboxStore, documentOutboxFiles(t3Platform));
 
 export type { QueuedNewChat };
 
@@ -101,20 +104,34 @@ const sendableChatsAtom = Atom.make((get) => {
   );
 });
 
-/** The chats the outbox is sending now; the list shows them as launching threads. */
-export const launchingChatsAtom = Atom.make((get) => {
+/** Failed sends per chat. Not reactive: write it before the atom change that shows it. */
+const attempts = new Map<MessageId, number>();
+
+/** The chats the outbox may send now, first sends and retries alike, hidden threads included. */
+const dispatchableChatsAtom = Atom.make((get) => {
   const retrying = get(retryingAtom);
   return get(sendableChatsAtom).filter(
     (chat) => retrying[chat.messageId] !== true && get(environmentReadyAtom(chat.environmentId)),
   );
-}).pipe(Atom.withLabel("nitro:thread-outbox:sending"));
+}).pipe(Atom.withLabel("nitro:thread-outbox:dispatchable"));
+
+/**
+ * The chats on their first send; the list shows them as launching threads. A retry stays in its
+ * Unsent row, so the rows below do not move on every attempt.
+ */
+export const launchingChatsAtom = Atom.make((get) =>
+  visibleThreadRefs(
+    get(dispatchableChatsAtom),
+    get(environmentThreadShells.hiddenThreadKeysAtom),
+  ).filter((chat) => !attempts.has(chat.messageId)),
+).pipe(Atom.withLabel("nitro:thread-outbox:sending"));
 
 export type PendingTask = QueuedNewChat & { readonly key: string };
 
-/** apps/mobile's "Unsent" rows: queued chats not being sent, newest first. */
+/** apps/mobile's "Unsent" rows: queued chats waiting or being retried, newest first. */
 export const pendingTasksAtom = Atom.make((get): ReadonlyArray<PendingTask> => {
   const sending = new Set(get(launchingChatsAtom).map((chat) => chat.messageId));
-  return get(threadOutboxAtom)
+  return visibleThreadRefs(get(threadOutboxAtom), get(environmentThreadShells.hiddenThreadKeysAtom))
     .filter((chat) => !sending.has(chat.messageId))
     .map((chat) => ({ ...chat, key: `pending-task:${chat.messageId}` }))
     .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
@@ -181,6 +198,7 @@ const chatThreadKey = (chat: Pick<QueuedNewChat, "environmentId" | "threadId">) 
   scopedThreadKey({ environmentId: chat.environmentId, threadId: chat.threadId });
 
 function publishOutbox(chats: ReadonlyArray<QueuedNewChat>) {
+  void keepAttachmentFiles(chats.flatMap((chat) => chat.attachments));
   // Keys first: setting the outbox can drain and deliver synchronously, publishing a newer list.
   appAtomRegistry.set(undeliveredThreadKeysAtom, new Set(chats.map(chatThreadKey)));
   appAtomRegistry.set(threadOutboxAtom, chats);
@@ -214,7 +232,6 @@ function settleChats(matches: (chat: QueuedNewChat) => boolean, failure?: string
   });
 }
 
-const attempts = new Map<MessageId, number>();
 const inFlight = new Set<MessageId>();
 
 /**
@@ -527,10 +544,16 @@ export function startThreadOutbox(): Promise<boolean> {
     }
     appAtomRegistry.subscribe(
       sendableChatsAtom,
-      (chats) => appAtomRegistry.set(unsentAttachmentsAtom, chats),
+      (chats) => {
+        appAtomRegistry.set(unsentAttachmentsAtom, chats);
+        setBackgroundUse(
+          "messages",
+          chats.map(({ environmentId }) => environmentId),
+        );
+      },
       { immediate: true },
     );
-    appAtomRegistry.subscribe(launchingChatsAtom, drain, { immediate: true });
+    appAtomRegistry.subscribe(dispatchableChatsAtom, drain, { immediate: true });
     return true;
   });
   return started;
@@ -593,28 +616,51 @@ export function retryQueuedChat(messageId: MessageId): Promise<boolean> {
   });
 }
 
-/** Keeps an unsent chat from sending, e.g. while its delete is confirmed; returns the release. */
-export function holdQueuedChat(messageId: MessageId): () => void {
+/**
+ * Keeps an unsent chat from sending while its delete is confirmed; returns the release, or null
+ * when another confirmation holds it, whose release would otherwise end both.
+ */
+export function holdQueuedChat(messageId: MessageId): (() => void) | null {
+  if (appAtomRegistry.get(heldAtom)[messageId] === true) return null;
   toggle(heldAtom, messageId, true);
   return () => toggle(heldAtom, messageId, false);
 }
 
-/** Drops an unsent chat and its attachment files; false when it is being sent. */
-export async function removeQueuedChat(messageId: MessageId): Promise<boolean> {
-  const removed = await runSerialized(async () => {
-    if (inFlight.has(messageId)) return false;
+type QueuedChatRef = Pick<QueuedNewChat, "environmentId" | "threadId" | "messageId">;
+
+/**
+ * A thread the app knows, live or cached, means the chat was sent, also when the answer was lost or
+ * the start failed later. Its row is then only a leftover. A chat that left the outbox behind an
+ * open dialog, with no thread to show for it, is gone.
+ */
+export function queuedChatDelivery(chat: QueuedChatRef): "unsent" | "sending" | "sent" | "gone" {
+  const { environmentId, threadId, messageId } = chat;
+  if (inFlight.has(messageId)) return "sending";
+  const matches = (entry: { readonly messageId: MessageId }) => entry.messageId === messageId;
+  const shell = environmentThreadShells.threadShellAtom({ environmentId, threadId });
+  if (appAtomRegistry.get(shell) !== null || appAtomRegistry.get(deliveredChatsAtom).some(matches))
+    return "sent";
+  return readOutbox().some(matches) ? "unsent" : "gone";
+}
+
+/** Drops a chat's row and its cached files unless it is being sent; resolves what it was. */
+export async function removeQueuedChat(ref: QueuedChatRef) {
+  const { messageId } = ref;
+  const { delivery, chat } = await runSerialized(async () => {
+    const delivery = queuedChatDelivery(ref);
     const current = readOutbox();
     const chat = current.find((entry) => entry.messageId === messageId);
-    if (chat === undefined) return true;
+    if (delivery === "sending" || chat === undefined) return { delivery };
     const next = current.filter((entry) => entry.messageId !== messageId);
     await writeOutbox(next);
+    // The thread can show up while the file is written.
+    const written = queuedChatDelivery(ref);
     attempts.delete(messageId);
     publishOutbox(next);
-    return chat;
+    return { delivery: delivery === "sent" ? delivery : written, chat };
   });
-  if (typeof removed === "boolean") return removed;
-  discardAttachmentFiles(removed.attachments);
-  return true;
+  if (chat !== undefined) discardAttachmentFiles(chat.attachments);
+  return delivery;
 }
 
 // A removed environment's chats are never sent, even if that machine is paired again.

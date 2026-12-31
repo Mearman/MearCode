@@ -62,6 +62,7 @@ export interface LazyProviderAdapterOptions<Module, E, R> {
   readonly hasNeedsOwnTurn?: boolean;
   /** "unsupported" until a run has shown that the provider resumes a copied session. */
   readonly sessionMove: NonNullable<ProviderAdapter["Service"]["sessionMove"]>;
+  readonly hasReadSteers?: boolean;
   readonly loadModule: () => Promise<Module>;
   readonly create: (
     module: Module,
@@ -149,6 +150,16 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
       ? {
           needsOwnTurn: (input) =>
             loaded?.needsOwnTurn ? loaded.needsOwnTurn(input) : Effect.succeed(false),
+        }
+      : {}),
+    // Asked right after a restart, before any session has loaded the adapter.
+    ...(options.hasReadSteers
+      ? {
+          readSteers: (input) =>
+            Cache.get(cache, "adapter").pipe(
+              Effect.flatMap((adapter) => adapter.readSteers?.(input) ?? Effect.succeed([])),
+              Effect.orElseSucceed(() => []),
+            ),
         }
       : {}),
     openSession: Effect.fn("ProviderAdapter.lazyOpenSession")(function* (input) {

@@ -29,7 +29,7 @@ const UNTOUCHED =
 const ATTRIBUTION =
   /unofficial|affiliated|based on the T3 Code|derived from|fork of|T3 Tools|pingdotgg|upstream|trademark/i;
 // Applications that upstream publishes for itself and MearCode does not ship.
-const REMOVED = ["apps/marketing/"];
+const REMOVED = ["apps/marketing/", "infra/status/", ".github/workflows/deploy-status.yml"];
 // How upstream's wordmark path starts. Built from parts so this file never contains it.
 const WORDMARK_PATH = ["M33", "4509"].join(".");
 const VECTOR = /\.(?:svg|xml|tsx?|kt|swift)$/;

@@ -99,8 +99,7 @@ export const lentTools = Effect.fn("lentTools")(function* (agent: string, word: 
   };
 });
 
-/** Runs git in `folder`, without the settings or the repository of whoever runs the check, which a git hook hands on. Fails unless git succeeds. */
-export const git = Effect.fn("git")(function* (folder: string, ...args: ReadonlyArray<string>) {
+const gitOnce = Effect.fn("git")(function* (folder: string, ...args: ReadonlyArray<string>) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const child = yield* spawner.spawn(
     ChildProcess.make("git", args, {
@@ -131,6 +130,16 @@ export const git = Effect.fn("git")(function* (folder: string, ...args: Readonly
   }
   return stdout.trim();
 }, Effect.scoped);
+
+/** Runs git in `folder`, without the settings or the repository of whoever runs the check, which a git hook hands on. Waits while the server that owns the folder holds its index, and otherwise fails unless git succeeds. */
+export const git = (folder: string, ...args: ReadonlyArray<string>) =>
+  gitOnce(folder, ...args).pipe(
+    Effect.retry({
+      while: (error) => error._tag === "StockCheckError" && error.message.includes("index.lock"),
+      schedule: Schedule.spaced("200 millis"),
+      times: 50,
+    }),
+  );
 
 /** A bare repository in `root` with one commit on `main`, which every machine clones. */
 export const sharedRepository = Effect.fn("sharedRepository")(function* (root: string) {

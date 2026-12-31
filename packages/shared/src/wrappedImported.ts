@@ -1,8 +1,11 @@
 /** An import repeats a prompt T3 Code stored itself, or one the same session brought in twice. */
 const SAME_PROMPT_WITHIN_MS = 60_000;
 
-/** How much of a prompt tells it from another. */
-export const WRAPPED_OPENING_LENGTH = 200;
+/**
+ * How much of a prompt tells it from another. It is longer than the 255 bytes a file name can have,
+ * so a path at the start always shows its second slash and is not taken for a slash command.
+ */
+export const WRAPPED_OPENING_LENGTH = 300;
 
 export interface WrappedImportable {
   readonly at: number;

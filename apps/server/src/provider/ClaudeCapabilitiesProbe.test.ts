@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { parseCliArgs } from "@t3tools/shared/cliArgs";
 
 import {
   buildClaudeCapabilitiesProbeQueryOptions,
@@ -190,8 +191,9 @@ it.effect("passes only launch --settings API auth to the probe, in a private fil
       ANTHROPIC_AUTH_TOKEN: "synthetic-secret",
       CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
       CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: "1500",
+      CLAUDE_CODE_OAUTH_TOKEN: "synthetic-secret-oauth",
     };
-    const launchArgs = `--settings '${JSON.stringify({
+    const launchArgs = `--setting-sources project,local --settings '${JSON.stringify({
       env: {
         ...env,
         CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: true,
@@ -224,6 +226,7 @@ it.effect("passes only launch --settings API auth to the probe, in a private fil
       },
     });
     assert.equal(captured.env.PATH, hostPath);
+    assert.equal(parseCliArgs(captured.argv).flags["setting-sources"], "project,local");
     assert.notInclude(JSON.stringify(captured.argv), "synthetic-secret");
     assert.notInclude(JSON.stringify(captured.argv), "/evil");
     assert.notInclude(JSON.stringify(captured.env), "synthetic-secret");
@@ -306,7 +309,7 @@ it.effect(
 it.effect("keeps the launch --settings endpoint when Claude Code cannot report its settings", () =>
   Effect.gen(function* () {
     const workspace = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
-    const launchArgs = `--settings '${JSON.stringify({
+    const launchArgs = `--setting-sources project,local --settings '${JSON.stringify({
       env: {
         ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
         CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: "50",

@@ -2725,8 +2725,9 @@ it.effect("publishes edits made before the restored settings watch is registered
                       Stream.concat(Stream.never),
                     );
                   }
-                  if (directory !== active) return fs.watch(directory, options);
-                  if (yield* Deferred.isDone(replaced)) {
+                  // The symlink itself never changes. A late native event for its creation
+                  // would publish the old value before the simulated replacement.
+                  if (directory === active && (yield* Deferred.isDone(replaced))) {
                     yield* Deferred.succeed(registering, undefined);
                     yield* Deferred.await(allowRegistration);
                   }
@@ -4791,6 +4792,8 @@ const FIELDS_WITHOUT_ACCOUNT = new Set([
   "customModels",
   "autoCompactWindow",
   "idleCompaction",
+  // Only offers the way back to a connection; the other fields choose the account.
+  "switchedFromChatGpt",
 ]);
 
 it.each(BUILT_IN_DRIVERS.map((driver) => [driver.driverKind, driver] as const))(

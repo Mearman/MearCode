@@ -134,6 +134,13 @@ export function threadTitleDeadline(thread: EnvironmentThreadShell | null) {
   return grace === null ? null : grace + 1;
 }
 
+export function canSettleSnoozedThread(input: {
+  readonly settledOverride: EnvironmentThreadShell["settledOverride"];
+  readonly settlementSupported: boolean;
+}) {
+  return input.settlementSupported && input.settledOverride !== "settled";
+}
+
 export function threadTitleActions(thread: EnvironmentThreadShell, now: string) {
   if (
     thread.archivedAt !== null ||
@@ -153,6 +160,12 @@ export function threadTitleActions(thread: EnvironmentThreadShell, now: string) 
         ? "unsettleThread"
         : "settleThread",
     snooze: !snoozed && canSnooze(thread, { now }),
+    settleSnoozed:
+      snoozed &&
+      canSettleSnoozedThread({
+        settledOverride: thread.settledOverride,
+        settlementSupported: true,
+      }),
   } as const;
 }
 
@@ -779,7 +792,7 @@ function layoutThreadGroupSection(input: {
   }
   const loadedGroups =
     input.loaded === undefined || input.loaded === threads ? null : threadGroups(input.loaded);
-  const outlines = threadGroupRows(threads, input.groupIcons);
+  const outlines = threadGroupRows(threads);
   const shown: EnvironmentThreadShell[] = [];
   const listedGroups = new Set<string>();
   for (const thread of threads) {
@@ -1496,7 +1509,8 @@ export function buildThreadListItems(input: {
         thread,
         variant: slim.has(thread) ? "slim" : "card",
         snoozed: snoozedThreads.has(thread),
-        pinned: pinnedThreads.has(thread),
+        // A pinned group brings its unpinned members into Pinned.
+        pinned: pinnedThreads.has(thread) && thread.pinnedAt != null,
         wokeAt: slim.has(thread) ? null : resolveThreadListWokeAt(thread, { now }),
         isLast: index === results.length - 1,
       })),

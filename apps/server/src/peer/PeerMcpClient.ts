@@ -17,6 +17,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
@@ -150,12 +151,23 @@ export class PeerTransportFailure extends OrchestratorMcpFailure.extend<PeerTran
 )({ loss: TransportLoss, cause: Schema.optionalKey(Schema.Defect()) }) {
   /** `cause` is the link error behind an unreachable peer; the other losses name no error. */
   static from(loss: TransportLoss, cause?: PeerLinkError, next?: string) {
-    return new PeerTransportFailure({
-      code: "orchestration_error",
-      message: `${diagnose(loss)} ${advise(loss, next)}`,
-      loss,
-      ...(cause === undefined ? {} : { cause }),
-    });
+    return ToolFailures.atStage(
+      new PeerTransportFailure({
+        code: "orchestration_error",
+        message: `${diagnose(loss)} ${advise(loss, next)}`,
+        loss,
+        ...(cause === undefined ? {} : { cause }),
+      }),
+      loss.kind === "unreachable"
+        ? "discovery"
+        : loss.kind === "sessionNotStarted"
+          ? "handshake"
+          : loss.kind === "replyLost"
+            ? "reply_lost"
+            : loss.toolRequestSent
+              ? "gateway_after_send"
+              : "gateway_before_send",
+    );
   }
   get diagnosis() {
     return diagnose(this.loss);
@@ -187,29 +199,31 @@ const relinkedSinceRecorded = new OrchestratorMcpFailure({
 });
 
 /** A peer link problem, as the agent that asked hears it. */
-const fromLinkError = (error: PeerLinkError) =>
+export const fromLinkError = (error: PeerLinkError) =>
   PeerLinks.isLinkedPeerSilent(error)
     ? // No address answered as this peer, so the token never left.
       PeerTransportFailure.from(
         { kind: "unreachable", label: error.label, urls: error.urls },
         error,
       )
-    : new OrchestratorMcpFailure({
-        code:
-          error.reason === "unknown_link"
-            ? "invalid_request"
-            : error.reason === "expired" || error.reason === "incompatible"
-              ? "capability_denied"
-              : "orchestration_error",
-        message: error.message,
-      });
+    : ToolFailures.atStage(
+        new OrchestratorMcpFailure({
+          code:
+            error.reason === "unknown_link"
+              ? "invalid_request"
+              : error.reason === "expired" || error.reason === "incompatible"
+                ? "capability_denied"
+                : "orchestration_error",
+          message: error.message,
+        }),
+        "discovery",
+      );
 
 /** A peer whose links are off, by policy or an older one's Labs beta. Not final: a task there resumes once they are on. */
-const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
-  code: "orchestration_error",
-  message:
-    "The linked environment has linked environments turned off, by its organization's policy or, on an older version, in its Settings → Labs.",
-});
+const linkedEnvironmentsOffThere = ToolFailures.orchestrationFailure(
+  "peer_refusal",
+  "The linked environment has linked environments turned off, by its organization's policy or, on an older version, in its Settings → Labs.",
+);
 
 /** The body of an MCP response: JSON, or a single server-sent event carrying JSON. */
 const responseJson = (contentType: string | undefined, text: string) =>
@@ -286,13 +300,16 @@ const make = Effect.gen(function* () {
         return yield* new PeerGatewayError({ status: initialized.status, toolRequestSent: false });
       }
       if (initialized.status !== 200 || sessionId === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: initialized.status === 401 ? "capability_denied" : "orchestration_error",
-          message:
-            initialized.status === 401
-              ? "The linked environment no longer accepts this link. It may have been revoked there; link it again."
-              : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
-        });
+        return yield* ToolFailures.atStage(
+          new OrchestratorMcpFailure({
+            code: initialized.status === 401 ? "capability_denied" : "orchestration_error",
+            message:
+              initialized.status === 401
+                ? "The linked environment no longer accepts this link. It may have been revoked there; link it again."
+                : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
+          }),
+          "handshake",
+        );
       }
       yield* recordLinkExpiry(link, initialized.headers);
       const notified = yield* post(
@@ -394,10 +411,10 @@ const make = Effect.gen(function* () {
       return yield* new PeerGatewayError({ status: response.status, toolRequestSent: true });
     }
     if (response.status !== 200) {
-      return yield* new OrchestratorMcpFailure({
-        code: "orchestration_error",
-        message: `The linked environment answered HTTP ${response.status}.`,
-      });
+      return yield* ToolFailures.orchestrationFailure(
+        "peer_response",
+        `The linked environment answered HTTP ${response.status}.`,
+      );
     }
     yield* recordLinkExpiry(resolved.link, response.headers);
     const body = yield* decodeToolCallResponse(
@@ -427,14 +444,17 @@ const make = Effect.gen(function* () {
       const refused = decodeFailure(text);
       return Result.fail(
         refused._tag === "Some"
-          ? new OrchestratorMcpFailure({
-              code: refused.value.code,
-              message: refused.value.message,
-            })
-          : new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: text || "The linked environment refused the call.",
-            }),
+          ? ToolFailures.atStage(
+              new OrchestratorMcpFailure({
+                code: refused.value.code,
+                message: refused.value.message,
+              }),
+              "peer_refusal",
+            )
+          : ToolFailures.orchestrationFailure(
+              "peer_refusal",
+              text || "The linked environment refused the call.",
+            ),
       );
     }
     const success = Schema.fromJsonString(input.success);
@@ -517,10 +537,10 @@ const make = Effect.gen(function* () {
           Effect.fail(PeerTransportFailure.from({ kind: "replyLost" }, undefined, repeat?.hint)),
         PeerReplyUnreadable: (error) =>
           Effect.fail(
-            new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: repeat === undefined ? error.reason : `${error.reason} ${repeat.hint}`,
-            }),
+            ToolFailures.orchestrationFailure(
+              "peer_response",
+              repeat === undefined ? error.reason : `${error.reason} ${repeat.hint}`,
+            ),
           ),
       }),
       Effect.flatMap(Effect.fromResult),

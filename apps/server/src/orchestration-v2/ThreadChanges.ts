@@ -1,6 +1,7 @@
 import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
   OrchestrationV2RefusalReason,
   OrchestrationV2SeenThread,
   OrchestrationV2StoredEvent,
@@ -61,6 +62,10 @@ export const readThreadChanges = Effect.fnUntraced(function* (
   return new Map(rows.map((row) => [ThreadId.make(row.thread_id), changesOf(row)]));
 });
 
+/** Whether `recordModeChanges` has to compare this event with the stored modes. */
+export const mayChangeModes = ({ payload }: Pick<OrchestrationV2DomainEvent, "payload">) =>
+  "runtimeMode" in payload && "interactionMode" in payload;
+
 /**
  * Records whose events change a thread's modes. Runs before they are projected, in the same
  * transaction, and compares with the stored modes, so that every writer counts: a mode command, a
@@ -109,6 +114,16 @@ export const recordModeChanges = Effect.fnUntraced(function* (
   }
 });
 
+/** Whether an accepted command is a Stop that `recordStop` records. */
+export const isStop = (input: {
+  readonly commandType: string;
+  /** The command ends work in a person's name although its type does not say so. */
+  readonly forceStop?: true;
+}) =>
+  input.commandType === "thread.stop" ||
+  input.commandType === "run.interrupt" ||
+  input.forceStop === true;
+
 /**
  * Records an accepted Stop. One that changed nothing in the thread is left out: no event would tell
  * clients its id, and they would go on sending the older one and be refused.
@@ -118,16 +133,12 @@ export const recordStop = (
   input: {
     readonly commandId: CommandId;
     readonly commandType: string;
-    /** The command ends work in a person's name although its type does not say so. */
     readonly forceStop?: true;
     readonly threadId: ThreadId;
     readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
   },
 ) =>
-  (input.commandType === "thread.stop" ||
-    input.commandType === "run.interrupt" ||
-    input.forceStop === true) &&
-  input.storedEvents.some(({ event }) => event.threadId === input.threadId)
+  isStop(input) && input.storedEvents.some(({ event }) => event.threadId === input.threadId)
     ? sql`
         INSERT INTO fork_thread_changes (thread_id, stop_command_id)
         VALUES (${input.threadId}, ${input.commandId})

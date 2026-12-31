@@ -50,11 +50,16 @@ const providerSessionId = ProviderSessionId.make("provider-session:mcp-tool-use-
 const providerInstanceId = ProviderInstanceId.make("claudeAgent");
 const driver = ProviderDriverKind.make("claudeAgent");
 
-/** Calls T3's `t3_background_wait` over a session with these running and ended background tasks. */
+/**
+ * Calls T3's `t3_background_wait` over a session with these running and ended background tasks. The
+ * session is too busy to answer the first `stalled` calls, so T3's own timeout fails them.
+ */
 export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWait")(function* (
   running: ReadonlyArray<string>,
   finished: ReadonlyArray<string>,
+  stalled = 0,
 ) {
+  let calls = 0;
   const now = yield* DateTime.now;
   const providerThread = {
     id: providerThreadId,
@@ -71,10 +76,14 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
     driver,
     providerSessionId,
     awaitBackgroundTasks: (input: { readonly taskIds: ReadonlyArray<string> }) =>
-      Effect.succeed({
-        matched: [...new Set(input.taskIds)].filter((id) => running.includes(id)),
-        finished: [...new Set(input.taskIds)].filter((id) => finished.includes(id)),
-      }),
+      Effect.suspend(() =>
+        calls++ < stalled
+          ? Effect.never
+          : Effect.succeed({
+              matched: [...new Set(input.taskIds)].filter((id) => running.includes(id)),
+              finished: [...new Set(input.taskIds)].filter((id) => finished.includes(id)),
+            }),
+      ),
   } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
   const real = yield* Layer.build(
     ThreadManagementService.layer.pipe(

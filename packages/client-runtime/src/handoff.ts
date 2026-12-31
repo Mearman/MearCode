@@ -60,9 +60,18 @@ export function resolvePendingHandoff(
       (run.startedAt !== null || (run.status === "starting" && run.contextHandoffId !== null)),
   )?.modelSelection;
   if (from === undefined || selection == null) return null;
-  return providersShareNativeThread(providers, from.instanceId, selection.instanceId)
+  return canContinueConversation(from.instanceId, selection.instanceId, providers)
     ? null
     : { from: [from], to: selection };
+}
+
+/** Whether `to` resumes a conversation held by `from`, instead of starting its own. */
+export function canContinueConversation(
+  from: ProviderInstanceId,
+  to: ProviderInstanceId,
+  providers: ReadonlyArray<ServerProvider>,
+): boolean {
+  return providersShareNativeThread(providers, from, to);
 }
 
 export function resolveHandoffEndpoints(

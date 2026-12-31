@@ -147,7 +147,9 @@ import {
   environmentThreadDetails,
   environmentThreadShells,
   projectAtomOrNone,
+  threadActiveAgentCountAtom,
   threadEnvironment,
+  threadSendsInFlightAtom,
   threadStateAtom,
   unconfirmedEnvironmentAtom,
   visitThread,
@@ -185,7 +187,13 @@ import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { RelayedQuestions } from "./RelayedQuestions.tsx";
 import { WaitingRequestCards } from "./WaitingRequestCards.tsx";
-import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
+import { ArtifactTemplateCard, renderArtifactTemplate } from "./ArtifactTemplateCard.tsx";
+import {
+  appendComposerTemplate,
+  Composer,
+  insertComposerCitation,
+  useComposerQuoteLocked,
+} from "./Composer.tsx";
 import { useScreenSize, useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
@@ -1667,6 +1675,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const projection =
     useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef))?.projection ?? null;
   const { environmentId, threadId } = threadRef;
+  const activeAgentCount = useAtomValue(threadActiveAgentCountAtom(threadRef));
   const theme = useTheme();
   const m = useMessages();
   const locale = useLocale();
@@ -1698,6 +1707,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const loadError =
     projection === null && threadError !== null ? threadErrorText(threadError, m) : null;
   const toolCallVisibility = useAtomValue(preferencesAtom, (p) => p.toolCallVisibility);
+  const foldBackgroundUpdates = useAtomValue(preferencesAtom, (p) => p.foldBackgroundUpdates);
   const openAtLastUserMessage = useAtomValue(
     preferencesAtom,
     (p) => p.openThreadsAtLastUserMessage,
@@ -1707,7 +1717,6 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     () => guestShare?.messages.filter((message) => message.status === "pending") ?? [],
     [guestShare],
   );
-  const mergeBackPending = hasPendingMergeBack(threadId, projection?.contextTransfers);
   const lifecycle = useThreadLifecycle(threadRef);
   const [feedCache] = useState(() => acquireThreadFeedCache(threadRef));
   const [foldExpansionState, setFoldExpansionState] = useState(INITIAL_RUN_FOLD_EXPANSION_STATE);
@@ -1775,6 +1784,14 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   );
 
   const pendingMessage = useAtomValue(threadPendingMessageAtom(scopedThreadKey(threadRef)));
+  const queuedCount = useAtomValue(environmentThreadDetails.queuedCountAtom(threadRef));
+  // A message on its way is already taking the merged context along.
+  const sendsInFlight = useAtomValue(threadSendsInFlightAtom(scopedThreadKey(threadRef)));
+  const mergeBackPending =
+    queuedCount === 0 &&
+    pendingMessage === null &&
+    sendsInFlight === 0 &&
+    hasPendingMergeBack(threadId, projection?.contextTransfers);
   const outboxEntry = useMemo(
     () => (pendingMessage === null ? null : pendingMessageEntry(pendingMessage)),
     [pendingMessage],
@@ -1877,11 +1894,13 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       feedCache,
       {
         toolCallVisibility,
+        foldBackgroundUpdates,
         revealedMessageId,
         windowsHost,
         cutOffRun: cutOffRun(hasMoreHistory ? items[0]?.item : undefined, projection?.runs ?? []),
         stoppedRunIds: stoppedRunIds(items),
         hasSubagents,
+        activeAgentCount,
         environmentId,
         childThreadInputs,
       },
@@ -2065,7 +2084,13 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       setOpenAnchorKey(lastUserMessage.key);
     }
     if (jumpId !== null) {
-      const jumpStep = threadMessageJumpStep({ sourceId: jumpId, feed, presented, latestRun });
+      const jumpStep = threadMessageJumpStep({
+        sourceId: jumpId,
+        feed,
+        presented,
+        latestRun,
+        display: { toolCallVisibility, foldBackgroundUpdates, hasSubagents },
+      });
       if (jumpStep._tag === "show") {
         const { id: key } = jumpStep.entry;
         setOpenAnchorKey(null);
@@ -2232,6 +2257,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     hasMoreHistory,
     childThreadInputs,
     hasSubagents,
+    activeAgentCount,
     historyError,
     historyLoading,
     items,
@@ -2263,6 +2289,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     threadKey,
     threadRef,
     toolCallVisibility,
+    foldBackgroundUpdates,
     windowsDrivePaths,
     windowsHost,
     worktreeSetupProps,
@@ -2279,6 +2306,20 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const quoteLocked = useComposerQuoteLocked(threadRef);
   const canQuote = canQuoteBase && !quoteLocked;
 
+  // Apart from `canQuote`, whose changes would redraw every reply for it.
+  const renderTemplate = useMemo<TimelineActions["renderTemplate"]>(
+    () =>
+      canQuoteBase
+        ? (template) => (
+            <ArtifactTemplateCard
+              template={template}
+              onUse={() => appendComposerTemplate(threadRef, template)}
+            />
+          )
+        : renderArtifactTemplate,
+    [canQuoteBase, threadRef],
+  );
+
   const actions = useMemo<TimelineActions>(
     () => ({
       threadRef,
@@ -2287,6 +2328,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       canQuoteBase,
       citesUserMessages,
       onQuote: (citation) => insertComposerCitation(threadRef, citation),
+      renderTemplate,
       copyWorkRow: (request, onCopied) => {
         let coordinator = workRowCopyRef.current;
         if (coordinator === null) {
@@ -2333,6 +2375,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       environmentId,
       foldExpansion,
       openAgents,
+      renderTemplate,
       threadId,
       threadRef,
     ],

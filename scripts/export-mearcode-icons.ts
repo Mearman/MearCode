@@ -8,6 +8,7 @@ import sharp from "sharp";
 
 import {
   MEARCODE_ICON_BACKGROUND_COLOR,
+  MEARCODE_ICON_COMPOSER_PROJECT,
   MEARCODE_ICON_PATHS,
   MEARCODE_ICON_SOURCE_SVG,
 } from "./lib/brand-assets.ts";
@@ -217,6 +218,7 @@ async function renderReplacedIcons(logo: Buffer): Promise<ReadonlyArray<[string,
   files.push(
     ["assets/dev/app-icon.icon/icon.json", composerProject("dev")],
     ["assets/nightly/app-icon.icon/icon.json", composerProject("nightly")],
+    [`${MEARCODE_ICON_COMPOSER_PROJECT}/icon.json`, composerProject("prod")],
   );
   // The Icon Composer projects and the widget draw the mark from these.
   const composerMark = Buffer.from(markSvg(128, 128, 57, "white", 65 / 128));
@@ -224,6 +226,7 @@ async function renderReplacedIcons(logo: Buffer): Promise<ReadonlyArray<[string,
     ["assets/dev/app-icon.icon/Assets/text.svg", composerMark],
     ["assets/nightly/app-icon.icon/Assets/text.svg", composerMark],
     ["assets/prod/app-icon.icon/Assets/text.svg", composerMark],
+    [`${MEARCODE_ICON_COMPOSER_PROJECT}/Assets/text.svg`, composerMark],
     ["apps/mobile-nitro/ios/ReactNitro/AppIcon.icon/Assets/text.svg", composerMark],
     ["apps/mobile/assets/widget/T3Mark.svg", composerMark],
     [

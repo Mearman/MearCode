@@ -6,7 +6,7 @@ import {
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { useDelayedStatus } from "../../lib/useDelayedStatus";
+import { useDelayedStatusWhileOpen } from "../../lib/useDelayedStatusWhileOpen";
 
 type HeldList = Pick<LegendListRef, "scrollToKey"> & {
   readonly getState: () => Pick<
@@ -33,6 +33,8 @@ interface Hold {
 export function useProvisionalRowHold(input: {
   readonly listRef: RefObject<HeldList | null>;
   readonly threadKey: string;
+  /** Whether the app is open. A message is not being read while it is closed. */
+  readonly appOpen: boolean;
   /** The message while the provisional row stands in for it, else null. */
   readonly provisionalId: MessageId | null;
   readonly rows: ReadonlyArray<{ readonly id: string }>;
@@ -49,8 +51,14 @@ export function useProvisionalRowHold(input: {
     readonly insets: number;
   };
 }) {
-  const { listRef, threadKey, provisionalId, rows, opensAtEnd, restsAtEnd, readLengths } = input;
-  const shown = useDelayedStatus(threadKey, provisionalId, PROVISIONAL_ROW_READ_MS);
+  const { listRef, threadKey, appOpen, provisionalId, rows, opensAtEnd, restsAtEnd, readLengths } =
+    input;
+  const shown = useDelayedStatusWhileOpen(
+    appOpen,
+    threadKey,
+    provisionalId,
+    PROVISIONAL_ROW_READ_MS,
+  );
   const [read, setRead] = useState<{ key: string; id: MessageId } | null>(null);
   const [holdState, setHold] = useState<Hold | null>(null);
   const [space, setSpace] = useState<{ key: string; height: number; leftEnd: boolean } | null>(

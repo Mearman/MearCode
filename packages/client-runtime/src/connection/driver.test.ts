@@ -20,6 +20,7 @@ import {
   type ConnectionCatalogEntry,
   type ConnectionRoute,
 } from "./catalog.ts";
+import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
 import {
   BearerConnectionTarget,
@@ -31,6 +32,7 @@ import {
 import { mapRemoteEnvironmentError } from "./errors.ts";
 import * as ConnectionResolver from "./resolver.ts";
 import { connectionRouteId, entryWithRoutes } from "./routes.ts";
+import * as ConnectionWakeups from "./wakeups.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 const MAX_DIALS = 3;
@@ -106,6 +108,14 @@ const setup = Effect.fnUntraced(function* (fakes: ReadonlyArray<FakeRoute>) {
   );
   const driver = yield* ConnectionDriver.make.pipe(
     Effect.provideService(HttpClient.HttpClient, http),
+    Effect.provideService(
+      Connectivity.Connectivity,
+      Connectivity.Connectivity.of({ status: Effect.succeed("online"), changes: Stream.never }),
+    ),
+    Effect.provideService(
+      ConnectionWakeups.ConnectionWakeups,
+      ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.never }),
+    ),
     Effect.provideService(RemoteEnvironmentAuthorization, {
       ...({} as RemoteEnvironmentAuthorization["Service"]),
       rememberCheckedDescriptor: () => Effect.void,
@@ -147,6 +157,7 @@ const setup = Effect.fnUntraced(function* (fakes: ReadonlyArray<FakeRoute>) {
           client: {} as WsRpcProtocolClient,
           initialConfig: Effect.never,
           subscribeServerConfig: () => Stream.never,
+          socketOpened: Effect.void,
           ready:
             dropsSocket === true
               ? Effect.fail(
