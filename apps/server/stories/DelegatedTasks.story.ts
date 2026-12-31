@@ -199,7 +199,7 @@ describe("Spec: Delegated Completion Delivery", () => {
         // The result names the card, in the turn that is already running.
         Story.call(Provider.steerTurn, {
           threadId: parent,
-          text: /^Delegated task \(….{4}\) left a question open\. .*"requestId":"node".*\n\nDelegated task finished\. /,
+          text: /^Delegated task \(….{4}\) left a question open\. .*"requestId":"node".*\n\nDelegated task ended\. /,
         }),
         Story.succeed(Provider.steerTurn),
         Story.emit(Provider.assistantMessage(parent, "RELEASE_READY")),

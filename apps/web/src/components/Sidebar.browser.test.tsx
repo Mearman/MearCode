@@ -1784,14 +1784,16 @@ describe("sidebar thread group collapse", () => {
     const selection = useThreadSelectionStore.getState();
     stack.defer(() => selection.clearSelection());
     const modifier = isMacPlatform(navigator.platform) ? "Meta" : "Control";
+    const select = (id: string) =>
+      userEvent.click(screen.getByText(id, { exact: true }), { modifiers: [modifier] });
     await userEvent.click(heading("active"));
-    for (const id of ["active-1", "snoozed-1"]) {
-      await userEvent.click(screen.getByText(id, { exact: true }), { modifiers: [modifier] });
-    }
-    expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(2);
+    await select("active-1");
+    // The snoozed thread shows under its own heading once Active is collapsed again.
     heading("active").focus();
     await userEvent.keyboard("{ArrowLeft}");
     await expect.element(heading("active")).toHaveAttribute("aria-expanded", "false");
+    await select("snoozed-1");
+    expect(useThreadSelectionStore.getState().selectedThreadKeys.size).toBe(2);
     await userEvent.click(screen.getByText("snoozed-1", { exact: true }), { button: "right" });
     await expect.element(page.getByText("Delete (1)", { exact: true })).toBeVisible();
     await userEvent.keyboard("{Escape}");

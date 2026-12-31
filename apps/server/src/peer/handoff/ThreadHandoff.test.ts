@@ -2028,14 +2028,17 @@ const moveScratch = (format: "tar" | "gzip") =>
       const nativeFetch = yield* FetchHttpClient.Fetch;
       const uploads: number[][] = [];
       yield* Effect.flip(a.handoff.start({ threadId, environmentId: box.environmentId })).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
+        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
           if (
-            new URL(String(input)).pathname.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`) &&
-            init?.body instanceof Uint8Array
+            !new URL(String(input)).pathname.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`) ||
+            !(init?.body instanceof ReadableStream)
           ) {
-            uploads.push([...init.body.subarray(0, 2)]);
+            return nativeFetch(input, init);
           }
-          return nativeFetch(input, init);
+          const [seen, body] = init.body.tee();
+          const { value } = await seen.getReader().read();
+          if (value instanceof Uint8Array) uploads.push([...value.subarray(0, 2)]);
+          return nativeFetch(input, { ...init, body });
         }),
       );
       expect(uploads).toEqual([format === "gzip" ? [0x1f, 0x8b] : [0x2e, 0x2f]]);

@@ -85,7 +85,14 @@ describe("DesktopUpdates", () => {
             return yield* updates.getState;
           }),
         ).pipe(
-          Effect.provide(makeHarness({ platform, adHocSigned: true, packageType: "deb\n" }).layer),
+          Effect.provide(
+            makeHarness({
+              platform,
+              adHocSigned: true,
+              packageType: "deb\n",
+              dpkgSearchFinds: true,
+            }).layer,
+          ),
         );
 
       assert.equal((yield* stateOn("darwin")).status, "disabled");

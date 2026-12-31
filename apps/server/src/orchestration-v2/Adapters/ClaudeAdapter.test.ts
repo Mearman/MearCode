@@ -10678,6 +10678,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       });
       yield* h.claude.emit(wakeNotification);
       yield* nextRoster((t) => t.length === 1);
+      yield* h.claude.emitAndWait(backgroundWaitCall([WAKE_TASK_ID, "never-listed"]));
       assert.deepStrictEqual(
         yield* awaitTasks({
           providerThread: h.providerThread,
@@ -10686,6 +10687,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         }),
         { matched: [], finished: [WAKE_TASK_ID] },
       );
+      yield* h.claude.emitAndWait(backgroundWaitCall(["dev-server", WAKE_TASK_ID, "never-listed"]));
       assert.deepStrictEqual(
         yield* awaitTasks({
           providerThread: h.providerThread,
@@ -10899,6 +10901,14 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             e.providerThread.nativeThreadRef?.nativeId === "adopted-native-session" &&
             e.providerThread.pendingBackgroundTasks?.some((t) => t.taskId === WAKE_TASK_ID) ===
               true,
+        );
+        yield* h.claude.emitAndWait(
+          F.assistantToolUse({
+            id: "toolu-early-task-wait",
+            name: "mcp__t3-code__t3_background_wait",
+            input: { taskIds: ["early-task"] },
+            sessionId: "adopted-native-session",
+          }),
         );
         assert.deepStrictEqual(
           yield* h.runtime.awaitBackgroundTasks!({
