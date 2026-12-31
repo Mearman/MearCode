@@ -89,10 +89,15 @@ describe("check:changed", () => {
       // Web's tests run in jobs of their own.
       if (name === "@t3tools/web") return false;
       const config = NodePath.join(root, dir, "vite.config.ts");
-      return (
-        NodeFS.existsSync(config) &&
-        /tasks: \{[^]*?\n\s+"?test"?: \{\s+command:/.test(NodeFS.readFileSync(config, "utf8"))
-      );
+      if (!NodeFS.existsSync(config)) return false;
+      const source = NodeFS.readFileSync(config, "utf8");
+      // Most packages have no config of their own beyond the shared one, which has the task.
+      const shared = /from "(\.\.\/\.\.\/vite\.package\.config\.ts)"/.exec(source)?.[1];
+      const texts =
+        shared === undefined
+          ? [source]
+          : [source, NodeFS.readFileSync(NodePath.join(root, dir, shared), "utf8")];
+      return texts.some((text) => /tasks: \{[^]*?\n\s+"?test"?: \{\s+command:/.test(text));
     });
     expect(withTask.map((entry) => entry.name)).toContain("@t3tools/shared");
     expect(withTask.filter((entry) => !entry.hasTest).map((entry) => entry.name)).toEqual([]);
