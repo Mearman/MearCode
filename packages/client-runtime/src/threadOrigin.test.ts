@@ -1,7 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "vite-plus/test";
 
-import { resolveThreadOrigin } from "./threadOrigin";
+import { resolveThreadOrigin } from "./threadOrigin.ts";
 
 const environmentId = EnvironmentId.make("local");
 const launcherEnvironmentId = EnvironmentId.make("remote");
