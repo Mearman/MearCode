@@ -2172,6 +2172,16 @@ export const layerWithOptions = (
                   // A turn still running is cut once subscribers fail, and its continuation
                   // names only the work already recorded on the run.
                   if (lost) {
+                    // Before that cut too, or the continuation finds the requests still open.
+                    yield* writeReleasedRuntimeRequestEvents({
+                      entry,
+                      reason: input.reason,
+                      releasedAt,
+                      ...detachedThread,
+                    }).pipe(
+                      entry.requestEventPermit.withPermits(1),
+                      logReleaseFailure(input.providerSessionId),
+                    );
                     yield* Effect.forEach(
                       releasedProviderThreads,
                       (thread) =>

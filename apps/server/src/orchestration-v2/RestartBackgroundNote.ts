@@ -738,21 +738,11 @@ export function restartContinuationBlockReason(
       OrchestrationV2AppThread,
       "archivedAt" | "deletedAt" | "settledOverride" | "snoozedUntil"
     >;
-    readonly runtimeRequests: ReadonlyArray<
-      Pick<
-        OrchestrationV2RuntimeRequest,
-        "kind" | "responseCapability" | "status" | "providerTurnId"
-      >
-    >;
     readonly providerTurns: ReadonlyArray<
-      Pick<
-        OrchestrationV2ProviderTurn,
-        "id" | "runAttemptId" | "ordinal" | "status" | "promptDropped"
-      >
+      Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "ordinal" | "status" | "promptDropped">
     >;
-    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   },
-  source: Pick<OrchestrationV2Run, "id" | "activeAttemptId" | "completedAt">,
+  source: Pick<OrchestrationV2Run, "activeAttemptId">,
   now: DateTime.Utc,
   settled: boolean,
 ) {
@@ -770,29 +760,163 @@ export function restartContinuationBlockReason(
     (turn.status === "completed" || turn.status === "failed" || turn.status === "interrupted")
   )
     return "provider-turn-ended";
-  const waitingRequest = projection.runtimeRequests.some(
+}
+
+/** Tells the agent of a turn that a restart or a lost provider cut why it cannot just repeat it. */
+export const CUT_TURN_NOTE =
+  "Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+
+/** The cut turn that `run` is the first to follow on its conversation, unless `run` continues it. */
+export function cutRunBefore(
+  run: OrchestrationV2Run,
+  projection: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly attempts: ReadonlyArray<Attempt>;
+    readonly providerTurns: ReadonlyArray<
+      Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "promptDropped">
+    >;
+  },
+): OrchestrationV2Run | undefined {
+  if (run.restartContinuationOfRunId !== undefined) return undefined;
+  const deliveredAttempts = new Set(
+    projection.providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
+  );
+  const deliveredRuns = new Set(
+    projection.attempts.flatMap((attempt) =>
+      deliveredAttempts.has(attempt.id) ? [attempt.runId] : [],
+    ),
+  );
+  // An earlier attempt of this run has already said it.
+  if (deliveredRuns.has(run.id)) return undefined;
+  const previous = projection.runs.reduce<OrchestrationV2Run | undefined>(
+    (latest, candidate) =>
+      candidate.id !== run.id &&
+      candidate.providerThreadId === run.providerThreadId &&
+      deliveredRuns.has(candidate.id) &&
+      runRanAfter(run, candidate) &&
+      (latest === undefined || runRanAfter(candidate, latest))
+        ? candidate
+        : latest,
+    undefined,
+  );
+  return previous?.status === "cancelled" ? previous : undefined;
+}
+
+/** Requests that wait for a person, unlike the ones T3 answers itself. */
+export function asksPerson(request: Pick<OrchestrationV2RuntimeRequest, "kind">): boolean {
+  return request.kind !== "dynamic_tool_call" && request.kind !== "auth_refresh";
+}
+
+/**
+ * How long before a turn is cut its open requests can close: a server that is told to stop has this
+ * long to close its sessions, and a provider that dies closes them as it goes.
+ */
+const CUT_CLOSES_REQUESTS_WITHIN_MS = 5_000;
+
+/**
+ * What the cut turn had asked the person, for the turn that follows it. A provider can record a
+ * request that died with its process as refused, and a question that stays open must not be asked
+ * twice. A request that closed earlier, such as one that a hook answered, was not the cut's.
+ */
+export function cutRequestsNote(
+  source: OrchestrationV2Run,
+  projection: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly attempts: ReadonlyArray<Attempt>;
+    readonly providerTurns: ReadonlyArray<
+      Pick<OrchestrationV2ProviderTurn, "id" | "runAttemptId" | "promptDropped">
+    >;
+    readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+    readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  },
+): string | undefined {
+  const cutRuns = [source];
+  // A continuation whose prompt never arrived told the agent nothing, so its source is still due.
+  const delivered = (run: OrchestrationV2Run) =>
+    projection.providerTurns.some(
+      (turn) => turn.runAttemptId === run.activeAttemptId && isDeliveredProviderTurn(turn),
+    );
+  for (
+    let run: OrchestrationV2Run | undefined = source;
+    run?.restartContinuationOfRunId !== undefined && !delivered(run);
+  ) {
+    const previousId: RunId = run.restartContinuationOfRunId;
+    run = projection.runs.find((candidate) => candidate.id === previousId);
+    if (run === undefined || cutRuns.includes(run)) break;
+    cutRuns.push(run);
+  }
+  const cutAtByRun = new Map(cutRuns.map((run) => [run.id, run.completedAt]));
+  const runByAttempt = new Map<string | null, RunId>(
+    projection.attempts.flatMap((attempt) =>
+      cutAtByRun.has(attempt.runId) ? [[attempt.id, attempt.runId] as const] : [],
+    ),
+  );
+  const runByTurn = new Map<string | null, RunId>(
+    projection.providerTurns.flatMap((turn) => {
+      const runId = runByAttempt.get(turn.runAttemptId);
+      return runId === undefined ? [] : [[turn.id, runId] as const];
+    }),
+  );
+  const closedByCut = (runId: RunId | null | undefined, closedAt: DateTime.Utc | null) => {
+    const cutAt = runId == null ? undefined : cutAtByRun.get(runId);
+    return (
+      cutAt != null &&
+      closedAt !== null &&
+      DateTime.toEpochMillis(closedAt) >=
+        DateTime.toEpochMillis(cutAt) - CUT_CLOSES_REQUESTS_WITHIN_MS
+    );
+  };
+  const asked = projection.runtimeRequests.filter(
+    (request) => request.providerTurnId !== null && runByTurn.has(request.providerTurnId),
+  );
+  const ended = asked.filter(
     (request) =>
-      request.kind !== "dynamic_tool_call" &&
-      request.kind !== "auth_refresh" &&
-      request.responseCapability.type !== "message" &&
-      (request.status === "pending" ||
-        ((request.status === "expired" || request.status === "cancelled") &&
-          request.responseCapability.type === "not_resumable" &&
-          turn !== undefined &&
-          turn.id === request.providerTurnId)),
+      asksPerson(request) &&
+      (request.status === "expired" || request.status === "cancelled") &&
+      closedByCut(runByTurn.get(request.providerTurnId), request.resolvedAt),
   );
-  if (waitingRequest) return "runtime-request";
-  const waitingSecret = projection.turnItems.some(
-    (item) =>
-      item.type === "secret_request" &&
-      item.runId === source.id &&
-      (item.secretStatus === "pending" ||
-        (item.secretStatus === "cancelled" &&
-          item.completedAt !== null &&
-          source.completedAt !== null &&
-          DateTime.Equivalence(item.completedAt, source.completedAt))),
+  const kinds = [
+    ...(ended.some((request) => request.kind !== "user_input") ? ["an approval"] : []),
+    ...(ended.some((request) => request.kind === "user_input") ? ["a question"] : []),
+    ...(projection.turnItems.some(
+      (item) =>
+        item.type === "secret_request" &&
+        item.secretStatus === "cancelled" &&
+        closedByCut(item.runId, item.completedAt),
+    )
+      ? ["a secret"]
+      : []),
+  ];
+  const open = asked.some(
+    (request) =>
+      request.kind === "user_input" &&
+      request.status === "pending" &&
+      request.responseCapability.type === "message",
   );
-  if (waitingSecret) return "secret-request";
+  // Only a question that was kept can be dismissed, which leaves nobody to answer it.
+  const dismissed = asked.some(
+    (request) =>
+      request.kind === "user_input" &&
+      request.status === "resolved" &&
+      request.responseCapability.type === "message" &&
+      (request.decision === "cancel" || request.decision === "decline"),
+  );
+  const notes = [
+    ...(kinds.length === 0
+      ? []
+      : [
+          `Note: your last turn asked the user for ${kinds.join(" and ")}, and the request ended without an answer. That is not a refusal. The old request can no longer be answered, so ask again if you still need it.`,
+        ]),
+    ...(open
+      ? [
+          "Note: a question from your last turn is still open to the user, and the answer will arrive as a message. Do not ask it again. Go on with what does not depend on it.",
+        ]
+      : []),
+    ...(dismissed
+      ? ["Note: the user dismissed a question from your last turn without answering it."]
+      : []),
+  ];
+  return notes.length === 0 ? undefined : notes.join("\n\n");
 }
 
 export const CONTINUATION_REFUSED_TITLE = "Not continued";
@@ -801,8 +925,7 @@ const CONTINUATION_REFUSALS: Readonly<Record<string, string>> = {
   archived: "the thread is archived",
   settled: "the thread is settled",
   snoozed: "the thread is snoozed",
-  "runtime-request": "it was waiting for an answer or an approval",
-  "secret-request": "it was waiting for a secret",
+  "question-kept": "it waits for your answer to its question, and goes on with that answer",
   "stop-requested": "it was stopped",
   "provider-changed": "the thread now uses another provider",
   "instance-disabled": "its provider is turned off or gone",

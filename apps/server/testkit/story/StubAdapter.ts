@@ -296,6 +296,7 @@ export const make = (input: {
             pendingBackgroundTaskIds: (turn.providerThread.pendingBackgroundTasks ?? []).map(
               (task) => task.taskId,
             ),
+            continuesCut: turn.restartContinuationOfRunId !== undefined,
             raw: turn,
           });
           yield* turn.onPromptOffer ?? Effect.void;

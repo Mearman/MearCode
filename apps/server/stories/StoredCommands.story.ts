@@ -406,6 +406,20 @@ describe("Spec: A stored command between a restart and the turn it cut", () => {
     );
   });
 
+  it.effect("lets the turn go on first when it had also waited for an approval", () => {
+    const t = Thread.ref("stored-answer-beside-approval");
+    const device = deviceOn(t);
+    return story(
+      Story.runningTurn(t, "first"),
+      Story.emit(asksQuestion(t, "live")),
+      Story.emit(Provider.approvalRequest(t, { id: "approval" })),
+      device.looks,
+      Story.reconcile("startup", { beforeEffects: [device.stored(answers(t))] }),
+      ...continuesThen(t, answerText),
+      Story.runs(t, ["cancelled", "completed", "completed"]),
+    );
+  });
+
   it.effect("releases a queue held since the restart only for a message that saw it held", () => {
     const t = Thread.ref("stored-held");
     const before = deviceOn(t);

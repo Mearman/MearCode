@@ -22,7 +22,10 @@ MearCode publishes Stable releases only, so leave **Settings → About → Updat
 
 - A turn whose provider exits or whose connection to it drops also resumes, without MearCode restarting. An error the running provider reports does not.
 - A turn that was cut short and is not resumed says why in the thread. You can stop it while it waits to be resumed, and a turn you stopped stays stopped.
-- Threads waiting for your approval/answer/secret—or archived, snoozed, or settled—are not auto-resumed.
+- A turn that was waiting for your approval or a secret also resumes. The old request has expired, and the agent asks again if it still needs it.
+- A turn that was only waiting for your answer to a question stays paused with the question open. Your answer resumes it.
+- Archived, snoozed, or settled threads are not auto-resumed.
+- With the setting off, choose **Resume thread** in the composer to go on with a turn that a restart cut short.
 - After 3 consecutive recoveries of an unfinished turn, the thread waits for your next message.
 - Updating from V1? Read [Threads from older MearCode versions](./thread-migration.md).
 

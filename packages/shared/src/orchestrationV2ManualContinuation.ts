@@ -4,6 +4,16 @@ import {
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 
+/**
+ * Whether a person can resume this run after a restart cut it or its continuation was given up. The
+ * mark outlives the run's end, so a turn that a rewind has removed since still carries it.
+ */
+export function isResumableCutRun(
+  run: Pick<OrchestrationV2Run, "status" | "restartResumable">,
+): boolean {
+  return run.restartResumable === true && (run.status === "cancelled" || run.status === "failed");
+}
+
 export function unsentManualContinuationSource(
   run: Pick<OrchestrationV2Run, "manualContinuationOfRunId"> | undefined,
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,

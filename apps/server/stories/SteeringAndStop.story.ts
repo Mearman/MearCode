@@ -423,6 +423,8 @@ describe("Spec: Steering & Completion Races", () => {
           }),
         ),
         Story.rejected("OrchestratorDispatchError", /is expired/),
+        // The turn it belonged to goes on, and can ask again.
+        Story.turnStarts(t1, /That is not a refusal/),
       );
     },
   );
@@ -1459,6 +1461,7 @@ describe("Spec: Refusals Carry A Reason", () => {
       Story.reconcile("startup"),
       Story.when(Thread.respond(t1, "approval", { decision: "accept" })),
       refused("expired"),
+      Story.turnStarts(t1),
     );
   });
 

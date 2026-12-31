@@ -8,6 +8,7 @@ import {
   IsoDateTime,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -249,13 +250,18 @@ export const Thread = {
     options: Pick<SendOptions, "modelSelection"> = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
-    label: "resume last interrupted or failed run",
+    label: "resume last interrupted, failed or cut run",
     threadId,
     build: Effect.fn("Story.Thread.continue")(function* (ctx, tid) {
       const { runs } = yield* projectionOf(ctx.orchestrator, tid);
       const source = yield* orFail(
-        runs.findLast((run) => run.status === "interrupted" || run.status === "failed"),
-        `Thread.continue: ${tid} has no interrupted or failed run`,
+        runs.findLast(
+          (run) =>
+            run.status === "interrupted" ||
+            run.status === "failed" ||
+            run.restartResumable === true,
+        ),
+        `Thread.continue: ${tid} has no interrupted, failed or cut run`,
       );
       return {
         ...dispatchMessage(ctx, tid, "continue", "", { type: "start_immediately" }, options),
@@ -891,6 +897,30 @@ export const Thread = {
         requestId: RuntimeRequestId.make(requestId),
         ...input,
       }),
+  }),
+
+  /** The card of an agent's `request_secret` call, which waits for the person. */
+  askSecret: (threadId: ThreadId, id: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `secret_request.record (${id})`,
+    threadId,
+    build: Effect.fn("Story.Thread.askSecret")(function* (ctx, tid) {
+      const run = (yield* projectionOf(ctx.orchestrator, tid)).runs.at(-1);
+      if (run === undefined || run.rootNodeId === null) {
+        return yield* new StepFailed({ message: `Thread.askSecret: ${tid} has no started run` });
+      }
+      return {
+        type: "secret_request.record",
+        commandId: ctx.nextCommandId("ask-secret"),
+        threadId: tid,
+        runId: run.id,
+        nodeId: run.rootNodeId,
+        turnItemId: TurnItemId.make(id),
+        label: "Deploy token",
+        reason: "To deploy the preview",
+        secretStatus: "pending",
+      };
+    }),
   }),
 
   dismiss: (threadId: ThreadId, requestId: string): CommandBuilder => ({

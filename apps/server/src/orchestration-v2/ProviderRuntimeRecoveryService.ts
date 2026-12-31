@@ -8,7 +8,6 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   isDelegatedAppThread,
-  isProviderNativeSubagentThread,
   isOrchestrationV2WorkActive,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RestartCancelledBackgroundWork,
@@ -34,9 +33,11 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
+  questionsKeptByRestart,
   restartContinuationBlocked,
   restartContinuationRun,
   restartStopRequested,
+  waitsOnlyForKeptQuestion,
 } from "./RestartContinuation.ts";
 import { isUnreadSteer } from "./NotificationMailbox.ts";
 import {
@@ -392,19 +393,7 @@ export const make = Effect.gen(function* () {
           item.type === "user_input_request" ? [[item.requestId, item] as const] : [],
         ),
       );
-      // The lost provider callback cannot resume; persisted questions can be
-      // answered by a new user message in threads that accept messages.
-      const questions = pendingRequests.filter((request) => {
-        const item = questionItems.get(request.id);
-        return (
-          request.kind === "user_input" &&
-          request.responseCapability.type === "live" &&
-          item?.nodeId === request.nodeId &&
-          item.questions.length > 0 &&
-          item.questions.every((question) => question.question.trim().length > 0) &&
-          !isProviderNativeSubagentThread(projection.thread)
-        );
-      });
+      const questions = questionsKeptByRestart(projection);
       const recoveredRequestIds = new Set(questions.map((request) => request.id));
       // An orphaned message-mode question has no card to answer or dismiss.
       const messageRequests = pendingRequests.filter(
@@ -950,10 +939,13 @@ export const make = Effect.gen(function* () {
             status,
             queuePosition: null,
             completedAt: now,
-            ...(status === "cancelled" &&
-            (continuationRun?.id === run.id || (yield* continuationPending(run.id)))
-              ? { restartRetryPending: true as const }
-              : {}),
+            ...(status !== "cancelled"
+              ? {}
+              : continuationRun?.id === run.id || (yield* continuationPending(run.id))
+                ? { restartRetryPending: true as const }
+                : run.status === "running"
+                  ? { restartResumable: true as const }
+                  : {}),
           },
         });
         for (const attempt of projection.attempts.filter(
@@ -1111,8 +1103,16 @@ export const make = Effect.gen(function* () {
       }
       // A turn held by its thread is never queued for continuing, so it says why here.
       for (const run of continueAfterRestart ? runs : []) {
-        if (run.status !== "running" || run.id === compactionRunId) continue;
-        const reason = restartContinuationBlockReason(projection, run, now, false);
+        // A planned shutdown decided before it closed the sessions, which ends their approvals.
+        if (
+          run.status !== "running" ||
+          run.id === compactionRunId ||
+          (yield* continuationPending(run.id))
+        )
+          continue;
+        const reason =
+          restartContinuationBlockReason(projection, run, now, false) ??
+          (waitsOnlyForKeptQuestion(projection, run) ? "question-kept" : undefined);
         const message = reason === undefined ? undefined : continuationRefusedNotice(reason);
         if (message === undefined) continue;
         events.push({

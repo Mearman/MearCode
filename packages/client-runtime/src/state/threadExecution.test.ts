@@ -194,8 +194,24 @@ describe("thread execution presentation", () => {
       providerSessions: [
         { id: sessionId, capabilities: { turns: { supportsNativeResume: nativeResume } } },
       ],
+      runtimeRequests: [],
     } as unknown as typeof v2Projection;
     expect(deriveResumableRunId(projection, null)).toBe(resumes ? stopped.id : null);
+    // A cut turn is offered only by a server that accepts its continuation.
+    const cut = { ...stopped, status: "cancelled" as const };
+    expect(deriveResumableRunId({ ...projection, runs: [cut] }, null)).toBeNull();
+    const marked = { ...cut, restartResumable: true as const };
+    expect(deriveResumableRunId({ ...projection, runs: [marked] }, null)).toBe(stopped.id);
+    const reverted = { ...marked, status: "rolled_back" as const };
+    expect(deriveResumableRunId({ ...projection, runs: [reverted] }, null)).toBeNull();
+    // Its question is still open, so Resume is left to a held queue.
+    const asking = {
+      ...projection,
+      runs: [marked],
+      runtimeRequests: [{ status: "pending" }],
+    } as unknown as typeof v2Projection;
+    expect(deriveResumableRunId(asking, null)).toBeNull();
+    expect(canResumeThread(asking, deriveResumableRunId(asking, null), true)).toBe(true);
   });
 
   it("keeps a subscription limit visible while later messages stay queued", () => {

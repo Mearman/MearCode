@@ -3,6 +3,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
+  isProviderNativeSubagentThread,
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
@@ -27,12 +28,15 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { neverStarted } from "@t3tools/shared/threadConversation";
 import {
   type BackgroundWorkLossCause,
+  CUT_TURN_NOTE,
+  asksPerson,
   awaitingProviderThreadId,
   cancelledRosterTaskWork,
   cancelledTurnItemWork,
   continuationFailedBeforePrompt,
   continuationGivenUp,
   continuationRefusedNotice,
+  cutRequestsNote,
   MAX_CONTINUATION_CHAIN,
   isAwaitedWork,
   isRestartContinuationSource,
@@ -43,8 +47,7 @@ import {
   restartContinuationNote,
 } from "./RestartBackgroundNote.ts";
 
-const CONTINUE_PROMPT =
-  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";
+const CONTINUE_PROMPT = `Continue where you left off. ${CUT_TURN_NOTE}`;
 
 const isProviderAdapterRegistryError = Schema.is(
   ProviderAdapterRegistry.ProviderAdapterRegistryV2Error,
@@ -113,6 +116,66 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
   },
 );
 
+/**
+ * The live questions that recovery keeps open. The lost provider callback cannot resume, but a new
+ * user message can answer a stored question in a thread that accepts messages.
+ */
+export function questionsKeptByRestart(
+  projection: Pick<ProjectionRuntimeRecoveryState, "thread" | "runtimeRequests" | "turnItems">,
+) {
+  if (isProviderNativeSubagentThread(projection.thread)) return [];
+  const cards = new Map(
+    projection.turnItems.flatMap((item) =>
+      item.type === "user_input_request" ? [[item.requestId, item] as const] : [],
+    ),
+  );
+  return projection.runtimeRequests.filter((request) => {
+    const card = cards.get(request.id);
+    return (
+      request.status === "pending" &&
+      request.kind === "user_input" &&
+      request.responseCapability.type === "live" &&
+      card?.nodeId === request.nodeId &&
+      card.questions.length > 0 &&
+      card.questions.every((question) => question.question.trim().length > 0)
+    );
+  });
+}
+
+/**
+ * Whether the run waits for nothing but questions that recovery keeps open. Continued, it could
+ * only ask them again, so their answer goes on with the work. Reads the state from before recovery:
+ * afterwards such a question looks like one that the provider never waited on.
+ */
+export function waitsOnlyForKeptQuestion(
+  projection: Pick<
+    ProjectionRuntimeRecoveryState,
+    "thread" | "nodes" | "runtimeRequests" | "turnItems"
+  >,
+  run: Pick<OrchestrationV2Run, "id">,
+): boolean {
+  const kept = new Set(questionsKeptByRestart(projection).map((request) => request.id));
+  if (kept.size === 0) return false;
+  const runNodeIds = new Set(
+    projection.nodes.flatMap((node) => (node.runId === run.id ? [node.id] : [])),
+  );
+  const waits = projection.runtimeRequests.filter(
+    (request) =>
+      request.status === "pending" &&
+      request.responseCapability.type !== "message" &&
+      asksPerson(request) &&
+      runNodeIds.has(request.nodeId),
+  );
+  return (
+    waits.length > 0 &&
+    waits.every((request) => kept.has(request.id)) &&
+    !projection.turnItems.some(
+      (item) =>
+        item.type === "secret_request" && item.runId === run.id && item.secretStatus === "pending",
+    )
+  );
+}
+
 /** App-owned delegations continue in their own threads and report back. */
 function hasOpenAwaitedWork(
   projection: Pick<ProjectionRuntimeRecoveryState, "runs" | "turnItems">,
@@ -149,6 +212,7 @@ export function restartContinuationRun(
     ProjectionRuntimeRecoveryState,
     | "thread"
     | "runs"
+    | "nodes"
     | "providerThreads"
     | "providerSessions"
     | "providerTurns"
@@ -172,6 +236,7 @@ export function restartContinuationRun(
   const settled = run.status === "completed" || run.status === "waiting";
   if (run.status !== "running" && !preparedContinuation && !settled) return;
   if (restartContinuationBlocked(projection, run, now, settled)) return;
+  if (waitsOnlyForKeptQuestion(projection, run)) return;
   const liveTurnRequired = !preparedContinuation && !settled;
   if (projection.thread.providerInstanceId !== run.providerInstanceId) return;
   const providerThread = projection.providerThreads.find(
@@ -370,12 +435,13 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       note.work.length === 0
         ? undefined
         : restartCancelledBackgroundWorkNote(note.work, input.cause);
-    const text =
-      noteText === undefined
-        ? CONTINUE_PROMPT
-        : note.settled
-          ? noteText
-          : `${noteText}\n\n${CONTINUE_PROMPT}`;
+    const text = [
+      noteText,
+      cutRequestsNote(source, projection),
+      note.settled && noteText !== undefined ? undefined : CONTINUE_PROMPT,
+    ]
+      .filter((part) => part !== undefined)
+      .join("\n\n");
     yield* threads
       .dispatch({
         type: "message.dispatch",

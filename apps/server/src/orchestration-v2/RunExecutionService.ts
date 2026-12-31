@@ -764,6 +764,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly baseline?: Effect.Effect<void>;
   readonly providerTurnOrdinal: number;
   readonly nativeThreadHasTurns?: boolean;
+  /** The cut run that a person resumes, which a provider continues as it does after a restart. */
+  readonly resumedCutRunId?: RunId;
   readonly resume?: boolean;
   readonly loadInheritedBackgroundTurnItems?: () => Effect.Effect<
     ReadonlyArray<InheritedBackgroundTurnItemRoute>,
@@ -3010,6 +3012,7 @@ export const layer: Layer.Layer<
         );
         if (prepared === null) return;
         const { providerEventFiber, appContext, providerThread, shouldStart } = prepared;
+        const continuedCutRunId = input.run.restartContinuationOfRunId ?? input.resumedCutRunId;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -3019,11 +3022,9 @@ export const layer: Layer.Layer<
           ...(input.nativeThreadHasTurns === undefined
             ? {}
             : { nativeThreadHasTurns: input.nativeThreadHasTurns }),
-          ...(input.run.restartContinuationOfRunId === undefined
+          ...(continuedCutRunId === undefined
             ? {}
-            : {
-                restartContinuationOfRunId: input.run.restartContinuationOfRunId,
-              }),
+            : { restartContinuationOfRunId: continuedCutRunId }),
           attemptId: input.attemptId,
           rootNodeId: input.rootNode.id,
           providerThread,

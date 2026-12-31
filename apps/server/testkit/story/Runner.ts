@@ -39,6 +39,7 @@ import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as ProviderSessionManager from "../../src/orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
@@ -193,6 +194,7 @@ const run = Effect.fn("Story.run")(function* (
     runtime,
     ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
   );
+  const providerSessions = Context.get(runtime, ProviderSessionManager.ProviderSessionManagerV2);
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
   let whileKilling: Effect.Effect<void> = Effect.void;
@@ -728,6 +730,16 @@ const run = Effect.fn("Story.run")(function* (
       }
       case "Reconcile": {
         if (step.abortInFlightCalls) yield* interruptCalls;
+        if (step.planned) {
+          const stopped = Effect.mapError(
+            (cause: ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryError) =>
+              new StepFailed({ message: cause.message }),
+          );
+          yield* recovery.prepareForShutdown.pipe(stopped);
+          yield* providerSessions.shutdown;
+          yield* recovery.reconcile("shutdown").pipe(stopped);
+          yield* TestClock.adjust("1 second");
+        }
         yield* recovery
           .reconcile(step.trigger)
           .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })));
