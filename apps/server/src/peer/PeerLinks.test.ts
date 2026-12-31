@@ -800,7 +800,7 @@ it.effect(
           })
           .pipe(Effect.flip, Effect.forkScoped);
         yield* Queue.take(asleepEncrypted.unanswered);
-        yield* TestClock.adjust(Duration.seconds(3));
+        yield* TestClock.adjust(PeerLinks.PROBE_TIMEOUT);
         const refusedFallback = yield* Fiber.join(fallbackAttempt);
         expect(refusedFallback.reason).toBe("unreachable");
         expect(refusedFallback.message).toContain("Refused to fall back to plain http");
