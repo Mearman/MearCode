@@ -2579,6 +2579,11 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
       /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */
       unresponsiveAt: Schema.optionalKey(timestamp),
+      /**
+       * Sessions whose work from an ended run did not answer the stop and goes on. The run named
+       * here can have stopped, and the thread may not list the work.
+       */
+      unansweredSessionIds: Schema.optionalKey(Schema.Array(ProviderSessionId)),
     }),
     Schema.Struct({
       ...base,
@@ -4731,6 +4736,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+  }),
+  /** The work of a session that did not answer a Stop in time has ended since. */
+  Schema.Struct({
+    type: Schema.Literal("thread.interrupt.answered"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    providerSessionId: ProviderSessionId,
   }),
   Schema.Struct({
     type: Schema.Literal("thread.background-work.settle"),

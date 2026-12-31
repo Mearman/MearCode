@@ -417,10 +417,18 @@ const run = Effect.fn("Story.run")(function* (
           );
         }
         kills = builder.kills === true;
-        yield* threads.forceStopThread({ threadId }).pipe(
-          Effect.mapError((cause) => new StepFailed({ message: cause.message })),
-          Effect.ensuring(Effect.sync(() => (whileKilling = Effect.void))),
-        );
+        const shell = builder.namesShellRun
+          ? yield* orchestrator
+              .getThreadShell(threadId)
+              .pipe(Effect.mapError((cause) => new StepFailed({ message: cause.message })))
+          : null;
+        const runId = shell?.latestRunId ?? undefined;
+        yield* threads
+          .forceStopThread({ threadId, ...(runId === undefined ? {} : { runId }) })
+          .pipe(
+            Effect.mapError((cause) => new StepFailed({ message: cause.message })),
+            Effect.ensuring(Effect.sync(() => (whileKilling = Effect.void))),
+          );
         yield* Effect.forEach(sent, Fiber.join);
         yield* checked;
         lastOutcome = { _tag: "Accepted" };

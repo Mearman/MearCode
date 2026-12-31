@@ -216,7 +216,10 @@ import { orchestrationEnvironment } from "../../state/orchestration";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
-import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  type RunStopPresentation,
+  shownRunStop,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   buildThreadFeed,
   createThreadFeedCache,
@@ -778,11 +781,7 @@ function ThreadDetailBody(
       ? NO_RUN_STOP_ATOM
       : environmentThreadDetails.runStopAtom(props.selectedThreadDetailRef),
   );
-  // A background Stop matters only while that work is still pending.
-  const runStop =
-    anyRunStop?.background && props.selectedThread.pendingBackgroundTasks.length === 0
-      ? null
-      : anyRunStop;
+  const runStop = shownRunStop(anyRunStop, props.selectedThread.pendingBackgroundTasks);
   const forceStopThread = useAtomCommand(orchestrationEnvironment.forceStopThread, {
     reportFailure: false,
   });

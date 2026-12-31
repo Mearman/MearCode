@@ -240,6 +240,7 @@ import {
 } from "./Timeline.tsx";
 import { ContextFailureCard } from "./ContextFailureCard.tsx";
 import { RunLivenessCard } from "./RunLivenessCard.tsx";
+import { RunStopCard } from "./RunStopCard.tsx";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard.tsx";
 import {
   syncWorktreeSetupDetails,
@@ -1387,6 +1388,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           <MissingWorkspaceCard thread={shell} workspace={missingWorkspace} />
         ) : null}
         {shell ? <ThreadHandoffCard thread={shell} /> : null}
+        {shell ? <RunStopCard key={`run-stop:${shell.id}`} thread={shell} /> : null}
         {shell ? (
           <RunLivenessCard key={`${shell.id}:${shell.runtime?.activeRunId}`} thread={shell} />
         ) : null}

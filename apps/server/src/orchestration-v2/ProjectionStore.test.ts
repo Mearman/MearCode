@@ -66,6 +66,7 @@ import { historicalMessage, limitCommandOutput } from "@t3tools/provider-core/se
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
+import { isScheduledFreshRun } from "@t3tools/shared/threadConversation";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -13838,6 +13839,112 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           strength: "strong",
         });
       }),
+  );
+
+  it.effect("sends what names the schedule of a steered run whose prompt is off the window", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:cut-schedule");
+      const scheduled = RunId.make("run:cut-schedule:scheduled");
+      const queued = RunId.make("run:cut-schedule:queued");
+      const [prompt, steer, waiting] = ["prompt", "steer", "waiting"].map((name) =>
+        MessageId.make(`msg:cut-schedule:${name}`),
+      ) as [MessageId, MessageId, MessageId];
+      const ts = (seconds: number) => DateTime.makeUnsafe(Date.UTC(2026, 8, 29, 0, 0, seconds));
+      yield* store.apply(threadCreatedEvent("ev:cut:thread", makeThread(threadId, ts(0), {})));
+      yield* store.apply(
+        runEvent(
+          "ev:cut:run",
+          "run.created",
+          makeRun(threadId, scheduled, ts(1), {
+            // A steering restart points the run at the steer.
+            userMessageId: steer,
+            freshContext: true,
+            completedAt: ts(90),
+          }),
+        ),
+      );
+      yield* store.apply(
+        runEvent(
+          "ev:cut:queued",
+          "run.created",
+          makeRun(threadId, queued, ts(91), {
+            ordinal: 2,
+            userMessageId: waiting,
+            status: "queued",
+          }),
+        ),
+      );
+      const applyMessage = (
+        id: MessageId,
+        at: number,
+        fields: { runId: RunId; scheduledTaskId?: ScheduledTaskId },
+      ) =>
+        store.apply(
+          messageUpdatedEvent(
+            `ev:cut:msg:${id}`,
+            makeMessage(threadId, id, ts(at), {
+              createdBy: "user",
+              creationSource: "web",
+              role: "user",
+              text: id,
+              ...fields,
+            }),
+          ),
+        );
+      yield* applyMessage(prompt, 1, {
+        runId: scheduled,
+        scheduledTaskId: ScheduledTaskId.make("task:daily"),
+      });
+      yield* applyMessage(steer, 2, { runId: scheduled });
+      yield* applyMessage(waiting, 91, { runId: queued });
+      yield* store.apply(
+        turnItemUpdatedEvent(
+          "ev:cut:prompt",
+          makeTurnItem(threadId, TurnItemId.make("item:cut:prompt"), ts(1), {
+            type: "user_message",
+            runId: scheduled,
+            ordinal: 1,
+            createdBy: "user",
+            creationSource: "web",
+            messageId: prompt,
+            inputIntent: "turn_start",
+            text: prompt,
+            attachments: [],
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+      );
+      for (let index = 0; index < 20; index += 1) {
+        yield* store.apply(
+          turnItemUpdatedEvent(
+            `ev:cut:tail:${index}`,
+            makeTurnItem(threadId, TurnItemId.make(`item:cut:tail-${index}`), ts(10 + index), {
+              type: "command_execution",
+              runId: scheduled,
+              ordinal: 10 + index,
+              input: `echo ${index}`,
+              exitCode: 0,
+            }),
+          ),
+        );
+      }
+
+      const window = yield* store.getThreadSnapshotWindow(threadId, {
+        rowLimit: 5,
+        pruneOffWindowMessages: true,
+      });
+      const { projection } = buildBoundedThreadProjection({
+        projection: window.projection,
+        snapshotSequence: window.snapshotSequence,
+        policy: { maxItems: 5, maxEncodedBytes: 10_000_000 },
+        pruneOffWindowMessages: true,
+      });
+      assert.isFalse(projection.turnItems.some((item) => item.type === "user_message"));
+      const run = projection.runs.find(({ id }) => id === scheduled);
+      assert(run !== undefined);
+      assert.isTrue(isScheduledFreshRun(run, projection.turnItems, projection.messages));
+    }),
   );
 
   it.effect(

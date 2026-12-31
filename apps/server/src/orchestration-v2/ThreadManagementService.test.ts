@@ -2158,8 +2158,54 @@ it.effect("forceStopThread refuses once a newer run has started without killing 
       creationSource: "web",
     });
 
-    const error = yield* Effect.flip(threads.forceStopThread({ threadId, runId: run1.id }));
-    expect(error.reason).toBe("superseded");
+    const run2 = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
+    const removed = {
+      ...run2,
+      id: RunId.make("force-stop:removed"),
+      ordinal: 3,
+      status: "cancelled" as const,
+      startedAt: null,
+      completedAt: now,
+    };
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("force-stop:removed"),
+          type: "run.created",
+          threadId,
+          runId: removed.id,
+          occurredAt: now,
+          payload: removed,
+        },
+      ],
+    });
+
+    const refuses = (runId: RunId) =>
+      Effect.flip(threads.forceStopThread({ threadId, runId })).pipe(
+        Effect.map((error) => expect(error.reason).toBe("superseded")),
+      );
+    yield* refuses(run1.id);
+    // The removed message was queued behind the newer run, whatever became of that run since.
+    yield* refuses(removed.id);
+    const endedAt = DateTime.add(now, { seconds: 1 });
+    for (const outcome of [
+      { status: "completed", startedAt: now },
+      { status: "failed", startedAt: null },
+    ] as const) {
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`force-stop:run2-${outcome.status}`),
+            type: "run.updated",
+            threadId,
+            runId: run2.id,
+            occurredAt: endedAt,
+            payload: { ...run2, ...outcome, completedAt: endedAt },
+          },
+        ],
+      });
+      yield* refuses(removed.id);
+    }
     expect(killed).toBe(false);
   }).pipe(Effect.provide(layer));
 });

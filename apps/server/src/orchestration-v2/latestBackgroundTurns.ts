@@ -7,12 +7,14 @@ import type {
 
 /**
  * The latest turn with work in `items` on each provider thread but `exceptProviderThreadId`, whose
- * interrupt ends all of that thread's work. Goes by the item's provider turn: native subagent items
- * name the child thread but the parent turn, and interrupting the parent turn reaches the subagent.
+ * interrupt ends all of that thread's work. Native subagent items name the child thread but the
+ * parent turn, which reaches the subagent too. `busyTurns` holds the latest turn of each thread
+ * that can work without an open item, such as on a scheduled wakeup.
  */
 export const latestBackgroundTurns = (input: {
   readonly items: ReadonlyArray<Pick<OrchestrationV2TurnItem, "providerTurnId" | "runId">>;
   readonly turns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  readonly busyTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal">>;
   readonly exceptProviderThreadId: ProviderThreadId | undefined;
 }): ReadonlyArray<OrchestrationV2ProviderTurn> => {
@@ -29,6 +31,12 @@ export const latestBackgroundTurns = (input: {
     const known = latest.get(turn.providerThreadId);
     if (known === undefined || runOrdinal > known.runOrdinal) {
       latest.set(turn.providerThreadId, { turn, runOrdinal });
+    }
+  }
+  for (const turn of input.busyTurns) {
+    if (turn.providerThreadId === input.exceptProviderThreadId) continue;
+    if (!latest.has(turn.providerThreadId)) {
+      latest.set(turn.providerThreadId, { turn, runOrdinal: -1 });
     }
   }
   return [...latest.values()].map(({ turn }) => turn);

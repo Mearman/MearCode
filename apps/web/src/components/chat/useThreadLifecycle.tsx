@@ -92,7 +92,10 @@ import {
 } from "./ThreadActivityBanners";
 import { useForceStopThread } from "./useForceStopThread";
 import { useAtomValue } from "@effect/atom-react";
-import type { RunStopPresentation } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  type RunStopPresentation,
+  shownRunStop,
+} from "@t3tools/client-runtime/state/thread-execution";
 import * as Atom from "effect/reactivity/Atom";
 import { relayedQuestionsAtom } from "../../state/relayedQuestions";
 import { environmentThreadDetails } from "../../state/threads";
@@ -718,8 +721,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const anyRunStop = useAtomValue(
     threadDetailRef ? environmentThreadDetails.runStopAtom(threadDetailRef) : NO_RUN_STOP_ATOM,
   );
-  // A background Stop matters only while that work is still pending.
-  const runStop = anyRunStop?.background && activeBackgroundTasks.length === 0 ? null : anyRunStop;
+  const runStop = shownRunStop(anyRunStop, activeBackgroundTasks);
   const runStopNow =
     activeThread && runStop !== null
       ? runStopNowItem({

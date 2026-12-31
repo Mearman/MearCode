@@ -32,6 +32,7 @@ import {
   formatSelectedEffort,
   isBackgroundWorkStopPending,
   presentRunStop,
+  shownRunStop,
   interruptibleRunId,
   threadRuntimeHasInterruptibleRun,
   deriveThreadPendingBackgroundTasks,
@@ -526,6 +527,17 @@ describe("presentRunStop", () => {
 
   it.each([
     {
+      name: "an unanswered Stop behind a message removed since",
+      runs: [
+        run("run-worked", 1, "completed"),
+        { ...run("run-removed", 2, "cancelled"), startedAt: null },
+      ],
+      turnItems: [
+        { ...signal("run_interrupt_request", RunId.make("run-worked")), unresponsiveAt: now },
+      ],
+      state: "unresponsive",
+    },
+    {
       name: "a Stop the agent is winding down",
       runs: [running],
       turnItems: [request],
@@ -556,7 +568,57 @@ describe("presentRunStop", () => {
       state: "unresponsive",
     },
   ])("presents $name", ({ runs, turnItems, state }) => {
-    expect(presentRunStop({ runs, turnItems })?.state ?? null).toBe(state);
+    expect(presentRunStop({ runs, turnItems, providerSessions: [] })?.state ?? null).toBe(state);
+  });
+
+  it("presents a repeated Stop that went unanswered after an earlier one ended the run", () => {
+    const later = DateTime.add(now, { seconds: 1 });
+    const stop = presentRunStop({
+      runs: [{ ...running, status: "interrupted", completedAt: now }],
+      turnItems: [
+        { ...request, startedAt: later, updatedAt: later, unresponsiveAt: later },
+        signal("run_interrupt_result", running.id),
+      ],
+      providerSessions: [],
+    });
+    expect(stop?.state).toBe("unresponsive");
+  });
+
+  it.each([
+    { name: "shows it while the work goes on", ids: ["older"], status: "ready", shown: true },
+    { name: "hides it once the work has ended", ids: [], status: "ready", shown: false },
+    {
+      name: "hides it once the session has ended",
+      ids: ["older"],
+      status: "stopped",
+      shown: false,
+    },
+  ] as const)("$name in an older session behind a run that stopped", ({ ids, status, shown }) => {
+    const session = {
+      id: ProviderSessionId.make("older"),
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: v2Projection.thread.providerInstanceId,
+      status,
+      cwd: "/repo",
+      model: null,
+      capabilities: {} as never,
+      createdAt: now,
+      updatedAt: now,
+      lastError: null,
+    };
+    const stop = presentRunStop({
+      runs: [{ ...running, status: "interrupted" as const, completedAt: now }],
+      turnItems: [
+        {
+          ...request,
+          unresponsiveAt: now,
+          unansweredSessionIds: ids.map((id) => ProviderSessionId.make(id)),
+        },
+        signal("run_interrupt_result", running.id),
+      ],
+      providerSessions: [session],
+    });
+    expect(shownRunStop(stop, [])?.state ?? null).toBe(shown ? "unresponsive" : null);
   });
 });
 

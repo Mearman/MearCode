@@ -130,9 +130,11 @@ import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
+  answersInterrupt,
   cancelledBeforeStart,
   contextBoundaryOrdinal,
   conversationProviderThread,
+  idleStopRun,
   providerThreadPredatesBoundary,
   scheduledRunTaskId,
   startedByScheduledFreshRun,
@@ -1105,6 +1107,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "checkpoint.rollback.fail":
     case "thread.background-work.settle":
     case "thread.interrupt.unresponsive":
+    case "thread.interrupt.answered":
     case "thread.stop":
     case "thread.handoff.update":
     case "thread.link-origin.adopt":
@@ -2260,7 +2263,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return withId;
       });
 
-  const { sessionHasBackgroundWork, busyProviderThreads } =
+  const { sessionHasBackgroundWork, busyProviderThreads, sessionStillWorks } =
     makeSessionBackgroundWork(providerSessions);
 
   // A delegate can deliver its result while a silent command still runs in the provider.
@@ -17223,27 +17226,99 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerTurnId: command.providerTurnId,
         })
         .pipe(mapDispatchError(command));
-      const { runs } = yield* projectionStore
-        .getThreadRecords(command.threadId, ["runs"])
+      const { runs, providerThreads } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs", "providerThreads"])
         .pipe(mapDispatchError(command));
-      const run = runs.find(
+      const turnRun = runs.find(
         (candidate) =>
           providerTurn !== undefined && candidate.activeAttemptId === providerTurn.runAttemptId,
       );
       // A settled run still counts: Stop may have targeted its background work.
-      if (run === undefined) return;
+      if (turnRun === undefined) return;
+      // Clients offer Force stop from the newest run, which can have ended in another session.
+      const stoppedRuns = [...new Set([turnRun, idleStopRun(runs) ?? turnRun])];
       const { turnItems } = yield* projectionStore
         .getThreadRecords(command.threadId, ["turnItems"], {
           turnItemTypes: ["run_interrupt_request", "run_interrupt_result"],
           turnItemStatuses: ["completed", "interrupted"],
-          turnItemRunIds: [run.id],
+          turnItemRunIds: stoppedRuns.map((run) => run.id),
         })
         .pipe(mapDispatchError(command));
-      // A provider that stopped late already wrote the result; it needs no Force stop.
-      if (turnItems.some((item) => item.type === "run_interrupt_result")) return;
-      const request = turnItems.find((item) => item.type === "run_interrupt_request");
-      if (request?.type !== "run_interrupt_request" || request.unresponsiveAt !== undefined) return;
+      const sessionId = providerThreads.find(
+        ({ id }) => id === command.providerThreadId,
+      )?.providerSessionId;
+      const unanswered =
+        !isActiveRun(turnRun) &&
+        sessionId != null &&
+        (yield* sessionStillWorks(projectionStore, command.threadId, sessionId).pipe(
+          mapDispatchError(command),
+        ))
+          ? sessionId
+          : undefined;
       const now = yield* DateTime.now;
+      for (const run of stoppedRuns) {
+        const signals = turnItems.filter((item) => item.runId === run.id);
+        const request = signals.find((item) => item.type === "run_interrupt_request");
+        if (request?.type !== "run_interrupt_request") continue;
+        // A provider that stopped late already wrote the result; it needs no Force stop. The result
+        // of another session's run says nothing about this one.
+        if (
+          signals.some(
+            (item) => item.type === "run_interrupt_result" && answersInterrupt(item, request),
+          ) &&
+          (run === turnRun || unanswered === undefined)
+        ) {
+          continue;
+        }
+        const known = request.unansweredSessionIds ?? [];
+        const added = unanswered === undefined || known.includes(unanswered) ? [] : [unanswered];
+        if (request.unresponsiveAt !== undefined && added.length === 0) continue;
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: run.id,
+          ...(request.nodeId === null ? {} : { nodeId: request.nodeId }),
+          providerInstanceId: run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...request,
+            unresponsiveAt: request.unresponsiveAt ?? now,
+            ...(added.length === 0 ? {} : { unansweredSessionIds: [...known, ...added] }),
+            updatedAt: now,
+          },
+        });
+      }
+    },
+  );
+
+  const dispatchInterruptAnswered = Effect.fn("Orchestrator.dispatchInterruptAnswered")(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "thread.interrupt.answered" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { turnItems } = yield* loadProjectionForCommand(command, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemStatuses: ["completed"],
+    });
+    const requests = turnItems.flatMap((item) =>
+      item.type === "run_interrupt_request" &&
+      item.unansweredSessionIds?.includes(command.providerSessionId)
+        ? [item]
+        : [],
+    );
+    const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
+      runIds: requests.flatMap((item) => (item.runId === null ? [] : [item.runId])),
+    });
+    const now = yield* DateTime.now;
+    for (const { unansweredSessionIds, unresponsiveAt, ...request } of requests) {
+      const run = runs.find((candidate) => candidate.id === request.runId);
+      if (run === undefined) continue;
+      const left = (unansweredSessionIds ?? []).filter((id) => id !== command.providerSessionId);
       yield* emit(
         events,
         command,
@@ -17254,10 +17329,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(request.nodeId === null ? {} : { nodeId: request.nodeId }),
         providerInstanceId: run.providerInstanceId,
         occurredAt: now,
-        payload: { ...request, unresponsiveAt: now, updatedAt: now },
+        payload: {
+          ...request,
+          ...(left.length === 0 ? {} : { unansweredSessionIds: left }),
+          // A run that still goes on did not answer either.
+          ...(unresponsiveAt === undefined || (left.length === 0 && !isActiveRun(run))
+            ? {}
+            : { unresponsiveAt }),
+          updatedAt: now,
+        },
       });
-    },
-  );
+    }
+  });
 
   const dispatchBackgroundWorkSettle = Effect.fn("Orchestrator.dispatchBackgroundWorkSettle")(
     function* (
@@ -17594,7 +17677,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     const busyThreads = yield* busyProviderThreads(projection);
     const hasBackgroundWork =
-      run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
+      run.id === idleStopRun(projection.runs)?.id &&
       ((!isActiveRun(run) && busyThreads.length > 0) ||
         derivePendingBackgroundWork({
           latestRun: run,
@@ -17700,30 +17783,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       );
       // Interrupt each provider thread at its latest pending turn so settlement covers all its work.
-      const otherTurns = [
-        ...latestBackgroundTurns({
-          items: backgroundItems,
-          turns: backgroundTurns,
-          runs: projection.runs,
-          exceptProviderThreadId: providerThread.id,
-        }),
-      ];
-      // A session can work without an open item, on a scheduled wakeup for one.
-      for (const busy of busyThreads) {
-        if (
-          busy.id === providerThread.id ||
-          otherTurns.some((turn) => turn.providerThreadId === busy.id)
-        ) {
-          continue;
-        }
-        const {
-          providerTurns: [turn],
-        } = yield* loadProjectionForCommand(command, ["providerTurns"], {
-          providerTurnThreadIds: [busy.id],
-          latestProviderTurnOnly: true,
-        });
-        if (turn !== undefined) otherTurns.push(turn);
-      }
+      const otherTurns = latestBackgroundTurns({
+        items: backgroundItems,
+        turns: backgroundTurns,
+        busyTurns: yield* Effect.forEach(busyThreads, (busy) =>
+          loadProjectionForCommand(command, ["providerTurns"], {
+            providerTurnThreadIds: [busy.id],
+            latestProviderTurnOnly: true,
+          }),
+        ).pipe(Effect.map((loaded) => loaded.flatMap(({ providerTurns }) => providerTurns))),
+        runs: projection.runs,
+        exceptProviderThreadId: providerThread.id,
+      });
       for (const turn of otherTurns) {
         const owner = projection.providerThreads.find(
           (candidate) => candidate.id === turn.providerThreadId,
@@ -17938,10 +18009,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
       // The run has settled without a provider turn, but another session of the thread still works.
-      const [interrupted] = otherProviderInterrupts.flatMap(({ request }) =>
+      const interrupted = otherProviderInterrupts.flatMap(({ request }) =>
         request.type === "provider-turn.interrupt" ? [request] : [],
       );
-      if (!isActiveRun(run) && run.status !== "queued" && interrupted !== undefined) {
+      if (!isActiveRun(run) && run.status !== "queued" && interrupted.length > 0) {
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: command.threadId,
@@ -17949,13 +18020,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           nodeId: rootNode.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: {
-            ...interruptRequestItem,
-            // A request that names no turn reads as a Stop that interrupted nothing.
-            providerThreadId: interrupted.providerThreadId,
-            providerTurnId: interrupted.providerTurnId,
-          },
+          payload: interruptRequestItem,
         });
+        // A request that names a turn tells which run was interrupted, so it goes on the turn's run.
+        const { providerTurns: interruptedTurns } = yield* loadProjectionForCommand(
+          command,
+          ["providerTurns"],
+          { providerTurnIds: interrupted.map((request) => request.providerTurnId) },
+        );
+        const { attempts } = yield* loadProjectionForCommand(command, ["attempts"], {
+          attemptIds: interruptedTurns.flatMap((turn) =>
+            turn.runAttemptId === null ? [] : [turn.runAttemptId],
+          ),
+        });
+        const { runs: owners } = yield* loadProjectionForCommand(command, ["runs"], {
+          runIds: attempts.map((attempt) => attempt.runId),
+        });
+        // Newest first: an agent that stops the thread is told the first of these runs.
+        const newestFirst = owners.toSorted((left, right) => right.ordinal - left.ordinal);
+        for (const owner of newestFirst) {
+          const turn = interruptedTurns.find((candidate) =>
+            attempts.some(
+              (attempt) => attempt.id === candidate.runAttemptId && attempt.runId === owner.id,
+            ),
+          );
+          if (owner.rootNodeId === null || turn === undefined) continue;
+          yield* emitEvent({
+            type: "turn-item.updated",
+            threadId: command.threadId,
+            runId: owner.id,
+            nodeId: owner.rootNodeId,
+            providerInstanceId: owner.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              ...interruptRequestItem,
+              id: idAllocator.derive.runSignalTurnItem({
+                runId: owner.id,
+                signal: "interrupt-request",
+              }),
+              runId: owner.id,
+              nodeId: owner.rootNodeId,
+              providerThreadId: turn.providerThreadId,
+              providerTurnId: turn.id,
+              ordinal: interruptRequestItem.ordinal + 1,
+            },
+          });
+        }
         yield* stopRemainingWork();
         yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
         return undefined;
@@ -18404,7 +18514,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
-    const latestRun = projection.runs.findLast((run) => run.status !== "queued");
+    const latestRun = idleStopRun(projection.runs);
     // Stop must still commit when a child can't be read, so a failed repair's partial events are dropped.
     const repairIdleOrphans = Effect.gen(function* () {
       const repairEvents = yield* Ref.make(yield* Ref.get(events));
@@ -18453,8 +18563,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const enqueued = yield* Ref.get(interruptEffects);
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
-        // The target can be a removed message, newer than the last run that executed. Without a
-        // request on that run, its next update would release the messages that Stop holds.
+        // The run that ended last can have a lower ordinal than the target. Without a request on it,
+        // its next update would release the messages that Stop holds.
         for (const run of [named, latestExecutedRun(projection.runs)]) {
           if (run == null || run.id === target.id || run.status === "queued" || isLiveRun(run)) {
             continue;
@@ -21073,6 +21183,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.interrupt.unresponsive":
         yield* dispatchInterruptUnresponsive(command, events);
         break;
+      case "thread.interrupt.answered":
+        yield* dispatchInterruptAnswered(command, events);
+        break;
       case "thread.fork":
         yield* dispatchThreadFork(command, events);
         break;
@@ -21385,6 +21498,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.
           command.type === "thread.pull-request.watch" ||
           command.type === "thread.interrupt.unresponsive" ||
+          command.type === "thread.interrupt.answered" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" &&
             (command.allowAlreadySettled === true || command.holdQueue === true)) ||

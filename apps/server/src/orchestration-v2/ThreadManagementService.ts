@@ -103,7 +103,9 @@ import { makeSessionBackgroundWork } from "./sessionBackgroundWork.ts";
 import {
   cancelledBeforeStart,
   contextBoundaryOrdinal,
+  idleStopRun,
   neverStarted,
+  removedBeforeStart,
 } from "@t3tools/shared/threadConversation";
 import { answeringRestartContinuation, restartContinuedRunIds } from "./RestartBackgroundNote.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
@@ -824,6 +826,19 @@ const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_INTERRUPT_WAIT = "5 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
+
+/**
+ * Whether shells still show `removed` as the latest run although `run` is the one that ran last, by
+ * the rule of `latestUnheldRun`. Whoever names it otherwise has not seen what `run` did since.
+ */
+function shownInsteadOf(removed: OrchestrationV2Run, run: OrchestrationV2Run): boolean {
+  return (
+    run.ordinal < removed.ordinal &&
+    run.completedAt !== null &&
+    removed.completedAt !== null &&
+    DateTime.isLessThan(run.completedAt, removed.completedAt)
+  );
+}
 
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
@@ -2538,8 +2553,8 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
             input.threadId,
-            ["runs", "providerThreads"],
-            { stopRunIds: [] },
+            ["runs", "providerThreads", "providerSessions"],
+            { stopRunIds: input.runId === undefined ? [] : [input.runId] },
           );
           const limit = yield* DispatchModeLimit;
           const exceeded =
@@ -2555,18 +2570,18 @@ const make = Effect.gen(function* () {
             }
             return yield* new OrchestrationV2ForceStopThreadError({ threadId: input.threadId });
           }
-          // The run Force stop acts on: the active one, else the latest that started. Queued
-          // follow-ups never ran, so they neither count as targets nor supersede the request.
-          const target =
-            latestActiveRun(records) ??
-            records.runs
-              .filter((run) => run.status !== "queued")
-              .reduce<OrchestrationV2Run | undefined>(
-                (current, run) =>
-                  current === undefined || run.ordinal > current.ordinal ? run : current,
-                undefined,
-              );
-          if (input.runId !== undefined && input.runId !== target?.id) {
+          // Queued follow-ups and removed messages never ran, so they neither count as targets nor
+          // supersede the request.
+          const target = latestActiveRun(records) ?? idleStopRun(records.runs);
+          // Shells and stock clients show a removed message as the latest run, so they name it here.
+          const removed = records.runs.find(
+            (run) => run.id === input.runId && removedBeforeStart(run),
+          );
+          if (
+            input.runId !== undefined &&
+            input.runId !== target?.id &&
+            (removed === undefined || (target !== undefined && !shownInsteadOf(removed, target)))
+          ) {
             return yield* new OrchestrationV2ForceStopThreadError({
               threadId: input.threadId,
               reason: "superseded",
@@ -2605,11 +2620,18 @@ const make = Effect.gen(function* () {
               ),
             },
           );
+          const busyTurns = yield* Effect.forEach(yield* busyProviderThreads(records), (busy) =>
+            orchestrator.getThreadRecords(input.threadId, ["providerTurns"], {
+              providerTurnThreadIds: [busy.id],
+              latestProviderTurnOnly: true,
+            }),
+          );
           const stoppedTurns = [
             ...(providerTurn === undefined ? [] : [providerTurn]),
             ...latestBackgroundTurns({
               items: backgroundItems,
               turns: backgroundTurns,
+              busyTurns: busyTurns.flatMap(({ providerTurns }) => providerTurns),
               runs: itemRuns,
               exceptProviderThreadId: providerTurn?.providerThreadId,
             }),

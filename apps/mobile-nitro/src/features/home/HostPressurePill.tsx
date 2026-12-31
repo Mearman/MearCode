@@ -12,7 +12,6 @@ import {
   shownHostPressureKinds,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
 import { hostReportsMoveBlockers, threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
-import { isAtomCommandInterrupted, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
 import {
   HOST_PRESSURE_KINDS,
@@ -28,7 +27,7 @@ import { createContext, use, useEffect, useState, useSyncExternalStore } from "r
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
-import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import { useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { useCanMoveThreads } from "../../state/peerLinks.ts";
@@ -38,7 +37,6 @@ import {
   readPreferences,
   savePreferences,
 } from "../../state/preferences.ts";
-import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentServerConfigsAtom } from "../../state/threadList.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
@@ -47,8 +45,9 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useFloatingBottom } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
-import { alert, confirm } from "../../ui/uikit.ts";
+import { confirm } from "../../ui/uikit.ts";
 import { StoreUpdatePill, useOfferedStoreUpdate } from "../appStore/StoreUpdatePill.tsx";
+import { forceStopThread } from "../thread/forceStopThread.ts";
 import { hostPressureAgentUsage } from "./hostPressureAgentUsage.ts";
 
 export type OpenThread = (target: {
@@ -401,19 +400,8 @@ function HostPressureAgentRow(props: {
 
   const forceStop = async (target: NonNullable<typeof threadId>, runId: RunId | null) => {
     setStopping(true);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      orchestrationEnvironment.forceStopThread,
-      {
-        environmentId: props.environmentId,
-        input: runId === null ? { threadId: target } : { threadId: target, runId },
-      },
-      { reportFailure: false },
-    );
+    await forceStopThread({ environmentId: props.environmentId, threadId: target }, runId);
     setStopping(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      alert(mNow(msg("Could not force stop the agent")), "");
-    }
   };
 
   return (

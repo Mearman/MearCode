@@ -85,6 +85,8 @@ export interface ForceStopBuilder {
   readonly atKill?: (projection: OrchestrationV2ThreadProjection) => void;
   /** The thread has an agent process of its own, which the kill ends. */
   readonly kills?: true;
+  /** Names the run that the thread's shell shows as its latest, as the host-pressure warning does. */
+  readonly namesShellRun?: true;
 }
 
 export type StoryCommand = CommandBuilder | ForceStopBuilder;
@@ -447,7 +449,7 @@ export const Thread = {
 
   forceStop: (
     threadId: ThreadId,
-    options: Pick<ForceStopBuilder, "meanwhile" | "atKill" | "kills"> = {},
+    options: Pick<ForceStopBuilder, "meanwhile" | "atKill" | "kills" | "namesShellRun"> = {},
   ): ForceStopBuilder => ({
     _tag: "ForceStopBuilder",
     label: "force stop",

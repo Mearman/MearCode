@@ -5853,7 +5853,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT run_id FROM (
           SELECT run_id
           FROM orchestration_v2_projection_runs
-          WHERE thread_id = ${threadId} ${forStop ? sql`AND status <> 'queued'` : sql``}
+          WHERE thread_id = ${threadId}
+            ${
+              forStop
+                ? // idleStopRun
+                  sql`AND status <> 'queued'
+                    AND NOT (status = 'cancelled'
+                      AND json_extract(payload_json, '$.startedAt') IS NULL)`
+                : sql``
+            }
           ORDER BY ordinal DESC
           LIMIT 1
         )
@@ -7330,7 +7338,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     SELECT provider_session_id FROM orchestration_v2_projection_provider_threads
                     WHERE provider_thread_id = ${sourceRun("provider_thread_id")})`
                 : sql`AND (
-                  sessions.status IN ('starting','running','waiting')
+                  -- isLiveProviderSession: an idle one can still work, or leave a Stop unanswered.
+                  sessions.status NOT IN ('stopped', 'error')
                   OR sessions.provider_session_id IN (
                     SELECT threads.provider_session_id
                     FROM json_each(${cohortProviderThreadIds}) AS wanted
@@ -7860,11 +7869,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }
           const loadedRunIds = new Set<string>();
           const activeOrQueuedRunIds: string[] = [];
+          const freshRunIds: string[] = [];
           const latestAssistantRunIds = new Set<string>();
           let latestRun: (typeof runs)[number] | undefined;
           for (const run of runs) {
             loadedRunIds.add(run.id);
             wantedMessageIds.add(run.userMessageId);
+            if (run.freshContext === true) freshRunIds.push(run.id);
             if (run.delegatedCompletion?.delivery?.messageId !== undefined) {
               wantedMessageIds.add(run.delegatedCompletion.delivery.messageId);
             }
@@ -7935,6 +7946,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ON message.run_id = active_run.value
                   WHERE message.thread_id = ${threadId}
                     AND (message.role = 'user' OR message.streaming = 1)
+                `);
+          }
+          // The first message names the run's schedule, and a steer can have replaced userMessageId.
+          if (freshRunIds.length > 0) {
+            branches.push(sql`
+                  SELECT message.payload_json, message.created_at, message.message_id
+                  FROM json_each(${encodeIdList(freshRunIds)}) AS fresh_run
+                  CROSS JOIN orchestration_v2_projection_messages AS message
+                    ON message.message_id = (
+                      SELECT candidate.message_id
+                      FROM orchestration_v2_projection_messages AS candidate
+                        INDEXED BY orchestration_v2_projection_messages_run_idx
+                      WHERE candidate.run_id = fresh_run.value
+                        AND candidate.thread_id = ${threadId}
+                        AND candidate.role = 'user'
+                      ORDER BY candidate.created_at ASC, candidate.message_id ASC
+                      LIMIT 1
+                    )
+                  WHERE message.thread_id = ${threadId}
                 `);
           }
           branches.push(sql`

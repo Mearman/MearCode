@@ -318,15 +318,15 @@ describe("Spec: Queue and Holds", () => {
         Story.rejected("OrchestratorDispatchError", /background agents or commands/),
         Story.when(Thread.stop(t)),
         threads.interruptOf(0),
-        Story.projection(t, ({ providerTurns, turnItems }) => {
-          // Without this turn, an agent that stops the thread is told that nothing was running.
+        Story.projection(t, ({ providerTurns, runs, turnItems }) => {
+          // An agent that stops the thread is told which run this interrupted.
           assert.deepEqual(
             turnItems.flatMap((item) =>
               item.type === "run_interrupt_request" && item.providerTurnId !== null
-                ? [item.providerTurnId]
+                ? [[item.runId, item.providerTurnId]]
                 : [],
             ),
-            providerTurns.map(({ id }) => id),
+            providerTurns.map(({ id }) => [runs[0]?.id ?? null, id]),
           );
           work.running = false;
         }),
@@ -549,6 +549,239 @@ describe("Spec: Queue and Holds", () => {
           Story.succeed(Provider.openSession),
         ]),
         Story.runs(t1, ["completed", "failed", "running"]),
+      );
+    });
+
+    const doesNotAnswer = Story.fail(
+      Provider.interruptTurn,
+      (call) =>
+        new ProviderAdapter.ProviderAdapterInterruptTimeoutError({
+          driver: call.driver,
+          providerThreadId: call.providerThreadId,
+          providerTurnId: call.providerTurnId,
+          timeoutMs: 10_000,
+        }),
+    );
+    /** What clients read an unanswered Stop from: the run, and the sessions that did not answer. */
+    const unansweredStops = (
+      turnItems: ReadonlyArray<OrchestrationV2ThreadProjection["turnItems"][number]>,
+    ) =>
+      turnItems.flatMap((item) =>
+        item.type === "run_interrupt_request" && item.unresponsiveAt !== undefined
+          ? [{ runId: item.runId, sessions: item.unansweredSessionIds }]
+          : [],
+      );
+
+    it.effect("force stops with the removed message that the shell shows as the latest run", () => {
+      const story = twoSessions("force-stop-behind-removed");
+      const t1 = Thread.ref("force-stop-behind-removed");
+      let removedRunId: string | undefined;
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.queue(t1, "never mind", { modelSelection: altModel })),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.advance("1 second"),
+        Story.when(Thread.cancelQueued(t1)),
+        Story.runs(t1, ["completed", "cancelled:held"]),
+        Story.projection(t1, ({ runs }) => {
+          removedRunId = runs[1]?.id;
+        }),
+        Story.shell(t1, (shell) => assert.equal(shell.latestRunId, removedRunId)),
+        Story.when(Thread.forceStop(t1, { kills: true, namesShellRun: true })),
+        Story.projection(t1, ({ providerSessions }) => {
+          assert.deepEqual(
+            providerSessions.map(({ status }) => status),
+            ["stopped"],
+          );
+        }),
+      );
+    });
+
+    it.effect("offers Force stop after the newest run stopped and an older session did not", () => {
+      const work = { running: true };
+      const story = twoSessions("queue-unanswered-behind-stopped", work);
+      const t1 = Thread.ref("unanswered-behind-stopped");
+      const threads = providerThreads(t1);
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(
+          Thread.send(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.turnStarts(t1, /daily check/),
+        threads.read,
+        Story.when(Thread.stop(t1)),
+        threads.interruptOf(1),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(t1)),
+        threads.interruptOf(0),
+        doesNotAnswer,
+        Story.runs(t1, ["completed", "interrupted"]),
+        Story.projection(t1, ({ providerThreads: owners, runs, turnItems }) => {
+          assert.isTrue(
+            turnItems.some(
+              (item) => item.type === "run_interrupt_result" && item.runId === runs[1]?.id,
+            ),
+          );
+          const older = owners.find(({ id }) => id === runs[0]?.providerThreadId);
+          assert.isString(older?.providerSessionId);
+          assert.deepEqual<unknown>(unansweredStops(turnItems), [
+            {
+              runId: runs[1]?.id ?? null,
+              sessions: [older?.providerSessionId],
+            },
+          ]);
+        }),
+        // The offer goes with the work, though no event tells that unlisted work ended.
+        Story.advance("5 seconds"),
+        Story.projection(t1, ({ turnItems }) => {
+          assert.lengthOf(unansweredStops(turnItems), 1);
+          work.running = false;
+        }),
+        Story.advance("5 seconds"),
+        Story.projection(t1, ({ turnItems }) => assert.isEmpty(unansweredStops(turnItems))),
+      );
+    });
+
+    it.effect("offers Force stop when a second Stop of the same run goes unanswered", () => {
+      const story = twoSessions("queue-second-stop");
+      const t1 = Thread.ref("second-stop");
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.when(Thread.stop(t1)),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(t1)),
+        Story.runs(t1, ["interrupted"]),
+        Story.advance("1 second"),
+        Story.when(Thread.stop(t1)),
+        Story.call(Provider.interruptTurn, { threadId: t1 }),
+        doesNotAnswer,
+        Story.projection(t1, ({ providerSessions, runs, turnItems }) => {
+          assert.deepEqual<unknown>(unansweredStops(turnItems), [
+            { runId: runs[0]?.id, sessions: [providerSessions[0]?.id] },
+          ]);
+        }),
+      );
+    });
+
+    it.effect("reports every interrupted run of several older sessions, newest first", () => {
+      const story = twoSessions("queue-several-behind-failed-open", undefined, {
+        scriptOpenSession: true,
+        hasPendingBackgroundWork: () => Effect.succeed(true),
+      });
+      const t1 = Thread.ref("several-behind-failed-open");
+      let interrupted: unknown;
+      const opens = [
+        Story.call(Provider.openSession, { threadId: t1 }),
+        Story.succeed(Provider.openSession),
+      ];
+      const failsToOpen = [
+        Story.call(Provider.openSession, { threadId: t1 }),
+        Story.fail(Provider.openSession, Provider.openSessionError("no session")),
+      ];
+      const scheduled = (task: string) =>
+        Story.when(
+          Thread.send(t1, task, {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make(`task:${task}`),
+          }),
+        );
+      const threads = providerThreads(t1);
+      return story(
+        Story.when(Thread.create(t1)),
+        Story.when(Thread.send(t1, "active")),
+        ...opens,
+        Story.turnStarts(t1, "active"),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        scheduled("daily"),
+        ...opens,
+        Story.turnStarts(t1, /daily/),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        scheduled("weekly"),
+        ...failsToOpen,
+        ...(["100 millis", "200 millis", "400 millis", "800 millis"] as const).flatMap((delay) => [
+          Story.advance(delay),
+          ...failsToOpen,
+        ]),
+        Story.runs(t1, ["completed", "completed", "failed"]),
+        threads.read,
+        Story.when(Thread.stop(t1)),
+        threads.interruptOf(1),
+        Story.succeed(Provider.interruptTurn),
+        threads.interruptOf(0),
+        Story.succeed(Provider.interruptTurn),
+        Story.projection(t1, ({ providerTurns, runs }) => {
+          interrupted = [1, 0].map((index) => [
+            runs[index]?.id,
+            providerTurns.find((turn) => turn.providerThreadId === runs[index]?.providerThreadId)
+              ?.id,
+          ]);
+        }),
+        // An agent that stops the thread is told the first of these runs.
+        Story.events(t1, (events) => {
+          assert.deepEqual<unknown>(
+            events.flatMap((event) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "run_interrupt_request" &&
+              event.payload.providerTurnId !== null
+                ? [[event.runId, event.payload.providerTurnId]]
+                : [],
+            ),
+            interrupted,
+          );
+        }),
+      );
+    });
+
+    it.effect("offers Force stop when only the older session leaves Stop unanswered", () => {
+      const story = twoSessions("queue-unanswered-behind-schedule");
+      const t1 = Thread.ref("unanswered-behind-schedule");
+      const threads = providerThreads(t1);
+      return story(
+        Story.runningTurn(t1, "active"),
+        Story.advance("1 second"),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(
+          Thread.send(t1, "daily check", {
+            freshContext: true,
+            scheduledTaskId: ScheduledTaskId.make("task:daily"),
+          }),
+        ),
+        Story.turnStarts(t1, /daily check/),
+        Story.emit(Provider.turnCompleted(t1)),
+        threads.read,
+        Story.when(Thread.stop(t1)),
+        threads.interruptOf(1),
+        Story.succeed(Provider.interruptTurn),
+        threads.interruptOf(0),
+        doesNotAnswer,
+        // Clients read the unanswered Stop from the newest run, which Force stop also acts on.
+        Story.projection(t1, ({ providerThreads, runs, turnItems }) => {
+          const older = providerThreads.find(({ id }) => id === runs[0]?.providerThreadId);
+          assert.isString(older?.providerSessionId);
+          assert.deepEqual<unknown>(unansweredStops(turnItems), [
+            {
+              runId: runs[1]?.id ?? null,
+              sessions: [older?.providerSessionId],
+            },
+          ]);
+        }),
+        Story.when(Thread.forceStop(t1, { kills: true })),
+        Story.projection(t1, ({ providerSessions }) => {
+          // The older session works without listing it, so only its probe tells that it must end.
+          assert.deepEqual(
+            providerSessions.map(({ status }) => status),
+            ["stopped", "stopped"],
+          );
+        }),
       );
     });
 

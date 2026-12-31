@@ -1,4 +1,9 @@
-import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  type ProviderSessionId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
@@ -45,6 +50,10 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { makeSessionBackgroundWork } from "./sessionBackgroundWork.ts";
+
+/** How long an offer to force stop can outlast the work that ignored Stop. */
+const UNANSWERED_WORK_CHECK_INTERVAL = "5 seconds";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -141,6 +150,44 @@ export const layerExecutor: Layer.Layer<
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const scope = yield* Effect.scope;
+    const { sessionStillWorks } = makeSessionBackgroundWork(providerSessions);
+    const unansweredWaits = new Set<string>();
+    // No event says that unlisted work ended, so its session is asked until it has. A restart needs
+    // no wait of its own, since it ends the sessions.
+    const awaitUnansweredWork = Effect.fn("EffectWorker.awaitUnansweredWork")(function* (
+      effectId: string,
+      threadId: ThreadId,
+      providerSessionId: ProviderSessionId,
+    ) {
+      const key = `${threadId}\0${providerSessionId}`;
+      if (unansweredWaits.has(key)) return;
+      unansweredWaits.add(key);
+      yield* sessionStillWorks(projectionStore, threadId, providerSessionId).pipe(
+        Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(false) }),
+        // A failed read cannot confirm that the work ended.
+        Effect.orElseSucceed(() => true),
+        Effect.delay(UNANSWERED_WORK_CHECK_INTERVAL),
+        Effect.repeat({ while: (works) => works }),
+        // A Stop that times out from here on needs a wait of its own.
+        Effect.ensuring(Effect.sync(() => unansweredWaits.delete(key))),
+        Effect.andThen(
+          threads.dispatch({
+            type: "thread.interrupt.answered",
+            commandId: CommandId.make(`${effectId}:answered`),
+            threadId,
+            providerSessionId,
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestration-v2.unanswered-work-check-failed", {
+            threadId,
+            providerSessionId,
+            cause,
+          }),
+        ),
+      );
+    });
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -368,13 +415,23 @@ export const layerExecutor: Layer.Layer<
                 ),
                 Effect.andThen(({ unresponsive, outcome }) =>
                   unresponsive
-                    ? threads.dispatch({
-                        type: "thread.interrupt.unresponsive",
-                        commandId: CommandId.make(`${effect.id}:unresponsive`),
-                        threadId: effect.threadId,
-                        providerThreadId: request.providerThreadId,
-                        providerTurnId: request.providerTurnId,
-                      })
+                    ? threads
+                        .dispatch({
+                          type: "thread.interrupt.unresponsive",
+                          commandId: CommandId.make(`${effect.id}:unresponsive`),
+                          threadId: effect.threadId,
+                          providerThreadId: request.providerThreadId,
+                          providerTurnId: request.providerTurnId,
+                        })
+                        .pipe(
+                          Effect.andThen(
+                            awaitUnansweredWork(
+                              effect.id,
+                              effect.threadId,
+                              request.providerSessionId,
+                            ).pipe(Effect.forkIn(scope)),
+                          ),
+                        )
                     : request.subagent !== undefined && outcome === undefined
                       ? Effect.void
                       : threads.dispatch({

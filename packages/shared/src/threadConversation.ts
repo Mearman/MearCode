@@ -63,6 +63,50 @@ export function cancelledBeforeStart(
   return run.status === "cancelled" && neverStarted(run);
 }
 
+/** A message removed from the queue, or a restart's continuation stopped before it started. */
+export function removedBeforeStart(run: Pick<OrchestrationV2Run, "status" | "startedAt">): boolean {
+  return run.status === "cancelled" && run.startedAt === null;
+}
+
+/** Whether an interrupt's result answers `request`. A run keeps the result of an earlier Stop. */
+export function answersInterrupt(
+  result: Pick<OrchestrationV2TurnItem, "updatedAt">,
+  request: Pick<OrchestrationV2TurnItem, "startedAt" | "updatedAt">,
+): boolean {
+  return DateTime.isGreaterThanOrEqualTo(result.updatedAt, request.startedAt ?? request.updatedAt);
+}
+
+/**
+ * The run that Stop and Force stop act on while none is active, and that shows whether the provider
+ * answered. Queued and removed runs never reached a provider.
+ */
+export function idleStopRun<
+  Run extends Pick<OrchestrationV2Run, "ordinal" | "status" | "startedAt">,
+>(runs: ReadonlyArray<Run>): Run | undefined {
+  let latest: Run | undefined;
+  for (const run of runs) {
+    if (run.status === "queued" || removedBeforeStart(run)) continue;
+    if (latest === undefined || run.ordinal > latest.ordinal) latest = run;
+  }
+  return latest;
+}
+
+/** The user message a run began with. A steering restart points `userMessageId` at the steer. */
+export function firstRunMessage<Message extends ConversationMessages[number]>(
+  run: Pick<OrchestrationV2Run, "id" | "userMessageId">,
+  messages: ReadonlyArray<Message>,
+): Message | undefined {
+  return messages
+    .filter(
+      (message) =>
+        message.role === "user" && (message.runId === run.id || message.id === run.userMessageId),
+    )
+    .sort(
+      (left, right) =>
+        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+    )[0];
+}
+
 /** A fresh-session schedule run starts a side conversation; the thread's own one continues past it. */
 export function isScheduledFreshRun(
   run: Pick<OrchestrationV2Run, "id" | "freshContext" | "userMessageId">,
@@ -97,16 +141,7 @@ export function scheduledRunTaskId(
   }
   const prompt = index.byRun.get(run.id) ?? index.byMessage.get(run.userMessageId);
   if (prompt !== undefined || messages === undefined) return prompt?.scheduledTaskId;
-  const [first] = messages
-    .filter(
-      (message) =>
-        message.role === "user" && (message.runId === run.id || message.id === run.userMessageId),
-    )
-    .sort(
-      (left, right) =>
-        DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
-    );
-  return first?.scheduledTaskId;
+  return firstRunMessage(run, messages)?.scheduledTaskId;
 }
 
 /** Ordinal of the latest started, not rolled back, fresh-context run. Runs before it never reach a provider again. */
