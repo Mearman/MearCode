@@ -303,6 +303,7 @@ import {
   ProjectionStoreThreadNotFoundError,
   ProjectionStoreV2,
   type ProjectionStoreV2Error,
+  holdsUnreadOutput,
   type ProjectionDelegatedTaskState,
   type ProjectionRecordField,
   type ProjectionTimelinePage,
@@ -21358,7 +21359,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const [candidate] = yield* projectionStore
           .getSettlementCandidates(command.threadId)
           .pipe(mapDispatchError(command));
-        if (candidate !== undefined && ProjectionStore.holdsUnreadOutput(candidate)) {
+        if (candidate !== undefined && holdsUnreadOutput(candidate)) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
