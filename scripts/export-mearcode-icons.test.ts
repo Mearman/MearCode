@@ -6,7 +6,7 @@ import { assert, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
 import { staleMearcodeIcons } from "./export-mearcode-icons.ts";
-import { BRAND_ASSET_PATHS } from "./lib/brand-assets.ts";
+import { BRAND_ASSET_PATHS, MEARCODE_ICON_COMPOSER_PROJECT } from "./lib/brand-assets.ts";
 
 const decodeIconComposerProject = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -29,6 +29,7 @@ it("gives every referenced Icon Composer bundle its icon.json and the art it nam
   const bundles = [
     ...Object.values(BRAND_ASSET_PATHS).filter((path) => path.endsWith(".icon")),
     "apps/mobile-nitro/ios/ReactNitro/AppIcon.icon",
+    MEARCODE_ICON_COMPOSER_PROJECT,
   ];
   const missing = bundles.flatMap((bundle) => {
     const directory = NodePath.resolve(import.meta.dirname, "..", bundle);

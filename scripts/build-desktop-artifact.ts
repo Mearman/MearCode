@@ -140,6 +140,7 @@ export const readWorkspaceConfig = Effect.fn("readWorkspaceConfig")(function* ()
 
 interface DesktopBuildIconAssets {
   readonly macIconPng: string;
+  readonly macAssetCatalog: string;
   readonly linuxIconPng: string;
   readonly windowsIconIco: string;
 }
@@ -3021,6 +3022,7 @@ export function resolveDesktopBuildIconAssets(
   if (forkProductName !== undefined) {
     return {
       macIconPng: MEARCODE_ICON_PATHS.macIconPng,
+      macAssetCatalog: MEARCODE_ICON_PATHS.macAssetCatalog,
       linuxIconPng: MEARCODE_ICON_PATHS.linuxIconPng,
       windowsIconIco: MEARCODE_ICON_PATHS.windowsIconIco,
     };
@@ -3028,6 +3030,7 @@ export function resolveDesktopBuildIconAssets(
   if (resolveDesktopUpdateChannel(version) === "nightly") {
     return {
       macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
+      macAssetCatalog: BRAND_ASSET_PATHS.nightlyMacAssetCatalog,
       linuxIconPng: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
       windowsIconIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
     };
@@ -3035,6 +3038,7 @@ export function resolveDesktopBuildIconAssets(
 
   return {
     macIconPng: BRAND_ASSET_PATHS.productionMacIconPng,
+    macAssetCatalog: BRAND_ASSET_PATHS.productionMacAssetCatalog,
     linuxIconPng: BRAND_ASSET_PATHS.productionLinuxIconPng,
     windowsIconIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
   };
@@ -3315,9 +3319,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         {
           from: path.join(
             repoRoot,
-            "assets",
-            updateChannel === "nightly" ? "nightly" : "prod",
-            "Assets.car",
+            resolveDesktopBuildIconAssets(version, Option.getOrUndefined(identity.productName))
+              .macAssetCatalog,
           ),
           to: "Assets.car",
         },
@@ -4618,6 +4621,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     stageResourcesDir,
     {
       macIconPng: path.join(repoRoot, iconAssets.macIconPng),
+      macAssetCatalog: path.join(repoRoot, iconAssets.macAssetCatalog),
       linuxIconPng: path.join(repoRoot, iconAssets.linuxIconPng),
       windowsIconIco: path.join(repoRoot, iconAssets.windowsIconIco),
     },

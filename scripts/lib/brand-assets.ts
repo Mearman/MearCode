@@ -6,6 +6,7 @@ export const BRAND_ASSET_PATHS = {
   productionIconComposerProject: "assets/prod/app-icon.icon",
   productionIosIconPng: "assets/prod/black-ios-1024.png",
   productionMacIconPng: "assets/prod/black-macos-1024.png",
+  productionMacAssetCatalog: "assets/prod/Assets.car",
   productionLinuxIconPng: "assets/prod/black-universal-1024.png",
   productionWindowsIconIco: "assets/prod/t3-black-windows.ico",
   productionWebFaviconIco: "assets/prod/t3-black-web-favicon.ico",
@@ -18,6 +19,7 @@ export const BRAND_ASSET_PATHS = {
   nightlyIconComposerProject: "assets/nightly/app-icon.icon",
   nightlyIosIconPng: "assets/nightly/nightly-ios-1024.png",
   nightlyMacIconPng: "assets/nightly/nightly-macos-1024.png",
+  nightlyMacAssetCatalog: "assets/nightly/Assets.car",
   nightlyLinuxIconPng: "assets/nightly/nightly-universal-1024.png",
   nightlyWindowsIconIco: "assets/nightly/nightly-windows.ico",
   nightlyWebFaviconIco: "assets/nightly/nightly-web-favicon.ico",
@@ -40,8 +42,11 @@ export const BRAND_ASSET_PATHS = {
 // A fork build (one with its own product name) ships the MearCode icons, rendered from the SVG by
 // scripts/export-mearcode-icons.ts, in place of T3's.
 export const MEARCODE_ICON_SOURCE_SVG = "assets/mearcode/logo.svg";
+export const MEARCODE_ICON_COMPOSER_PROJECT = "assets/mearcode/app-icon.icon";
 export const MEARCODE_ICON_PATHS = {
   macIconPng: "assets/mearcode/mearcode-macos-1024.png",
+  /** Compiled from `MEARCODE_ICON_COMPOSER_PROJECT`, as assets/README.md describes. */
+  macAssetCatalog: "assets/mearcode/Assets.car",
   linuxIconPng: "assets/mearcode/mearcode-universal-1024.png",
   windowsIconIco: "assets/mearcode/mearcode-windows.ico",
   webFaviconIco: "assets/mearcode/mearcode-web-favicon.ico",

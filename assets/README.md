@@ -49,7 +49,7 @@ Verify every result is 1024×1024 and has the classic macOS safe area: an 824×8
 
 Do not edit the generated PNG or ICO files directly.
 
-The desktop app also ships `nightly/Assets.car` or `prod/Assets.car`, which macOS 26 and newer use instead of the `.icns`. After changing an Icon Composer project, recompile its catalog with Xcode 26 or newer (shown for `nightly`):
+The desktop app also ships an `Assets.car`, which macOS 26 and newer use instead of the `.icns`. MearCode ships `mearcode/Assets.car`, compiled from `mearcode/app-icon.icon`; a build without its own product name ships `nightly/Assets.car` or `prod/Assets.car`. After changing an Icon Composer project, recompile its catalog with Xcode 26 or newer (shown for `nightly`):
 
 ```sh
 xcrun actool assets/nightly/app-icon.icon --compile assets/nightly --app-icon app-icon \

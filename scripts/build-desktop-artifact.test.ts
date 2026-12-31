@@ -1440,6 +1440,27 @@ it.effect("refuses a Linux build with its own product name and no maintainer", (
   }).pipe(forkEnv({ ...NAMED, GITHUB_REPOSITORY: "owner/fork" })),
 );
 
+it.effect("gives a fork's macOS build its own icon on macOS 26 and newer", () =>
+  Effect.gen(function* () {
+    const { mac } = yield* createBuildConfig(
+      "mac",
+      "dmg",
+      VERSION,
+      false,
+      false,
+      undefined,
+      undefined,
+    );
+    assert.match(JSON.stringify(mac), /assets\/mearcode\/Assets\.car/);
+  }).pipe(
+    forkEnv({
+      ...NAMED,
+      GITHUB_REPOSITORY: "owner/fork",
+      T3CODE_DESKTOP_MAINTAINER: "Jo <jo@example.com>",
+    }),
+  ),
+);
+
 it.effect("refuses a build with its own product name and no repository", () =>
   Effect.gen(function* () {
     const failure = yield* Effect.flip(
