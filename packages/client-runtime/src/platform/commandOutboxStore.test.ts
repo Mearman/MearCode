@@ -122,15 +122,15 @@ it.effect("imports what the version before stored, once, and keeps what it canno
     expect((yield* read(start())).unreadable).toEqual([{ id: "odd", kept: true }]);
     expect(files.get(OUTBOX)).toContain(JSON.stringify(unreadable));
     yield* store.settleUnreadable(["odd"], "delete");
-    expect(files.get(OUTBOX)).not.toContain("odd");
+    expect((yield* read(start())).unreadable).toEqual([]);
   }),
 );
 
 it.effect("keeps text that is no document at all", () =>
   Effect.gen(function* () {
     const { start } = device({ [LEGACY]: "{ cut off" });
-    const unreadable = [{ id: JSON.stringify("{ cut off"), kept: false }];
-    expect((yield* read(start())).unreadable).toEqual(unreadable);
+    const { unreadable } = yield* read(start());
+    expect(unreadable).toMatchObject([{ id: expect.stringMatching(/^raw-/), kept: false }]);
     expect((yield* read(start())).unreadable).toEqual(unreadable);
   }),
 );
@@ -141,8 +141,8 @@ it.effect(
     Effect.gen(function* () {
       const { files, start } = device({ [OUTBOX]: "{ cut off" });
       const store = start();
-      const found = [{ id: JSON.stringify({ local: "{ cut off" }), kept: false, hasLocal: true }];
-      expect((yield* read(store)).unreadable).toEqual(found);
+      const found = (yield* read(store)).unreadable;
+      expect(found).toMatchObject([{ id: expect.stringMatching(/^raw-/), hasLocal: true }]);
       yield* store.update(() => [entry("a")]);
       // Still so once the text is kept beside a new entry.
       expect((yield* read(start())).unreadable).toEqual(found);
@@ -158,6 +158,15 @@ it.effect(
       yield* strict.settleUnreadable(["b"], "delete");
       expect(files.get(OUTBOX)).not.toContain("from another version");
     }),
+);
+
+it.effect("imports an entry once, also when one import has it twice", () =>
+  Effect.gen(function* () {
+    const store = device().start();
+    const odd = { commandId: "odd" };
+    yield* store.importEntries([odd, odd, "cut off", "cut off"]);
+    expect((yield* read(store)).unreadable).toHaveLength(2);
+  }),
 );
 
 it.effect("reads the files once, and a failed write is reported and changes nothing", () =>

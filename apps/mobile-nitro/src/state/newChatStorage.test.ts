@@ -16,7 +16,8 @@ const OLD_FILE = "thread-outbox.json";
 /** Stands in for the device: `start` is the app after a restart. */
 const device = (stored: Record<string, string>) => {
   const disk = new Map(Object.entries(stored));
-  const failing = new Set<"write" | "remove">();
+  /** `ignore-remove` is Android, where a delete that fails still resolves. */
+  const failing = new Set<"write" | "remove" | "ignore-remove">();
   const files = cacheOutboxFiles(() => ({
     readCacheFile: async (name) => disk.get(name),
     writeCacheFile: async (name, text) => {
@@ -25,6 +26,8 @@ const device = (stored: Record<string, string>) => {
     },
     removeCacheFiles: async (name) => {
       if (failing.has("remove")) throw new Error("not permitted");
+      // Only the old file: what the app can remove, it removes.
+      if (failing.has("ignore-remove") && name === OLD_FILE) return;
       disk.delete(name);
     },
   }));
@@ -99,35 +102,57 @@ const settle: CommandOutboxEntry = {
 
 const load = (storage: ReturnType<typeof createNewChatStorage>) =>
   Effect.promise(() => storage.load());
-const allOf = (loaded: ReadonlyArray<unknown>) => ({ chats: loaded, held: false });
 
 it.effect("moves the chats that the version before stored into the shared outbox, once", () =>
   Effect.gen(function* () {
-    const { disk, failing, start } = device(oldFile(chats));
-    // The old file outlives the import. Its chats wait, since it would bring them back later.
-    failing.add("remove");
-    const { store, chats: blocked } = start();
-    expect(yield* load(blocked)).toEqual({ chats: [], held: true });
-    expect(disk.has(OLD_FILE)).toBe(true);
-    // A new chat is saved meanwhile, and does not push out the ones that wait.
-    const added = oldChat("added");
-    const [asChat] = (yield* load(device(oldFile([added])).start().chats)).chats;
-    yield* Effect.promise(() => blocked.save(asChat === undefined ? [] : [asChat]));
-    expect((yield* store.update((stored) => stored)).entries).toHaveLength(4);
-    expect(yield* load(blocked)).toEqual({ chats: [added], held: true });
-    expect(yield* Effect.promise(() => blocked.loadHeld())).toEqual({ chats: [], held: true });
-    failing.clear();
-    // Only what waited: a chat that was sent since could still be stored.
-    expect(yield* Effect.promise(() => blocked.loadHeld())).toEqual(allOf(chats));
-
+    const { disk, start } = device(oldFile(chats));
     const storage = start().chats;
-    const loaded = yield* load(storage);
-    expect(loaded).toEqual(allOf([...chats, added]));
-    expect(disk.has(OLD_FILE)).toBe(false);
+    expect(yield* load(storage)).toEqual(chats);
+    expect([...disk.keys()]).toEqual(["command-outbox.json"]);
 
     // One that was sent or deleted does not come back.
-    yield* Effect.promise(() => storage.save(loaded.chats.slice(1)));
-    expect(yield* load(start().chats)).toEqual(allOf([...chats.slice(1), added]));
+    const listed = yield* load(storage);
+    yield* Effect.promise(() => storage.save(listed.slice(1)));
+    expect(yield* load(start().chats)).toEqual(chats.slice(1));
+  }),
+);
+
+it.effect.each(["remove", "ignore-remove"] as const)(
+  "lists the chats of an old file that stays, and brings none of them back (%s)",
+  (how) =>
+    Effect.gen(function* () {
+      const odd = oldChat("odd", { workspaceMode: "from-another-version" });
+      const { disk, failing, start } = device(oldFile([odd, ...chats]));
+      failing.add(how);
+      const { store, chats: storage } = start();
+      const listed = yield* load(storage);
+      expect(listed).toEqual(chats);
+      // Sent, and deleted from the notice about what cannot be read.
+      yield* Effect.promise(() => storage.save(listed.slice(1)));
+      yield* store.settleUnreadable(["command-odd"], "delete");
+
+      const restarted = start();
+      expect(yield* load(restarted.chats)).toEqual(chats.slice(1));
+      expect((yield* restarted.store.update((stored) => stored)).unreadable).toEqual([]);
+      failing.clear();
+      expect(yield* load(start().chats)).toEqual(chats.slice(1));
+      expect([...disk.keys()]).toEqual(["command-outbox.json"]);
+    }),
+);
+
+it.effect("names an unreadable file shortly, and does not bring it back once deleted", () =>
+  Effect.gen(function* () {
+    const { failing, start } = device({ [OLD_FILE]: `{ cut off ${"x".repeat(5000)}` });
+    failing.add("ignore-remove");
+    const { store, chats: storage } = start();
+    yield* load(storage);
+    const { unreadable } = yield* store.update((stored) => stored);
+    expect(unreadable).toHaveLength(1);
+    expect(unreadable[0]!.id.length).toBeLessThan(40);
+    yield* store.settleUnreadable([unreadable[0]!.id], "delete");
+    const restarted = start();
+    yield* load(restarted.chats);
+    expect((yield* restarted.store.update((stored) => stored)).unreadable).toEqual([]);
   }),
 );
 
@@ -137,7 +162,7 @@ it.effect("keeps the old file while the shared outbox cannot be written", () =>
     failing.add("write");
     yield* Effect.promise(() => expect(start().chats.load()).rejects.toThrow());
     failing.clear();
-    expect(yield* load(start().chats)).toEqual(allOf(chats));
+    expect(yield* load(start().chats)).toEqual(chats);
   }),
 );
 
@@ -146,7 +171,7 @@ it.effect("reports a stored chat that it cannot read, beside the ones that it ca
     const odd = oldChat("odd", { workspaceMode: "from-another-version" });
     const { disk, start } = device(oldFile([odd, ...chats]));
     const { store, chats: storage } = start();
-    expect(yield* load(storage)).toEqual(allOf(chats));
+    expect(yield* load(storage)).toEqual(chats);
     yield* Effect.promise(() => storage.save([]));
     const { unreadable } = yield* store.update((entries) => entries);
     expect(unreadable).toEqual([{ id: "command-odd", kept: false }]);
@@ -159,7 +184,7 @@ it.effect("leaves the other entries of the shared outbox alone", () =>
     const { store, chats: storage } = device(oldFile(chats)).start();
     yield* store.update(() => [settle]);
     const loaded = yield* load(storage);
-    yield* Effect.promise(() => storage.save(loaded.chats.slice(0, 1)));
+    yield* Effect.promise(() => storage.save(loaded.slice(0, 1)));
     const ids = store
       .update((stored) => stored)
       .pipe(Effect.map(({ entries }) => entries.map(({ commandId }) => commandId)));
@@ -176,7 +201,7 @@ it.effect("reads what an earlier version kept unread, as soon as it can", () =>
     const entries = [oldChat("kept"), odd, JSON.stringify({ chats: [oldChat("whole")] })];
     const { start } = device({ "command-outbox.json": JSON.stringify({ entries }) });
     const { store, chats: storage } = start();
-    expect(yield* load(storage)).toEqual(allOf([oldChat("kept"), oldChat("whole")]));
+    expect(yield* load(storage)).toEqual([oldChat("kept"), oldChat("whole")]);
     const { unreadable } = yield* store.update((stored) => stored);
     expect(unreadable.map(({ id }) => id)).toEqual(["command-odd"]);
   }),
@@ -189,7 +214,7 @@ it.effect("reports a chat whose own part it cannot read, and lets the person del
     const text = disk.get("command-outbox.json") ?? "";
     disk.set("command-outbox.json", text.replace('"startFromOrigin":true', '"startFromOrigin":1'));
     const { store, chats: storage } = start();
-    expect(yield* load(storage)).toEqual(allOf(chats.slice(1)));
+    expect(yield* load(storage)).toEqual(chats.slice(1));
     const read = store.update((stored) => stored);
     expect((yield* read).unreadable).toEqual([
       { id: "command-first", kept: false, hasLocal: true },
@@ -203,7 +228,7 @@ it.effect("has nothing to report about an empty old file", () =>
   Effect.gen(function* () {
     const { disk, start } = device({ [OLD_FILE]: "" });
     const { store, chats: storage } = start();
-    expect(yield* load(storage)).toEqual(allOf([]));
+    expect(yield* load(storage)).toEqual([]);
     expect((yield* store.update((stored) => stored)).unreadable).toEqual([]);
     expect(disk.has(OLD_FILE)).toBe(false);
   }),

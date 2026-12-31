@@ -129,6 +129,11 @@ const StoredDocument = Schema.fromJsonString(
     entries: Schema.Array(Schema.Unknown),
     /** Ids of unreadable entries that the person chose to keep. */
     kept: Schema.optionalKey(Schema.Array(Schema.String)),
+    /**
+     * What was ever imported, so that an old store that outlives its import brings nothing back that
+     * was sent or deleted since. Written in one step with the entries.
+     */
+    imported: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
 );
 const StoredCursors = Schema.fromJsonString(
@@ -186,9 +191,25 @@ const importedEntry = (raw: unknown): unknown =>
   });
 
 const hasLocal = Schema.is(Schema.Struct({ local: Schema.Unknown }));
+/** A short name for what has no command id, which can be a whole unreadable file. */
+const digestOf = (raw: unknown) => {
+  const text = JSON.stringify(raw);
+  // cyrb53: two 32-bit lanes, so that two different records hardly ever share a name.
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hash = 4294967296 * (2097151 & h2) + (h1 >>> 0);
+  return `raw-${text.length}-${hash.toString(36)}`;
+};
 const hasCommandId = Schema.is(Schema.Struct({ commandId: Schema.String }));
 /** Tells whether an entry is already stored, also one that cannot be decoded. */
-const identityOf = (raw: unknown) => (hasCommandId(raw) ? raw.commandId : JSON.stringify(raw));
+const identityOf = (raw: unknown) => (hasCommandId(raw) ? raw.commandId : digestOf(raw));
 
 const storedCursors = (text: string | null): typeof StoredCursors.Type =>
   text === null ? {} : Option.getOrElse(decodeCursors(text), () => ({}));
@@ -244,11 +265,25 @@ export function makeCommandOutboxStore(
   const addRaws = (raws: ReadonlyArray<unknown>, entryOf: (raw: unknown) => unknown) =>
     storage.modify((stored) => {
       const held = documentOf(stored.entries);
+      const imported = new Set(held.imported);
       const ids = new Set(held.entries.map(identityOf));
-      const added = raws.filter((raw) => !ids.has(identityOf(raw))).map(entryOf);
-      return added.length === 0
+      const added: Array<unknown> = [];
+      const before = imported.size;
+      for (const raw of raws) {
+        const id = identityOf(raw);
+        if (!imported.has(id) && !ids.has(id)) added.push(entryOf(raw));
+        ids.add(id);
+        imported.add(id);
+      }
+      return imported.size === before
         ? {}
-        : { entries: encodeDocument({ ...held, entries: [...held.entries, ...added] }) };
+        : {
+            entries: encodeDocument({
+              ...held,
+              entries: [...held.entries, ...added],
+              imported: [...imported],
+            }),
+          };
     });
 
   const { legacy } = storage;
@@ -335,6 +370,7 @@ export function makeCommandOutboxStore(
                       ),
                     ],
                     ...(kept.length === 0 ? {} : { kept }),
+                    ...(document.imported === undefined ? {} : { imported: document.imported }),
                   }),
                   ...(cursors.length === Object.keys(reached).length
                     ? {}

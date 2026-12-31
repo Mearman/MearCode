@@ -70,7 +70,6 @@ const decodeOldFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ chats: Schema.Array(Schema.Unknown) })),
 );
 const decodeOldChat = Schema.decodeUnknownOption(QueuedNewChat);
-const isStoredEntry = Schema.is(Schema.Struct({ commandId: Schema.String }));
 
 const storedChat = (chat: QueuedNewChat) => ({
   type: "new-thread-draft" as const,
@@ -112,70 +111,40 @@ const readOldRecord = (raw: unknown): ReadonlyArray<unknown> | undefined =>
       : Option.map(entryOfOldChat(raw), (entry) => [entry]),
   );
 
-interface LoadedNewChats {
-  readonly chats: ReadonlyArray<QueuedNewChat>;
-  /** The old file could not be removed, so its chats are left out: it would bring them back. */
-  readonly held: boolean;
-}
-
 /** The unsent new chats among the entries of the outbox that all stored actions share. */
 export function createNewChatStorage(store: CommandOutboxStoreShape, files: CommandOutboxFiles) {
-  /** Entries that an old file still has. */
-  let held: ReadonlySet<string> = new Set();
-  const isHeld = ({ commandId }: CommandOutboxEntry) => held.has(commandId);
   /**
-   * Moves the old file into the outbox, once: it is removed only after its chats are stored. A chat
-   * that cannot be read is stored as it is. The outbox tells the person of it, and each start tries
-   * it again.
+   * Moves the old file into the outbox, once: the store remembers what it took, so a file that stays
+   * brings nothing back. A chat that cannot be read is stored as it is. The outbox tells the person
+   * of it, and each start tries it again.
    */
   const importOldFile = async () => {
     const text = await files.read(OLD_FILE);
-    if (text === null) {
-      held = new Set();
-      return;
-    }
-    const raws =
-      text.trim() === ""
-        ? []
-        : Option.getOrElse(chatsInOldFile(text), (): ReadonlyArray<unknown> => [text]);
-    await Effect.runPromise(store.importEntries(raws));
-    try {
-      await files.remove(OLD_FILE);
-    } catch {
-      held = new Set(raws.flatMap((raw) => (isStoredEntry(raw) ? raw.commandId : [])));
-      return;
-    }
-    held = new Set();
+    if (text === null) return;
+    await Effect.runPromise(
+      store.importEntries(
+        text.trim() === ""
+          ? []
+          : Option.getOrElse(chatsInOldFile(text), (): ReadonlyArray<unknown> => [text]),
+      ),
+    );
+    // Android reports success for a file that it could not remove, and each start tries again.
+    await files.remove(OLD_FILE).catch(() => undefined);
   };
-
-  const read = () => Effect.runPromise(store.update((stored) => stored));
-  const loaded = (entries: ReadonlyArray<CommandOutboxEntry>): LoadedNewChats => ({
-    chats: entries.flatMap((entry) => (isHeld(entry) ? [] : (chatOfEntry(entry) ?? []))),
-    held: held.size > 0,
-  });
 
   return {
     /** Fails while the old file cannot be read or its chats cannot be stored. */
-    load: async (): Promise<LoadedNewChats> => {
+    load: async (): Promise<ReadonlyArray<QueuedNewChat>> => {
       await importOldFile();
       await Effect.runPromise(store.reviseUnreadable(readOldRecord));
-      return loaded((await read()).entries);
-    },
-    /** Tries the old file again, and returns the chats that it no longer holds back. */
-    loadHeld: async (): Promise<LoadedNewChats> => {
-      // Read first: once released, a chat that the caller does not get is dropped by its next save.
-      const waiting = (await read()).entries.filter(isHeld);
-      await importOldFile();
-      return loaded(waiting);
+      const { entries } = await Effect.runPromise(store.update((stored) => stored));
+      return entries.flatMap((entry) => chatOfEntry(entry) ?? []);
     },
     /** Replaces every chat that `load` returns with `chats`. */
     save: async (chats: ReadonlyArray<QueuedNewChat>): Promise<void> => {
       const next = chats.map((chat) => unsentMessageEntry(storedChat(chat)));
       await Effect.runPromise(
-        store.update((stored) => [
-          ...stored.filter((entry) => isHeld(entry) || !canReadNewChat(entry)),
-          ...next,
-        ]),
+        store.update((stored) => [...stored.filter((entry) => !canReadNewChat(entry)), ...next]),
       );
     },
   };
