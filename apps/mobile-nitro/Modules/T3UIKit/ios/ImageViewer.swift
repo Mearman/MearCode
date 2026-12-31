@@ -43,6 +43,10 @@ extension HybridT3UIKit {
     } }
   }
 
+  @MainActor static func closeImageViewer() {
+    imageViewer?.finishImmediately()
+  }
+
   func updateImageViewer(index: Double, url: String) throws {
     DispatchQueue.main.async { MainActor.assumeIsolated {
       Self.imageViewer?.update(index: Int(index), url: url.isEmpty ? nil : URL(string: url))

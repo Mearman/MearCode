@@ -2,11 +2,46 @@ import { type ImageViewerItem, T3UIKit } from "app-t3uikit";
 import * as Base64 from "effect/encoding/Base64";
 import { msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
+import type { ViewController } from "nitro-ui-renderer";
 
 import { m } from "../i18n/messages.ts";
 import { copyText as copyPlatformText, t3Platform } from "../platform/native.ts";
+import { createPresentedOverThread } from "./presentedOverThread.ts";
 
 let native: T3UIKit | undefined;
+
+/**
+ * What T3UIKit presents sits over the whole app, outside navigation, so it does not leave with the
+ * thread it was opened over. rootNavigation reports the thread on screen here.
+ */
+export const presentedOverThread = createPresentedOverThread({
+  close: () => (native ??= new T3UIKit()).closePresented(),
+  closeMenus: () => (native ??= new T3UIKit()).closeMenus(),
+});
+
+/** See T3UIKit.presentSheet. The sheet closes when another thread, or none, comes on screen. */
+export function presentSheet(
+  content: ViewController,
+  title: string,
+  searchPlaceholder: string,
+  onSearchTextChanged: (text: string) => void,
+  onDismiss: () => void,
+  onConfirm?: () => void,
+): void {
+  native ??= new T3UIKit();
+  const closed = presentedOverThread.opened();
+  native.presentSheet(
+    content,
+    title,
+    searchPlaceholder,
+    onSearchTextChanged,
+    () => {
+      closed();
+      onDismiss();
+    },
+    onConfirm,
+  );
+}
 
 export function dismissKeyboard(): void {
   native ??= new T3UIKit();
@@ -35,7 +70,7 @@ export function chooseOption(
   options: ReadonlyArray<{ readonly title: string; readonly selected: boolean }>,
 ): Promise<number> {
   native ??= new T3UIKit();
-  return native.chooseOption(title, [...options]);
+  return presentedOverThread.untilAnswered(native.chooseOption(title, [...options]));
 }
 
 /** See T3UIKit.setAlertButtonTitles. */
@@ -68,6 +103,7 @@ export function presentImageViewer(
   onDismiss: () => void,
 ): void {
   native ??= new T3UIKit();
+  const closed = presentedOverThread.opened();
   const position = "{position}";
   const total = "{total}";
   native.presentImageViewer(
@@ -84,7 +120,10 @@ export function presentImageViewer(
       ok: m(msg("OK")),
       counter: m(msg`${{ position }} of ${{ total }}`),
     },
-    onDismiss,
+    () => {
+      closed();
+      onDismiss();
+    },
   );
 }
 
@@ -112,11 +151,13 @@ export function showAlert(
   actions: ReadonlyArray<AlertAction> = [],
 ): Promise<number> {
   native ??= new T3UIKit();
-  return native.alert(
+  const answer = native.alert(
     title,
     message,
     actions.map((action) => ({ title: action.title, style: action.style ?? "default" })),
   );
+  // One that only informs stays until it is read.
+  return actions.length > 1 ? presentedOverThread.untilAnswered(answer) : answer;
 }
 
 /** A Cancel/confirm alert, like apps/mobile's Dialog.confirm; resolves whether it was confirmed. */
@@ -163,7 +204,9 @@ export function confirm(input: {
   readonly destructive?: boolean;
 }): Promise<boolean> {
   native ??= new T3UIKit();
-  return native.confirm(input.title, input.message, input.confirmText, input.destructive ?? false);
+  return presentedOverThread.untilAnswered(
+    native.confirm(input.title, input.message, input.confirmText, input.destructive ?? false),
+  );
 }
 
 /** Resolves the entered text, or undefined when cancelled. */
@@ -175,12 +218,14 @@ export function prompt(input: {
   readonly confirmText: string;
 }): Promise<string | undefined> {
   native ??= new T3UIKit();
-  return native.prompt(
-    input.title,
-    input.message ?? "",
-    input.placeholder ?? "",
-    input.initialValue,
-    input.confirmText,
+  return presentedOverThread.untilAnswered(
+    native.prompt(
+      input.title,
+      input.message ?? "",
+      input.placeholder ?? "",
+      input.initialValue,
+      input.confirmText,
+    ),
   );
 }
 
@@ -199,7 +244,9 @@ export async function promptSecrets(input: {
   readonly confirmText: string;
 }): Promise<ReadonlyArray<string> | undefined> {
   native ??= new T3UIKit();
-  return native.promptSecrets(input.title, input.message, [...input.fields], input.confirmText);
+  return presentedOverThread.untilAnswered(
+    native.promptSecrets(input.title, input.message, [...input.fields], input.confirmText),
+  );
 }
 
 /**
@@ -229,11 +276,13 @@ export function pickDate(input: {
   readonly minimum: Date;
 }): Promise<string | undefined> {
   native ??= new T3UIKit();
-  return native.pickDate(
-    input.title,
-    input.confirmText,
-    input.initial.toISOString(),
-    input.minimum.toISOString(),
+  return presentedOverThread.untilAnswered(
+    native.pickDate(
+      input.title,
+      input.confirmText,
+      input.initial.toISOString(),
+      input.minimum.toISOString(),
+    ),
   );
 }
 
@@ -336,11 +385,8 @@ export function confirmAction(input: {
   readonly destructive?: boolean;
 }): Promise<boolean> {
   native ??= new T3UIKit();
-  return native.confirm(
-    input.title,
-    input.message ?? "",
-    input.actionTitle,
-    input.destructive === true,
+  return presentedOverThread.untilAnswered(
+    native.confirm(input.title, input.message ?? "", input.actionTitle, input.destructive === true),
   );
 }
 

@@ -53,6 +53,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { presentSheet } from "../../ui/uikit.ts";
 import { reconnectEnvironment } from "../settings/EnvironmentRows.tsx";
 import {
   Card,
@@ -243,7 +244,7 @@ function openLinkRequestSheet(target: SheetTarget) {
     picksMachine(target.item) || target.item.url === undefined
       ? mNow(msg("Link a machine"))
       : mNow(msg`Link ${{ targetName: linkDestination(target.item.url) }}`);
-  uikit().presentSheet(
+  presentSheet(
     sheet,
     title,
     "",

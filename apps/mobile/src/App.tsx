@@ -28,6 +28,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementSheet";
 import * as Dialog from "./components/ui/Dialog";
+import { readShownThreadWith } from "./components/ui/questionThread";
 import { useAuth } from "@clerk/expo";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { subscribeMovedThreadDrafts } from "@t3tools/client-runtime/state/peerLinks";
@@ -138,6 +139,7 @@ import {
   flushRootNavigationQueue,
   linkToRootPath,
   rootNavigationRef,
+  shownThreadKey,
   whenRootNavigationReady,
 } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
@@ -229,9 +231,12 @@ function linkToAppPath(href: string): void {
   linkToRootPath(href, appLinkAction);
 }
 
+readShownThreadWith(shownThreadKey);
+
 const Navigation = createStaticNavigation(RootStack);
 
 function handleNavigationStateChange(state: NavigationState | undefined): void {
+  Dialog.closeQuestionOfLeftThread();
   recordWorkspaceSelections(state);
   presentPendingIncomingShare();
   resolvePendingNewTaskPromptLink(state);

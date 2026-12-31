@@ -153,8 +153,10 @@ internal class T3Menu private constructor(
     popup.animationStyle = 0
     popup.setOnDismissListener {
       heightAnimator?.cancel()
+      if (open === this) open = null
       onDismiss?.invoke()
     }
+    open = this
     popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x - shadowMargin, cardTop - shadowMargin)
 
     card.pivotX = if (gravity == Gravity.START) 0f else cardWidth.toFloat()
@@ -436,6 +438,12 @@ internal class T3Menu private constructor(
     private val EMPHASIZED_ACCELERATE = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
 
     /** Opens [sections] under [anchor], or over it when there is more room above. */
+    private var open: T3Menu? = null
+
+    fun dismissOpen() {
+      open?.dismiss()
+    }
+
     fun show(
       anchor: View,
       sections: List<T3MenuSection>,

@@ -43,8 +43,33 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
   }
 
   func dismissSheet() throws {
-    DispatchQueue.main.async { MainActor.assumeIsolated { Self.sheets.last?.dismiss() } }
+    DispatchQueue.main.async { MainActor.assumeIsolated { Self.sheets.last?.dismissUnlessClosing() } }
   }
+
+  /// The option lists, date pickers and asking alerts that are up; UIKit keeps them alive.
+  @MainActor private static let questions = NSHashTable<UIViewController>.weakObjects()
+
+  @MainActor private static func ask(
+    _ question: UIViewController, from presenter: UIViewController
+  ) {
+    questions.add(question)
+    presenter.present(question, animated: true)
+  }
+
+  func closePresented() throws {
+    DispatchQueue.main.async { MainActor.assumeIsolated {
+      Self.closeImageViewer()
+      // The bottom sheet takes everything above it along.
+      let sheets = Self.sheets
+      sheets.first?.dismissUnlessClosing()
+      for question in Self.questions.allObjects where !question.isBeingDismissed {
+        guard !sheets.contains(where: { $0.isUnder(question) }) else { continue }
+        question.presentingViewController?.dismiss(animated: true)
+      }
+    } }
+  }
+
+  func closeMenus() throws {}
 
   func installComposeTab(
     title: String, systemImage: String, selectedSystemImages: [String],
@@ -130,7 +155,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
             x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
           popover.permittedArrowDirections = []
         }
-        presenter.present(alert, animated: true)
+        Self.ask(alert, from: presenter)
       }
     }
   }
@@ -169,7 +194,11 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
               answer.give(Double(index))
             })
         }
-        presenter.present(alert, animated: true)
+        if buttons.count > 1 {
+          Self.ask(alert, from: presenter)
+        } else {
+          presenter.present(alert, animated: true)
+        }
       }
     }
   }
@@ -192,7 +221,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
               answer.give(true)
             })
         }
-        presenter.present(alert, animated: true)
+        Self.ask(alert, from: presenter)
       }
     }
   }
@@ -329,7 +358,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
         }
         alert.addAction(confirm)
         alert.preferredAction = confirm
-        presenter.present(alert, animated: true)
+        Self.ask(alert, from: presenter)
       }
     }
   }
@@ -396,7 +425,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
         })
         alert.addAction(confirm)
         alert.preferredAction = confirm
-        presenter.present(alert, animated: true)
+        Self.ask(alert, from: presenter)
       }
     }
   }
@@ -419,7 +448,7 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
           sheet.detents = [.medium(), .large()]
           sheet.prefersGrabberVisible = true
         }
-        presenter.present(navigation, animated: true)
+        Self.ask(navigation, from: presenter)
       }
     }
   }
@@ -668,6 +697,13 @@ private final class DatePickerController: UIViewController,
     dismiss(animated: true) { onFinish(date) }
   }
 
+  /// `closePresented` dismisses the picker without asking its delegate.
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    onFinish?(nil)
+    onFinish = nil
+  }
+
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
     onFinish?(nil)
     onFinish = nil
@@ -858,6 +894,17 @@ private final class SheetController: NSObject, UISearchResultsUpdating,
     // Asked of the presenter: a sheet with another on top would dismiss only that one.
     guard let presenter = navigation.presentingViewController else { return onClosed(self) }
     presenter.dismiss(animated: true) { [self] in onClosed(self) }
+  }
+
+  func dismissUnlessClosing() {
+    guard !isClosed, !navigation.isBeingDismissed else { return }
+    dismiss()
+  }
+
+  func isUnder(_ controller: UIViewController) -> Bool {
+    var below: UIViewController? = controller
+    while let current = below, current !== navigation { below = current.presentingViewController }
+    return below != nil
   }
 
   func reportDismissed() {

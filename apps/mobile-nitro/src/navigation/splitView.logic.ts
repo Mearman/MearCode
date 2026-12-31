@@ -19,6 +19,8 @@ export interface TabSplitController {
   readonly hideSidebar: () => void;
   readonly hasInspector: () => boolean;
   readonly isInspectorVisible: () => boolean;
+  /** Whether the inspector shows as a sheet, where the window has no column for it. */
+  readonly isInspectorSheetOpen: () => boolean;
   readonly showInspector: () => void;
   readonly hideInspector: () => void;
   readonly toggleInspector: () => void;

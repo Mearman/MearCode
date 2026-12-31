@@ -58,6 +58,7 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { presentSheet } from "../../ui/uikit.ts";
 import { useMentionedModels } from "./mentionLinks.ts";
 import { QueueHoldCard } from "./QueueHoldCard.tsx";
 import { MessageAgentSender } from "./MessageAgentSender.tsx";
@@ -429,7 +430,7 @@ export function openQueueSheet(target: QueueTarget): void {
       sheet,
     );
   }
-  uikit().presentSheet(
+  presentSheet(
     sheet,
     mNow(msg({ context: "title of the queued messages sheet" })`Queued`),
     "",

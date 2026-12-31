@@ -50,6 +50,7 @@ import { mSource } from "gt-react-native";
 
 import { showOutboxNoticeAlert } from "../../features/threads/outboxNoticeAlert";
 import * as Dialog from "./Dialog.android";
+import { readShownThreadWith } from "./questionThread";
 
 const roots: Root[] = [];
 
@@ -79,6 +80,29 @@ it("keeps presenting dialogs after an older root's Host unmounts", () => {
   act(() => Dialog.alert("Saved", undefined, [{ text: "OK" }]));
 
   expect(current.container.textContent).toContain("Saved");
+});
+
+it("closes a question unanswered once another thread is on screen", () => {
+  const { container } = mountHost();
+  const answers: string[] = [];
+  let shown = "environment:a";
+  readShownThreadWith(() => shown);
+  act(() =>
+    Dialog.confirm({
+      title: "Stop agent?",
+      confirmText: "Stop",
+      onConfirm: () => answers.push("stop"),
+      onCancel: () => answers.push("cancel"),
+    }),
+  );
+  act(() => Dialog.closeQuestionOfLeftThread());
+  expect(container.textContent).toContain("Stop agent?");
+
+  shown = "environment:b";
+  act(() => Dialog.closeQuestionOfLeftThread());
+  expect(container.textContent).not.toContain("Stop agent?");
+  expect(answers).toEqual(["cancel"]);
+  readShownThreadWith(() => null);
 });
 
 // regression: one replaced dialog kept every later notice off the screen until the next start

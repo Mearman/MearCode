@@ -77,6 +77,7 @@ import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { Switch } from "../../ui/Switch.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { presentSheet } from "../../ui/uikit.ts";
 import { saveEnvironmentSettings } from "../settings/saveEnvironmentSettings.ts";
 import {
   buildModelOptions,
@@ -1152,7 +1153,7 @@ function presentModelSheet(target: PickerTarget): void {
       sheet,
     );
   }
-  uikit().presentSheet(
+  presentSheet(
     sheet,
     "",
     mNow(msg("Find a model")),

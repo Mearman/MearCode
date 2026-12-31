@@ -120,6 +120,14 @@ export declare class T3UIKit extends HybridObject {
 
   /** Dismisses the topmost sheet. */
   dismissSheet(): void;
+  /**
+   * Closes every {@linkcode presentSheet} sheet, option list, date picker and image viewer, and
+   * every alert that asks something. Each reports its dismissal, or resolves as cancelled. An alert
+   * that only informs stays, unless it is over a sheet that closes.
+   */
+  closePresented(): void;
+  /** Closes the open popup menu on Android. UIKit closes one itself once its view is off screen. */
+  closeMenus(): void;
 
   /**
    * Replaces the app's UITabBar with apps/mobile's phone tab bar: a glass capsule of icon tabs

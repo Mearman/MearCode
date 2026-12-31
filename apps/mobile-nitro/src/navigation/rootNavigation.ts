@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
   ProjectId,
@@ -30,7 +31,7 @@ import { environmentCatalog, environmentPresentations } from "../state/environme
 import { beginNewChat } from "../state/newChat.ts";
 import { appAtomRegistry } from "../state/registry.ts";
 import { environmentProjects, environmentThreadShells } from "../state/threads.ts";
-import { setComposeTabHidden } from "../ui/uikit.ts";
+import { presentedOverThread, setComposeTabHidden } from "../ui/uikit.ts";
 import { type AppLink, parseAppLink } from "./appLinks.ts";
 import { notificationLinkFromBody } from "./notificationLinks.ts";
 import { isPresentedRoute } from "./routePresentations.ts";
@@ -148,6 +149,24 @@ function activeTabEntry():
 
 function topOf(stack: NavState): NavRoute | undefined {
   return stack.routes[stack.index] ?? stack.routes.at(-1);
+}
+
+/** Closes the sheets and modals of the tab that `tab` replaces, which would stay over it. */
+function closeSheetsOfLeftTab(tab: keyof TabRoutes): void {
+  const left = activeTabEntry();
+  if (left === undefined || left.name === tab) return;
+  const split = getTabSplitController(left.name);
+  if (split?.isInspectorSheetOpen()) split.hideInspector();
+  const { routes, key } = left.stack;
+  const presented = routes.findIndex((route) => isPresentedRoute(route.name));
+  if (presented < 0) return;
+  const count = routes.length - presented;
+  container?.dispatch({ type: "POP", payload: { count }, target: key });
+}
+
+function selectTab(tab: keyof TabRoutes): void {
+  closeSheetsOfLeftTab(tab);
+  container?.navigate("Tabs", { screen: tab });
 }
 
 /** Synchronizes the native floating/bottom tab bar visibility with stack depth & split layout. */
@@ -274,6 +293,9 @@ function showDetailInTab(
   isOpen: (route: NavRoute) => boolean,
 ): void {
   if (container === null) return;
+  // Before the page opens: closing a sheet afterwards takes along one that the page presents.
+  presentedOverThread.showing(threadKeyOf((followUps.at(-1) ?? primary).params));
+  closeSheetsOfLeftTab(tab);
   const stack = stackOf(tab);
   if (stack === undefined) {
     const last = followUps.at(-1) ?? primary;
@@ -309,6 +331,9 @@ function pushInTab(
   isOpen: (route: NavRoute) => boolean,
 ): void {
   if (container === null) return;
+  // Before the page opens: closing a sheet afterwards takes along one that the page presents.
+  presentedOverThread.showing(threadKeyOf(screens.at(-1)?.params));
+  closeSheetsOfLeftTab(tab);
   const stack = stackOf(tab);
   if (stack === undefined) {
     // Nested params open one screen above the tab's root, so an unmounted tab gets the last one.
@@ -348,6 +373,20 @@ function threadParams(environmentId: string, threadId: string) {
 
 const routeParams = (route: { readonly params?: object }) =>
   (route.params ?? {}) as Readonly<Record<string, unknown>>;
+
+function threadRefOf(params: object | undefined): ScopedThreadRef | null {
+  const { environmentId, threadId } = (params ?? {}) as Readonly<Record<string, unknown>>;
+  return typeof environmentId === "string" && typeof threadId === "string"
+    ? { environmentId: EnvironmentId.make(environmentId), threadId: ThreadId.make(threadId) }
+    : null;
+}
+
+function threadKeyOf(params: object | undefined): string | null {
+  const ref = threadRefOf(params);
+  return ref && scopedThreadKey(ref);
+}
+
+presentedOverThread.readShownThreadWith(() => threadKeyOf(container?.getCurrentRoute()?.params));
 
 function isThreadOnActiveStack(ref: ScopedThreadRef): boolean {
   const chats = stackOf(hasTab("Chats") ? "Chats" : "SettingsTab");
@@ -406,11 +445,11 @@ export function openAppLink(link: AppLink): void {
   }
   switch (link.kind) {
     case "chats":
-      container.navigate("Tabs", { screen: hasTab("Chats") ? "Chats" : "SettingsTab" });
+      selectTab(hasTab("Chats") ? "Chats" : "SettingsTab");
       return;
     case "usage":
       if (hasTab("UsageTab")) {
-        container.navigate("Tabs", { screen: "UsageTab" });
+        selectTab("UsageTab");
       } else {
         showDetailInTab(
           "SettingsTab",
@@ -422,9 +461,7 @@ export function openAppLink(link: AppLink): void {
       return;
     case "workflows":
       selectForgeList("workflows");
-      container.navigate("Tabs", {
-        screen: hasTab("PullRequests") ? "PullRequests" : "SettingsTab",
-      });
+      selectTab(hasTab("PullRequests") ? "PullRequests" : "SettingsTab");
       return;
     case "workflow-run": {
       const params = {
@@ -613,14 +650,14 @@ export function openAppLink(link: AppLink): void {
       }
       const { name, ...params } = link.screen;
       if (name === "Settings") {
-        container.navigate("Tabs", { screen: "SettingsTab" });
+        selectTab("SettingsTab");
         return;
       }
       const stack = stackOf("SettingsTab");
       const top = stack === undefined ? undefined : topOf(stack);
       // A pairing link over an open Add Environment form fills that form instead of stacking another.
       if (name === "AddEnvironment" && stack !== undefined && top?.name === "AddEnvironment") {
-        container.navigate("Tabs", { screen: "SettingsTab" });
+        selectTab("SettingsTab");
         container.dispatch({
           type: "SET_PARAMS",
           payload: { params },
@@ -652,14 +689,8 @@ export function openAppLink(link: AppLink): void {
 /** App's NavigationContainer `onStateChange`: suppresses foreground banners, tracks split selection & resolves prompt links. */
 export function recordRootNavigationState(): void {
   const route = container?.getCurrentRoute();
-  const params = route ? routeParams(route) : {};
-  const threadRef: ScopedThreadRef | null =
-    typeof params.environmentId === "string" && typeof params.threadId === "string"
-      ? {
-          environmentId: EnvironmentId.make(params.environmentId),
-          threadId: ThreadId.make(params.threadId),
-        }
-      : null;
+  const threadRef = threadRefOf(route?.params);
+  presentedOverThread.showing(threadKeyOf(route?.params));
 
   const current = appAtomRegistry.get(activeNavigationRouteAtom);
   const nextName = route?.name ?? null;

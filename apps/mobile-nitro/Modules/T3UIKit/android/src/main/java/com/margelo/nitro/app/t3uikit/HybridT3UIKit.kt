@@ -50,6 +50,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentActivity
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -85,7 +86,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import java.util.Collections
 import java.util.Locale
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -419,6 +422,24 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     mainHandler.post { dismissActiveSheet() }
   }
 
+  override fun closePresented() {
+    mainHandler.post {
+      questions.toList().forEach { it.dismiss() }
+      dismissActiveSheet()
+      val manager = runCatching { AndroidHost.activity }.getOrNull()?.supportFragmentManager
+      for (tag in listOf(DATE_PICKER_TAG, TIME_PICKER_TAG)) {
+        (manager?.findFragmentByTag(tag) as? DialogFragment)?.dismissAllowingStateLoss()
+      }
+    }
+  }
+
+  override fun closeMenus() {
+    mainHandler.post { T3Menu.dismissOpen() }
+  }
+
+  /** Notes a dialog that asks something, so [closePresented] can close it. */
+  private fun AlertDialog.asQuestion(): AlertDialog = also { questions.add(it) }
+
   // A sheet left open across an activity recreation (a theme change) has lost its window, and
   // dismissing it then throws.
   private fun dismissActiveSheet() {
@@ -475,7 +496,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
             .setOnDismissListener {
               if (!resolved && cont.isActive) cont.resume(-1.0)
             }
-          val dialog = builder.showThemed(activity)
+          val dialog = builder.showThemed(activity).asQuestion()
           cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
         }
       }
@@ -584,7 +605,8 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
             // Posted, so it opens over a sheet that the new Activity presents again.
             if (!reopenIfRecreated(activity) { mainHandler.post { show() } }) cont.resume(-1.0)
           }
-          dialog = builder.showThemed(activity, destructive)
+          val shown = builder.showThemed(activity, destructive)
+          dialog = if (buttons.size > 1) shown.asQuestion() else shown
         }
         mainHandler.post { show() }
         cont.invokeOnCancellation { mainHandler.post { dialog?.dismiss() } }
@@ -624,7 +646,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
             builder.showThemed(
               activity,
               if (destructive) setOf(DialogInterface.BUTTON_POSITIVE) else emptySet(),
-            )
+            ).asQuestion()
           cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
         }
       }
@@ -797,6 +819,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
             }
             // Material's input dialogs open ready to type.
             .showThemed(activity) { it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE) }
+            .asQuestion()
           input.requestFocus()
           cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
         }
@@ -861,7 +884,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           if (message.isNotEmpty()) builder.setMessage(message)
           val dialog = builder.showThemed(activity) {
             it.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-          }
+          }.asQuestion()
           inputs.firstOrNull()?.requestFocus()
           cont.invokeOnCancellation { mainHandler.post { dialog.dismiss() } }
         }
@@ -930,7 +953,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
               if (cont.isActive) cont.resume(null)
             }
           }
-          datePicker.show(activity.supportFragmentManager, "t3_date_picker")
+          datePicker.show(activity.supportFragmentManager, DATE_PICKER_TAG)
         }
       } ?: return@async null
 
@@ -975,7 +998,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
               if (cont.isActive) cont.resume(null)
             }
           }
-          timePicker.show(activity.supportFragmentManager, "t3_time_picker")
+          timePicker.show(activity.supportFragmentManager, TIME_PICKER_TAG)
         }
       } ?: return@async null
 
@@ -1627,6 +1650,9 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     private var activeSnackbar: Snackbar? = null
     private var fabLifter: Snackbar? = null
     private var activeSheet: BottomSheetDialog? = null
+    private val questions: MutableSet<AlertDialog> = Collections.newSetFromMap(WeakHashMap())
+    private const val DATE_PICKER_TAG = "t3_date_picker"
+    private const val TIME_PICKER_TAG = "t3_time_picker"
     private var voicePillView: LinearLayout? = null
     private var enabledHardwareCommands: Set<String> = emptySet()
     private var hardwareCommandCallback: Callback<(command: String) -> Unit>? = null
