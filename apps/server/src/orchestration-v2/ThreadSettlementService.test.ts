@@ -15,7 +15,10 @@ function at(offsetMs: number): DateTime.Utc {
 }
 
 type SettlementShell = OrchestrationV2ThreadShell &
-  Pick<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">;
+  Pick<
+    ProjectionStore.ProjectionSettlementCandidate,
+    "latestResumingMessageAt" | "userHasMessaged"
+  >;
 
 function shell(overrides: Partial<SettlementShell> = {}): SettlementShell {
   return {
@@ -55,6 +58,7 @@ function shell(overrides: Partial<SettlementShell> = {}): SettlementShell {
     latestRunCompletedAt: null,
     latestUserMessageAt: null,
     latestResumingMessageAt: overrides.latestUserMessageAt ?? null,
+    userHasMessaged: false,
     createdAt: at(-30 * DAY_MS),
     updatedAt: at(-10 * DAY_MS),
     archivedAt: null,
@@ -153,6 +157,38 @@ describe("isAutoSettlementCandidate", () => {
     expect(
       ThreadSettlementService.isSnoozed(shell({ ...snoozed, snoozedUntil: at(-1) }), NOW_MS),
     ).toBe(false);
+  });
+});
+
+describe("unread output", () => {
+  const unread = { latestRunCompletedAt: at(-10 * DAY_MS), lastVisitedAt: at(-11 * DAY_MS) };
+  const candidate = (overrides: Partial<SettlementShell>) =>
+    ThreadSettlementService.isAutoSettlementCandidate(shell(overrides), NOW_MS);
+  const subagent = {
+    rootThreadId: ThreadId.make("thread-0"),
+    parentThreadId: ThreadId.make("thread-0"),
+    relationshipToParent: "subagent" as const,
+  };
+
+  it("keeps a thread open until the user has seen its latest result", () => {
+    expect(candidate(unread)).toBe(false);
+    expect(candidate({ ...unread, lastVisitedAt: at(-9 * DAY_MS) })).toBe(true);
+    expect(candidate({ ...unread, lastVisitedAt: null })).toBe(true);
+    expect(candidate({ ...unread, status: "interrupted" })).toBe(true);
+    expect(candidate({ ...unread, latestRunQuiet: true, lastResultAt: null })).toBe(true);
+    expect(
+      candidate({
+        ...unread,
+        latestRunCompletedAt: at(-12 * DAY_MS),
+        latestRunQuiet: true,
+        lastResultAt: at(-10 * DAY_MS),
+      }),
+    ).toBe(false);
+  });
+
+  it("holds a subagent's result only once the user has written to it", () => {
+    expect(candidate({ ...unread, lineage: subagent })).toBe(true);
+    expect(candidate({ ...unread, lineage: subagent, userHasMessaged: true })).toBe(false);
   });
 });
 

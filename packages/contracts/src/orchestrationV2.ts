@@ -3197,6 +3197,26 @@ export const latestResultCompletedAt = (
   >,
 ) => (shell.latestRunQuiet === true ? shell.lastResultAt : shell.latestRunCompletedAt) ?? null;
 
+/**
+ * Whether the thread holds a result that finished after the user's last visit, as the clients'
+ * unread mark (`hasUnseenCompletion`) reads it: a quiet run leaves the result before it standing,
+ * an interrupted or cancelled run leaves none, and a thread with no visit recorded counts as read.
+ */
+export const hasUnreadResult = (
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    "status" | "lastVisitedAt" | "latestRunQuiet" | "lastResultAt" | "latestRunCompletedAt"
+  >,
+): boolean => {
+  if (shell.status === "interrupted" || shell.status === "cancelled") return false;
+  const completedAt = shell.latestRunQuiet === true ? shell.lastResultAt : shell.latestRunCompletedAt;
+  return (
+    completedAt != null &&
+    shell.lastVisitedAt != null &&
+    completedAt.epochMilliseconds > shell.lastVisitedAt.epochMilliseconds
+  );
+};
+
 export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   createdBy: Schema.optionalKey(OrchestrationV2ThreadShell.fields.createdBy),
   creationSource: Schema.optionalKey(OrchestrationV2ThreadShell.fields.creationSource),

@@ -301,7 +301,13 @@ it.effect(
           });
         }
       }
+      const unread = yield* createThread("unread", {
+        lastVisitedAt: DateTime.subtract(old, { days: 1 }),
+      });
+      yield* createRun(unread);
       const candidates = yield* store.getSettlementCandidates();
+      assert.isFalse(candidates.find((thread) => thread.id === unread)?.userHasMessaged);
+      assert.isTrue(candidates.find((thread) => thread.id === recent)?.userHasMessaged);
       const shell = yield* store.getShellSnapshot({ location: "active" });
       const eligible = candidates.filter((thread) =>
         ThreadSettlementService.isAutoSettlementCandidate(thread, DateTime.toEpochMillis(now)),
