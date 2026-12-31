@@ -28,7 +28,8 @@ interface Hold {
 /**
  * Keeps a provisional message where it is when its thread's detail replaces it, once it has been
  * on screen long enough to be read. The list rests at its end, so whatever renders below the
- * message, in rows or in the list's footer, would push it away.
+ * message, in rows or in the list's footer, would push it away. A card that waits on the person
+ * moves from above the composer to below the message, so the list stays at its end to show it.
  */
 export function useProvisionalRowHold(input: {
   readonly listRef: RefObject<HeldList | null>;
@@ -42,6 +43,7 @@ export function useProvisionalRowHold(input: {
    */
   readonly opensAtEnd: boolean | undefined;
   readonly restsAtEnd: boolean;
+  readonly cardOpen: boolean;
   /** Read when it is needed: the list's lengths around its rows, without the blank space. */
   readonly readLengths: () => {
     readonly header: number;
@@ -49,7 +51,8 @@ export function useProvisionalRowHold(input: {
     readonly insets: number;
   };
 }) {
-  const { listRef, threadKey, provisionalId, rows, opensAtEnd, restsAtEnd, readLengths } = input;
+  const { listRef, threadKey, provisionalId, rows, opensAtEnd, restsAtEnd, cardOpen, readLengths } =
+    input;
   const shown = useDelayedStatus(threadKey, provisionalId, PROVISIONAL_ROW_READ_MS);
   const [read, setRead] = useState<{ key: string; id: MessageId } | null>(null);
   const [holdState, setHold] = useState<Hold | null>(null);
@@ -68,7 +71,7 @@ export function useProvisionalRowHold(input: {
     opensAtEnd !== undefined
   ) {
     setRead(null);
-    if (opensAtEnd && restsAtEnd && rows.some((row) => row.id === read.id)) {
+    if (opensAtEnd && restsAtEnd && !cardOpen && rows.some((row) => row.id === read.id)) {
       setHold({ ...read, phase: "pinned" });
     }
   }

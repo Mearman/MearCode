@@ -34,11 +34,12 @@ describe("stepProvisionalAnchor", () => {
     loadedKeys: [],
     hasMoreHistory: false,
     lastUserMessageKey: null,
+    cardOpen: false,
     now: 1000,
   });
   const load = (
     loadedKeys: ReadonlyArray<string>,
-    options: { after?: number; hasMoreHistory?: boolean } = {},
+    options: { after?: number; hasMoreHistory?: boolean; cardOpen?: boolean } = {},
   ) =>
     stepProvisionalAnchor({
       anchor: shown.anchor,
@@ -46,6 +47,7 @@ describe("stepProvisionalAnchor", () => {
       loadedKeys,
       hasMoreHistory: options.hasMoreHistory ?? false,
       lastUserMessageKey: "prompt",
+      cardOpen: options.cardOpen ?? false,
       now: 1000 + (options.after ?? PROVISIONAL_ROW_READ_MS),
     });
 
@@ -72,6 +74,13 @@ describe("stepProvisionalAnchor", () => {
     expect(load(["prompt", "tool-group"])).toEqual({ anchor: null, space: "none" });
   });
 
+  it("lets the list rest at its end while a card waits on the person", () => {
+    expect(load(["prompt", "reply", "secret"], { cardOpen: true })).toEqual({
+      anchor: null,
+      space: "full",
+    });
+  });
+
   it("adds no space when more history is on the server", () => {
     expect(load(["prompt", "reply", "tool-group"], { hasMoreHistory: true }).space).toBe("none");
   });
@@ -85,6 +94,7 @@ describe("stepProvisionalAnchor", () => {
         loadedKeys: ["prompt", "reply", "tool-group", lastUserMessageKey],
         hasMoreHistory: false,
         lastUserMessageKey,
+        cardOpen: false,
         now: 5000,
       });
     expect(step("prompt")).toEqual({ anchor, space: "keep" });

@@ -1248,6 +1248,30 @@ describe("MessagesTimeline messages", () => {
     expect(screen.text()).toContain("Latest answer.");
   });
 
+  it("opens at the end for an open card, even with opening at the last message on", async () => {
+    using _settings = openThreadsAtLastUserMessage();
+    const cardOpen = Atom.make(true);
+    const spy = vi.spyOn(environmentThreadDetails, "cardOpenAtom").mockReturnValue(cardOpen);
+    onTestFinished(() => spy.mockRestore());
+    const props = baseProps();
+    await renderElement(
+      <MessagesTimeline
+        {...props}
+        timelineEntries={[
+          message("Latest question.", {}, "question-0"),
+          message("Latest answer.\n\n".repeat(80), { role: "assistant" }, "answer-0"),
+        ]}
+      />,
+    );
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    await vi.waitFor(() => {
+      expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight * 2);
+      expect(
+        viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
+      ).toBeLessThanOrEqual(1);
+    });
+  });
+
   it.each([
     { role: "assistant" as const, action: "Reply to this response" },
     { role: "user" as const, action: "Copy message" },
