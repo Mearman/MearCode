@@ -428,7 +428,8 @@ describe("Spec: Run liveness", () => {
       const first = Thread.ref("limited-first");
       const held = Thread.ref("limited-held");
       const limited = Story.make({ name: "run-held-by-limit", launchSlots: 4 });
-      const resetsIn = Duration.toMillis("1 hour");
+      // A reset further away than a delegate waits for ends it instead.
+      const resetsIn = Duration.toMillis("4 minutes");
       return limited(
         Story.runningTurn(parent, "Delegate twice"),
         Story.when(
@@ -449,11 +450,9 @@ describe("Spec: Run liveness", () => {
           assert.equal(runLiveness?.state, "usage_limit");
           assert.isAbove(Date.parse(runLiveness?.resetAt ?? ""), 0);
         }),
-        Story.advance(startBound),
-        Story.shell(held, ({ runLiveness }) => assert.equal(runLiveness?.state, "usage_limit")),
         Story.runs(held, ["starting"]),
 
-        Story.advance(Duration.millis(resetsIn - RUN_START_BOUND_MS + 60_000)),
+        Story.advance(Duration.millis(resetsIn + 60_000)),
         Story.call(Provider.startTurn, { threadId: held, text: /Second task/ }),
         livenessOf(held, undefined),
         Story.advance(startBound),
