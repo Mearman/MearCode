@@ -947,6 +947,7 @@ it.effect("a migration's new table is left behind until it is listed as safe to 
       "auth_connect_devices",
       "auth_pairing_links",
       "auth_sessions",
+      "launch_notices",
       "layout_command_approvals",
       "orchestration_command_receipts",
       "orchestration_v2_command_receipts",

@@ -10907,7 +10907,6 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             id: "toolu-early-task-wait",
             name: "mcp__t3-code__t3_background_wait",
             input: { taskIds: ["early-task"] },
-            sessionId: "adopted-native-session",
           }),
         );
         assert.deepStrictEqual(

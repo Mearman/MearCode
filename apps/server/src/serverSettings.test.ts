@@ -4792,6 +4792,8 @@ const FIELDS_WITHOUT_ACCOUNT = new Set([
   "customModels",
   "autoCompactWindow",
   "idleCompaction",
+  // Only offers the way back to a connection; the other fields choose the account.
+  "switchedFromChatGpt",
 ]);
 
 it.each(BUILT_IN_DRIVERS.map((driver) => [driver.driverKind, driver] as const))(

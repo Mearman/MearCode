@@ -607,7 +607,7 @@ describe("DirectEndpoints Tailscale Serve", () => {
         yield* Ref.set(probeStatus, "refused");
         expect(yield* service.resolve()).toEqual([
           lan,
-          { kind: "lan", httpBaseUrl: "http://100.64.1.2:3773/" },
+          { kind: "lan", httpBaseUrl: "http://100.64.1.2:3773/", tunnel: true },
         ]);
       }),
   );

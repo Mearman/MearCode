@@ -672,8 +672,9 @@ describe("limitRecoveryCommand arming", () => {
             childAfter.messages.flatMap((message) =>
               message.role === "user" ? [message.text] : [],
             ),
+            // A prompt that has not run is listed by when it was sent, and stays queued below.
             resumed
-              ? ["Review the change", "Continue where you left off.", "Check one more case"]
+              ? ["Review the change", "Check one more case", "Continue where you left off."]
               : queued
                 ? ["Review the change", "Also check the logs"]
                 : ["Review the change"],

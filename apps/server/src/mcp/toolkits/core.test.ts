@@ -436,14 +436,15 @@ it.effect("reports the route and shape of failed thread reads without the suppli
             Effect.provideService(McpSchema.McpServerClient, client),
             Effect.andThen(Queue.take(events)),
           );
-      for (const [id, mode] of [
-        [environmentId, "environment_id"],
-        ["private", "missing_prefix"],
-        ["t3-thread://v2/other/private", "thread_link"],
-        ["private-unknown", "unknown"],
+      for (const [id, mode, delivery] of [
+        [environmentId, "environment_id", "local"],
+        ["private", "missing_prefix", "local"],
+        // A link names its environment, so the read goes there.
+        ["t3-thread://v2/other/private", "thread_link", "linked"],
+        ["private-unknown", "unknown", "local"],
       ] as const) {
         const event = yield* read({ threadId: id });
-        expect(event).toMatchObject({ delivery: "local", errorCode: "thread_not_found", mode });
+        expect(event).toMatchObject({ delivery, errorCode: "thread_not_found", mode });
         expect(JSON.stringify(event)).not.toMatch(/private|mcp-core-environment/);
       }
       expect(yield* read({ threadId })).toMatchObject({ outcome: "ok", delivery: "local" });
