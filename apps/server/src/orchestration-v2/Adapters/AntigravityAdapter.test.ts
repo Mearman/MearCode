@@ -4643,6 +4643,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
   it.effect("waits on a running command from an earlier turn by its native task ID", () =>
     Effect.gen(function* () {
       const profile = yield* makeAgyProfile("t3-agy-later-wait-");
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(2, `${SESSION_ID}/task-2`)]);
       const endFollowUp = yield* Deferred.make<void>();
       const agy = yield* openRunningCommand(
         { WaitMsBeforeAsync: 10000 },
@@ -4704,6 +4705,7 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
   ])("from a later turn, $last only the released command it names", ({ awaited }) =>
     Effect.gen(function* () {
       const profile = yield* makeAgyProfile("t3-agy-later-stale-");
+      yield* profile.writeTranscript(SESSION_ID, [tBackgrounded(2, `${SESSION_ID}/task-2`)]);
       const endFollowUp = yield* Deferred.make<void>();
       const agy = yield* openRunningCommand(
         { WaitMsBeforeAsync: 10000 },

@@ -4254,6 +4254,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const reportLostWork = Effect.fnUntraced(function* () {
           const context = yield* Ref.get(activeTurn);
           for (const thread of (yield* Ref.get(providerThreadByNativeSessionId)).values()) {
+            if (thread.ownerNodeId !== null) continue;
             const tasks = [...(thread.pendingBackgroundTasks ?? [])];
             if (context?.input.providerThread.id === thread.id) {
               for (const { task } of context.subagents.values()) {
@@ -4306,22 +4307,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             }),
           );
           yield* terminalizeCarryoverSubagents(previousCarryover, "failed");
-          for (const thread of (yield* Ref.get(providerThreadByNativeSessionId)).values()) {
-            const lostTasks = thread.pendingBackgroundTasks ?? [];
-            if (
-              thread.ownerNodeId !== null ||
-              thread.appThreadId === null ||
-              lostTasks.length === 0
-            )
-              continue;
-            yield* emitProviderEvent({
-              type: "background_work.lost",
-              driver,
-              threadId: thread.appThreadId,
-              providerThreadId: thread.id,
-              tasks: lostTasks,
-            });
-          }
+          yield* reportLostWork();
           // A settled turn's snapshot is still cached as active; only an open turn still runs.
           const active = yield* Ref.get(activeTurn);
           yield* clearStoppedBackgroundThreads(
