@@ -2366,15 +2366,33 @@ vi.mock(import("~/components/ChatView.logic"), async (original) => {
 
 it("a tool call's start and finish reach the timeline without rendering the chat screen", async () => {
   const history = threadWithHistory("tools", 1);
+  const startedAt = "2026-03-17T19:12:28.000Z";
   const run = { ...history.runs[0]!, status: "running" as const, completedAt: null };
   const thread = {
     ...history,
     runs: [run],
-    pendingBackgroundTasks: [
+    // While a run is live the shell lists no background work, so the watch comes from its link.
+    pullRequests: [
       {
-        kind: "monitor" as const,
-        taskId: "pull-request-watch:github.com/example/repo#1",
-        description: "Watching pull request #1",
+        host: "github.com",
+        repository: "example/repo",
+        number: 1,
+        url: "https://github.com/example/repo/pull/1",
+        source: "agent" as const,
+        linkedAt: startedAt,
+        snapshot: null,
+        stack: null,
+        watch: {
+          startedAt,
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: startedAt,
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        },
       },
     ],
   };
