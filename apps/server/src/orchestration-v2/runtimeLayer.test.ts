@@ -7941,6 +7941,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
               occurredAt: now,
               payload: {
                 ...projection.thread,
+                // Read, so that only recovery decides whether it settles.
+                lastVisitedAt: now,
                 lineage: {
                   parentThreadId,
                   rootThreadId: parentThreadId,

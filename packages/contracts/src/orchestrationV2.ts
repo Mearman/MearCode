@@ -3209,7 +3209,8 @@ export const hasUnreadResult = (
   >,
 ): boolean => {
   if (shell.status === "interrupted" || shell.status === "cancelled") return false;
-  const completedAt = shell.latestRunQuiet === true ? shell.lastResultAt : shell.latestRunCompletedAt;
+  const completedAt =
+    shell.latestRunQuiet === true ? shell.lastResultAt : shell.latestRunCompletedAt;
   return (
     completedAt != null &&
     shell.lastVisitedAt != null &&
