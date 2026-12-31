@@ -336,7 +336,7 @@ it.effect(
           shell.threads
             .filter((thread) =>
               ThreadSettlementService.isAutoSettlementCandidate(
-                thread,
+                { ...thread, userHasMessaged: false },
                 DateTime.toEpochMillis(now),
               ),
             )
@@ -366,6 +366,7 @@ it.effect(
             thread: {
               ...expected,
               latestResumingMessageAt: candidate.latestResumingMessageAt,
+              userHasMessaged: candidate.userHasMessaged,
             },
           }),
         );
