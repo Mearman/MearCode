@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 import { T3_PROJECT_FILE_NAME, type T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
 import { T3ProjectFileFromJson } from "@t3tools/shared/t3ProjectFile";
 
-import { projectFileProbe } from "../workspace/WorkspacePaths.ts";
+import { boundLookups } from "../process/boundedFiles.ts";
 
 const decodeT3ProjectFileJson = Schema.decodeEffect(T3ProjectFileFromJson);
 
@@ -52,13 +52,13 @@ const logT3ProjectFileLoadError = (error: T3ProjectFileLoadError) =>
 
 /** @public */
 export const make = Effect.gen(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
+  const fileSystem = boundLookups(yield* FileSystem.FileSystem);
   const path = yield* Path.Path;
 
   const load: T3ProjectFileLoader["Service"]["load"] = Effect.fn("T3ProjectFileLoader.load")(
     function* (workspaceRoot) {
       const filePath = path.join(workspaceRoot, T3_PROJECT_FILE_NAME);
-      const raw = yield* projectFileProbe(fileSystem.readFileString(filePath)).pipe(
+      const raw = yield* fileSystem.readFileString(filePath).pipe(
         Effect.asSome,
         Effect.catchTags({
           PlatformError: (error) => {

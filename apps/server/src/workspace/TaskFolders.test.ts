@@ -28,6 +28,7 @@ import { makeThread, threadCreatedEvent } from "../../testkit/PersistenceFixture
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { makeProbeSlots, ProbeDeadline, ProbeSlots } from "../process/probeSlots.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
@@ -42,12 +43,29 @@ import { withWorkspaceLease } from "./workspaceLease.ts";
 
 const threadId = ThreadId.make("thread:task-folders");
 
-const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =>
+const layerFor = (
+  state: TaskFoldersTestState,
+  policy?: ManagedPolicyDocument,
+  /** Paths whose `realPath` never returns, and what runs when one is asked for. */
+  hanging?: { readonly paths: ReadonlySet<string>; readonly onAsked: Effect.Effect<unknown> },
+) =>
   layerTaskFoldersWithGit(state, policy).pipe(
     Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
     Layer.provideMerge(
       GitVcsDriver.layer.pipe(
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-task-folders-" })),
+        Layer.provideMerge(
+          Layer.effect(
+            FileSystem.FileSystem,
+            Effect.map(FileSystem.FileSystem, (fileSystem) => ({
+              ...fileSystem,
+              realPath: (target: string) =>
+                hanging?.paths.has(target) === true
+                  ? Effect.andThen(hanging.onAsked, Effect.never)
+                  : fileSystem.realPath(target),
+            })),
+          ),
+        ),
         Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
@@ -1982,3 +2000,46 @@ it.live.each([
     }),
   ),
 );
+
+it.live("keeps a worktree when a thread's own path to it does not answer", () => {
+  const hanging = new Set<string>();
+  const state: TaskFoldersTestState = { workspaceRoot: "/unset", trackedFolders: [], thread: null };
+  const asked = Deferred.makeUnsafe<void>();
+  return Effect.gen(function* () {
+    const { fileSystem, path, tmp, run, repository } = yield* fixture;
+    const taskFolders = yield* TaskFolders.TaskFolders;
+    const project = yield* repository("app");
+    state.workspaceRoot = project;
+    const worktree = path.join(tmp, "feature");
+    const alias = path.join(tmp, "feature-alias");
+    yield* run(project, "worktree", "add", "-b", "feature", worktree);
+    yield* fileSystem.symlink(worktree, alias);
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    yield* projections.apply(
+      threadCreatedEvent(
+        "alias",
+        makeThread(threadId, yield* DateTime.now, { worktreePath: alias }),
+      ),
+    );
+    hanging.add(alias);
+    const refused = yield* taskFolders
+      .removeWorktree({
+        cwd: project,
+        path: worktree,
+        force: true,
+        projectCommands: "permitted",
+      })
+      .pipe(Effect.flip, Effect.provideService(ProbeDeadline, Deferred.await(asked)));
+    assert.include(refused.message, "did not answer");
+    assert.isTrue(yield* fileSystem.exists(worktree));
+  }).pipe(
+    Effect.provide(
+      layerFor(state, undefined, {
+        paths: hanging,
+        onAsked: Deferred.succeed(asked, undefined),
+      }),
+    ),
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.scoped,
+  );
+});

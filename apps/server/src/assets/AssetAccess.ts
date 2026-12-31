@@ -51,6 +51,7 @@ import * as ServerConfig from "../config.ts";
 import { findThemeBackground } from "../environmentTheme.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { boundLookups } from "../process/boundedFiles.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -293,8 +294,8 @@ const projectFaviconAsset = Effect.fn("AssetAccess.projectFaviconAsset")(functio
   if (!filePath.toLowerCase().endsWith(".icns")) {
     return { kind: "file", path: filePath } satisfies ResolvedAsset;
   }
-  const fileSystem = yield* FileSystem.FileSystem;
-  const bytes = yield* WorkspacePaths.projectFileProbe(fileSystem.readFile(filePath)).pipe(
+  const fileSystem = boundLookups(yield* FileSystem.FileSystem);
+  const bytes = yield* fileSystem.readFile(filePath).pipe(
     Effect.tapError((cause) =>
       Effect.logError("Failed to read project icon image.", { filePath, cause }),
     ),
@@ -877,17 +878,17 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             };
       if (sourceFaviconPath && canonicalFaviconPath) {
         const digest = yield* Digest.Digest;
-        const faviconBytes = yield* WorkspacePaths.projectFileProbe(
-          fileSystem.readFile(canonicalFaviconPath),
-        ).pipe(
-          Effect.mapError(
-            (cause) =>
-              new AssetProjectFaviconInspectionError({
-                resource: input.resource,
-                cause,
-              }),
-          ),
-        );
+        const faviconBytes = yield* boundLookups(fileSystem)
+          .readFile(canonicalFaviconPath)
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new AssetProjectFaviconInspectionError({
+                  resource: input.resource,
+                  cause,
+                }),
+            ),
+          );
         const revision = yield* digest.digest(Digest.sha256, faviconBytes).pipe(
           Effect.map(Hex.encode),
           Effect.mapError(

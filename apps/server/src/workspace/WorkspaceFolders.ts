@@ -30,6 +30,8 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import { catchStalled, dieStalled } from "../process/boundedFiles.ts";
+import type { Lookups } from "../process/isolatedFiles.ts";
 import { probeWithDeadline } from "../process/probeSlots.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -86,31 +88,17 @@ export class WorkspaceFolders extends Context.Service<
 >()("t3/workspace/WorkspaceFolders") {}
 
 const DETECTION_CONCURRENCY = 8;
-// Thrown as a defect so that the fallbacks for an unreadable folder never turn a stall into a
-// missing folder or a short list. The service turns it into its own error.
-class FolderProbeStalled extends Schema.TaggedError<FolderProbeStalled>()(
-  "FolderProbeStalled",
-  {},
-) {
-  override get message(): string {
-    return "Timed out reading a project folder: the file system did not answer.";
-  }
-}
-const isFolderProbeStalled = Schema.is(FolderProbeStalled);
 // Every probe in the process shares Node's few libuv threads, and one on a folder macOS privacy
-// protection guards holds its thread until it returns.
-const probe = <A, E, R>(target: string, call: Effect.Effect<A, E, R>) =>
-  probeWithDeadline("path", call, Effect.die(new FolderProbeStalled()), target);
-const failStalled =
-  (operation: "list" | "scan") =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.catchDefect((defect) =>
-        isFolderProbeStalled(defect)
-          ? Effect.fail(new WorkspaceFoldersError({ operation, detail: defect.message }))
-          : Effect.die(defect),
-      ),
-    );
+// protection guards holds its thread until it returns. A stall is a defect, so that the fallbacks
+// for an unreadable folder never turn it into a missing folder or a short list.
+const probeWith =
+  (fileSystem: FileSystem.FileSystem) =>
+  <A, E, R>(target: string, call: (files: Lookups) => Effect.Effect<A, E, R>) =>
+    probeWithDeadline("path", call(fileSystem), dieStalled(target), target, {
+      isolated: ({ files }) => call(files),
+    });
+const failStalled = (operation: "list" | "scan") =>
+  catchStalled((stalled) => new WorkspaceFoldersError({ operation, detail: stalled.message }));
 // What `ProjectTrackedFolder.name` allows.
 const FOLDER_NAME_MAX = 128;
 const boundedName = (name: string) => graphemePrefix(name.trim(), FOLDER_NAME_MAX).trimEnd();
@@ -187,13 +175,14 @@ export const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
 // Only a regular file is read: a FIFO with no writer would block the read forever.
 const readRegularFile = Effect.fnUntraced(function* (filePath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
-  return yield* probe(
+  return yield* probeWith(fileSystem)(
     // By folder, so that no other file there is tried while this one is stuck.
     filePath.replace(/[\\/][^\\/]*$/, ""),
-    fileSystem.stat(filePath).pipe(
-      Effect.filterOrFail((info) => info.type === "File"),
-      Effect.flatMap(() => fileSystem.readFileString(filePath)),
-    ),
+    (files) =>
+      files.stat(filePath).pipe(
+        Effect.filterOrFail((info) => info.type === "File"),
+        Effect.flatMap(() => files.readFileString(filePath)),
+      ),
   );
 });
 
@@ -219,7 +208,10 @@ const folderNames = (
     .toSorted();
 
 // Node may lstat an entry of unknown type. If it vanished, retry by name so siblings survive.
-export const listEntries = (fileSystem: FileSystem.FileSystem, folder: string) =>
+export const listEntries = (
+  fileSystem: Pick<Lookups, "readDirectory" | "readDirectoryEntries">,
+  folder: string,
+) =>
   fileSystem
     .readDirectoryEntries(folder)
     .pipe(
@@ -235,13 +227,14 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const declared = declaredSubmodules ?? readDeclaredSubmodules(fileSystem);
+  const probe = probeWith(fileSystem);
 
   const exists = (target: string) =>
-    probe(target, fileSystem.exists(target)).pipe(Effect.orElseSucceed(() => false));
+    probe(target, (files) => files.exists(target)).pipe(Effect.orElseSucceed(() => false));
 
   // Sandboxes and containment checks work on what a path resolves to, not on a symlink's name.
   const realPath = (target: string) =>
-    probe(target, fileSystem.realPath(target)).pipe(Effect.orElseSucceed(() => target));
+    probe(target, (files) => files.realPath(target)).pipe(Effect.orElseSucceed(() => target));
 
   // A repository is a folder with its own `.git`; a folder deeper inside one is plain files.
   // Untraced: it runs once per folder inside the calling operation's span.
@@ -253,7 +246,7 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
   });
 
   const stat = (target: string) =>
-    probe(target, fileSystem.stat(target)).pipe(Effect.orElseSucceed(() => undefined));
+    probe(target, (files) => files.stat(target)).pipe(Effect.orElseSucceed(() => undefined));
   const gitEntry = (folder: string) => stat(path.join(folder, ".git"));
   // A T3 project can start below a Git root, where its own scan cannot see the .gitmodules file.
   const isDeclaredSubmodule = Effect.fnUntraced(function* (folder: string) {
@@ -276,7 +269,9 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
     if (info?.type === "Directory") return true;
     // Git itself only reads gitfiles up to 1 MiB.
     if (info?.type !== "File" || info.size > 1024n * 1024n) return false;
-    const target = yield* probe(folder, fileSystem.readFileString(path.join(folder, ".git"))).pipe(
+    const target = yield* probe(folder, (files) =>
+      files.readFileString(path.join(folder, ".git")),
+    ).pipe(
       Effect.map(parseGitfileTarget),
       Effect.orElseSucceed(() => undefined),
     );
@@ -298,7 +293,7 @@ const folderProbes = Effect.fnUntraced(function* (declaredSubmodules?: DeclaredS
     );
   });
 
-  const readEntries = (folder: string) => probe(folder, listEntries(fileSystem, folder));
+  const readEntries = (folder: string) => probe(folder, (files) => listEntries(files, folder));
 
   return { exists, realPath, classify, stat, gitEntry, ownsHistory, readEntries, declared };
 });
@@ -669,7 +664,9 @@ const make = Effect.gen(function* () {
     root: { readonly path: string; readonly identity: string },
     budget: { left: number; readonly visited: Set<string> },
   ): Effect.Effect<ReadonlyArray<ThreadFolder>> =>
-    probe(root.path, fileSystem.readFileString(path.join(root.path, ".gitmodules"))).pipe(
+    probeWith(fileSystem)(root.path, (files) =>
+      files.readFileString(path.join(root.path, ".gitmodules")),
+    ).pipe(
       Effect.orElseSucceed(() => ""),
       Effect.flatMap((text) =>
         Effect.forEach(

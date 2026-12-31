@@ -12,6 +12,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
+import { makeProbeSlots, ProbeDeadline, ProbeSlots } from "../process/probeSlots.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
@@ -339,6 +340,24 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
 
     // This resolves inside the project, but Windows reads `\\?\` paths as
     // written, so realpath on the raw string signed in to attacker.test.
+    it.effect("fails a read whose path never resolves", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const failure = yield* workspaceFileSystem
+          .readFile({ cwd: "/stalled", relativePath: "notes.md", allowMissing: true })
+          .pipe(
+            Effect.flip,
+            Effect.provideService(WorkspaceFileSystem.Realpath, () => new Promise(() => {})),
+            Effect.provideService(ProbeSlots, makeProbeSlots()),
+            Effect.provideService(ProbeDeadline, Effect.void),
+          );
+        expect(failure).toMatchObject({
+          operation: "realpath-workspace-root",
+          cause: { code: "ETIMEDOUT" },
+        });
+      }),
+    );
+
     it.effect("reads the network path it checked", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.make.pipe(

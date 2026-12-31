@@ -21,6 +21,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -46,6 +47,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import { BlockedPaths, isAtOrBelow } from "../process/blockedPaths.ts";
+import { boundLookups, isStalledLookup } from "../process/boundedFiles.ts";
 import { ProbeSlots } from "../process/probeSlots.ts";
 import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -228,7 +230,9 @@ export const make = Effect.gen(function* () {
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  // Handed to what bounds its own lookups; this service's own go through `lookups`.
   const fileSystem = yield* FileSystem.FileSystem;
+  const lookups = boundLookups(fileSystem);
   const path = yield* Path.Path;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
@@ -422,8 +426,14 @@ export const make = Effect.gen(function* () {
     known: ReadonlyArray<ProjectTrackedFolder> = [],
   ) {
     const invalid = (detail: string) => Effect.fail(new ProjectInvalidError({ projectId, detail }));
+    const unlessStalled =
+      <B>(target: string, fallback: B) =>
+      (error: PlatformError.PlatformError) =>
+        isStalledLookup(error)
+          ? invalid(`Timed out reading '${target}': the file system did not answer.`)
+          : Effect.succeed(fallback);
     const realPath = (target: string) =>
-      fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+      lookups.realPath(target).pipe(Effect.catch(unlessStalled(target, target)));
     // Compared by what a symlink points at, so an alias cannot pass for another folder.
     const realRoot = yield* realPath(workspaceRoot);
     const normalized: Array<ProjectTrackedFolder> = [];
@@ -457,9 +467,9 @@ export const make = Effect.gen(function* () {
     return yield* Effect.forEach(
       normalized.filter((folder) => !known.some((existing) => existing.path === folder.path)),
       (folder) =>
-        fileSystem.stat(folder.path).pipe(
+        lookups.stat(folder.path).pipe(
           Effect.map((info) => info.type === "Directory"),
-          Effect.orElseSucceed(() => false),
+          Effect.catch(unlessStalled(folder.path, false)),
           Effect.flatMap((isFolder) =>
             isFolder ? Effect.void : invalid(`'${folder.path}' is not a folder on this machine.`),
           ),
@@ -621,7 +631,7 @@ export const make = Effect.gen(function* () {
 
   const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(
     function* (cwd: string) {
-      if (yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
+      if (yield* lookups.exists(cwd).pipe(Effect.orElseSucceed(() => true))) return cwd;
       if (!(yield* isManagedWorktreePath(cwd))) return cwd;
       const snapshot = yield* Effect.flatten(
         threadProjections.readShellSnapshot({ worktreePath: cwd }),
@@ -845,7 +855,7 @@ export const make = Effect.gen(function* () {
         Effect.fnUntraced(function* (current) {
           if (current === undefined || current.deletedAt !== null) return command;
           if (input.expectedMissingWorkspaceRoot !== undefined) {
-            const root = yield* fileSystem.stat(current.workspaceRoot).pipe(
+            const root = yield* lookups.stat(current.workspaceRoot).pipe(
               Effect.map((stat) => (stat.type === "Directory" ? "present" : "missing")),
               Effect.catch((error) =>
                 Effect.succeed(
@@ -928,9 +938,20 @@ export const make = Effect.gen(function* () {
     const inside =
       nested !== null &&
       isWithinRoot(path, nested, input.workspaceRoot) &&
-      (yield* fileSystem.stat(nested).pipe(
+      (yield* lookups.stat(nested).pipe(
         Effect.map((stat) => stat.type === "Directory"),
-        Effect.orElseSucceed(() => false),
+        Effect.catch((cause) =>
+          isStalledLookup(cause)
+            ? Effect.fail(
+                new ProjectOperationError({
+                  operation: "normalize-workspace",
+                  projectId: input.projectId,
+                  workspaceRoot: nested,
+                  cause,
+                }),
+              )
+            : Effect.succeed(false),
+        ),
       ));
     const workspaceRoot = inside ? nested : input.workspaceRoot;
     yield* projectEnrichment.refreshRepositoryIdentity(workspaceRoot);

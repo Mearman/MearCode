@@ -16,6 +16,8 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import { boundHostFiles, boundLookups } from "../process/boundedFiles.ts";
+import { HostCallError } from "../process/hostFiles.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
 
@@ -429,7 +431,7 @@ const optionOnMissing = <A, R>(
   );
 
 const make = Effect.gen(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
+  const fileSystem = boundLookups(yield* FileSystem.FileSystem);
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const projectFileLoader = yield* T3ProjectFileLoader.T3ProjectFileLoader;
@@ -534,14 +536,16 @@ const make = Effect.gen(function* () {
     if (Option.isNone(stats) || stats.value.type !== "File") {
       return null;
     }
-    const source = yield* optionOnMissing(
-      WorkspacePaths.projectFileProbe(
-        fileSystem.open(sourcePath.absolutePath, { flag: "r" }).pipe(
-          Effect.flatMap((file) => file.readAlloc(ICON_SOURCE_SCAN_BYTES)),
-          Effect.scoped,
-        ),
+    const { readStart } = yield* boundHostFiles();
+    const source = yield* Effect.tryPromise({
+      try: () => readStart(sourcePath.absolutePath, ICON_SOURCE_SCAN_BYTES),
+      catch: (cause) => new HostCallError({ path: sourcePath.absolutePath, cause }),
+    }).pipe(
+      Effect.asSome,
+      Effect.catchIf(
+        ({ code }) => code === "ENOENT" || code === "ENOTDIR",
+        () => Effect.succeedNone,
       ),
-    ).pipe(
       Effect.mapError(
         (cause) =>
           new ProjectFaviconResolutionError({
@@ -553,11 +557,11 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    if (Option.isNone(source) || Option.isNone(source.value)) {
+    if (Option.isNone(source) || source.value.bytes.length === 0) {
       return null;
     }
     const hrefs = Array.from(
-      extractIconHrefs(new TextDecoder().decode(source.value.value), sourceFile.endsWith(".html")),
+      extractIconHrefs(new TextDecoder().decode(source.value.bytes), sourceFile.endsWith(".html")),
     );
     const candidates = hrefs.flatMap((href) => resolveIconHref(href, sourceFile));
     return yield* findExistingFile(projectCwd, candidates, "workspace");

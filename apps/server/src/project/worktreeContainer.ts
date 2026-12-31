@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import { boundLookups } from "../process/boundedFiles.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 
@@ -22,7 +23,7 @@ const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry 
  * fresh one has no commit. Anything this cannot establish answers false.
  */
 export const makeIsWorktreeContainer = Effect.gen(function* () {
-  const fileSystem = yield* FileSystem.FileSystem;
+  const fileSystem = boundLookups(yield* FileSystem.FileSystem);
   const path = yield* Path.Path;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const platform = yield* HostProcess.Platform;

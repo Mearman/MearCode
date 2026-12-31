@@ -599,3 +599,44 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
+
+it.live("fails a native launch whose folder does not answer, before it starts", () => {
+  const release = Promise.withResolvers<void>();
+  const asked = Deferred.makeUnsafe<void>();
+  const launched: Array<string | undefined> = [];
+  const native = ChildProcessSpawner.make((command) =>
+    Effect.suspend(() => {
+      launched.push(command._tag === "StandardCommand" ? command.options.cwd : undefined);
+      return Effect.die("launched");
+    }),
+  );
+  const launch = (cwd: string) =>
+    ChildProcessSpawner.ChildProcessSpawner.use((spawner) =>
+      spawner.exitCode(ChildProcess.make("true", [], { cwd })),
+    );
+  return Effect.gen(function* () {
+    const failure = yield* launch("/dead").pipe(
+      Effect.flip,
+      Effect.provideService(ProbeDeadline, Deferred.await(asked)),
+    );
+    expect(failure.reason._tag).toBe("Unknown");
+    expect(launched).toEqual([]);
+    yield* Effect.exit(launch("/healthy"));
+    expect(launched).toEqual(["/healthy"]);
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => release.resolve())),
+    Effect.provide(
+      NonBlockingSpawner.layer.pipe(
+        Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, native)),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+    Effect.provideService(NonBlockingSpawner.AccessProbe, async (target) => {
+      if (target.toString() !== "/dead") return;
+      Deferred.doneUnsafe(asked, Effect.void);
+      await release.promise;
+    }),
+    Effect.provideService(ProbeSlots, makeProbeSlots()),
+    Effect.provideService(HostProcess.Platform, "darwin"),
+  );
+});

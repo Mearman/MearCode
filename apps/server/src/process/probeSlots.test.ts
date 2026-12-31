@@ -33,6 +33,8 @@ import * as NativeTelemetryClient from "../resourceTelemetry/NativeTelemetryClie
 import { checkFolderAccess } from "../workspace/folderAccess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as BlockedPaths from "./blockedPaths.ts";
+import { boundLookups } from "./boundedFiles.ts";
+import { makeIsolatedFiles } from "./isolatedFiles.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import { makeProbeSlots, ProbeDeadline, ProbeSlots, probeWithDeadline } from "./probeSlots.ts";
 
@@ -542,6 +544,95 @@ it.effect("lists a folder whose macOS prompt is refused, until access is given",
     Effect.provide(
       FileSystem.layerNoop({ readDirectoryEntries, stat: () => Effect.succeed(folderInfo) }),
     ),
+  );
+});
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "finds the repositories of a healthy project while dead folders hold the server's slots",
+  () => {
+    const slots = makeProbeSlots();
+    const blockedPaths = BlockedPaths.makeBlockedPaths();
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.realPath(yield* fileSystem.makeTempDirectoryScoped());
+      const healthy = path.join(directory, "healthy");
+      yield* fileSystem.makeDirectory(path.join(healthy, "api", ".git"), { recursive: true });
+      const helper = makeIsolatedFiles({
+        executable: process.execPath,
+        isExecutable: false,
+        environment: process.env,
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(helper.close));
+      slots.useIsolated(helper);
+
+      const expired = yield* Deferred.make<void>();
+      const dead = yield* Effect.forEach(["/dead/one", "/dead/two"], (target) =>
+        probeWithDeadline("path", Effect.never, stalled, target).pipe(
+          Effect.flip,
+          Effect.provideService(ProbeDeadline, Deferred.await(expired)),
+          Effect.forkChild({ startImmediately: true }),
+        ),
+      );
+      yield* Deferred.succeed(expired, undefined);
+      yield* Effect.forEach(dead, Fiber.join);
+      expect(slots.blocked("path")).toBe(true);
+
+      const discover = WorkspaceFolders.discoverFolders(healthy).pipe(
+        Effect.map((folders) => folders.map((folder) => folder.name)),
+        Effect.provideService(ProbeDeadline, Effect.never),
+      );
+      expect(yield* discover).toEqual(["api"]);
+
+      // A folder that hangs in the helper fails its own caller, and holds up nobody else there.
+      const gate = path.join(directory, "gate");
+      NodeChildProcess.execFileSync("mkfifo", [gate]);
+      const lookups = boundLookups(fileSystem);
+      const hung = yield* lookups
+        .readFileString(gate)
+        .pipe(Effect.flip, Effect.provideService(ProbeDeadline, Effect.void));
+      expect(hung.reason._tag).toBe("TimedOut");
+      expect(blockedPaths.current().map((blocked) => blocked.path)).toContain(gate);
+      expect(yield* discover).toEqual(["api"]);
+      const missing = yield* lookups
+        .stat(path.join(directory, "missing"))
+        .pipe(Effect.flip, Effect.provideService(ProbeDeadline, Effect.never));
+      expect(missing.reason._tag).toBe("NotFound");
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ProbeSlots, slots),
+      Effect.provideService(BlockedPaths.BlockedPaths, blockedPaths),
+      Effect.provide(NodeServices.layer),
+    );
+  },
+);
+
+it.live("asks for healthy folders here when the helper process does not start", () => {
+  const slots = makeProbeSlots();
+  return Effect.gen(function* () {
+    const helper = makeIsolatedFiles({
+      executable: process.execPath,
+      // Node is no build of this program, so it exits without an answer.
+      isExecutable: true,
+      environment: process.env,
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(helper.close));
+    slots.useIsolated(helper);
+    yield* probeWithDeadline("path", Effect.never, stalled, "/dead").pipe(
+      Effect.flip,
+      Effect.provideService(ProbeDeadline, Effect.void),
+    );
+    const fileSystem = yield* FileSystem.FileSystem;
+    expect(
+      yield* boundLookups(fileSystem)
+        .exists(process.cwd())
+        .pipe(Effect.provideService(ProbeDeadline, Effect.never)),
+    ).toBe(true);
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(ProbeSlots, slots),
+    Effect.provideService(BlockedPaths.BlockedPaths, BlockedPaths.makeBlockedPaths()),
+    Effect.provide(NodeServices.layer),
   );
 });
 
