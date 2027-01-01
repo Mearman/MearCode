@@ -24,7 +24,7 @@ import {
 import { readShownLayout } from "~/workspaceLayoutStore";
 
 /** The moves a menu, the command palette and shortcuts offer for what a drag of a tab can do. */
-export const TAB_MOVES = [
+const TAB_MOVES = [
   "move-earlier",
   "move-later",
   "move-left",
