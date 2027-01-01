@@ -13,13 +13,14 @@ import {
   decodeWorkspaceLayout,
   keepChatPane,
   maximizeChatPane,
-  maximizedChatPane,
+  maximizedPane,
   moveDivider,
   nextChatPane,
   type PaneEdge,
   resolveChatFocus,
   type ShownPage,
   showMobilePage,
+  shownTabId,
   showPageInLayout,
   splitChatPane,
   stepChatPane,
@@ -399,7 +400,11 @@ describe("chats in split panes", () => {
     const panelOf = (layout: WorkspaceLayout) =>
       workspaceTabsets(layout).find(({ id }) => id === WORKSPACE_PANES.panel)!;
     expect(panelOf(two)).toMatchObject({ tabs: [{ data: chat("a") }] });
-    expect(panelOf(showPageInLayout(two, page("b")))).toMatchObject({ tabs: [], collapsed: true });
+    // The other chat's tabs wait behind it, for when the user goes back there.
+    const other = panelOf(showPageInLayout(two, page("b")))!;
+    expect(other.collapsed).toBe(true);
+    expect(shownTabId(other, chat("b"))).toBeUndefined();
+    expect(shownTabId(other, chat("a"))).toBe(other.tabs[0]?.id);
   });
 
   it("closes a pane, and the chat beside it takes its room", () => {
@@ -452,11 +457,11 @@ describe("chats in split panes", () => {
   it("gives one chat all the room until it is split, and hands it to the chat the user goes to", () => {
     const two = split(alone, "a", "right", "b");
     const maximized = maximizeChatPane(two, paneOf(two, "a"));
-    expect(maximizedChatPane(maximized)).toBe(paneOf(two, "a"));
-    expect(maximizedChatPane(showPageInLayout(maximized, page("b")))).toBe(paneOf(two, "b"));
-    expect(maximizedChatPane(split(maximized, "a", "right", "c"))).toBeUndefined();
+    expect(maximizedPane(maximized)).toBe(paneOf(two, "a"));
+    expect(maximizedPane(showPageInLayout(maximized, page("b")))).toBe(paneOf(two, "b"));
+    expect(maximizedPane(split(maximized, "a", "right", "c"))).toBeUndefined();
     expect(maximizeChatPane(maximized, undefined)).toEqual(two);
-    expect(maximizedChatPane(maximizeChatPane(alone, "chat"))).toBeUndefined();
+    expect(maximizedPane(maximizeChatPane(alone, "chat"))).toBeUndefined();
   });
 
   it("resizes the chats that share a split, stacked ones without the drawer", () => {
