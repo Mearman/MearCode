@@ -93,7 +93,7 @@ import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestA
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import { closeChat, goToNextChat, openChatBeside, toggleChatMaximized } from "~/chatPanes";
 import { useTerminalUiStateStore } from "~/terminalUiStateStore";
-import { mainWorkspaceWindowId, readWindowLayout, saveWindowLayout } from "~/workspaceLayoutStore";
+import { enterPane, moveTabs, panesOf } from "~/threadTabs";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
@@ -1922,28 +1922,16 @@ it("gives a panel terminal a pane of its own from the window's layout, and anoth
     element.closest("[data-tabset]")?.getAttribute("data-tabset-id");
   expect(paneOf(canvas)).toBe("panel");
 
-  const windowId = mainWorkspaceWindowId();
-  const layout = readWindowLayout(windowId)!;
-  const { root } = layout;
-  if (root.type !== "split") throw new Error("The window has no panes");
-  const tabs = root.children.flatMap((pane) => (pane.type === "tabset" ? pane.tabs : []));
-  act(() =>
-    saveWindowLayout(windowId, {
-      ...layout,
-      root: {
-        ...root,
-        children: [
-          ...root.children,
-          { type: "tabset", id: "beside", tabs, selectedId: tabs[0]!.id },
-        ],
-      },
-    }),
-  );
-  await vi.waitFor(() => expect(paneOf(canvas)).toBe("beside"));
+  const terminalTab = panesOf(threadRef).find(({ paneId }) => paneId === "panel")!.selected!;
+  act(() => void moveTabs(threadRef, [terminalTab], { to: "edge", paneId: "chat", edge: "right" }));
+  await vi.waitFor(() => expect(paneOf(canvas)).toMatch(/^tabs/));
   expect(attach).toHaveBeenCalledOnce();
 
-  // Both panes take the next thread where they are: an element that moves in Safari loses its scroll
-  // position, and a panel list that mounts again starts over.
+  // What the user opens now goes beside the terminal they moved, until they go back to the chat.
+  enterPane(threadRef, undefined);
+  // The panel takes the next thread where it is, since a list that mounts or moves starts over. The
+  // chat keeps its element when its tabs leave and its pane takes their room.
+  const chatBefore = document.querySelector("[data-chat-column]")!;
   const panel = useRightPanelStore.getState();
   panel.open(threadRef, "pull-requests");
   panel.open(scopeThreadRef(ENVIRONMENT_ID, other.id), "pull-requests");
@@ -1963,11 +1951,12 @@ it("gives a panel terminal a pane of its own from the window's layout, and anoth
   await act(() => app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` as never }));
   await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
   const chat = document.querySelector("[data-chat-column]")!;
-  expect(removed.filter((node) => node.contains(chat) || node.contains(list))).toEqual([]);
+  expect(chat).toBe(chatBefore);
+  expect(removed.filter((node) => node.contains(list))).toEqual([]);
   expect(list.isConnected).toBe(true);
   moves.disconnect();
   expect(paneOf(page.getByTestId("composer-editor").element())).toBe("chat");
-  expect(document.querySelector('[data-tabset-id="beside"]')).toBeNull();
+  expect(document.querySelector('[data-tabset-id^="tabs"]')).toBeNull();
 });
 
 /** The composer of each chat on screen, by the thread in its header. */

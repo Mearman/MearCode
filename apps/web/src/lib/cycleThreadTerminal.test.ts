@@ -4,6 +4,7 @@ import { expect, it } from "vite-plus/test";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import { enterPane } from "../threadTabs";
 import { cycleThreadTerminal } from "./cycleThreadTerminal";
 import { registerTerminalFocusTarget } from "./terminalFocus";
 
@@ -39,8 +40,10 @@ it("cycles drawer tabs and split panes in display order, wraps both ways, and fo
   );
   try {
     drawer.setActiveTerminal(ref, "a");
+    expect(cycleThreadTerminal(ref, "next")).toBe(false);
+    enterPane(ref, "terminal");
     for (const expected of ["c", "b", "z", "a"]) {
-      expect(cycleThreadTerminal(ref, "drawer", "next")).toBe(true);
+      expect(cycleThreadTerminal(ref, "next")).toBe(true);
       expect(
         selectThreadTerminalUiState(
           useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
@@ -49,12 +52,12 @@ it("cycles drawer tabs and split panes in display order, wraps both ways, and fo
       ).toBe(expected);
       expect(focused).toBe(expected);
     }
-    cycleThreadTerminal(ref, "drawer", "previous");
+    cycleThreadTerminal(ref, "previous");
     expect(focused).toBe("z");
     const remoteRef = scopeThreadRef(EnvironmentId.make("remote"), ref.threadId);
-    expect(cycleThreadTerminal(remoteRef, "drawer", "next")).toBe(false);
+    expect(cycleThreadTerminal(remoteRef, "next")).toBe(false);
     drawer.setTerminalOpen(ref, false);
-    expect(cycleThreadTerminal(ref, "drawer", "next")).toBe(false);
+    expect(cycleThreadTerminal(ref, "next")).toBe(false);
   } finally {
     for (const dispose of unregister) dispose();
   }
@@ -72,14 +75,15 @@ it("cycles panel terminal surfaces and splits without changing the drawer", () =
   ).activeSurfaceId!;
   panels.splitTerminal(ref, firstSurfaceId, "b");
   panels.openFile(ref, "notes.md");
-  expect(cycleThreadTerminal(ref, "right-panel", "next")).toBe(false);
+  enterPane(ref, "panel");
+  expect(cycleThreadTerminal(ref, "next")).toBe(false);
   panels.openTerminal(ref, "c");
   for (const [direction, expected] of [
     ["next", "a"],
     ["previous", "c"],
     ["previous", "b"],
   ] as const) {
-    expect(cycleThreadTerminal(ref, "right-panel", direction)).toBe(true);
+    expect(cycleThreadTerminal(ref, direction)).toBe(true);
     const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
     const active = state.surfaces.find((surface) => surface.id === state.activeSurfaceId);
     expect(active).toMatchObject({ kind: "terminal", activeTerminalId: expected });
@@ -89,5 +93,5 @@ it("cycles panel terminal surfaces and splits without changing the drawer", () =
       .activeTerminalId,
   ).toBe("drawer");
   panels.close(ref);
-  expect(cycleThreadTerminal(ref, "right-panel", "next")).toBe(false);
+  expect(cycleThreadTerminal(ref, "next")).toBe(false);
 });

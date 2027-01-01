@@ -39,6 +39,8 @@ export interface WorkspaceElements {
   readonly showTab: (place: string, element: HTMLElement) => () => void;
   /** Where the tabs of a place draw, until the returned function takes them out. */
   readonly placeTabs: (place: string, host: HTMLElement) => () => void;
+  /** Takes an element out of the page. Tabs in it are kept for the place they go to next. */
+  readonly discard: (element: HTMLElement) => void;
   /** Hears that content may have moved without changing size, which no ResizeObserver reports. */
   readonly onMoved: (listener: () => void) => () => void;
   readonly moved: () => void;
@@ -193,6 +195,12 @@ export function createWorkspaceElements(document: Document): WorkspaceElements {
         tabHosts.delete(place);
         arrangeTabs();
       };
+    },
+    discard: (element) => {
+      for (const tab of tabs.keys()) {
+        if (tab !== element && element.contains(tab)) moveInto(parking, tab);
+      }
+      element.remove();
     },
     onMoved: (listener) => {
       listeners.add(listener);

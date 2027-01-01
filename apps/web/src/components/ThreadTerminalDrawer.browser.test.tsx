@@ -20,7 +20,7 @@ import { extractTerminalLinks } from "@t3tools/terminal-ghostty/links";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../test/render";
-import ThreadTerminalDrawer from "./ThreadTerminalDrawer";
+import { TerminalTabContent } from "./ThreadTerminalDrawer";
 
 const fixture = vi.hoisted(() => ({
   statusByThreadId: new Map<string, "starting" | "running" | "exited">(),
@@ -344,7 +344,7 @@ vi.mock("../hooks/useSettings", async () => {
 function Drawer(props: {
   threadRef: ScopedThreadRef;
   cwd?: string;
-  mode?: "drawer" | "panel";
+  owner?: "drawer" | "right-panel";
   visible?: boolean;
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
   keybindings?: ResolvedKeybindingsConfig;
@@ -355,11 +355,11 @@ function Drawer(props: {
   const terminalIds = props.terminalIds ?? ["term-1"];
   const activeTerminalId = props.activeTerminalId ?? "term-1";
   return (
-    <ThreadTerminalDrawer
+    <TerminalTabContent
+      owner={props.owner ?? "drawer"}
       threadRef={props.threadRef}
       threadId={props.threadRef.threadId}
       cwd={props.cwd ?? "/repo"}
-      height={240}
       terminalIds={terminalIds}
       activeTerminalId={activeTerminalId}
       terminalGroups={[{ id: "group-1", terminalIds }]}
@@ -369,10 +369,8 @@ function Drawer(props: {
       onNewTerminal={() => {}}
       onActiveTerminalChange={props.onActiveTerminalChange ?? (() => {})}
       onCloseTerminal={props.onCloseTerminal}
-      onHeightChange={() => {}}
       onAddTerminalContext={() => {}}
       keybindings={props.keybindings ?? []}
-      {...(props.mode === undefined ? {} : { mode: props.mode })}
       {...(props.visible === undefined ? {} : { visible: props.visible })}
     />
   );
@@ -505,7 +503,7 @@ it("hands a focused right-panel terminal's keys to the app only for commands tha
     <div data-preview-panel-mode="inline">
       <Drawer
         threadRef={threadRef}
-        mode="panel"
+        owner="right-panel"
         onCloseTerminal={() => {}}
         keybindings={keybindings}
       />
