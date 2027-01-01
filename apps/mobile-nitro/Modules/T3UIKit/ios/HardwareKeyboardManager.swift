@@ -70,6 +70,9 @@ public final class T3HardwareKeyboardManager {
     add("nextPane", "]", [.command, .alternate], "Next Chat")
     add("previousPane", "[", [.command, .alternate], "Previous Chat")
     add("closePane", "w", [.command, .alternate], "Close Chat")
+    add("nextPanel", "]", [.command, .shift], "Next Panel")
+    add("closePanel", "w", .command, "Close Panel")
+    add("reopenPanel", "t", [.command, .alternate], "Reopen Closed Panel")
     for index in 1...9 {
       add("thread.jump.\(index)", String(index), .command, "Go to Thread \(index)")
     }

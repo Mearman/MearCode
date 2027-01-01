@@ -8,6 +8,7 @@ import {
   NO_PANEL_TABS,
   openPanelTab,
   reopenPanelTab,
+  shownPanelTab,
 } from "./panelTabs.ts";
 
 const open = (...keys: ReadonlyArray<string>) => keys.reduce(openPanelTab, NO_PANEL_TABS);
@@ -40,6 +41,14 @@ describe("the open panels of a mobile window", () => {
     const withoutFolder = reopenPanelTab(closePanelTab(tabs, "files"), (key) => key !== "files");
     expect(withoutFolder.closed).toEqual([{ key: "files", index: 0 }]);
     expect(withoutFolder.open).toEqual(["git", "agents"]);
+  });
+
+  it("shows a thread another open panel than one it has not", () => {
+    const tabs = openPanelTab(open("files", "git", "agents"), "files");
+    const isNotFiles = (key: string) => key !== "files";
+    expect(shownPanelTab(tabs, isNotFiles)).toBe("git");
+    expect(shownPanelTab(closePanelTab(tabs, "git"), isNotFiles)).toBe("agents");
+    expect(shownPanelTab(open("files"), isNotFiles)).toBeUndefined();
   });
 
   it("moves a panel in the order, and goes through them around the ends", () => {

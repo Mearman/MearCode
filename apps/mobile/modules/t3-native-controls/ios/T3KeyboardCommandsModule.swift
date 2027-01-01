@@ -64,6 +64,9 @@ public final class T3KeyboardCommandsView: ExpoView {
       enabledCommand("nextPane", input: "]", modifiers: [.command, .alternate], action: #selector(nextPane), title: "Next Chat"),
       enabledCommand("previousPane", input: "[", modifiers: [.command, .alternate], action: #selector(previousPane), title: "Previous Chat"),
       enabledCommand("closePane", input: "w", modifiers: [.command, .alternate], action: #selector(closePane), title: "Close Chat"),
+      enabledCommand("nextPanel", input: "]", modifiers: [.command, .shift], action: #selector(nextPanel), title: "Next Panel"),
+      enabledCommand("closePanel", input: "w", modifiers: .command, action: #selector(closePanel), title: "Close Panel"),
+      enabledCommand("reopenPanel", input: "t", modifiers: [.command, .alternate], action: #selector(reopenPanel), title: "Reopen Closed Panel"),
     ].compactMap { $0 }
     if isPad {
       commands += (1...9).compactMap { index in
@@ -175,6 +178,9 @@ public final class T3KeyboardCommandsView: ExpoView {
   @objc private func nextPane() { emit("nextPane") }
   @objc private func previousPane() { emit("previousPane") }
   @objc private func closePane() { emit("closePane") }
+  @objc private func nextPanel() { emit("nextPanel") }
+  @objc private func closePanel() { emit("closePanel") }
+  @objc private func reopenPanel() { emit("reopenPanel") }
 
   private func jumpModifierChanged(_ held: Bool) {
     if held, !enabledCommands.contains("thread.jump.1") { return }

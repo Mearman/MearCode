@@ -951,6 +951,8 @@ function ThreadRouteContent(
   );
   const panelTabs = usePanelTabs({
     enabled: !props.inspectorPresentation && selectedThread !== null,
+    isVisible: panes.auxiliaryPaneVisible,
+    isFocused: () => navigation.isFocused(),
     titles: {
       files: selectedThreadCwd === null ? undefined : gt`Files`,
       git: gt({ context: "screen title" })`Git`,
