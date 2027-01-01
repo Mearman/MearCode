@@ -21,6 +21,7 @@ import {
   type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
 import {
+  collapseTabPanes,
   paneOfTab,
   paneTakesTabsOf,
   placeTabAt,
@@ -194,12 +195,19 @@ export function followRoom(
     panesOf(threadRef).find(({ paneId }) => paneId === WORKSPACE_PANES.panel)?.surfaces.length ?? 0;
   const before = inPanelOf();
   if (!saveRoomForTabPanes(windowId, hasRoom)) return;
-  const after = inPanelOf();
   const panels = useRightPanelStore.getState();
   const { isOpen } = readPanel(threadRef);
-  if (!hasRoom && opensPanel && !isOpen && after > before) panels.show(threadRef);
-  if (hasRoom && isOpen && before > 0 && after === 0) panels.close(threadRef);
+  if (!hasRoom && opensPanel && !isOpen && inPanelOf() > before) panels.show(threadRef);
+  const layout = layoutWith(threadRef);
+  if (hasRoom && isOpen && layout !== undefined && panelEmptiesInto(layout, threadRef)) {
+    panels.close(threadRef);
+  }
 }
+
+/** Whether all the tabs that the panel of a small window has go back to panes of their own. */
+const panelEmptiesInto = (layout: WorkspaceLayout, threadRef: ScopedThreadRef): boolean =>
+  tabIdsIn(layout, threadRef, WORKSPACE_PANES.panel).length === 0 &&
+  tabIdsIn(collapseTabPanes(layout), threadRef, WORKSPACE_PANES.panel).length > 0;
 
 /**
  * Whether the panel is closed once every pane of a layout is on screen, so that they have its room. It
@@ -211,10 +219,7 @@ export function leavesPanelClosed(
   threadRef: ScopedThreadRef,
 ): boolean {
   const isFolded = useWorkspaceLayoutStore.getState().withoutTabPanes[windowId] === true;
-  return (
-    tabIdsIn(layout, threadRef, WORKSPACE_PANES.panel).length === 0 &&
-    (isFolded || !readPanel(threadRef).isOpen)
-  );
+  return !readPanel(threadRef).isOpen || (isFolded && panelEmptiesInto(layout, threadRef));
 }
 
 /** The panes that have tabs of a chat, as they are on screen. */
