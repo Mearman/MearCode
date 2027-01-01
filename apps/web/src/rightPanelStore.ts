@@ -172,6 +172,10 @@ export interface ThreadRightPanelState {
   surfaces: RightPanelSurface[];
   dismissedDeviceSurfaceIds?: string[];
   maximized?: true;
+  /** Tabs that a window shows in another pane. Opening one leaves the panel as it is. */
+  awaySurfaceIds?: readonly string[];
+  /** Terminals of the drawer that a window shows in the panel, which keep it open. */
+  guestSurfaceIds?: readonly string[];
   proactiveDiffTurnId?: RunId;
   proactiveSubagentsKey?: string;
   proactivePullRequestsKey?: string;
@@ -190,6 +194,8 @@ interface RightPanelStoreState {
   threadPanelVisibilityByThreadKey: Record<string, ThreadPanelVisibility>;
   userActionRevisionByThreadKey: Record<string, number>;
   closeRevisionByThreadKey: Record<string, number>;
+  /** The tab last asked for, a new object each time, also for the one that is active already. */
+  lastActivation: { readonly threadKey: string; readonly surfaceId: string } | null;
   /** Panel terminals the server last listed, per thread and terminal manager snapshot. */
   terminalObservationsByThreadKey: Record<string, PanelTerminalObservation>;
   getUserActionRevision: (ref: ScopedThreadRef) => number;
@@ -298,6 +304,13 @@ interface RightPanelStoreState {
   closeAllSurfaces: (ref: ScopedThreadRef) => void;
   moveSurface: (ref: ScopedThreadRef, surfaceId: string, toIndex: number) => void;
   moveSurfaces: (ref: ScopedThreadRef, surfaceIds: readonly string[], targetId: string) => void;
+  /** The user is in an open tab: shortcuts are for it, and the panel stays as it is. */
+  enterSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
+  /** Records which tabs a window shows outside the panel, and which of the drawer's inside it. */
+  setSurfacePlaces: (
+    ref: ScopedThreadRef,
+    places: { readonly away: readonly string[]; readonly guests: readonly string[] },
+  ) => void;
   reconcileBrowserSurfaces: (
     ref: ScopedThreadRef,
     tabIds: readonly string[],
@@ -515,18 +528,48 @@ const withoutReveal = (surface: RightPanelSurface): RightPanelSurface => {
 const deviceSurfaceId = (device: Pick<DeviceTabTarget, "hostId" | "deviceId">) =>
   `device:${encodeURIComponent(device.hostId)}:${encodeURIComponent(device.deviceId)}` as const;
 
+const isAway = (current: ThreadRightPanelState, surfaceId: string): boolean =>
+  current.awaySurfaceIds?.includes(surfaceId) === true;
+
+/** Whether the panel itself has any of these tabs, or a terminal of the drawer. */
+const hasPanelTabs = (
+  current: ThreadRightPanelState,
+  surfaces: ReadonlyArray<RightPanelSurface>,
+): boolean =>
+  surfaces.some((surface) => !isAway(current, surface.id)) || !!current.guestSurfaceIds?.length;
+
+/** Whether the panel stays open with these tabs left. Its last tab takes it along. */
+const staysOpen = (
+  current: ThreadRightPanelState,
+  surfaces: ReadonlyArray<RightPanelSurface>,
+): boolean =>
+  current.isOpen && (hasPanelTabs(current, surfaces) || !hasPanelTabs(current, current.surfaces));
+
+/** The tab the update under way asked for. */
+let activatedSurfaceId: string | null = null;
+const activate = (surfaceId: string): string => (activatedSurfaceId = surfaceId);
+
 const upsertSurface = (
   current: ThreadRightPanelState,
   surface: RightPanelSurface,
-  activate = true,
+  activates = true,
 ): ThreadRightPanelState => ({
   ...current,
-  isOpen: true,
+  isOpen: current.isOpen || !isAway(current, surface.id),
   surfaces: current.surfaces.some((entry) => entry.id === surface.id)
     ? current.surfaces
     : [...current.surfaces, surface],
-  activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
+  activeSurfaceId: activates ? activate(surface.id) : current.activeSurfaceId,
 });
+
+/** Says whether a new tab opens in another pane than the panel. */
+type OpensAway = (threadKey: string, surface: RightPanelSurface, byUser: boolean) => boolean;
+let opensAway: OpensAway = () => false;
+
+/** Lets the window's layout say where new tabs open, which this store cannot read. */
+export function provideOpensAway(next: OpensAway): void {
+  opensAway = next;
+}
 
 const updateThreadStateMap = (
   byThreadKey: Record<string, ThreadRightPanelState>,
@@ -571,15 +614,32 @@ const updateThreadPanelVisibilityMap = (
 type RightPanelStoreData = Pick<
   RightPanelStoreState,
   "byThreadKey" | "threadPanelVisibilityByThreadKey"
->;
+> &
+  Partial<Pick<RightPanelStoreState, "lastActivation">>;
 
 const updateThread = (
   state: RightPanelStoreData,
   threadKey: string,
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
+  byUser = false,
 ): RightPanelStoreData => {
   const current = state.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
-  const byThreadKey = updateThreadStateMap(state.byThreadKey, threadKey, updater);
+  activatedSurfaceId = null;
+  const byThreadKey = updateThreadStateMap(state.byThreadKey, threadKey, (before) => {
+    const updated = updater(before);
+    if (updated.surfaces === before.surfaces) return updated;
+    const openIds = new Set(before.surfaces.map(({ id }) => id));
+    const away = updated.surfaces.filter(
+      (surface) => !openIds.has(surface.id) && opensAway(threadKey, surface, byUser),
+    );
+    if (away.length === 0) return updated;
+    return {
+      ...updated,
+      isOpen: before.isOpen,
+      awaySurfaceIds: [...(updated.awaySurfaceIds ?? []), ...away.map(({ id }) => id)],
+    };
+  });
+  const surfaceId: string | null = activatedSurfaceId;
   const next = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
   let threadPanelVisibilityByThreadKey = state.threadPanelVisibilityByThreadKey;
 
@@ -600,7 +660,11 @@ const updateThread = (
     );
   }
 
-  return { byThreadKey, threadPanelVisibilityByThreadKey };
+  return {
+    byThreadKey,
+    threadPanelVisibilityByThreadKey,
+    ...(surfaceId === null ? {} : { lastActivation: { threadKey, surfaceId } }),
+  };
 };
 
 const automaticUpdate = (
@@ -688,7 +752,7 @@ const userActionOnThread = (
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
   closesView: boolean,
 ): Partial<RightPanelStoreState> => {
-  const updated = updateThread(state, threadKey, (current) => {
+  const update = (current: ThreadRightPanelState) => {
     const next = updater(current);
     if (next === current) return current;
     const removedDevices = current.surfaces.filter(
@@ -705,7 +769,8 @@ const userActionOnThread = (
         ]),
       ],
     };
-  });
+  };
+  const updated = updateThread(state, threadKey, update, true);
   const nextThread = updated.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
   if (
     !openingInPlace &&
@@ -725,7 +790,7 @@ const userActionOnThread = (
         )
       : updated.threadPanelVisibilityByThreadKey;
   return {
-    byThreadKey: updated.byThreadKey,
+    ...updated,
     threadPanelVisibilityByThreadKey,
     userActionRevisionByThreadKey: {
       ...state.userActionRevisionByThreadKey,
@@ -758,7 +823,7 @@ const withoutSurfaces = (
   }
   return {
     ...current,
-    isOpen: surfaces.length > 0 && current.isOpen,
+    isOpen: staysOpen(current, surfaces),
     surfaces,
     activeSurfaceId,
   };
@@ -780,7 +845,7 @@ const withoutTerminal = (
     const fallback = surfaces[Math.min(index, surfaces.length - 1)] ?? null;
     return {
       ...current,
-      isOpen: surfaces.length > 0 && current.isOpen,
+      isOpen: staysOpen(current, surfaces),
       surfaces,
       activeSurfaceId:
         current.activeSurfaceId === surfaceId ? (fallback?.id ?? null) : current.activeSurfaceId,
@@ -807,7 +872,11 @@ const withoutTerminal = (
 
 const activated = (current: ThreadRightPanelState, surfaceId: string): ThreadRightPanelState =>
   current.surfaces.some((surface) => surface.id === surfaceId)
-    ? { ...current, isOpen: true, activeSurfaceId: surfaceId }
+    ? {
+        ...current,
+        isOpen: current.isOpen || !isAway(current, surfaceId),
+        activeSurfaceId: activate(surfaceId),
+      }
     : current;
 
 const closeAction = (
@@ -1095,6 +1164,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       threadPanelVisibilityByThreadKey: {},
       userActionRevisionByThreadKey: {},
       closeRevisionByThreadKey: {},
+      lastActivation: null,
       terminalObservationsByThreadKey: {},
       getUserActionRevision: (ref) =>
         get().userActionRevisionByThreadKey[scopedThreadKey(ref)] ?? 0,
@@ -1502,8 +1572,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => ({
             ...current,
-            isOpen: true,
-            activeSurfaceId: surfaceId,
+            isOpen: current.isOpen || !isAway(current, surfaceId),
+            activeSurfaceId: activate(surfaceId),
             surfaces: current.surfaces.map((surface) => {
               if (surface.id !== surfaceId || surface.kind !== "terminal") return surface;
               const { splitDirection: _splitDirection, ...baseSurface } = surface;
@@ -1522,7 +1592,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => ({
             ...current,
-            activeSurfaceId: surfaceId,
+            activeSurfaceId: activate(surfaceId),
             surfaces: current.surfaces.map((surface) =>
               surface.id === surfaceId &&
               surface.kind === "terminal" &&
@@ -1623,6 +1693,37 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return { ...current, surfaces };
           }),
         ),
+      enterSurface: (ref, surfaceId) =>
+        set((state) => {
+          const { activeSurfaceId, surfaces } = selectThreadRightPanelState(state.byThreadKey, ref);
+          if (activeSurfaceId === surfaceId || !surfaces.some(({ id }) => id === surfaceId)) {
+            return state;
+          }
+          return automaticUpdate(state, scopedThreadKey(ref), (current) => ({
+            ...current,
+            activeSurfaceId: surfaceId,
+          }));
+        }),
+      setSurfacePlaces: (ref, { away, guests }) =>
+        set((state) => {
+          const isSame = (last: readonly string[] | undefined, next: readonly string[]) =>
+            (last ?? []).length === next.length && next.every((id) => last?.includes(id));
+          const last = selectThreadRightPanelState(state.byThreadKey, ref);
+          if (isSame(last.awaySurfaceIds, away) && isSame(last.guestSurfaceIds, guests)) {
+            return state;
+          }
+          return {
+            byThreadKey: updateThreadStateMap(
+              state.byThreadKey,
+              scopedThreadKey(ref),
+              ({ awaySurfaceIds: _away, guestSurfaceIds: _guests, ...current }) => ({
+                ...current,
+                ...(away.length === 0 ? {} : { awaySurfaceIds: away }),
+                ...(guests.length === 0 ? {} : { guestSurfaceIds: guests }),
+              }),
+            ),
+          };
+        }),
       reconcileBrowserSurfaces: (ref, tabIds, hiddenTabIds, openerTabIds) => {
         const state = get();
         const next = automaticUpdate(state, scopedThreadKey(ref), (current) => {
@@ -1663,7 +1764,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           // A closed session tab was the last surface: hide the panel rather than leave it on
           // the empty picker, as a user close would. A dropped `browser:new` placeholder does not count.
           const closedLastSessionTab =
-            surfaces.length === 0 &&
+            !hasPanelTabs(current, surfaces) &&
+            hasPanelTabs(current, current.surfaces) &&
             current.surfaces.some((surface) => surface.kind === "preview" && surface.resourceId);
           return {
             ...current,
@@ -1691,7 +1793,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           );
           return {
             ...current,
-            isOpen: surfaces.length > 0 ? current.isOpen : false,
+            isOpen: staysOpen(current, surfaces),
             surfaces,
             activeSurfaceId: activeStillExists
               ? current.activeSurfaceId
@@ -1927,18 +2029,20 @@ export function selectActiveRightPanel(
   byThreadKey: Record<string, ThreadRightPanelState>,
   ref: ScopedThreadRef | null | undefined,
 ): RightPanelKind | null {
-  const state = selectThreadRightPanelState(byThreadKey, ref);
-  if (!state.isOpen) return null;
-  return state.surfaces.find((surface) => surface.id === state.activeSurfaceId)?.kind ?? null;
+  return selectActiveRightPanelSurface(byThreadKey, ref)?.kind ?? null;
 }
 
+/** The tab the user was in last, while it is on screen: in the open panel, or in another pane. */
 export function selectActiveRightPanelSurface(
   byThreadKey: Record<string, ThreadRightPanelState>,
   ref: ScopedThreadRef | null | undefined,
 ): RightPanelSurface | null {
-  const state = selectThreadRightPanelState(byThreadKey, ref);
-  if (!state.isOpen) return null;
-  return selectSelectedRightPanelSurface(byThreadKey, ref);
+  return activeSurfaceOnScreen(selectThreadRightPanelState(byThreadKey, ref));
+}
+
+export function activeSurfaceOnScreen(state: ThreadRightPanelState): RightPanelSurface | null {
+  const surface = state.surfaces.find(({ id }) => id === state.activeSurfaceId);
+  return surface !== undefined && (state.isOpen || isAway(state, surface.id)) ? surface : null;
 }
 
 export function selectSelectedRightPanelSurface(

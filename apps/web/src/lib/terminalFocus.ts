@@ -1,9 +1,15 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
-import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import {
+  activeSurfaceOnScreen,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { isThreadPoppedOut } from "../threadPopoutStore";
+import { panesOf } from "../threadTabs";
 
 export type TerminalFocusOwner = "drawer" | "right-panel";
 
@@ -92,22 +98,38 @@ export function focusTerminal(threadRef: ScopedThreadRef, terminalId: string): v
  * or switch. A thread whose drawer ended up closed drops its waiting request.
  */
 export function focusActiveDrawerTerminal(threadRef: ScopedThreadRef): void {
-  const { terminalOpen, activeTerminalId } = selectThreadTerminalUiState(
+  const shown = terminalsOnScreen(threadRef).find(
+    ({ paneId }) => paneId === WORKSPACE_PANES.terminal,
+  );
+  if (shown) focusTerminal(threadRef, shown.activeTerminalId);
+  else cancelTerminalFocus(threadRef);
+}
+
+/** The terminals that panes show, of which a closed panel or drawer shows none. */
+function terminalsOnScreen(threadRef: ScopedThreadRef) {
+  const { isOpen } = selectThreadRightPanelState(
+    useRightPanelStore.getState().byThreadKey,
+    threadRef,
+  );
+  const { terminalOpen } = selectThreadTerminalUiState(
     useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
     threadRef,
   );
-  if (terminalOpen && activeTerminalId) focusTerminal(threadRef, activeTerminalId);
-  else cancelTerminalFocus(threadRef);
+  const closed = [
+    ...(isOpen ? [] : [WORKSPACE_PANES.panel]),
+    ...(terminalOpen ? [] : [WORKSPACE_PANES.terminal]),
+  ] as ReadonlyArray<string>;
+  return panesOf(threadRef).flatMap(({ paneId, selected }) =>
+    selected?.kind === "terminal" && !closed.includes(paneId)
+      ? [{ paneId, terminalIds: selected.terminalIds, activeTerminalId: selected.activeTerminalId }]
+      : [],
+  );
 }
 
 /** Focuses the active terminal of the right panel when it shows a terminal surface. */
 export function focusActivePanelTerminal(threadRef: ScopedThreadRef): void {
-  const { isOpen, activeSurfaceId, surfaces } = selectThreadRightPanelState(
-    useRightPanelStore.getState().byThreadKey,
-    threadRef,
-  );
-  const surface = isOpen ? surfaces.find((candidate) => candidate.id === activeSurfaceId) : null;
-  if (surface?.kind === "terminal") focusTerminal(threadRef, surface.activeTerminalId);
+  const shown = terminalsOnScreen(threadRef).find(({ paneId }) => paneId === WORKSPACE_PANES.panel);
+  if (shown) focusTerminal(threadRef, shown.activeTerminalId);
 }
 
 /**
@@ -118,11 +140,10 @@ export function focusPanelTerminalAfterClose(
   threadRef: ScopedThreadRef,
   previousActiveSurfaceId: string | null,
 ): void {
-  const { activeSurfaceId } = selectThreadRightPanelState(
-    useRightPanelStore.getState().byThreadKey,
-    threadRef,
-  );
-  if (activeSurfaceId !== previousActiveSurfaceId) focusActivePanelTerminal(threadRef);
+  const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
+  if (panel.activeSurfaceId === previousActiveSurfaceId) return;
+  const surface = activeSurfaceOnScreen(panel);
+  if (surface?.kind === "terminal") focusTerminal(threadRef, surface.activeTerminalId);
 }
 
 /**
@@ -160,9 +181,7 @@ export function restoreFocusOnThreadEnter(
     Array.from(focusTargets).some((target) => target.element?.contains(element));
   const activePanelSurface = () => {
     const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
-    return panel.isOpen
-      ? panel.surfaces.find((surface) => surface.id === panel.activeSurfaceId)
-      : undefined;
+    return activeSurfaceOnScreen(panel);
   };
   const isActiveSideChat = (sideChatId: string | undefined) => {
     const surface = activePanelSurface();
@@ -222,23 +241,15 @@ export function restoreFocusOnThreadEnter(
   content.root.ownerDocument.addEventListener("keydown", onKeyDown, true);
   const restore = () => {
     const previous = lastThreadFocus.get(threadKey);
-    const drawer = selectThreadTerminalUiState(
-      useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
-      threadRef,
-    );
-    const activeSurface = activePanelSurface();
     if (previous && "sideChatId" in previous) {
       content.focusComposer(
         isActiveSideChat(previous.sideChatId) ? previous.sideChatId : undefined,
       );
     } else if (
       previous &&
-      ((drawer.terminalOpen &&
-        drawer.terminalGroups
-          .find((group) => group.id === drawer.activeTerminalGroupId)
-          ?.terminalIds.includes(previous.terminalId)) ||
-        (activeSurface?.kind === "terminal" &&
-          activeSurface.terminalIds.includes(previous.terminalId)))
+      terminalsOnScreen(threadRef).some(({ terminalIds }) =>
+        terminalIds.includes(previous.terminalId),
+      )
     ) {
       focusTerminal(threadRef, previous.terminalId);
     } else content.focusComposer();

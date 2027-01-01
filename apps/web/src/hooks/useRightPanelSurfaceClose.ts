@@ -30,8 +30,20 @@ import { previewEnvironment } from "../state/preview";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
-import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import {
+  drawerTerminalSurfaces,
+  selectThreadTerminalUiState,
+  useTerminalUiStateStore,
+} from "../terminalUiStateStore";
 import { useStableCallback } from "./useStableCallback";
+
+const readDrawerTerminals = (threadRef: ScopedThreadRef) =>
+  drawerTerminalSurfaces(
+    selectThreadTerminalUiState(
+      useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+      threadRef,
+    ),
+  );
 
 /**
  * Closing releases preview and terminal sessions, and deletes a side chat that never ran.
@@ -52,10 +64,6 @@ export function useRightPanelSurfaceClose(input: {
   );
   const terminalActions = useThreadTerminalActions(threadRef);
   const storeCloseTerminal = useTerminalUiStateStore((state) => state.closeTerminal);
-  const surfaces = useRightPanelStore(
-    (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
-  );
-
   const releaseSurfaceResources = (ref: ScopedThreadRef, surface: RightPanelSurface) => {
     // Without preview access, server state remains until an authorized close or restart.
     if (canOperatePreview && surface.kind === "preview" && surface.resourceId) {
@@ -130,7 +138,9 @@ export function useRightPanelSurfaceClose(input: {
     if (!threadRef) return;
     const store = useRightPanelStore.getState();
     const { activeSurfaceId, surfaces } = selectThreadRightPanelState(store.byThreadKey, threadRef);
-    const openIds = new Set(surfaces.map((surface) => surface.id));
+    const openIds = new Set(
+      [...surfaces, ...readDrawerTerminals(threadRef)].map((surface) => surface.id),
+    );
     const closingSurfaces = toClose.filter((surface) => openIds.has(surface.id));
     if (closingSurfaces.length === 0) return;
     // Close the tabs before releasing sessions, which can prune the tabs during reconciliation.
@@ -197,22 +207,10 @@ export function useRightPanelSurfaceClose(input: {
       },
     );
   });
-  const closeOtherSurfaces = useStableCallback((surface: RightPanelSurface) =>
-    closeSurfaces(surfaces.filter((entry) => entry.id !== surface.id)),
-  );
-  const closeSurfacesToRight = useStableCallback((surface: RightPanelSurface) => {
-    const surfaceIndex = surfaces.findIndex((entry) => entry.id === surface.id);
-    if (surfaceIndex < 0) return;
-    closeSurfaces(surfaces.slice(surfaceIndex + 1));
-  });
-  const closeAllSurfaces = useStableCallback(() => closeSurfaces(surfaces));
   const closeSelectedSurfaces = useStableCallback(closeSurfaces);
 
   return {
     closeSurface,
     closeSelectedSurfaces,
-    closeOtherSurfaces,
-    closeSurfacesToRight,
-    closeAllSurfaces,
   };
 }

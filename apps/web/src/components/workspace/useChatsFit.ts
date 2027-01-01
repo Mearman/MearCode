@@ -4,14 +4,20 @@ import {
   WORKSPACE_PANES,
   type WorkspaceLayout,
 } from "@t3tools/client-runtime/workspace-layout";
+import { collapseTabPanes } from "@t3tools/client-runtime/workspace-tabs";
 import { useLayoutEffect, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 
-/** Whether the window has room for all its chats beside each other. */
-export function useChatsFit(root: HTMLElement | null, layout: WorkspaceLayout): boolean {
-  const [fit, setFit] = useState(true);
+/**
+ * What the window has room for: every pane, or only the chats, with the other panes' tabs in the
+ * panel, or only one chat.
+ */
+export type PanesFit = "all" | "chats" | "one";
+
+export function useChatsFit(root: HTMLElement | null, layout: WorkspaceLayout): PanesFit {
+  const [fit, setFit] = useState<PanesFit>("all");
   const measure = useStableCallback(() => {
     const column = root?.querySelector(`[data-split-id="${CHAT_COLUMN}"]`);
     if (!column) return;
@@ -19,11 +25,13 @@ export function useChatsFit(root: HTMLElement | null, layout: WorkspaceLayout): 
     const { width, height } = column.getBoundingClientRect();
     // A maximized panel covers the chats for now, which says nothing about their room.
     if (width === 0) return;
+    const room = { width, height: height - (drawer?.getBoundingClientRect().height ?? 0) };
     setFit(
-      chatPanesFit(layout, {
-        width,
-        height: height - (drawer?.getBoundingClientRect().height ?? 0),
-      }),
+      chatPanesFit(layout, room)
+        ? "all"
+        : chatPanesFit(collapseTabPanes(layout), room)
+          ? "chats"
+          : "one",
     );
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the room the chats have, which the window, the sidebar, the panel and the drawer change

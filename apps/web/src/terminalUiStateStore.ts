@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createTabMergedStorage } from "./lib/storage";
+import type { RightPanelSurface } from "./rightPanelStore";
 import {
   DEFAULT_THREAD_TERMINAL_HEIGHT,
   DEFAULT_THREAD_TERMINAL_ID,
@@ -62,8 +63,10 @@ function normalizeTerminalIds(terminalIds: string[]): string[] {
   return normalizedIds;
 }
 
+const GROUP_ID_PREFIX = "group-";
+
 function fallbackGroupId(terminalId: string): string {
-  return `group-${terminalId}`;
+  return `${GROUP_ID_PREFIX}${terminalId}`;
 }
 
 function assignUniqueGroupId(baseId: string, usedGroupIds: Set<string>): string {
@@ -483,6 +486,46 @@ function reconcileThreadTerminalSessionIds(
   return next;
 }
 
+type TerminalSurface = Extract<RightPanelSurface, { kind: "terminal" }>;
+const surfacesOfGroups = new WeakMap<ThreadTerminalGroup[], ReadonlyArray<TerminalSurface>>();
+
+/**
+ * The drawer's terminals as tabs: one for each that is alone, and one for each split. A tab is named
+ * after its group, so it stays the same one when the first terminal of a split closes.
+ */
+export function drawerTerminalSurfaces({
+  terminalGroups,
+  activeTerminalId,
+}: Pick<
+  ThreadTerminalUiState,
+  "terminalGroups" | "activeTerminalId"
+>): ReadonlyArray<TerminalSurface> {
+  const known = surfacesOfGroups.get(terminalGroups) ?? [];
+  const surfaces = terminalGroups.map(({ id, terminalIds, splitDirection }, index) => {
+    const last = known[index];
+    const active = terminalIds.includes(activeTerminalId)
+      ? activeTerminalId
+      : last && terminalIds.includes(last.activeTerminalId)
+        ? last.activeTerminalId
+        : (terminalIds[0] ?? "");
+    if (last?.activeTerminalId === active) return last;
+    const resourceId = id.startsWith(GROUP_ID_PREFIX) ? id.slice(GROUP_ID_PREFIX.length) : id;
+    return {
+      id: `terminal:${resourceId}`,
+      kind: "terminal",
+      resourceId,
+      terminalIds,
+      activeTerminalId: active,
+      ...(splitDirection === undefined ? {} : { splitDirection }),
+    } satisfies TerminalSurface;
+  });
+  if (known.length === surfaces.length && surfaces.every((entry, at) => entry === known[at])) {
+    return known;
+  }
+  surfacesOfGroups.set(terminalGroups, surfaces);
+  return surfaces;
+}
+
 export function selectThreadTerminalUiState(
   terminalUiStateByThreadKey: Record<string, ThreadTerminalUiState>,
   threadRef: ScopedThreadRef | null | undefined,
@@ -591,7 +634,10 @@ interface TerminalUiStateStoreState {
   serverObservationsByThreadKey: Record<string, TerminalServerObservation>;
   terminalUiStateByThreadKey: Record<string, ThreadTerminalUiState>;
   suppressedTerminalIdsByThreadKey: Record<string, string[]>;
+  /** Opening a drawer without terminals starts one. */
   setTerminalOpen: (threadRef: ScopedThreadRef, open: boolean) => void;
+  /** As `setTerminalOpen`, for a drawer that has other tabs and needs no terminal to open. */
+  setDrawerOpen: (threadRef: ScopedThreadRef, open: boolean) => void;
   setTerminalHeight: (threadRef: ScopedThreadRef, height: number) => void;
   splitTerminal: (threadRef: ScopedThreadRef, terminalId: string) => void;
   splitTerminalVertical: (threadRef: ScopedThreadRef, terminalId: string) => void;
@@ -710,6 +756,10 @@ export const useTerminalUiStateStore = create<TerminalUiStateStoreState>()(
               : undefined,
           );
         },
+        setDrawerOpen: (threadRef, open) =>
+          updateTerminal(threadRef, (state) =>
+            state.terminalOpen === open ? state : { ...state, terminalOpen: open },
+          ),
         setTerminalHeight: (threadRef, height) =>
           updateTerminal(threadRef, (state) => setThreadTerminalHeight(state, height)),
         splitTerminal: (threadRef, terminalId) =>

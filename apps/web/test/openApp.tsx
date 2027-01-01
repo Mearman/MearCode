@@ -40,7 +40,7 @@ export async function openApp(path: string, beforeRender?: (router: AppRouter) =
       style.remove();
       await screen[Symbol.asyncDispose]();
       // The page keeps its window over the tests of a file, and a window keeps the chats it had open.
-      useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {} });
+      useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {}, threads: {} });
     },
   };
 }

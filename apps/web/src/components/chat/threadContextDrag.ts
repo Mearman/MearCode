@@ -47,15 +47,17 @@ export interface ThreadContextDragGhost {
   readonly pane: PaneDrop | null;
 }
 
+export interface DropRect {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 interface PaneDrop {
   readonly paneId: string;
   readonly edge: PaneEdge | "center";
-  readonly rect: {
-    readonly left: number;
-    readonly top: number;
-    readonly width: number;
-    readonly height: number;
-  };
+  readonly rect: DropRect;
 }
 
 let ghost: ThreadContextDragGhost | null = null;
@@ -99,15 +101,26 @@ function findPaneDrop(point: { x: number; y: number }, count: number): PaneDrop 
   if (!pane || paneId === undefined) return null;
   const rect = pane.getBoundingClientRect();
   const edge = chatDropEdge(point, rect);
-  const { left, top, width, height } = rect;
-  const halves = {
-    left: { left, top, width: width / 2, height },
-    right: { left: left + width / 2, top, width: width / 2, height },
-    top: { left, top, width, height: height / 2 },
-    bottom: { left, top: top + height / 2, width, height: height / 2 },
-    center: { left, top, width, height },
-  };
-  return { paneId, edge, rect: halves[edge] };
+  return { paneId, edge, rect: dropRect(rect, edge) };
+}
+
+/** The part of a pane that something dropped there would take. */
+export function dropRect(
+  { left, top, width, height }: DropRect,
+  edge: PaneEdge | "center",
+): DropRect {
+  switch (edge) {
+    case "left":
+      return { left, top, width: width / 2, height };
+    case "right":
+      return { left: left + width / 2, top, width: width / 2, height };
+    case "top":
+      return { left, top, width, height: height / 2 };
+    case "bottom":
+      return { left, top: top + height / 2, width, height: height / 2 };
+    case "center":
+      return { left, top, width, height };
+  }
 }
 
 // A page in a frame would take the pointer, and the drop with it.

@@ -1,31 +1,31 @@
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
-import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
-import { useThreadPreviewState } from "../../previewStateStore";
-import { usePlacedPanelTabs } from "../../workspaceSurfaces";
-import { RightPanelSheet } from "../RightPanelSheet";
-import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
-import { WorkspacePane } from "../workspace/WorkspaceWindow";
-import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
+import { WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
+import type { ReactNode, Ref } from "react";
 
-type ChatRightPanelProps = Omit<
-  RightPanelTabsProps,
-  | "mode"
-  | "inlineSize"
-  | "maximized"
-  | "previewSessions"
-  | "desktopByTabId"
-  | "previewRuntimeTabId"
-  | "widthStorageKey"
-> & {
-  readonly threadRef: ScopedThreadRef;
+import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
+import type { ThreadRightPanelState } from "../../rightPanelStore";
+import { usePaneTabs } from "../../workspaceSurfaces";
+import { RightPanelSheet } from "../RightPanelSheet";
+import type { RightPanelTabsHandle } from "../RightPanelTabs";
+import { TabsPlace, WorkspacePane } from "../workspace/WorkspaceWindow";
+import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
+import { type ChatTabStripProps, PaneTabStrip } from "./ChatTabPanes";
+
+interface ChatRightPanelProps {
+  readonly ref: Ref<RightPanelTabsHandle>;
+  readonly strip: ChatTabStripProps;
+  /** The panel's state as it is drawn, which outlives the thread's own while the panel closes. */
+  readonly panel: ThreadRightPanelState | null;
+  readonly open: boolean;
   readonly sheet: boolean;
   readonly maximized: boolean;
+  readonly layoutControls: ReactNode;
   readonly workspaceLayoutElement: HTMLElement | null;
   readonly widthStorageKey: string | undefined;
   readonly sheetAnimationDurationMs: number;
   readonly onCloseSheet: () => void;
-};
+  /** What the sheet's tabs show. Inline it is drawn with the other panes of the chat. */
+  readonly sheetContent: ReactNode;
+}
 
 /**
  * The right panel, inline beside the chat column or as a sheet on narrow
@@ -33,69 +33,35 @@ type ChatRightPanelProps = Omit<
  * than in ChatView so frequent updates stay localized to the panel.
  */
 export function ChatRightPanel(props: ChatRightPanelProps) {
-  const {
-    threadRef,
-    sheet,
-    workspaceLayoutElement,
-    widthStorageKey,
-    sheetAnimationDurationMs,
-    onCloseSheet,
-    maximized,
-    layoutControls,
-    surfaces,
-    activeSurfaceId,
-    ...rest
-  } = props;
   const workspaceWindow = useWorkspaceWindow();
-  const placed = usePlacedPanelTabs(
-    workspaceWindow?.windowId,
-    threadRef,
-    surfaces,
-    surfaces.find(({ id }) => id === activeSurfaceId) ?? null,
+  const pane = usePaneTabs(props.strip.threadRef, props.panel).find(
+    ({ paneId }) => paneId === WORKSPACE_PANES.panel,
   );
-  const tabs = {
-    ...rest,
-    surfaces: placed.surfaces,
-    activeSurfaceId: placed.selected?.id ?? null,
-    drawsMovedTabs: placed.moved.length > 0,
-  };
   const inlineSize = usePreviewPanelInlineSize({
-    container: workspaceLayoutElement,
-    widthStorageKey,
+    container: props.workspaceLayoutElement,
+    widthStorageKey: props.widthStorageKey,
   });
-  const previewState = useThreadPreviewState(threadRef);
-  const resolvePreviewRuntimeTabId = (tabId: string) =>
-    previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId);
-  if (!sheet) {
+  if (pane === undefined) return null;
+  const tabs = { ...props.strip, ref: props.ref, pane, open: props.open, inlineSize };
+  if (!props.sheet) {
     return (
       <WorkspacePane paneId="panel" window={workspaceWindow} className="contents">
-        <RightPanelTabs
-          {...tabs}
-          mode="inline"
-          maximized={maximized}
-          inlineSize={inlineSize}
-          previewSessions={previewState.sessions}
-          desktopByTabId={previewState.desktopByTabId}
-          previewRuntimeTabId={resolvePreviewRuntimeTabId}
-        />
+        <PaneTabStrip {...tabs} mode="inline" maximized={props.maximized}>
+          <TabsPlace place={WORKSPACE_PANES.panel} />
+        </PaneTabStrip>
       </WorkspacePane>
     );
   }
   return (
     <RightPanelSheet
-      animationDurationMs={sheetAnimationDurationMs}
-      open={tabs.open === true}
-      onClose={onCloseSheet}
+      animationDurationMs={props.sheetAnimationDurationMs}
+      open={props.open}
+      onClose={props.onCloseSheet}
     >
-      <RightPanelTabs
-        {...tabs}
-        mode="sheet"
-        inlineSize={inlineSize}
-        layoutControls={layoutControls}
-        previewSessions={previewState.sessions}
-        desktopByTabId={previewState.desktopByTabId}
-        previewRuntimeTabId={resolvePreviewRuntimeTabId}
-      />
+      <PaneTabStrip {...tabs} mode="sheet" layoutControls={props.layoutControls}>
+        <TabsPlace place={WORKSPACE_PANES.panel} />
+        {props.sheetContent}
+      </PaneTabStrip>
     </RightPanelSheet>
   );
 }

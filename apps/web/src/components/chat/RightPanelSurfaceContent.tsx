@@ -19,24 +19,17 @@ import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore"
 import type { ShortcutMatchContext } from "../../keybindings";
 import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
 import { lazyPanel } from "../../lib/lazyPanel";
-import { usePlacedPanelTabs, useShownTabs } from "../../workspaceSurfaces";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
 import {
   type FileTabMode,
   type RightPanelSurface,
   useRightPanelStore,
 } from "../../rightPanelStore";
-import {
-  PersistentThreadTerminalPanel,
-  type PersistentThreadTerminalPanelProps,
-} from "../PersistentThreadTerminals";
 import { IssueGlyph } from "../issue/issuePresentation";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
-import { PanelTabsPlace, WorkspaceTab } from "../workspace/WorkspaceWindow";
-import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
 import { isOfficeDocumentSurface, keptDocumentSurfaceIds } from "./rightPanelKeptDocuments.logic";
 import {
   IssueDetailPanel,
@@ -53,11 +46,6 @@ const DevicePanel = lazyPanel(async () => ({
 }));
 const FilePreviewPanel = lazyPanel(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
-
-type RightPanelTerminalProps = Omit<
-  PersistentThreadTerminalPanelProps,
-  "visible" | "threadRef" | "surface"
->;
 
 interface RightPanelPullRequestProps {
   readonly capabilityKnown: boolean;
@@ -102,7 +90,6 @@ interface RightPanelSurfaceContentProps {
     image: ComposerImageAttachment | null,
   ) => void;
   readonly onCloseSurface: (surface: RightPanelSurface) => void;
-  readonly terminal: RightPanelTerminalProps;
   readonly pullRequest: RightPanelPullRequestProps;
   readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
@@ -115,9 +102,6 @@ interface RightPanelSurfaceContentProps {
 
 type FilePanelSurface = Extract<RightPanelSurface, { kind: "files" | "file" }>;
 
-const isFilePanelSurface = (surface: RightPanelSurface): surface is FilePanelSurface =>
-  surface.kind === "files" || surface.kind === "file";
-
 const isAttachmentSurface = (surface: FilePanelSurface): boolean =>
   surface.kind === "file" && surface.attachment !== undefined;
 
@@ -127,14 +111,7 @@ const isAttachmentSurface = (surface: FilePanelSurface): boolean =>
  * every tab switch would start over each time the reader came back to it.
  */
 export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
-  const { files, threadRef } = props;
-  const placed = usePlacedPanelTabs(
-    useWorkspaceWindow()?.windowId,
-    threadRef,
-    props.surfaces,
-    props.surface,
-  );
-  const surface = placed.selected;
+  const { surface, files } = props;
   const scope = scopedThreadKey(props.threadRef);
   const [kept, setKept] = useState<{ scope: string; ids: ReadonlyArray<string> }>({
     scope,
@@ -142,16 +119,15 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
   });
   const keptIds = keptDocumentSurfaceIds(
     kept.scope === scope ? kept.ids : [],
-    placed.surfaces,
+    props.surfaces,
     surface?.id ?? null,
   );
   if (kept.scope !== scope || kept.ids !== keptIds) setKept({ scope, ids: keptIds });
   const keptSurfaces = keptIds.flatMap((id) => {
-    const open = placed.surfaces.find((candidate) => candidate.id === id);
+    const open = props.surfaces.find((candidate) => candidate.id === id);
     return open && isOfficeDocumentSurface(open) ? [open] : [];
   });
-  const activeFile = surface !== null && isFilePanelSurface(surface) ? surface : null;
-  const shownTabs = useShownTabs(threadRef, activeFile ? null : surface, placed.moved);
+  const activeFile = surface?.kind === "files" || surface?.kind === "file" ? surface : null;
   const keptWorkspace = keptSurfaces.filter((candidate) => !isAttachmentSurface(candidate));
   // Workspace file tabs share one panel, which shows the selected one or else the last document.
   const workspaceSurface =
@@ -181,27 +157,7 @@ export function RightPanelSurfaceContent(props: RightPanelSurfaceContentProps) {
     .toSorted((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
   return (
     <>
-      <PanelTabsPlace />
-      {/* One list, so a tab that leaves the panel for a pane of its own stays mounted. */}
-      {shownTabs.map(({ key, tabId, surface: shown }) => {
-        const moved = shown !== surface;
-        return (
-          <WorkspaceTab key={key} tabId={tabId}>
-            {isFilePanelSurface(shown) ? (
-              <Suspense fallback={null}>
-                <FilePanel {...props} surface={shown} shown visible keptDocumentPaths={undefined} />
-              </Suspense>
-            ) : (
-              <SelectedSurface
-                {...props}
-                surface={shown}
-                visible={moved || props.visible}
-                activeSurfaceId={moved ? shown.id : props.activeSurfaceId}
-              />
-            )}
-          </WorkspaceTab>
-        );
-      })}
+      <SelectedSurface key="selected" {...props} />
       {panels.map(({ panel, attachment, key }) => {
         const shown = panel.id === surface?.id;
         return (
@@ -299,15 +255,6 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             onSendAnnotation={props.onSendAnnotation}
           />
         </Suspense>
-      );
-    case "terminal":
-      return (
-        <PersistentThreadTerminalPanel
-          {...props.terminal}
-          visible={visible}
-          threadRef={threadRef}
-          surface={surface}
-        />
       );
     case "diff":
       return (
@@ -488,6 +435,8 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           />
         </Suspense>
       );
+    // `ChatTerminals` draws those, so that they stay mounted while other tabs are in front.
+    case "terminal":
     case "files":
     case "file":
       return null;

@@ -1,4 +1,7 @@
-import type { ChatPane as ChatPaneInLayout } from "@t3tools/client-runtime/workspace-layout";
+import type {
+  ChatPane as ChatPaneInLayout,
+  WorkspaceThread,
+} from "@t3tools/client-runtime/workspace-layout";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { goToChatPane } from "~/chatPanes";
@@ -8,6 +11,7 @@ import {
   useComposerHandleContext,
 } from "~/composerHandleContext";
 import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
+import { enterPane, threadRefOf } from "~/threadTabs";
 
 import type { WorkspaceElements } from "./workspaceElements";
 import {
@@ -91,18 +95,26 @@ export function ChatPane({
   elements,
   root,
   paneId,
+  thread,
   focused,
   split,
   solo,
+  onScreen,
   atLeftCorner,
   atRightCorner,
   besidePanel,
   covered,
+  behindTab,
   children,
 }: Omit<WorkspaceChatValue, "element"> &
   Omit<WorkspaceWindowValue, "chat"> & {
+    readonly thread: WorkspaceThread;
+    /** It is drawn, or one of its tabs is. */
+    readonly onScreen: boolean;
     /** The maximized panel lies over the chats. */
     readonly covered: boolean;
+    /** The pane shows one of the chat's tabs. */
+    readonly behindTab: boolean;
     readonly children: ReactNode;
   }) {
   const view = useOwnerWindow();
@@ -123,6 +135,12 @@ export function ChatPane({
   };
   const isControl = (target: EventTarget) =>
     isElementOfAnyWindow(target) && target.closest("[data-chat-pane-controls]") !== null;
+  /** Keeps which pane of tabs the user is in. Menus are in none, and act on the one they opened in. */
+  const noteTabPane = (target: EventTarget) => {
+    if (!isElementOfAnyWindow(target)) return;
+    const tabPane = target.closest<HTMLElement>("[data-tab-pane]")?.dataset.tabPane;
+    if (tabPane !== undefined || root?.contains(target)) enterPane(threadRefOf(thread), tabPane);
+  };
   return (
     <WorkspaceWindowContext value={value}>
       <ChatAnchor
@@ -131,10 +149,12 @@ export function ChatPane({
         paneId={paneId}
         focused={focused}
         covered={covered}
+        behindTab={behindTab}
       />
       <div
         className="contents"
         onPointerDownCapture={(event) => {
+          noteTabPane(event.target);
           if (focused || isControl(event.target)) return;
           // The user is here once they let go. Before that the panel of this chat would open, and the
           // button under the pointer would move away from it.
@@ -149,11 +169,12 @@ export function ChatPane({
           view.addEventListener("pointercancel", done, true);
         }}
         onFocusCapture={(event) => {
+          noteTabPane(event.target);
           if (!pressing.current && !isControl(event.target)) goHere();
         }}
       >
         <ComposerHandleContext value={composer.ref}>
-          {solo !== undefined && !focused ? null : children}
+          {onScreen ? children : null}
         </ComposerHandleContext>
       </div>
     </WorkspaceWindowContext>
@@ -167,19 +188,21 @@ function ChatAnchor({
   paneId,
   focused,
   covered,
+  behindTab,
 }: {
   readonly elements: WorkspaceElements;
   readonly element: HTMLElement;
   readonly paneId: string;
   readonly focused: boolean;
   readonly covered: boolean;
+  readonly behindTab: boolean;
 }) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- puts the chat's element in the pane the window's layout has it in
-  useLayoutEffect(() => elements.showChat(paneId, element), [element, elements, paneId]);
+  useLayoutEffect(() => elements.showPane(paneId, element), [element, elements, paneId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- marks the element, which React does not draw, for area focus and styles
   useLayoutEffect(
-    () => elements.markChat(element, { focused, covered }),
-    [covered, element, elements, focused],
+    () => elements.markChat(element, { focused, covered, behindTab }),
+    [behindTab, covered, element, elements, focused],
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- takes the element out of the page with the chat it draws
   useLayoutEffect(() => () => element.remove(), [element]);

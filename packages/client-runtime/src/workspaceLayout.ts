@@ -319,8 +319,11 @@ export interface ShownPage {
   readonly panel: ShownPane;
   /** As `panel`, for the tabs that open in the terminal drawer. */
   readonly terminal: ShownPane;
-  /** Where the thread's tabs were when it was last on screen, as `threadArrangement` gives it. */
-  readonly arrangement?: WorkspaceLayout | undefined;
+  /**
+   * Reads where the thread's tabs were when it was last on screen, as `threadArrangement` gives it.
+   * Asked for only when none of them is in the layout.
+   */
+  readonly arrangement?: (() => WorkspaceLayout | undefined) | undefined;
 }
 
 /** A pane that is closed and has no tabs. */
@@ -553,7 +556,10 @@ export function showPageInLayout(
     lastChats.find(({ id }) => id === focusedPaneId) ??
     lastChats[0];
   const isNew = thread !== undefined && focused !== undefined && focused.tab?.id !== pageTabId;
-  const base = isNew ? openChatIn(last, focused.id, thread, page.arrangement) : last;
+  const base = [page, ...others].reduce(
+    arrangeNewTabs,
+    isNew ? openChatIn(last, focused.id, thread) : last,
+  );
 
   const chatIds = new Set<string>();
   const chats = chatPanes(base).flatMap(({ id, tab }) => {
@@ -642,12 +648,22 @@ function stillMaximized(
   return isOfChat ? maximized : focusedPaneId;
 }
 
-/** Shows a thread in the place of a pane's chat, with the thread's tabs where they last were. */
+/** Puts the tabs of a chat that just came on screen where they last were. */
+function arrangeNewTabs(
+  layout: WorkspaceLayout,
+  { thread, panel, terminal, arrangement }: ShownPage,
+): WorkspaceLayout {
+  if (thread === undefined || panel.surfaces.length + terminal.surfaces.length === 0) return layout;
+  const isNew = workspaceTabsets(layout).every((tabset) => threadTabs(tabset, thread).length === 0);
+  const arranged = isNew ? arrangement?.() : undefined;
+  return arranged === undefined ? layout : arrangeThread(layout, thread, arranged);
+}
+
+/** Shows a thread in the place of a pane's chat, whose tabs go with it. */
 function openChatIn(
   layout: WorkspaceLayout,
   paneId: string,
   thread: WorkspaceThread,
-  arrangement: WorkspaceLayout | undefined,
 ): WorkspaceLayout {
   const leaving = chatPanes(layout).find(({ id }) => id === paneId)?.tab;
   const tab: WorkspaceTab = { id: workspaceTabId(thread), data: threadOf(thread) };
@@ -660,12 +676,11 @@ function openChatIn(
       : tabset.tabs.some(isLeaving)
         ? { ...tabset, tabs: tabset.tabs.filter((shown) => !isLeaving(shown)) }
         : tabset;
-  const opened = tidyLayout({
+  return tidyLayout({
     ...layout,
     root: mapTabsets(layout.root, without),
     floating: layout.floating?.map(without),
   });
-  return arrangement === undefined ? opened : arrangeThread(opened, thread, arrangement);
 }
 
 const emptied = (tabset: WorkspaceTabset): WorkspaceTabset => ({
@@ -712,7 +727,7 @@ export function threadArrangement(
 }
 
 /** Puts a chat's tabs where an arrangement has them, around the pane its chat is in. */
-export function arrangeThread(
+function arrangeThread(
   layout: WorkspaceLayout,
   thread: WorkspaceThread,
   arrangement: WorkspaceLayout,
