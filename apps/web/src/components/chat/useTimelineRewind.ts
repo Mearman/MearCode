@@ -21,6 +21,8 @@ import { type ChatMessage } from "../../types";
 import { newThreadId } from "~/lib/utils";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../../threadRoutes";
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { isThreadPoppedOut } from "../../threadPopoutStore";
+import { isChatShown } from "../../workspaceLayoutStore";
 import { threadEnvironment } from "../../state/threads";
 import { waitForThreadShell } from "../../state/entities";
 import { openRevertConfirm } from "./ChatOverlayHosts";
@@ -185,15 +187,10 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly runId: RunId;
   }) => {
     if (!activeThread || activeEnvironmentUnavailable) return;
-    // A press in another pane of a split window is on its way to that pane's address by now.
-    const sourcePathname = (
-      isThreadRoutePathname(
-        router.latestLocation.pathname,
-        scopeThreadRef(environmentId, input.sourceThreadId),
-      )
-        ? router.latestLocation
-        : (router.state.resolvedLocation ?? router.state.location)
-    ).pathname;
+    const sourceThreadRef = scopeThreadRef(environmentId, input.sourceThreadId);
+    // The address may still name the chat the user came from, if this is another pane.
+    const fromPane = isChatShown(sourceThreadRef) && !isThreadPoppedOut(sourceThreadRef);
+    const pagePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
     const targetThreadId = newThreadId();
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
     const result = await forkThreadFromRun({
@@ -227,8 +224,12 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       );
       return;
     }
-    // The source is the chat on screen; latestLocation also holds a pending navigation away from it.
-    if (router.latestLocation.pathname !== sourcePathname) return;
+    // The user may have left since. latestLocation also holds a navigation still under way.
+    const { pathname } = router.latestLocation;
+    const stayed = fromPane
+      ? isThreadRoutePathname(pathname, sourceThreadRef)
+      : pathname === pagePathname;
+    if (!stayed) return;
     await navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(targetThreadRef),

@@ -49,6 +49,9 @@ vi.mock("react", () => ({
   useCallback: (callback: unknown) => callback,
   useMemo: (factory: () => unknown) => factory(),
 }));
+vi.mock("../chatPanes", () => ({ openChatBeside: vi.fn(), readHasChats: () => false }));
+vi.mock("../commandPaletteBus", () => ({ openCommandPalette: vi.fn() }));
+vi.mock("../workspaceLayoutStore", () => ({ isChatShown: () => false }));
 vi.mock("../threadPopoutActions", () => ({ popOutThread: vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),

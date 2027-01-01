@@ -3,8 +3,8 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
-import { startWorkspaceFocus } from "~/lib/workspaceFocus";
 import { getRouter } from "~/router";
+import { useWorkspaceLayoutStore } from "~/workspaceLayoutStore";
 import { render } from "./render";
 
 type AppRouter = ReturnType<typeof getRouter>;
@@ -31,16 +31,16 @@ export async function openApp(path: string, beforeRender?: (router: AppRouter) =
     [data-split-id="window"] > [data-panel]:has([data-split-id="chat-column"]) { flex-grow: 100 !important }
   `;
   document.head.append(style);
-  const stopWorkspaceFocus = startWorkspaceFocus(router);
   // AppRoot brings its own router.
   const screen = await render(<AppRoot router={router} />, { router: false });
   return {
     ...screen,
     router,
     async [Symbol.asyncDispose]() {
-      stopWorkspaceFocus();
       style.remove();
       await screen[Symbol.asyncDispose]();
+      // The page keeps its window over the tests of a file, and a window keeps the chats it had open.
+      useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {} });
     },
   };
 }

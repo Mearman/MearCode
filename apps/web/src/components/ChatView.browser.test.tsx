@@ -93,12 +93,7 @@ import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestA
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import { closeChat, goToNextChat, openChatBeside, toggleChatMaximized } from "~/chatPanes";
 import { useTerminalUiStateStore } from "~/terminalUiStateStore";
-import {
-  mainWorkspaceWindowId,
-  readWindowLayout,
-  saveWindowLayout,
-  useWorkspaceLayoutStore,
-} from "~/workspaceLayoutStore";
+import { mainWorkspaceWindowId, readWindowLayout, saveWindowLayout } from "~/workspaceLayoutStore";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
@@ -119,6 +114,7 @@ import {
   type FakeThread,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
+import { startWorkspaceFocus } from "~/lib/workspaceFocus";
 import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
 import { act, fakeTimers, stubGlobal } from "../../test/render";
 
@@ -1985,10 +1981,13 @@ const composersByThread = () =>
 
 it("opens a thread in a split pane, and types and shortcuts go to the pane the user is in", async () => {
   const [alpha, beta] = [threadWithHistory("alpha", 1), threadWithHistory("beta", 1)];
-  using _environment = installFakeEnvironment([alpha, beta]);
-  useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {} });
+  using _environment = installFakeEnvironment([alpha, beta], { acceptCommands: true });
   await page.viewport(1400, 900);
-  await using app = await openApp(`/${ENVIRONMENT_ID}/${alpha.id}`);
+  using focus = new DisposableStack();
+  // As the app does on the page. It moves focus by itself, so only this test, which is about focus, has it.
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${alpha.id}`, (router) =>
+    focus.defer(startWorkspaceFocus(router)),
+  );
   const path = () => app.router.state.location.pathname;
   const composer = (thread: FakeThread) => composersByThread().get(thread.title)!;
   await expect.element(page.getByText("Answer 0 for alpha.")).toBeVisible();
@@ -1996,10 +1995,13 @@ it("opens a thread in a split pane, and types and shortcuts go to the pane the u
   await userEvent.type(alphaComposer, "for alpha");
 
   await userEvent.keyboard("{ControlOrMeta>}k{/ControlOrMeta}");
+  const palette = page.getByTestId("command-palette");
+  await expect.element(palette.getByRole("combobox")).toHaveFocus();
   await userEvent.keyboard("split right");
-  await page.getByText("Split right…").click();
+  await palette.getByText("Split right…").click();
+  await expect.element(palette.getByRole("combobox")).toHaveFocus();
   await userEvent.keyboard("beta");
-  await page.getByTestId("command-palette").getByText("Thread beta").click();
+  await palette.getByText("Thread beta").click();
   await expect.element(page.getByText("Answer 0 for beta.")).toBeVisible();
   await vi.waitFor(() => expect(document.activeElement).toBe(composer(beta)));
   expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`);
@@ -2020,6 +2022,7 @@ it("opens a thread in a split pane, and types and shortcuts go to the pane the u
   await page.getByText("Answer 0 for alpha.").click();
   await userEvent.keyboard("!");
   await vi.waitFor(() => expect(alphaComposer.textContent).toBe("for alpha!"));
+  await vi.waitFor(() => expect(document.activeElement).toBe(alphaComposer));
   expect(composer(beta).textContent).toBe("for beta");
 
   // F6 goes through one chat after the other, and the link goes along.
@@ -2087,16 +2090,12 @@ it("drops a sidebar thread at a pane's edge, attaches each pane's terminal once,
       snapshot: { ...terminal(threadId), history: "$ ", sequence: 1 },
     });
   });
-  useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {} });
   for (const { id } of [alpha, beta]) {
     useTerminalUiStateStore.getState().setTerminalOpen(scopeThreadRef(ENVIRONMENT_ID, id), true);
   }
   await page.viewport(1400, 900);
   // Where a thread drops depends on where the panes are.
-  const style = document.createElement("style");
-  style.textContent = appCss;
-  document.head.append(style);
-  using _style = { [Symbol.dispose]: () => style.remove() };
+  using _style = appStyle();
   await using app = await openApp(`/${ENVIRONMENT_ID}/${alpha.id}`);
   const path = () => app.router.state.location.pathname;
   await expect.element(page.getByText("Answer 0 for alpha.")).toBeVisible();
@@ -2154,15 +2153,22 @@ it("drops a sidebar thread at a pane's edge, attaches each pane's terminal once,
   await act(() => openChatBeside(scopeThreadRef(ENVIRONMENT_ID, alpha.id), "right"));
   await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`));
   const betaPane = composersByThread().get("Thread beta")!.closest("[data-chat-column]")!;
-  await page
+  const fork = page
     .elementLocator(betaPane)
     .getByRole("button", { name: "Fork from this response" })
-    .click();
-  await vi.waitFor(() =>
-    expect([...composersByThread().keys()]).toEqual([
-      expect.stringContaining("fork"),
-      "Thread alpha",
-    ]),
+    .element();
+  // The press ends and clicks before the link has followed the user to the pane.
+  await act(() => {
+    for (const type of ["pointerdown", "pointerup", "click"])
+      fork.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1 }));
+  });
+  await vi.waitFor(
+    () =>
+      expect([...composersByThread().keys()]).toEqual([
+        expect.stringContaining("fork"),
+        "Thread alpha",
+      ]),
+    { timeout: 5_000 },
   );
 });
 
@@ -2183,7 +2189,6 @@ it("starts a new thread in its pane while the user is in another", async () => {
     launched.resolve();
     return Effect.never;
   });
-  useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {} });
   await page.viewport(1400, 900);
   await using app = await openApp(`/draft/${draftId}`);
   const path = () => app.router.state.location.pathname;
