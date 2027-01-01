@@ -1,7 +1,11 @@
 import "~/index.css";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { stepChatPane } from "@t3tools/client-runtime/workspace-layout";
+import {
+  splitChatPane,
+  stepChatPane,
+  workspaceTabId,
+} from "@t3tools/client-runtime/workspace-layout";
 import { tabPanes } from "@t3tools/client-runtime/workspace-tabs";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { FILL_PREVIEW_VIEWPORT } from "@t3tools/contracts/preview";
@@ -38,6 +42,7 @@ import { useTerminalUiStateStore } from "~/terminalUiStateStore";
 import {
   mainWorkspaceWindowId,
   readWindowLayout,
+  saveWindowLayout,
   useWorkspaceLayoutStore,
 } from "~/workspaceLayoutStore";
 import { usePaneContents, usePaneTabs } from "~/workspaceSurfaces";
@@ -140,6 +145,16 @@ function Tabs() {
       ))}
     </>
   );
+}
+
+/** Layouts of this test alone. The tabs of the next one would open where this one leaves them. */
+function ownLayouts(): DisposableStack {
+  const reset = () =>
+    useWorkspaceLayoutStore.setState({ layouts: {}, threads: {}, windows: {}, focus: {} });
+  reset();
+  const stack = new DisposableStack();
+  stack.defer(reset);
+  return stack;
 }
 
 /** A window on a thread whose panel has a browser page and a terminal, over the page's own layer. */
@@ -315,6 +330,7 @@ it("keeps the panel closed for a tab in another pane, and closes it with its las
 });
 
 it("folds panes into the panel in a small window, and back once they fit without it", async () => {
+  using _layouts = ownLayouts();
   await using app = await openWindow();
   await move(BROWSER, toEdge("right"));
   await move(TERMINAL, toEdge("left"));
@@ -328,6 +344,41 @@ it("folds panes into the panel in a small window, and back once they fit without
   // The panes need more than the panel leaves them here.
   app.container.style.width = "1000px";
   await vi.waitFor(() => expect([panes(), isOpen()]).toEqual([beside, false]));
+});
+
+it("keeps the panes of a chat in the panel while another chat's empty panel takes their room", async () => {
+  using _layouts = ownLayouts();
+  await using app = await openWindow();
+  await move(BROWSER, toEdge("right"));
+  await move(TERMINAL, toEdge("left"));
+  const windowId = mainWorkspaceWindowId();
+  const other = scopeThreadRef(threadRef.environmentId, ThreadId.make("other"));
+  const split = splitChatPane(readWindowLayout(windowId)!, "chat", "right", other)!;
+  await act(() => {
+    useRightPanelStore.getState().show(other);
+    const leaving = workspaceTabId(threadRef);
+    saveWindowLayout(windowId, split.layout, { paneId: split.paneId, leaving });
+  });
+  const isFolded = () => useWorkspaceLayoutStore.getState().withoutTabPanes[windowId] === true;
+  app.container.style.width = "800px";
+  await vi.waitFor(() => expect(isFolded()).toBe(true));
+  const unfoldedAt: string[] = [];
+  using changes = new DisposableStack();
+  changes.defer(
+    useWorkspaceLayoutStore.subscribe(() => {
+      if (!isFolded()) unfoldedAt.push(app.container.style.width);
+    }),
+  );
+  // Enough for every pane only without the panel, which is open for the chat the user is in.
+  app.container.style.width = "1300px";
+  await new Promise<void>((resolve) => {
+    const observer = changes.adopt(new ResizeObserver(() => resolve()), (it) => it.disconnect());
+    observer.observe(app.container);
+  });
+  app.container.style.width = "1900px";
+  await vi.waitFor(() => expect(isFolded()).toBe(false));
+  expect(unfoldedAt[0]).toBe("1900px");
+  expect(useRightPanelStore.getState().byThreadKey["machine:other"]?.isOpen).toBe(true);
 });
 
 it("keeps showing a tab in the drawer when a terminal opens there before the window saved its layout", async () => {
