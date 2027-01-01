@@ -68,15 +68,26 @@ those inputs.
 
 ## Window panes
 
-[WorkspaceWindow](../../apps/web/src/components/workspace/WorkspaceWindow.tsx) draws a window's chat,
-panel and terminal drawer through the `Workspace` of react-resizable-panels. The window's layout,
-which [`showPageInLayout`](../../packages/client-runtime/src/workspaceLayout.ts) derives from the
-thread's panel and drawer, says which panes there are and which tabs are in them. Mobile draws its
-columns from the same model.
+[WorkspaceWindow](../../apps/web/src/components/workspace/WorkspaceWindow.tsx) draws a window's chats,
+panel, terminal drawer and panes of tabs through the `Workspace` of react-resizable-panels. The
+window's layout says which panes there are and which tabs are in them. Mobile draws its columns from
+the same model.
 
-- Content goes into elements the window owns (`WorkspacePane`, `WorkspaceTab`), and the Workspace
-  places those. Key a tab's content by its tab id and keep it under one parent, or a move mounts it
-  again. It unmounts when the panel closes, since the panel draws it.
+A thread's stores say which tabs are open: `rightPanelStore` those of the panel, and
+`terminalUiStateStore` the drawer's terminals. Moving a tab changes only the layout, never which store
+has it, so closing, splitting and following the server's terminals go on as they were.
+
+- [`workspaceTabs.ts`](../../packages/client-runtime/src/workspaceTabs.ts) has the moves as functions
+  from layout to layout, and [`threadTabs.ts`](../../apps/web/src/threadTabs.ts) is how the user and the
+  stores make them. Ask it where a tab is. `isOpen` is about the panel, and a tab in another pane is
+  on screen without it.
+- A pane of tabs has the tabs of one chat, and is there while the chat is. Only chats and panes of
+  tabs are split. The panel and the drawer hold the tabs of every chat on screen, and show the
+  focused chat's.
+- [`showPageInLayout`](../../packages/client-runtime/src/workspaceLayout.ts) puts a tab it does not know
+  in the panel or the drawer. Where a thread's tabs were is kept by thread, for when it opens again.
+- Draw a tab's content with `WorkspaceTab` in the one list of its chat, outside the panes, and say
+  only which place it is in. Drawn inside a pane it would mount again with each move.
 - The panes are always there, empty or not. React or the library moving the chat to another place in
   the page costs Safari its scroll positions, its focus and the pages of its frames.
 - `closest()`, CSS inheritance and `inert` follow the page. React events and contexts follow the

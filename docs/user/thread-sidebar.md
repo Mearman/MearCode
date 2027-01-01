@@ -51,6 +51,21 @@ A window opens with the panes it had. A thread is in one place at a time, so its
 
 On mobile, choose **Split right**, **Split down** or **Open another chat** from a thread's menu. A tablet shows two chats, and the **Open chats** menu in the title bar switches between them. A phone shows one at a time.
 
+## Arrange a thread's tabs
+
+What you open beside a thread is a tab: its diff, files, browser, device, pull requests, issues, side chats and terminals. Tabs open in the right panel and terminals in the drawer below the chat, and any of them can go to another place.
+
+- **Drag** a tab along its strip to reorder it, into another strip, or to an edge of the chat for a pane of its own. Drop it in the middle of the chat to put it next to the chat's own tab. `Shift`-click selects several to move together, and `Esc` cancels.
+- **From the menu**: Right-click a tab, or press `Shift+F10` on it, and choose **Move tab**. The command palette has the same moves for the tab you were in last, and you can give them [shortcuts](./keybindings.md).
+- **New tabs** open beside the tab you are in, with the `+` of its strip or `mod+t`. What you open from the chat goes to the panel.
+- **Close** the part of the window you are in with `mod+w` on desktop: a terminal, a tab, a chat's pane, or the window of a popped-out thread. The main window stays open.
+- **Reopen** the last closed tab where it was with `mod+shift+t`. A terminal comes back as a new shell in the same folder, without its history.
+- **Maximize** a pane of tabs with the button at the end of its strip. **Put all tabs back**, in the menu and the palette, undoes every move.
+
+The panel and drawer buttons show and hide those two, and leave tabs in other places alone. Each thread remembers its arrangement. A window too narrow for its panes shows all their tabs in the panel until there is room again.
+
+On mobile, files, Git and agents open in one panel. **Open panels** in the thread's menu, or in the title bar, goes between the open ones, changes their order, and closes and reopens them. The command palette can do so too. Which panels are open is kept until you quit the app.
+
 ## Settle, snooze, and archive
 
 Use the thread menu. On web and desktop, `mod+z` undoes a change while the notice is visible.
