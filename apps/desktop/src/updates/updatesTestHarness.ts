@@ -214,7 +214,9 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     isPackaged: true,
     resourcesPath: "/missing/resources",
     runningUnderArm64Translation: false,
-    ...(options.macSelfUpdateOff === undefined ? {} : { macSelfUpdateOff: options.macSelfUpdateOff }),
+    ...(options.macSelfUpdateOff === undefined
+      ? {}
+      : { macSelfUpdateOff: options.macSelfUpdateOff }),
   }).pipe(
     Layer.provide(
       Layer.mergeAll(

@@ -256,7 +256,8 @@ const make = Effect.fn("desktop.environment.make")(function* (
     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
       isDevelopment ? "com.t3tools.t3code.dev" : BUILD_APP_ID,
     ),
-    cannotSelfUpdate: input.platform === "darwin" && (input.macSelfUpdateOff ?? BUILD_MAC_SELF_UPDATE_OFF),
+    cannotSelfUpdate:
+      input.platform === "darwin" && (input.macSelfUpdateOff ?? BUILD_MAC_SELF_UPDATE_OFF),
     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,
     desktopLauncherPath: config.desktopLauncherPath,
