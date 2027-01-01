@@ -19,6 +19,10 @@ describe.runIf(NodeFS.existsSync("/proc/self/task"))("stopChildProcessesBeforeEx
     const spawnTitled = async (title: string) => {
       const child = NodeChildProcess.spawn("sleep", ["60"], { argv0: title, stdio: "ignore" });
       await new Promise((resolve) => child.once("spawn", resolve));
+      // Node reports the spawn before Linux shows the new argv, and a zygote is known by its argv.
+      while (!NodeFS.readFileSync(`/proc/${child.pid}/cmdline`, "utf8").includes(title)) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
       return child;
     };
     // Chromium rewrites a zygote's argv into one space-separated title.
