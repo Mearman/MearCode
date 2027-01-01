@@ -57,6 +57,7 @@ import {
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
+import { isChatShown } from "../chatPanes";
 import { isThreadPoppedOut, isThreadPopoutFocused, revealThreadPopout } from "../threadPopoutStore";
 import { toastManager } from "./ui/toast";
 import { hasUnseenPermissionDenial } from "@t3tools/client-runtime/state/thread-settled";
@@ -169,6 +170,10 @@ export function startThreadNotifications(
   /** Whether the main window shows the thread: on its own route, or a side chat as the open panel tab. */
   const isOnScreen = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
     const active = activeThread();
+    // The link of a split window names one of its chats.
+    if (active.threadId !== undefined && isChatShown({ environmentId, threadId: thread.id })) {
+      return true;
+    }
     if (active.environmentId !== environmentId || active.threadId === undefined) return false;
     if (active.threadId === thread.id) return true;
     return thread.lineage.sideChat === true && activePanelThreadId() === thread.id;

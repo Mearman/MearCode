@@ -1,4 +1,5 @@
 import {
+  type ChatFocus,
   decodeWorkspaceLayout,
   type WorkspaceLayout,
 } from "@t3tools/client-runtime/workspace-layout";
@@ -19,8 +20,17 @@ interface SavedWindow {
 interface WorkspaceLayoutStoreState {
   /** The layouts of the windows this page draws: its own, and in the desktop app its pop-outs. */
   readonly layouts: Readonly<Record<string, WorkspaceLayout>>;
+  /** The chat pane the user is in, in each of those windows. */
+  readonly focus: Readonly<Record<string, WindowChatFocus>>;
+  /** The tab ids of the chats on screen, of each window that shows its chats now. */
+  readonly shownChats: Readonly<Record<string, ReadonlyArray<string>>>;
   /** Every window's last layout, also of windows other pages draw. */
   readonly windows: Record<string, SavedWindow>;
+}
+
+interface WindowChatFocus extends ChatFocus {
+  /** The chat is newly opened, so Back returns to the one before. */
+  readonly opened?: boolean | undefined;
 }
 
 /** Browser windows never say that they closed for good, so the ones used longest ago are forgotten. */
@@ -30,12 +40,20 @@ const storage = createTabMergedStorage();
 
 /** How each window arranges its tabs. A window reads its own layout back when it opens again. */
 export const useWorkspaceLayoutStore = create<WorkspaceLayoutStoreState>()(
-  persist((): WorkspaceLayoutStoreState => ({ layouts: {}, windows: {} }), {
-    name: "t3code:workspace-layouts:v1",
-    version: 1,
-    storage,
-    partialize: ({ windows }) => ({ windows }),
-  }),
+  persist(
+    (): WorkspaceLayoutStoreState => ({
+      layouts: {},
+      focus: {},
+      shownChats: {},
+      windows: {},
+    }),
+    {
+      name: "t3code:workspace-layouts:v1",
+      version: 1,
+      storage,
+      partialize: ({ windows }) => ({ windows }),
+    },
+  ),
 );
 
 export function readWindowLayout(windowId: string): WorkspaceLayout | undefined {
@@ -45,18 +63,44 @@ export function readWindowLayout(windowId: string): WorkspaceLayout | undefined 
   );
 }
 
-export function saveWindowLayout(windowId: string, layout: WorkspaceLayout): void {
-  if (useWorkspaceLayoutStore.getState().layouts[windowId] === layout) return;
+/** `focus` moves the user in the same step, since a closed pane cannot keep them for a moment. */
+export function saveWindowLayout(
+  windowId: string,
+  layout: WorkspaceLayout,
+  focus?: WindowChatFocus,
+): void {
+  if (useWorkspaceLayoutStore.getState().layouts[windowId] === layout) {
+    if (focus !== undefined) saveChatFocus(windowId, focus);
+    return;
+  }
   // Another page may have forgotten this window since this page last saved it.
   storage.claim(windowId, "windows");
-  useWorkspaceLayoutStore.setState(({ layouts, windows }) => ({
+  useWorkspaceLayoutStore.setState(({ focus: focuses, layouts, windows }) => ({
     layouts: { ...layouts, [windowId]: layout },
+    ...(focus === undefined ? {} : { focus: { ...focuses, [windowId]: focus } }),
     windows: Object.fromEntries(
       Object.entries({ ...windows, [windowId]: { layout, savedAt: Date.now() } })
         .toSorted(([, left], [, right]) => right.savedAt - left.savedAt)
         .slice(0, MAX_SAVED_WINDOWS),
     ),
   }));
+}
+
+export function saveChatFocus(windowId: string, focus: WindowChatFocus): void {
+  const last = useWorkspaceLayoutStore.getState().focus[windowId];
+  if (last?.paneId === focus.paneId && last.leaving === focus.leaving) return;
+  useWorkspaceLayoutStore.setState((state) => ({ focus: { ...state.focus, [windowId]: focus } }));
+}
+
+/** Says which chats a window shows, until the returned function is called. */
+export function publishShownChats(windowId: string, tabIds: ReadonlyArray<string>): () => void {
+  useWorkspaceLayoutStore.setState(({ shownChats }) => ({
+    shownChats: { ...shownChats, [windowId]: tabIds },
+  }));
+  return () =>
+    useWorkspaceLayoutStore.setState(({ shownChats: { [windowId]: _, ...shownChats } }) => ({
+      shownChats,
+    }));
 }
 
 const WINDOW_ID_KEY = "t3code:workspace-window-id";

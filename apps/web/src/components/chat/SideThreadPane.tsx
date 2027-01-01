@@ -46,8 +46,13 @@ import {
   isThreadRouteSnapshotAuthoritative,
   resolveThreadRouteRenderState,
 } from "../../threadRoutes";
-import { useOpenThreadFamily, useThreadLoadFailure } from "../ThreadRouteView";
+import {
+  ThreadInOtherPaneState,
+  useOpenThreadFamily,
+  useThreadLoadFailure,
+} from "../ThreadRouteView";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useIsChatShown } from "../../chatPanes";
 import { useThreadPopout } from "../../threadPopoutStore";
 import { textDirection } from "../../textDirection";
 import ChatView from "../ChatView";
@@ -159,10 +164,13 @@ export default function SideThreadPane(props: {
   const m = useMessages();
   const threadRef = scopeThreadRef(parentRef.environmentId, threadId);
   const poppedOut = useThreadPopout(threadRef) !== undefined;
+  // A pane of the main window shows it as its own chat.
+  const inOtherPane = useIsChatShown(threadRef);
+  const shownElsewhere = poppedOut || inOtherPane;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the parent panel as host in the panel store, and closes this side chat's find with its pane
   useEffect(() => {
-    // A popped-out thread is not shown here, so its panel actions stay its own.
-    if (poppedOut) return;
+    // A thread shown elsewhere is not shown here, so its panel actions stay its own.
+    if (shownElsewhere) return;
     const ref = scopeThreadRef(parentRef.environmentId, threadId);
     const unhost = hostRightPanel(ref, parentRef);
     return () => {
@@ -172,7 +180,7 @@ export default function SideThreadPane(props: {
         if (rightPanelHostRef(ref) === ref) closeThreadFindIn(scopedThreadKey(ref), view);
       });
     };
-  }, [parentRef, poppedOut, threadId, view]);
+  }, [parentRef, shownElsewhere, threadId, view]);
   const shell = useQuietThreadShell(threadRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
     useEnvironmentShellStatus(parentRef.environmentId),
@@ -506,6 +514,8 @@ export default function SideThreadPane(props: {
       ) : (renderState === "loading" || renderState === "failed") &&
         thread === null ? null : poppedOut ? (
         <PoppedOutThreadState threadRef={threadRef} />
+      ) : inOtherPane ? (
+        <ThreadInOtherPaneState threadRef={threadRef} />
       ) : (
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>

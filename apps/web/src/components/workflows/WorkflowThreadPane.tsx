@@ -12,11 +12,12 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { threadFamilies } from "../../state/threads";
 import { linkedThreadRouteParams, linkedThreadSurface } from "../../linkedThreadSurface";
+import { useIsChatShown } from "../../chatPanes";
 import { useThreadPopout } from "../../threadPopoutStore";
 import { buildThreadRouteParams, isThreadRouteSnapshotAuthoritative } from "../../threadRoutes";
 import ChatView from "../ChatView";
 import { PoppedOutThreadState } from "../ThreadPopoutHost";
-import { useOpenThreadFamily } from "../ThreadRouteView";
+import { ThreadInOtherPaneState, useOpenThreadFamily } from "../ThreadRouteView";
 import { BackgroundThreadContext } from "../chat/backgroundThread";
 import { LinkedThread } from "../chat/LinkedThreadPane";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
@@ -75,6 +76,8 @@ function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: Scoped
     missing ? threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId) : null,
   );
   const poppedOut = useThreadPopout(threadRef) !== undefined;
+  const inOtherPane = useIsChatShown(threadRef);
+  const shownElsewhere = poppedOut || inOtherPane;
   const openFull = () => openThreadPage(threadRef);
   // The diff panel and the terminal drawer belong to the full thread view, so both lead there.
   const panel: SideChatParentPanel = {
@@ -88,10 +91,11 @@ function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: Scoped
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this thread's page with the panel store while the run shows the thread
   useEffect(() => {
     // A popped-out thread shows its own panel.
-    if (poppedOut) return;
+    if (shownElsewhere) return;
     return showPanelOnPage({ environmentId, threadId }, () => showPanel());
-  }, [environmentId, poppedOut, threadId]);
+  }, [environmentId, shownElsewhere, threadId]);
   if (poppedOut) return <PoppedOutThreadState threadRef={threadRef} />;
+  if (inOtherPane) return <ThreadInOtherPaneState threadRef={threadRef} />;
   return shell === null ? (
     <p className="p-3 text-xs text-muted-foreground" role="status">
       {family.error ??

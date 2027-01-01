@@ -1,6 +1,9 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { PaneEdge } from "@t3tools/client-runtime/workspace-layout";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type RefObject, useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
+import { chatDropEdge, openChatBeside, openChatInPane } from "../../chatPanes";
 import type { ThreadContextDropRef } from "./threadContextDrop.logic";
 
 export const THREAD_CONTEXT_DROP_EVENT = "t3-thread-context-drop";
@@ -40,6 +43,19 @@ export interface ThreadContextDragGhost {
   readonly y: number;
   readonly title: string;
   readonly count: number;
+  /** Where the thread would open, if it is let go here. */
+  readonly pane: PaneDrop | null;
+}
+
+interface PaneDrop {
+  readonly paneId: string;
+  readonly edge: PaneEdge | "center";
+  readonly rect: {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  };
 }
 
 let ghost: ThreadContextDragGhost | null = null;
@@ -72,22 +88,56 @@ function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
   );
 }
 
+/** A composer takes threads as context. The rest of a chat opens one thread at its nearest edge. */
+function findPaneDrop(point: { x: number; y: number }, count: number): PaneDrop | null {
+  if (count !== 1 || findDropTarget(point) !== null) return null;
+  const pane = document
+    .elementFromPoint(point.x, point.y)
+    ?.closest("[data-chat-pane]")
+    ?.closest<HTMLElement>("[data-tabset-id]");
+  const paneId = pane?.dataset["tabsetId"];
+  if (!pane || paneId === undefined) return null;
+  const rect = pane.getBoundingClientRect();
+  const edge = chatDropEdge(point, rect);
+  const { left, top, width, height } = rect;
+  const halves = {
+    left: { left, top, width: width / 2, height },
+    right: { left: left + width / 2, top, width: width / 2, height },
+    top: { left, top, width, height: height / 2 },
+    bottom: { left, top: top + height / 2, width, height: height / 2 },
+    center: { left, top, width, height },
+  };
+  return { paneId, edge, rect: halves[edge] };
+}
+
+// A page in a frame would take the pointer, and the drop with it.
+const markDragging = (dragging: boolean) =>
+  document.documentElement.toggleAttribute("data-workspace-tab-drag", dragging);
+
 export function moveThreadContextDrag(
   point: { x: number; y: number },
   label: { title: string; count: number },
+  opensPanes = true,
 ) {
+  markDragging(true);
   const target = findDropTarget(point);
   if (target !== overTarget) {
     overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
     target?.setAttribute(DROP_OVER_ATTRIBUTE, "true");
     overTarget = target;
   }
-  setGhost({ x: point.x, y: point.y, ...label });
+  setGhost({
+    x: point.x,
+    y: point.y,
+    ...label,
+    pane: opensPanes ? findPaneDrop(point, label.count) : null,
+  });
 }
 
 export function endThreadContextDrag() {
   overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
   overTarget = null;
+  markDragging(false);
   setGhost(null);
 }
 
@@ -96,6 +146,14 @@ export function dropThreadContext(
   threads: ReadonlyArray<ThreadContextDropRef>,
 ): boolean {
   const target = findDropTarget(point);
+  const pane = findPaneDrop(point, threads.length);
+  const [thread] = threads;
+  if (pane !== null && thread !== undefined) {
+    const threadRef = scopeThreadRef(thread.environmentId, thread.threadId);
+    if (pane.edge === "center") openChatInPane(threadRef, pane.paneId);
+    else openChatBeside(threadRef, pane.edge, pane.paneId);
+    return true;
+  }
   if (!target || threads.length === 0) return false;
   target.dispatchEvent(new CustomEvent(THREAD_CONTEXT_DROP_EVENT, { detail: threads }));
   return true;

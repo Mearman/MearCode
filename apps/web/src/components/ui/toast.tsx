@@ -35,6 +35,7 @@ import {
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
+import { useShownChats } from "~/chatPanes";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 import { useWorkingThreadPopout } from "~/threadPopoutStore";
 import { PortalContainerContext } from "./portal-container";
@@ -653,11 +654,16 @@ function Toasts({ position }: { position: ToastPosition }) {
   // Toasts show in the window the user is working in, for the thread that window shows.
   const workingPopout = useWorkingThreadPopout();
   const routeThreadRef = useActiveThreadRefFromRoute();
-  const activeThreadRef = workingPopout?.threadRef ?? routeThreadRef;
+  const mainThreads = useShownChats();
+  const shownThreads = workingPopout
+    ? [workingPopout.threadRef]
+    : routeThreadRef
+      ? [routeThreadRef, ...mainThreads]
+      : [];
   const gt = useGT();
   const isTop = position.startsWith("top");
   const visibleToasts = toasts.filter((toast) =>
-    shouldRenderThreadScopedToast(toast.data, activeThreadRef),
+    shouldRenderThreadScopedToast(toast.data, shownThreads),
   );
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
 
@@ -816,12 +822,17 @@ function AnchoredToasts() {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const workingPopout = useWorkingThreadPopout();
   const routeThreadRef = useActiveThreadRefFromRoute();
-  const activeThreadRef = workingPopout?.threadRef ?? routeThreadRef;
+  const mainThreads = useShownChats();
+  const shownThreads = workingPopout
+    ? [workingPopout.threadRef]
+    : routeThreadRef
+      ? [routeThreadRef, ...mainThreads]
+      : [];
   const gt = useGT();
   const targetDocument = workingPopout?.window.document ?? document;
   const visibleToasts = toasts.filter(
     (toast) =>
-      shouldRenderThreadScopedToast(toast.data, activeThreadRef) &&
+      shouldRenderThreadScopedToast(toast.data, shownThreads) &&
       toast.positionerProps?.anchor?.ownerDocument === targetDocument,
   );
 

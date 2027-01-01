@@ -323,7 +323,8 @@ const homePane = (id: string): WorkspaceTabset => ({
   keepWhenEmpty: true,
 });
 
-const CHAT_COLUMN = "chat-column";
+/** The split of the chats above the drawer. */
+export const CHAT_COLUMN = "chat-column";
 
 /** The chat above the terminal drawer, and the panel beside both. */
 const ONE_PAGE_LAYOUT: WorkspaceLayout = {
@@ -772,22 +773,52 @@ export const maximizedChatPane = (layout: WorkspaceLayout): string | undefined =
   return chats.length > 1 ? chats.find(({ id }) => id === layout.maximizedTabsetId)?.id : undefined;
 };
 
-/** Sets what shares of their split some of its children have, in percent of the whole split. */
-export function resizeSplit(
+/**
+ * Moves the line between two neighbours in a split. `share` is how much of the room they have
+ * together goes to the first, from 0 to 1.
+ */
+export function moveDivider(
   layout: WorkspaceLayout,
   splitId: string,
-  sizes: Readonly<Record<string, number>>,
+  firstIndex: number,
+  share: number,
 ): WorkspaceLayout {
-  const resize = (node: WorkspaceNode): WorkspaceNode =>
-    node.type === "tabset"
-      ? node
-      : {
-          ...node,
-          children: (node.id === splitId ? shares(node.children) : node.children).map((child) =>
-            resize(node.id === splitId ? { ...child, size: sizes[child.id] ?? child.size } : child),
-          ),
-        };
-  return tidyLayout({ ...layout, root: resize(layout.root) });
+  const move = (node: WorkspaceNode): WorkspaceNode => {
+    if (node.type === "tabset") return node;
+    if (node.id !== splitId) return { ...node, children: node.children.map(move) };
+    const children = shares(node.children);
+    const room = [children[firstIndex], children[firstIndex + 1]].reduce(
+      (total, child) => total + (typeof child?.size === "number" ? child.size : 0),
+      0,
+    );
+    return {
+      ...node,
+      children: children.map((child, index) =>
+        index === firstIndex
+          ? { ...child, size: room * share }
+          : index === firstIndex + 1
+            ? { ...child, size: room * (1 - share) }
+            : child,
+      ),
+    };
+  };
+  return tidyLayout({ ...layout, root: move(layout.root) });
+}
+
+/** The chats in the two upper corners, which make room for what the window draws over them there. */
+export function cornerChatPanes(layout: WorkspaceLayout): {
+  readonly left: string | undefined;
+  readonly right: string | undefined;
+} {
+  const corner = (node: WorkspaceNode | undefined, last: boolean): string | undefined =>
+    node === undefined || node.type === "tabset"
+      ? node?.id
+      : corner(
+          node.orientation === "horizontal" && last ? node.children.at(-1) : node.children[0],
+          last,
+        );
+  const area = chatAreaOf(layout);
+  return { left: corner(area, false), right: corner(area, true) };
 }
 
 /** The narrowest and lowest a chat can be and still show a message above its composer. */

@@ -1,5 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import { restoreFocusOnThreadEnter } from "../../lib/terminalFocus";
 import { canReturnFocusTo, requestWorkspaceFocus } from "../../lib/workspaceFocus";
@@ -8,15 +8,22 @@ import { canReturnFocusTo, requestWorkspaceFocus } from "../../lib/workspaceFocu
 export function useFocusComposerOnThreadOpen(
   threadRef: ScopedThreadRef | null,
   root: HTMLElement | null,
+  /** The thread's pane. Going to it by a click or a key has put focus where the user wants it. */
+  pane: HTMLElement | null,
   enabled: boolean,
   terminalOpen: boolean,
   focusComposer: () => void,
 ) {
+  const wasEnabled = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores DOM focus on thread entry and after the drawer opens or closes
   useEffect(() => {
+    const entersPane = enabled && !wasEnabled.current;
+    wasEnabled.current = enabled;
     if (!threadRef || !enabled || !root) return;
+    const { activeElement } = root.ownerDocument;
     return restoreFocusOnThreadEnter(threadRef, {
       root,
+      keepsFocus: entersPane && activeElement !== null && pane?.contains(activeElement) === true,
       focusComposer: (sideChatId) => {
         // Keep focus on a sidebar rename input or the draft project picker trigger.
         const active = root.ownerDocument.activeElement;
@@ -39,6 +46,7 @@ export function useFocusComposerOnThreadOpen(
   }, [
     threadRef,
     root,
+    pane,
     enabled,
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Drawer visibility changes also restore focus after explicit open/close actions.
     terminalOpen,

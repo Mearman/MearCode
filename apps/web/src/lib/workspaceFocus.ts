@@ -10,6 +10,8 @@ import {
 } from "./ownerWindow";
 
 const AREA_SELECTOR = "[data-workspace-area]";
+// A split window has each chat's areas once per chat. They answer to a name in the focused one only.
+const UNFOCUSED_CHAT_SELECTOR = '[data-chat-pane="unfocused"]';
 // Excludes non-modal notifications and non-dialog popups; recovery focuses only open dialogs.
 const DIALOG_SELECTOR =
   '[role="dialog"]:not([aria-modal="false"]), [role="alertdialog"]:not([aria-modal="false"]), [aria-modal="true"], dialog[open]';
@@ -230,7 +232,8 @@ export function createWorkspaceFocusController(doc: Document) {
   };
   const focus = (name: string, restore = true, selector?: string, keepScroll = false) => {
     const areas = Array.from(doc.querySelectorAll<HTMLElement>(AREA_SELECTOR)).filter(
-      isWorkspaceElementVisible,
+      (element) =>
+        element.closest(UNFOCUSED_CHAT_SELECTOR) === null && isWorkspaceElementVisible(element),
     );
     const area =
       name === "content"
@@ -299,9 +302,22 @@ export function createWorkspaceFocusController(doc: Document) {
       const outer = area.parentElement?.closest<HTMLElement>(AREA_SELECTOR);
       return outer ? place(outer) : order(area);
     };
+    // All of one chat's areas come before the next chat's, where a window without a split has its chat.
+    const chatPanes = Array.from(doc.querySelectorAll("[data-chat-pane]"));
+    const chatOf = (area: HTMLElement) => {
+      const pane = area.closest("[data-chat-pane]");
+      return pane === null ? -1 : chatPanes.indexOf(pane);
+    };
+    const byChat = (left: HTMLElement, right: HTMLElement) => {
+      const [leftChat, rightChat] = [chatOf(left), chatOf(right)];
+      return leftChat === -1 || rightChat === -1 ? 0 : leftChat - rightChat;
+    };
     const areas = Array.from((appModal ?? doc).querySelectorAll<HTMLElement>(AREA_SELECTOR))
       .filter(isWorkspaceElementVisible)
-      .sort((left, right) => place(left) - place(right) || order(left) - order(right));
+      .sort(
+        (left, right) =>
+          byChat(left, right) || place(left) - place(right) || order(left) - order(right),
+      );
     if (areas.length === 0) return false;
     const activeArea = doc.activeElement?.closest<HTMLElement>(AREA_SELECTOR);
     const currentId = fromArea ?? activeArea?.dataset.workspaceArea ?? lastArea;
@@ -332,7 +348,10 @@ export function createWorkspaceFocusController(doc: Document) {
     const recoveryArea = areaName === "conversation" ? "composer" : areaName;
     // A side chat reuses the main chat's area names and control labels, so focus stays in its chat.
     const pane = lost.closest("[data-side-chat-pane]");
-    const inSameChat = (element: Element) => element.closest("[data-side-chat-pane]") === pane;
+    const chatPane = lost.closest("[data-chat-pane]");
+    const inSameChat = (element: Element) =>
+      element.closest("[data-side-chat-pane]") === pane &&
+      (chatPane === null || element.closest("[data-chat-pane]") === chatPane);
     const label = lost.getAttribute("aria-label");
     // Removal fires focusout while the row is still laid out, so its list and place are known.
     const list = scrollingAncestors(lost)[0];

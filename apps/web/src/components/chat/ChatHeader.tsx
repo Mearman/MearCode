@@ -25,6 +25,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
@@ -74,7 +75,10 @@ interface ChatHeaderProps {
   /** The threads above the origin, root first. */
   ancestors?: ReadonlyArray<{ readonly ref: ScopedThreadRef; readonly title: string }> | undefined;
   onOpenAncestor?: ((threadRef: ScopedThreadRef) => void) | undefined;
-  rightPanelOpen: boolean;
+  /** What the window draws over the header's end: its controls, or the panel's toggle alone. */
+  controlsRoom: "window" | "panel" | "none";
+  /** The buttons of the chat's pane, in a window that is split. */
+  paneControls?: ReactNode;
   /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
   onNewThreadInProject?: (() => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
@@ -105,7 +109,8 @@ export const ChatHeader = memo(function ChatHeader({
   originRef,
   ancestors,
   onOpenAncestor,
-  rightPanelOpen,
+  controlsRoom,
+  paneControls,
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
@@ -312,7 +317,8 @@ export const ChatHeader = memo(function ChatHeader({
       ref={breadcrumbContainerRef}
       className={cn(
         "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
-        rightPanelOpen ? "pr-10" : "pr-24",
+        controlsRoom === "panel" && "pr-10",
+        controlsRoom === "window" && "pr-24",
       )}
       onContextMenu={handleHeaderContextMenu}
     >
@@ -322,7 +328,7 @@ export const ChatHeader = memo(function ChatHeader({
       >
         {activeProject ? (
           <>
-            <WorkspaceBreadcrumbItem className="shrink">
+            <WorkspaceBreadcrumbItem className="shrink @max-md/split-chat-header:hidden">
               {onNewThreadInProject === undefined ? (
                 <SharedTooltipTrigger
                   render={
@@ -355,7 +361,7 @@ export const ChatHeader = memo(function ChatHeader({
                 </SharedTooltipTrigger>
               )}
             </WorkspaceBreadcrumbItem>
-            <WorkspaceBreadcrumbSeparator>
+            <WorkspaceBreadcrumbSeparator className="@max-md/split-chat-header:hidden">
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
             </WorkspaceBreadcrumbSeparator>
           </>
@@ -548,6 +554,7 @@ export const ChatHeader = memo(function ChatHeader({
         </div>
       ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {paneControls}
     </div>
   );
 });
