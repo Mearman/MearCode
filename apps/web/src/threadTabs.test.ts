@@ -42,10 +42,10 @@ it("opens a closed tab where it was, with its pane", () => {
   drawer().newTerminal(ref, "one");
   moveTabs(ref, [DIFF], { to: "edge", paneId: "chat", edge: "right" });
   const before = shape();
-  expect(before).toEqual(["panel: *files", "terminal: *terminal:one", "tabs:2: *diff"]);
+  expect(before).toEqual(["panel: *files", "terminal: *terminal:group-one", "tabs:2: *diff"]);
   enterPane(ref, undefined);
   panel().closeSurfaces(ref, ["diff"]);
-  expect(shape()).toEqual(["panel: *files", "terminal: *terminal:one"]);
+  expect(shape()).toEqual(["panel: *files", "terminal: *terminal:group-one"]);
   reopenInPlace(ref, () => panel().open(ref, "diff"));
   expect(shape()).toEqual(before);
 });
@@ -81,4 +81,35 @@ it("leaves the other panes as they are when a tab closes, and goes on in the sam
   panel().closeSurfaces(ref, ["subagents"]);
   expect(shape()).toEqual(["panel: files *pull-requests"]);
   expect(panel().byThreadKey["machine:tabs"]?.activeSurfaceId).toBe("pull-requests");
+});
+
+it("keeps a split apart from a later terminal that takes the name of its first one", () => {
+  drawer().newTerminal(ref, "term-1");
+  drawer().splitTerminal(ref, "term-2");
+  drawer().closeTerminal(ref, "term-1");
+  panel().openTerminal(ref, "term-1");
+  const terminals = () =>
+    panesOf(ref).flatMap(({ paneId, surfaces }) =>
+      surfaces.map((tab) => [paneId, tab.kind === "terminal" ? tab.terminalIds : tab.id]),
+    );
+  expect(terminals()).toEqual([
+    ["panel", ["term-1"]],
+    ["terminal", ["term-2"]],
+  ]);
+
+  panel().splitTerminal(ref, "terminal:term-1", "term-3");
+  panel().closeTerminal(ref, "terminal:term-1", "term-1");
+  drawer().newTerminal(ref, "term-1");
+  expect(terminals()).toEqual([
+    ["panel", ["term-3"]],
+    ["terminal", ["term-2"]],
+    ["terminal", ["term-1"]],
+  ]);
+  drawer().closeTerminal(ref, "term-1");
+  panel().openTerminal(ref, "term-1");
+  expect(terminals()).toEqual([
+    ["panel", ["term-3"]],
+    ["panel", ["term-1"]],
+    ["terminal", ["term-2"]],
+  ]);
 });

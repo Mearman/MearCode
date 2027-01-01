@@ -9,7 +9,7 @@ import type { ClosedView } from "../../closedViewStore";
 import { randomUUID } from "../../lib/utils";
 import { type RightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 import { readEnvironmentScope } from "../../state/session";
-import { useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { terminalGroupId, useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { panesOf, reopenInPlace } from "../../threadTabs";
 
 export type OpenTerminalMutation = (input: {
@@ -58,7 +58,9 @@ export async function reopenTerminals(
   const [first] = opened;
   if (first === undefined) return false;
   const rest = open.find(({ id }) => id === tabId);
-  const tab = rest ?? terminalTab(first.terminalId, first.terminalId);
+  const tab =
+    rest ??
+    terminalTab(inDrawer ? terminalGroupId(first.terminalId) : first.terminalId, first.terminalId);
   if (rest === undefined) {
     reopenInPlace(
       threadRef,
