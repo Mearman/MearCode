@@ -247,6 +247,8 @@ const browserTestProject = {
                 for (const type of ["dragEnter", "dragOver", "drop"] as const) {
                   await target.send("Input.dispatchDragEvent", { type, x: to.x, y: to.y, data });
                 }
+                // Chromium ignores the source's mouse until it hears that its drag is over.
+                await source.send("Input.dispatchDragEvent", { type: "dragCancel", x: 0, y: 0, data });
               };
               drop().then(resolve, reject);
             });

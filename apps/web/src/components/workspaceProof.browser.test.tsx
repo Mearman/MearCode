@@ -362,3 +362,18 @@ it("PROOF a stream renders as often as outside a Workspace, and not while hidden
     ),
   );
 });
+
+it.each(["auto", "none"] as const)("PROOF a drop on a frame is lost unless it ignores the pointer: %s", async (pointerEvents) => {
+  const workspaces = createWorkspaceTabs({ main: ["draft", "left"], popout: ["page"] });
+  await using stack = new AsyncDisposableStack();
+  stack.defer(closeAllThreadPopouts);
+  stack.use(await render(<><workspaces.WindowWorkspace id="main" /><ThreadPopoutHost /><workspaces.Tabs>{({ id }) =>
+    id === "page" ? <iframe title="page" srcDoc="page" style={{ width: "100%", height: "100%", pointerEvents }} /> : id
+  }</workspaces.Tabs></>));
+  const view = await openPopout(workspaces.WindowWorkspace);
+  const frame = await vi.waitUntil(() => view.document.querySelector("iframe"));
+  await vi.waitFor(() => expect(frame.contentDocument?.body?.textContent).toBe("page"));
+  await dragTab("draft", window, view);
+  const moved = await vi.waitUntil(() => workspaces.tabIds("popout").includes("draft"), 500).catch(() => false);
+  expect(moved).toBe(pointerEvents === "none");
+});
