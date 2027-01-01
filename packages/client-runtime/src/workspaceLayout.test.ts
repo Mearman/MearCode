@@ -244,6 +244,10 @@ describe("showThreadInLayout", () => {
       panel: { kinds: ["diff"], selected: "diff" },
       "split-off": { kinds: ["terminal"], selected: "terminal" },
     });
+    // The moved tab is the selected one of its pane, whatever the panel has selected.
+    expect(panes(showThreadInLayout(layout, shown()))).toMatchObject({
+      panel: { selected: "diff" },
+    });
     const closed = showThreadInLayout(
       layout,
       shown({ panel: { surfaces: [diff], selected: diff, open: true } }),

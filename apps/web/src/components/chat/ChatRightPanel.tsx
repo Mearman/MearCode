@@ -56,6 +56,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     ...rest,
     surfaces: placed.surfaces,
     activeSurfaceId: placed.selected?.id ?? null,
+    drawsMovedTabs: placed.moved.length > 0,
   };
   const inlineSize = usePreviewPanelInlineSize({
     container: workspaceLayoutElement,

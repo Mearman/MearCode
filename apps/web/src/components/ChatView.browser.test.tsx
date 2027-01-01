@@ -87,6 +87,7 @@ import {
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
+import { mainWorkspaceWindowId, readWindowLayout, saveWindowLayout } from "~/workspaceLayoutStore";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
@@ -1872,6 +1873,76 @@ it("opening the right panel keeps the chat on screen", async () => {
     expect(document.querySelector("[data-active-tab='true']")).toHaveTextContent("Diff"),
   );
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+});
+
+it("gives a panel terminal a pane of its own from the window's layout, and another thread the chat's", async () => {
+  const thread = threadWithHistory("thread-panes", 1);
+  const other = threadWithHistory("thread-other", 1);
+  const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  using _environment = installFakeEnvironment([thread, other]);
+  const terminal = {
+    threadId: thread.id,
+    terminalId: "term-1",
+    cwd: "/repo",
+    worktreePath: null,
+    status: "running",
+    pid: 1,
+    exitCode: null,
+    exitSignal: null,
+    hasRunningSubprocess: false,
+    label: "Terminal 1",
+    updatedAt: "2026-03-17T19:12:28.000Z",
+  };
+  const live = (event: object) => Stream.concat(Stream.make(event), Stream.never);
+  using _metadata = answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
+    live({ type: "snapshot", terminals: [terminal], managerId: "manager" }),
+  );
+  const attach = vi.fn(() =>
+    live({ type: "snapshot", snapshot: { ...terminal, history: "$ ", sequence: 1 } }),
+  );
+  using _attach = answerRpc(WS_METHODS.terminalAttach, attach);
+  await page.viewport(1400, 900);
+  useRightPanelStore.getState().openTerminal(threadRef, "term-1");
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const canvas = await vi.waitFor(() => {
+    const found = document.querySelector('[data-terminal-owner="right-panel"] canvas');
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  const paneOf = (element: Element) =>
+    element.closest("[data-tabset]")?.getAttribute("data-tabset-id");
+  expect(paneOf(canvas)).toBe("panel");
+
+  const windowId = mainWorkspaceWindowId();
+  const layout = readWindowLayout(windowId)!;
+  const { root } = layout;
+  if (root.type !== "split") throw new Error("The window has no panes");
+  const tabs = root.children.flatMap((pane) => (pane.type === "tabset" ? pane.tabs : []));
+  act(() =>
+    saveWindowLayout(windowId, {
+      ...layout,
+      root: {
+        ...root,
+        children: [
+          ...root.children,
+          { type: "tabset", id: "beside", tabs, selectedId: tabs[0]!.id },
+        ],
+      },
+    }),
+  );
+  await vi.waitFor(() => expect(paneOf(canvas)).toBe("beside"));
+  expect(attach).toHaveBeenCalledOnce();
+
+  // The chat takes the next thread where it is: an element moved in Safari loses its scroll position.
+  const chat = document.querySelector('[data-workspace-content="chat"]')!;
+  const moves = new MutationObserver(() => {});
+  moves.observe(chat.parentElement!, { childList: true });
+  await act(() => app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` as never }));
+  await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
+  expect(moves.takeRecords().flatMap((record) => [...record.removedNodes])).not.toContain(chat);
+  moves.disconnect();
+  expect(paneOf(page.getByTestId("composer-editor").element())).toBe("chat");
+  expect(document.querySelector('[data-tabset-id="beside"]')).toBeNull();
 });
 
 it("leaves a deleted thread's link when the environment has no other threads", async () => {

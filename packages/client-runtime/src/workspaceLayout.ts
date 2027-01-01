@@ -366,18 +366,11 @@ export function showThreadInLayout(
       open.set(tab.id, tab);
       return [tab];
     });
-  const panes = new Map([
-    [WORKSPACE_PANES.chat as string, { tabs: tabsFor([undefined]), shown: undefined }],
+  const panes = new Map<string, { readonly tabs: WorkspaceTab[]; readonly shown?: ShownPane }>([
+    [WORKSPACE_PANES.chat, { tabs: tabsFor([undefined]) }],
     [WORKSPACE_PANES.panel, { tabs: tabsFor(panel.surfaces), shown: panel }],
     [WORKSPACE_PANES.terminal, { tabs: tabsFor(terminal.surfaces), shown: terminal }],
   ]);
-  const selectedIds = new Set(
-    [panel, terminal].flatMap(({ selected }) =>
-      selected === undefined
-        ? []
-        : [workspaceTabId({ environmentId, threadId, surface: selected })],
-    ),
-  );
 
   const isComplete =
     layout !== undefined &&
@@ -395,10 +388,13 @@ export function showThreadInLayout(
     const tabs =
       pane?.tabs.filter(({ id }) => !movedIds.has(id)) ??
       tabset.tabs.flatMap(({ id }) => open.get(id) ?? []);
+    const selected = pane?.shown?.selected;
+    const selectedId = selected && workspaceTabId({ environmentId, threadId, surface: selected });
     return {
       ...tabset,
       tabs,
-      selectedId: tabs.find(({ id }) => selectedIds.has(id))?.id ?? tabset.selectedId,
+      // A pane that tabs were moved to selects among them itself.
+      selectedId: tabs.some(({ id }) => id === selectedId) ? selectedId : tabset.selectedId,
       ...(pane?.shown ? { collapsed: pane.shown.open ? undefined : true } : {}),
     };
   };

@@ -1160,9 +1160,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     min-height: 0;
     overflow: visible !important;
   }
-  /* The panel and the terminal drawer are as large as they make themselves. The chat has the rest. */
-  [data-split] > [data-panel]:has(> div > [data-tabset-id="panel"]),
-  [data-split] > [data-panel]:has(> div > [data-tabset-id="terminal"]) {
+  /* Where nothing is split off, the panel is as wide and the terminal drawer as high as it makes
+     itself. The chat has the rest. */
+  [data-split-id="window"] > [data-panel]:has(> div > [data-tabset-id="panel"]),
+  [data-split-id="chat-column"] > [data-panel]:has(> div > [data-tabset-id="terminal"]) {
     flex: none !important;
   }
   [data-split] > [data-panel]:has([data-tabset-id="chat"]) {
