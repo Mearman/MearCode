@@ -715,6 +715,7 @@ export function ThreadScreen(props: {
   const inColumn = (title: string) => (canUseInspectorColumn ? title : undefined);
   const panelTabs = usePanelTabs({
     enabled: canUseInspector && split !== null,
+    isVisible: split?.isInspectorVisible === true,
     titles: {
       files: cwd === null ? undefined : m(msg({ context: "screen title, workspace files" })`Files`),
       git: m(msg({ context: "screen title" })`Git`),

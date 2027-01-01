@@ -21,6 +21,13 @@ export const panelTabsAtom = Atom.make<PanelTabs>(NO_PANEL_TABS).pipe(
   Atom.withLabel("panel-tabs"),
 );
 
+/** The panel on screen for a thread, which may not have the one shown last. */
+export const shownPanelTab = (
+  { open, active }: PanelTabs,
+  canShow: (key: string) => boolean,
+): string | undefined =>
+  active !== undefined && canShow(active) ? active : open.find((key) => canShow(key));
+
 /** Shows a panel, which takes a tab at the end unless it has one. */
 export function openPanelTab(tabs: PanelTabs, key: string): PanelTabs {
   if (tabs.open.includes(key)) return tabs.active === key ? tabs : { ...tabs, active: key };

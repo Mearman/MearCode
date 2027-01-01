@@ -8,6 +8,7 @@ import {
   type PanelTabs,
   panelTabsAtom,
   reopenPanelTab,
+  shownPanelTab,
 } from "@t3tools/client-runtime/panel-tabs";
 import { msg } from "gt-i18n";
 
@@ -15,10 +16,11 @@ import { useMessages } from "../../i18n/messages.ts";
 
 import { appAtomRegistry } from "../../state/registry.ts";
 import type { HeaderMenu, MenuItem } from "../../ui/NavigationBar.tsx";
-import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands.ts";
+import {
+  type HardwareKeyboardCommand,
+  useHardwareKeyboardCommand,
+} from "../keyboard/hardwareKeyboardCommands.ts";
 
-const PANEL_COMMANDS = ["nextPanel", "closePanel", "reopenPanel"] as const;
-const NO_COMMANDS: ReadonlyArray<never> = [];
 const PANEL_ICONS: Readonly<Record<string, string>> = {
   files: "folder",
   git: "arrow.triangle.branch",
@@ -45,6 +47,7 @@ export function usePanelTabs({
   onShow,
   onClosed,
   enabled,
+  isVisible,
 }: {
   /** The panels this thread can show, by key. */
   readonly titles: Readonly<Record<string, string | undefined>>;
@@ -52,21 +55,28 @@ export function usePanelTabs({
   /** Hears that the last panel closed. */
   readonly onClosed: () => void;
   readonly enabled: boolean;
+  /** A hidden panel has nothing to close. */
+  readonly isVisible: boolean;
 }): { readonly active: string | undefined; readonly menu: HeaderMenu | null } {
   const m = useMessages();
   const tabs = useAtomValue(panelTabsAtom);
   const canShow = (key: string) => titles[key] !== undefined;
   const open = tabs.open.filter(canShow);
-  const active = tabs.active !== undefined && canShow(tabs.active) ? tabs.active : open[0];
+  const active = shownPanelTab(tabs, canShow);
   const settle = (next: PanelTabs) => {
-    const shown = next.active !== undefined && canShow(next.active) ? next.active : undefined;
+    const shown = shownPanelTab(next, canShow);
     if (shown === undefined) onClosed();
     else if (shown !== active) onShow(shown);
   };
   const close = (key: string) => settle(update((last) => closePanelTab(last, key)));
   const reopen = () => settle(update((last) => reopenPanelTab(last, canShow)));
   const canReopen = tabs.closed.some(({ key }) => canShow(key));
-  useHardwareKeyboardCommand(enabled ? PANEL_COMMANDS : NO_COMMANDS, (command) => {
+  // Only what has something to do, so that the system keeps the other keys.
+  const commands: HardwareKeyboardCommand[] = [];
+  if (enabled && open.length > 1) commands.push("nextPanel");
+  if (enabled && isVisible && active !== undefined) commands.push("closePanel");
+  if (enabled && canReopen) commands.push("reopenPanel");
+  useHardwareKeyboardCommand(commands, (command) => {
     if (command === "reopenPanel") {
       if (!canReopen) return false;
       reopen();
@@ -88,7 +98,7 @@ export function usePanelTabs({
     selected: key === active,
     onPress: () => onShow(key),
   }));
-  if (active !== undefined) {
+  if (isVisible && active !== undefined) {
     items.push({
       id: "close-panel",
       title: m(msg`Close ${{ title: titles[active] ?? active }}`),
@@ -96,7 +106,7 @@ export function usePanelTabs({
       onPress: () => close(active),
     });
   }
-  if (active !== undefined && open.length > 1) {
+  if (isVisible && active !== undefined && open.length > 1) {
     items.push({
       id: "close-other-panels",
       title: m(msg("Close others")),

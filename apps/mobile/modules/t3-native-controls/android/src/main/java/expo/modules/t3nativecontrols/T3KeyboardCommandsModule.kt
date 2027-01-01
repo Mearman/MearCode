@@ -96,6 +96,9 @@ class T3KeyboardCommandsView(
       KeyEvent.KEYCODE_C -> "copyThreadReference"
       KeyEvent.KEYCODE_H -> "cycleHost"
       KeyEvent.KEYCODE_BACKSLASH -> "splitPane"
+      KeyEvent.KEYCODE_RIGHT_BRACKET -> "nextPanel"
+      // Ctrl+W deletes a word in a shell.
+      KeyEvent.KEYCODE_W -> "closePanel"
       else -> null
     }
 
@@ -105,6 +108,7 @@ class T3KeyboardCommandsView(
       KeyEvent.KEYCODE_RIGHT_BRACKET -> "nextPane"
       KeyEvent.KEYCODE_LEFT_BRACKET -> "previousPane"
       KeyEvent.KEYCODE_W -> "closePane"
+      KeyEvent.KEYCODE_T -> "reopenPanel"
       else -> null
     }
 
