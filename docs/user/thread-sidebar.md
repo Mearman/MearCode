@@ -41,7 +41,7 @@ A project folder heading in the boring sidebar has the same shelves and steps as
 Put several threads on screen at once, each with its own composer.
 
 - **Split**: Press `mod+\` (right) or `mod+shift+\` (down) and pick a thread, or start a new one. You can also choose **Split** from the thread's title menu, or **Open in split pane** from another thread's menu in the sidebar.
-- **Drag** a thread from the sidebar or the command palette to an edge of a pane. Drop it in the middle to open it in place of that thread, or on a composer to add it as context. Dragging a thread that is already open moves its pane.
+- **Drag** a thread from the sidebar or the command palette to an edge of a pane. Drop it in the middle to open it as a [tab](#keep-several-threads-in-one-pane) of that pane, or on a composer to add it as context. Dragging a thread that is already open moves its pane.
 - **Go between panes**: Click one, press `mod+alt+]` or `mod+alt+[`, or use `F6`. Shortcuts, the address, the right panel and the terminal drawer belong to the pane you are in, which has a line over its title. Choosing a thread in the sidebar opens it there, unless another pane has it already.
 - **Resize** by dragging the line between two panes. Double-click it to make them equal, or focus it and use the arrow keys.
 - **Maximize** one pane with `mod+alt+\` or its button, and press it again to see them all. Maximized, or in a window too narrow for all panes, the title bar has a switcher.
@@ -51,6 +51,21 @@ A window opens with the panes it had. A thread is in one place at a time, so its
 
 On mobile, choose **Split right**, **Split down** or **Open another chat** from a thread's menu. A tablet shows two chats, and the **Open chats** menu in the title bar switches between them. A phone shows one at a time.
 
+## Keep several threads in one pane
+
+A pane can hold several threads as tabs, as an editor holds files. It shows one of them, and the others wait in its strip of tabs beside the shown thread's diff, files and terminals.
+
+- **Choosing a thread** in the sidebar opens it in the pane you are in, in place of a thread opened the same way. That one is a preview, shown in italics in the strip. A thread you keep stays, and the next one opens in a tab beside it, so tabs pile up only when you ask for them.
+- **Open in a new tab**: Middle-click a thread in the sidebar, choose **Open in new tab** from its menu, drop it in the middle of a pane, or choose **Open thread in new tab…** in the command palette. These keep the tab open.
+- **Keep** a preview with a double-click on its tab, **Keep open** in its menu, or **Keep tab open** in the palette.
+- **Go between tabs**: Click one, or press `Ctrl+PageDown` and `Ctrl+PageUp` in the desktop app. The palette has **Show next chat tab** and **Show previous chat tab** everywhere.
+- **Move** a tab by dragging it along the strip, into another pane's strip or middle, or to a pane's edge for a pane of its own. **Move tab** in its menu (right-click, or `Shift+F10`) and the `tab.*` commands do the same while you are in that thread.
+- **Close** a tab with its `×`, a middle click, or `mod+w` on desktop, and reopen it where it was with `mod+shift+t`. The thread keeps running.
+
+A thread is in one tab at a time, so opening it again shows that tab. A thread behind another tab is not drawn: it keeps its draft and where you had read to, and its other tabs come back when you show it. A tab shows whether its thread is working, waiting for you or has an unread reply.
+
+On mobile, **Open in new tab…** in a thread's menu or the command palette opens a thread as a tab of the pane you are in. On a tablet, a pane with several threads shows them as tabs above its composer, each with its thread's status. A long press on one keeps, moves, splits out or closes it. **Reopen closed chat** in the thread's menu or the palette opens the last thread you closed where it was. The **Open chats** menu lists every open thread, and `Cmd+Option+]` goes through all of them, which is how a phone switches between them.
+
 ## Arrange a thread's tabs
 
 What you open beside a thread is a tab: its diff, files, browser, device, pull requests, issues, side chats and terminals. Tabs open in the right panel and terminals in the drawer below the chat, and any of them can go to another place.
@@ -58,7 +73,7 @@ What you open beside a thread is a tab: its diff, files, browser, device, pull r
 - **Drag** a tab along its strip to reorder it, into another strip, or to an edge of the chat for a pane of its own. Drop it in the middle of the chat to put it next to the chat's own tab. `Shift`-click selects several to move together, and `Esc` cancels.
 - **From the menu**: Right-click a tab, or press `Shift+F10` on it, and choose **Move tab**. The command palette has the same moves for the tab you were in last, and you can give them [shortcuts](./keybindings.md).
 - **New tabs** open beside the tab you are in, with the `+` of its strip or `mod+t`. What you open from the chat goes to the panel.
-- **Close** the part of the window you are in with `mod+w` on desktop: a terminal, a tab, a chat's pane, or the window of a popped-out thread. The main window stays open.
+- **Close** the part of the window you are in with `mod+w` on desktop: a terminal, a tab, a thread's tab in its pane, or the window of a popped-out thread. The main window stays open.
 - **Reopen** the last closed tab where it was with `mod+shift+t`. A terminal comes back as a new shell in the same folder, without its history.
 - **Maximize** a pane of tabs with the button at the end of its strip. **Put all tabs back**, in the menu and the palette, undoes every move.
 

@@ -14,6 +14,8 @@
 - [`showOpenChats`](../../packages/client-runtime/src/openChats.ts) keeps the chats a window has open in
   the same layout web splits. The route names one. A tablet draws another beside it through
   `ThreadPreviewRoute`, and never moves the route's own view. Thread commands go to the chat touched last.
+  A pane can have several chats as tabs; menus and the next-chat keys go through `chatTabs`, not panes.
+  What a tab's menu can do comes from `chatTabActions`, and closed chats wait in `OpenChats.closed`, in memory only.
 - Android mounts Home twice. For Back, accept focus or `usePaneRole() === "sidebar"`.
   Use [selectWorkspaceDetail](../../apps/mobile/src/features/layout/workspace/workspace-detail-selection.ts)
   to replace selection and `StackActions.push` for a Back path. Sidebar transitions also fire for layout changes.
