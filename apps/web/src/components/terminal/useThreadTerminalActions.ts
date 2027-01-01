@@ -7,13 +7,19 @@ import { nextTerminalId } from "@t3tools/shared/terminalLabels";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "~/lib/utils";
-import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { useClosedViewStore } from "../../closedViewStore";
+import {
+  type RightPanelSurface,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { useProject, useThreadWorkspace } from "../../state/entities";
 import { readEnvironmentScope } from "../../state/session";
 import { terminalEnvironment } from "../../state/terminal";
 import { useKnownTerminalSessions } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { isDrawerTerminal } from "../../workspaceSurfaces";
 import { closingTerminalIds, holdTerminalIdWhileClosing } from "./closingTerminals";
 import { isLegacyPlainWriteAbort, terminalInputWriter } from "./terminalInputWriter";
 
@@ -115,6 +121,31 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
     return { terminalId, result };
   };
 
+  /** Remembers terminals that are about to close, so that they can be opened again. */
+  const rememberClosedTerminals = (
+    tab: Extract<RightPanelSurface, { kind: "terminal" }>,
+    terminalIds: ReadonlyArray<string>,
+    target = threadRef,
+  ) => {
+    if (!target) return;
+    const summaryOf = (terminalId: string) =>
+      knownSessions?.find((session) => session.target.terminalId === terminalId)?.state.summary;
+    // A shell that the user ended is not a tab they closed.
+    const ids = terminalIds.filter((terminalId) => summaryOf(terminalId)?.status !== "exited");
+    if (ids.length === 0) return;
+    useClosedViewStore.getState().remember({
+      kind: "terminal",
+      threadRef: target,
+      tabId: tab.id,
+      inDrawer: isDrawerTerminal(target, tab),
+      ...(tab.splitDirection === "vertical" ? { splitDirection: "vertical" as const } : {}),
+      locations: ids.map((terminalId) => {
+        const summary = summaryOf(terminalId);
+        return summary ? { cwd: summary.cwd, worktreePath: summary.worktreePath } : null;
+      }),
+    });
+  };
+
   /** Ends a session and deletes its history. A failed close falls back to typing `exit`. */
   const closeTerminalSession = (terminalId: string, target = threadRef) => {
     if (!target || !readEnvironmentScope(target.environmentId, AuthTerminalOperateScope)) return;
@@ -166,6 +197,7 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
     canWrite: useStableCallback(canWrite),
     allocateTerminalId: useStableCallback(allocateTerminalId),
     launchTerminal: useStableCallback(launchTerminal),
+    rememberClosedTerminals: useStableCallback(rememberClosedTerminals),
     closeTerminalSession: useStableCallback(closeTerminalSession),
     writeToTerminal: useStableCallback(writeToTerminal),
   };

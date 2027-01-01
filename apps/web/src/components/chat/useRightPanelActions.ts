@@ -51,6 +51,12 @@ import { openDeviceSetupDialog } from "./ChatOverlayHosts";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
+import {
+  isTabMoveCommand,
+  runTabMoveCommand,
+  TAB_MOVE_COMMANDS,
+  type TabMoveCommand,
+} from "../workspace/tabMoves";
 interface RightPanelActionsInput {
   readonly activeThreadRef: ScopedThreadRef | null;
   readonly activeProject: EnvironmentProject | null;
@@ -86,6 +92,13 @@ export function needsDeviceSetup(
     ? !loadedState.onboardingCompleted || loadedState.hostStatus === "disabled"
     : !serverSettings?.enableDeviceSupport || !serverSettings.deviceOnboardingCompleted;
 }
+
+const tabMoveShortcuts = (move: (command: TabMoveCommand) => boolean): ChatShortcutCommands =>
+  Object.fromEntries(
+    Object.keys(TAB_MOVE_COMMANDS)
+      .filter(isTabMoveCommand)
+      .map((command) => [command, () => move(command)]),
+  );
 
 /**
  * Opening, closing, and arranging the right panel's surfaces: browser, diff, files, pull
@@ -391,7 +404,12 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     [embedded, togglePreviewPanelStable, view],
   );
 
+  const moveActiveTab = (command: TabMoveCommand) =>
+    activeThreadRef !== null && !embedded && runTabMoveCommand(activeThreadRef, command);
+  const moveActiveTabStable = useStableCallback(moveActiveTab);
+
   const shortcuts = {
+    ...tabMoveShortcuts(moveActiveTab),
     "rightPanel.toggle": () => toggleRightPanel(),
     "rightPanel.toggleMaximized": ({ event }) => {
       if (!event.repeat) toggleRightPanelMaximized();
@@ -415,6 +433,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     createBrowserSurfaceStable,
     duplicateBrowserSurfaceStable,
     keepFileSurfaceStable,
+    moveActiveTabStable,
     onOpenToolDiffStable,
     onToggleDiffStable,
     openChangesFromThreadPanelStable,

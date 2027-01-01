@@ -65,6 +65,18 @@ const PANE_KEYBINDING_COMMANDS = [
   "pane.moveRight",
   "pane.moveUp",
   "pane.moveDown",
+  "tab.moveEarlier",
+  "tab.moveLater",
+  "tab.moveLeft",
+  "tab.moveRight",
+  "tab.moveUp",
+  "tab.moveDown",
+  "tab.splitRight",
+  "tab.splitDown",
+  "tab.moveToPanel",
+  "tab.moveToDrawer",
+  "tab.moveToChat",
+  "tab.resetPlaces",
 ] as const;
 
 const MODEL_PICKER_KEYBINDING_COMMANDS = [

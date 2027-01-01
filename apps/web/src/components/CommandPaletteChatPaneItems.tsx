@@ -4,6 +4,7 @@ import {
   Columns2Icon,
   Maximize2Icon,
   Minimize2Icon,
+  PanelsTopLeftIcon,
   Rows2Icon,
   XIcon,
 } from "lucide-react";
@@ -13,6 +14,7 @@ import {
   goToNextChat,
   moveChat,
   readChatMoves,
+  readFocusedChat,
   readHasChats,
   readIsChatMaximized,
   readIsSplit,
@@ -20,6 +22,13 @@ import {
 } from "../chatPanes";
 import { openCommandPalette } from "../commandPaletteBus";
 import { type CommandPaletteActionItem, ITEM_ICON_CLASS } from "./CommandPalette.logic";
+import {
+  canRunTabMove,
+  isTabMoveCommand,
+  readTabToMove,
+  runTabMoveCommand,
+  TAB_MOVE_COMMANDS,
+} from "./workspace/tabMoves";
 
 /** What the palette does with the window's chats. Read as it renders, which it does anew each time it opens. */
 export function chatPaneItems(
@@ -49,7 +58,8 @@ export function chatPaneItems(
       run: async () => openCommandPalette({ open: "beside", edge: "bottom" }),
     },
   ];
-  if (!readIsSplit()) return splits;
+  const tabs = tabItems(gt);
+  if (!readIsSplit()) return [...splits, ...tabs];
   const maximized = readIsChatMaximized();
   const moves = {
     left: { title: gt`Move pane left`, command: "pane.moveLeft" },
@@ -59,6 +69,7 @@ export function chatPaneItems(
   } as const;
   return [
     ...splits,
+    ...tabs,
     {
       kind: "action",
       value: "action:pane-maximize",
@@ -100,4 +111,39 @@ export function chatPaneItems(
       run: async () => void moveChat(edge),
     })),
   ];
+}
+
+/** The places the tab the user was in can go to, as its own menu offers them. */
+function tabItems(gt: ReturnType<typeof useGT>): ReadonlyArray<CommandPaletteActionItem> {
+  const threadRef = readFocusedChat();
+  if (threadRef === undefined) return [];
+  const surface = readTabToMove(threadRef);
+  const titles = {
+    "tab.moveEarlier": gt`Move tab before the previous one`,
+    "tab.moveLater": gt`Move tab after the next one`,
+    "tab.moveLeft": gt`Move tab to the left`,
+    "tab.moveRight": gt`Move tab to the right`,
+    "tab.moveUp": gt`Move tab up`,
+    "tab.moveDown": gt`Move tab down`,
+    "tab.splitRight": gt`Move tab to a new pane on the right`,
+    "tab.splitDown": gt`Move tab to a new pane below`,
+    "tab.moveToPanel": gt`Move tab to the panel`,
+    "tab.moveToDrawer": gt`Move tab to the terminal drawer`,
+    "tab.moveToChat": gt`Move tab next to the chat's own tab`,
+    "tab.resetPlaces": gt`Put all tabs back`,
+  };
+  return Object.keys(titles)
+    .filter(isTabMoveCommand)
+    .filter((command) =>
+      canRunTabMove(threadRef, surface === undefined ? [] : [surface], TAB_MOVE_COMMANDS[command]),
+    )
+    .map((command) => ({
+      kind: "action",
+      value: `action:${command}`,
+      title: titles[command],
+      searchTerms: ["tab", "move", "pane", "split", "panel", "terminal", "drawer"],
+      icon: <PanelsTopLeftIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: command,
+      run: async () => void runTabMoveCommand(threadRef, command),
+    }));
 }

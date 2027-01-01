@@ -1936,8 +1936,9 @@ it("gives a panel terminal a pane of its own from the window's layout, and anoth
   panel.open(threadRef, "pull-requests");
   panel.open(scopeThreadRef(ENVIRONMENT_ID, other.id), "pull-requests");
   const list = await vi.waitFor(() => {
-    const found = document.querySelector('[data-workspace-content="tab"] > *');
-    expect(found?.textContent).toContain("pull request");
+    const tabs = document.querySelectorAll('[data-workspace-content="tab"] > *');
+    const found = Array.from(tabs).find((tab) => tab.textContent?.includes("pull request"));
+    expect(found).toBeDefined();
     return found!;
   });
   const removed: Node[] = [];

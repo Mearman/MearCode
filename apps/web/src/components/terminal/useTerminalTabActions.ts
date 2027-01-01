@@ -72,6 +72,7 @@ export function useTerminalTabActions(
     if (!target || !readEnvironmentScope(target.environmentId, AuthTerminalOperateScope)) return;
     const pane = paneOfSurface(target, tab.id);
     const isDrawers = isDrawerTerminal(target, tab);
+    terminalActions.rememberClosedTerminals(tab, [terminalId], target);
     terminalActions.closeTerminalSession(terminalId, target);
     drawer().closeTerminal(target, terminalId);
     if (!isDrawers) panel().closeTerminal(target, tab.id, terminalId);

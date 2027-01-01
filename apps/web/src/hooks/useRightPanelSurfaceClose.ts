@@ -143,6 +143,12 @@ export function useRightPanelSurfaceClose(input: {
     );
     const closingSurfaces = toClose.filter((surface) => openIds.has(surface.id));
     if (closingSurfaces.length === 0) return;
+    if (readEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope)) {
+      for (const surface of closingSurfaces) {
+        if (surface.kind !== "terminal") continue;
+        terminalActions.rememberClosedTerminals(surface, surface.terminalIds, threadRef);
+      }
+    }
     // Close the tabs before releasing sessions, which can prune the tabs during reconciliation.
     store.closeSurfaces(
       threadRef,

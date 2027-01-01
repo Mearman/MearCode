@@ -47,6 +47,7 @@ import { usePagePanelRef } from "../state/pagePanel";
 import { previewEnvironment } from "../state/preview";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentShell } from "../state/shell";
+import { terminalEnvironment } from "../state/terminal";
 import { threadFamilies } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -57,6 +58,7 @@ import {
 } from "../threadRoutes";
 import { CHAT_PANE_COMMANDS } from "../shortcuts/chatPaneCommands";
 import { toastManager } from "./ui/toast";
+import { isTabMoveCommand, TAB_MOVE_COMMANDS } from "./workspace/tabMoves";
 import { readIssueListPreferences } from "./issue/issueListPreferences";
 import { readPullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
 import { readWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
@@ -69,6 +71,7 @@ declare module "@tanstack/react-router" {
 
 const PREVIEW_FORWARDED_COMMANDS = [
   ...CHAT_PANE_COMMANDS,
+  ...Object.keys(TAB_MOVE_COMMANDS).filter(isTabMoveCommand),
   "workspace.focusNext",
   "workspace.focusPrevious",
   "sidebar.toggle",
@@ -129,7 +132,7 @@ export function ReopenClosedViewShortcut({
   const popoutKey = popoutThreadRef && scopedThreadKey(popoutThreadRef);
   const belongsToWindow = (entry: ClosedViewEntry) =>
     popoutKey === undefined ||
-    (entry.kind === "panel-tab" && scopedThreadKey(entry.threadRef) === popoutKey);
+    (entry.kind !== "browser" && scopedThreadKey(entry.threadRef) === popoutKey);
   const hasClosedView = () => useClosedViewStore.getState().entries.some(belongsToWindow);
   const m = useMessages();
   const gt = useGT();
@@ -161,6 +164,7 @@ export function ReopenClosedViewShortcut({
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hasHistory = useClosedViewStore((state) => state.entries.length > 0);
   const openPreview = useAtomCommand(previewEnvironment.open);
+  const openTerminal = useAtomCommand(terminalEnvironment.open, "terminal open");
   const pending = useRef(Promise.resolve());
   type ReopenNavigation = { location: typeof router.history.location };
   const reopenNavigation = useRef<ReopenNavigation | null>(null);
@@ -288,7 +292,14 @@ export function ReopenClosedViewShortcut({
         ? readProject(scopeProjectRef(ref.environmentId, owner.projectId))
         : null;
       if (
-        !(await reopenClosedView(restore, { openPreview, workspaceAvailable: project !== null }))
+        !(await reopenClosedView(restore, {
+          openPreview,
+          openTerminal,
+          workspace:
+            project === null
+              ? undefined
+              : { root: project.workspaceRoot, worktreePath: owner?.worktreePath ?? null },
+        }))
       ) {
         useClosedViewStore.getState().defer(restore.id);
         return;

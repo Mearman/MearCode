@@ -299,6 +299,15 @@ export function resizeChats(windowId: string, splitId: string, firstIndex: numbe
   saveWindowLayout(windowId, moveDivider(layout, splitId, firstIndex, share));
 }
 
+/** The thread of the chat the user is in, in the main window. */
+export function readFocusedChat(): ScopedThreadRef | undefined {
+  const chats = readChats();
+  const tab = chats?.onScreen
+    ? chatPanes(chats.layout).find(({ id }) => id === chats.focusedPaneId)?.tab
+    : undefined;
+  return tab && scopeThreadRef(tab.data.environmentId, tab.data.threadId);
+}
+
 /** Whether the main window shows a chat now. */
 export const readHasChats = (): boolean => readChats()?.onScreen === true;
 

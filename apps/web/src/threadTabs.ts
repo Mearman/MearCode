@@ -168,8 +168,24 @@ const ONE_OF_A_KIND: ReadonlySet<RightPanelSurface["kind"]> = new Set([
 ]);
 
 let reopening = false;
-/** Runs an open that puts a closed tab back, so it goes where it was. */
-export function reopenInPlace<Result>(open: () => Result): Result {
+/**
+ * Runs an open that puts a closed tab back, so it goes where it was. `as` names a tab that comes back
+ * under another id, such as a browser page in a new session.
+ */
+export function reopenInPlace<Result>(
+  threadRef: ScopedThreadRef,
+  open: () => Result,
+  as?: { readonly closed: RightPanelSurface; readonly opened: RightPanelSurface },
+): Result {
+  if (as !== undefined) {
+    const closedId = panelTabId(threadRef, as.closed);
+    saveClosedPlace(
+      threadRef,
+      panelTabId(threadRef, as.opened),
+      readClosedPlaces(threadRef)[closedId],
+    );
+    saveClosedPlace(threadRef, closedId, undefined);
+  }
   reopening = true;
   try {
     return open();
@@ -413,6 +429,32 @@ export function readUserTab(
   const pane = panesOf(threadRef).find(({ paneId }) => paneId === user.paneId && !isClosed);
   return pane?.selected ? { paneId: pane.paneId, surface: pane.selected } : undefined;
 }
+
+/** The tab the user was in last, if it is on screen. */
+export const readLastTab = (threadRef: ScopedThreadRef): RightPanelSurface | undefined => {
+  const last = activeSurfaceOnScreen(readPanel(threadRef));
+  if (last !== null) return last;
+  const { terminalOpen } = readDrawer(threadRef);
+  const drawer = panesOf(threadRef).find(({ paneId }) => paneId === WORKSPACE_PANES.terminal);
+  return terminalOpen ? (drawer?.selected ?? undefined) : undefined;
+};
+
+/** What closes the tabs selected in a strip, and says whether there were any. */
+const stripSelections = new Map<string, () => boolean>();
+export function registerStripSelection(
+  threadRef: ScopedThreadRef,
+  paneId: string,
+  close: () => boolean,
+): () => void {
+  const key = `${scopedThreadKey(threadRef)} ${paneId}`;
+  stripSelections.set(key, close);
+  return () => {
+    if (stripSelections.get(key) === close) stripSelections.delete(key);
+  };
+}
+
+export const closeStripSelection = (threadRef: ScopedThreadRef, paneId: string): boolean =>
+  stripSelections.get(`${scopedThreadKey(threadRef)} ${paneId}`)?.() === true;
 
 /** Shows a tab in its pane, which opens if it is the panel or the drawer. */
 export function showTab(threadRef: ScopedThreadRef, surface: RightPanelSurface): void {

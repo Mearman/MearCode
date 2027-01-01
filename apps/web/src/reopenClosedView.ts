@@ -4,6 +4,11 @@ import type { OpenPreviewMutation } from "./browser/openFileInPreview";
 import type { ClosedView, ClosedViewEntry } from "./closedViewStore";
 import { openPreviewSession } from "./components/preview/openPreviewSession";
 import {
+  type OpenTerminalMutation,
+  reopenTerminals,
+  type TerminalWorkspace,
+} from "./components/terminal/reopenTerminals";
+import {
   openPanelInPlace,
   rightPanelHostRef,
   type RightPanelSurface,
@@ -11,6 +16,7 @@ import {
   type ThreadRightPanelState,
   useRightPanelStore,
 } from "./rightPanelStore";
+import { reopenInPlace } from "./threadTabs";
 
 export interface ReopenOwnerState {
   environmentKnown: boolean;
@@ -41,7 +47,8 @@ export function planNextReopen(
     const alreadyOpen =
       entry.kind === "panel-tab"
         ? owner.panel.isOpen && owner.panel.surfaces.some((s) => s.id === entry.surface.id)
-        : owner.panel.surfaces.some(
+        : entry.kind === "browser" &&
+          owner.panel.surfaces.some(
             (s) => s.kind === "preview" && s.resourceId === entry.snapshot.tabId,
           );
     if (alreadyOpen) {
@@ -93,11 +100,20 @@ export async function reopenClosedView(
   view: ClosedView,
   options: {
     openPreview: OpenPreviewMutation;
-    workspaceAvailable: boolean;
+    openTerminal: OpenTerminalMutation;
+    /** Undefined where the thread's project is gone. */
+    workspace: TerminalWorkspace | undefined;
   },
 ): Promise<boolean> {
   const panels = useRightPanelStore.getState();
   const ref = view.threadRef;
+
+  if (view.kind === "terminal") {
+    return (
+      options.workspace !== undefined &&
+      reopenTerminals(view, options.workspace, options.openTerminal)
+    );
+  }
 
   if (view.kind === "browser") {
     const url = view.snapshot.navStatus._tag === "Idle" ? undefined : view.snapshot.navStatus.url;
@@ -113,10 +129,21 @@ export async function reopenClosedView(
         : { colorScheme: view.snapshot.colorScheme }),
     });
     if (result._tag === "Failure") return false;
-    openPanelInPlace(() => panels.openBrowser(ref, result.value.tabId));
+    const { tabId } = result.value;
+    const surfaceOf = (resourceId: string): RightPanelSurface => ({
+      id: `browser:${resourceId}`,
+      kind: "preview",
+      resourceId,
+    });
+    reopenInPlace(ref, () => openPanelInPlace(() => panels.openBrowser(ref, tabId)), {
+      closed: surfaceOf(view.snapshot.tabId),
+      opened: surfaceOf(tabId),
+    });
     return true;
   }
-  return openPanelInPlace(() => reopenPanelTab(view, options.workspaceAvailable));
+  return reopenInPlace(ref, () =>
+    openPanelInPlace(() => reopenPanelTab(view, options.workspace !== undefined)),
+  );
 }
 
 function reopenPanelTab(
