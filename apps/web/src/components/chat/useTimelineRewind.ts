@@ -19,7 +19,7 @@ import { readLocalApi } from "../../localApi";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { type ChatMessage } from "../../types";
 import { newThreadId } from "~/lib/utils";
-import { buildThreadRouteParams } from "../../threadRoutes";
+import { buildThreadRouteParams, isThreadRoutePathname } from "../../threadRoutes";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { threadEnvironment } from "../../state/threads";
 import { waitForThreadShell } from "../../state/entities";
@@ -185,7 +185,15 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly runId: RunId;
   }) => {
     if (!activeThread || activeEnvironmentUnavailable) return;
-    const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
+    // A press in another pane of a split window is on its way to that pane's address by now.
+    const sourcePathname = (
+      isThreadRoutePathname(
+        router.latestLocation.pathname,
+        scopeThreadRef(environmentId, input.sourceThreadId),
+      )
+        ? router.latestLocation
+        : (router.state.resolvedLocation ?? router.state.location)
+    ).pathname;
     const targetThreadId = newThreadId();
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
     const result = await forkThreadFromRun({

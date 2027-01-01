@@ -6,6 +6,10 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  pendingThreadMessageJump,
+  subscribeThreadMessageJump,
+} from "@t3tools/client-runtime/thread-message-jump";
+import {
   BearerConnectionCredential,
   BearerConnectionProfile,
   BearerConnectionRegistration,
@@ -2053,7 +2057,7 @@ it("drops a sidebar thread at a pane's edge, attaches each pane's terminal once,
     FakeThread,
     FakeThread,
   ];
-  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  using _environment = installFakeEnvironment([alpha, beta, gamma], { acceptCommands: true });
   const terminal = (threadId: ThreadId) => ({
     threadId,
     terminalId: "term-1",
@@ -2145,6 +2149,21 @@ it("drops a sidebar thread at a pane's edge, attaches each pane's terminal once,
   await act(() => removeThread(gamma.id));
   await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual(["Thread beta"]));
   expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`);
+
+  // A press in another pane goes there first, so what it starts opens there.
+  await act(() => openChatBeside(scopeThreadRef(ENVIRONMENT_ID, alpha.id), "right"));
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`));
+  const betaPane = composersByThread().get("Thread beta")!.closest("[data-chat-column]")!;
+  await page
+    .elementLocator(betaPane)
+    .getByRole("button", { name: "Fork from this response" })
+    .click();
+  await vi.waitFor(() =>
+    expect([...composersByThread().keys()]).toEqual([
+      expect.stringContaining("fork"),
+      "Thread alpha",
+    ]),
+  );
 });
 
 it("starts a new thread in its pane while the user is in another", async () => {
@@ -2182,8 +2201,20 @@ it("starts a new thread in its pane while the user is in another", async () => {
   await expect.element(page.getByText("Answer 0 for started.")).toBeVisible();
   expect([...composersByThread().keys()]).toEqual(["Thread started", "Thread beside-new"]);
   expect(path()).toBe(`/${ENVIRONMENT_ID}/${other.id}`);
+
+  // The link of one chat names a message the other does not have.
+  const jumps = new Set<string>();
+  const stopJumps = subscribeThreadMessageJump(() => {
+    for (const id of [threadId, other.id])
+      if (pendingThreadMessageJump(scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, id))))
+        jumps.add(id);
+  });
+  using _jumps = { [Symbol.dispose]: stopJumps };
+  await act(() => app.router.navigate({ to: `${path()}?message=elsewhere` as never }));
+  await vi.waitFor(() => expect(jumps).toContain(other.id));
   await act(() => void goToNextChat(1));
   await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${threadId}`));
+  expect([...jumps]).toEqual([other.id]);
 });
 
 it("leaves a deleted thread's link when the environment has no other threads", async () => {

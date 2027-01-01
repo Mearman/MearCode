@@ -530,6 +530,24 @@ describe("resolveShortcutCommand", () => {
     );
   });
 
+  // Option types another character on a Mac, and the brackets and backslash are not letters.
+  it.each([
+    ["pane.splitRight", { key: "\\", code: "Backslash" }],
+    ["pane.splitDown", { key: "|", code: "Backslash", shiftKey: true }],
+    ["pane.toggleMaximized", { key: "«", code: "Backslash", altKey: true }],
+    ["pane.focusNext", { key: "‘", code: "BracketRight", altKey: true }],
+    ["pane.focusPrevious", { key: "“", code: "BracketLeft", altKey: true }],
+    ["pane.close", { key: "∑", code: "KeyW", altKey: true }],
+  ] as const)("runs %s by default from the keys a Mac sends", (command, keys) => {
+    assert.strictEqual(
+      resolveShortcutCommand(event({ ...keys, metaKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { isDesktop: true },
+      }),
+      command,
+    );
+  });
+
   it("matches non-Latin layout letters using the physical key code", () => {
     const keybindings = compile([{ shortcut: modShortcut("d"), command: "diff.toggle" }]);
 
