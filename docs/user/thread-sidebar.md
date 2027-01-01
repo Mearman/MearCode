@@ -62,7 +62,7 @@ What you open beside a thread is a tab: its diff, files, browser, device, pull r
 - **Reopen** the last closed tab where it was with `mod+shift+t`. A terminal comes back as a new shell in the same folder, without its history.
 - **Maximize** a pane of tabs with the button at the end of its strip. **Put all tabs back**, in the menu and the palette, undoes every move.
 
-The panel and drawer buttons show and hide those two, and leave tabs in other places alone. Each thread remembers its arrangement. A window too narrow for its panes shows all their tabs in the panel until there is room again.
+The panel and drawer buttons show and hide those two, and leave tabs in other places alone. Each thread remembers its arrangement. A move that would leave a pane too small to use is not offered. A window too narrow for its panes shows all their tabs in the panel until there is room again.
 
 On a tablet, files, Git, agents and side chats open in one panel beside the thread. **Open panels** in the thread's menu, or in the title bar, goes between the open ones, changes their order, and closes and reopens them. The command palette can do so too. Which panels are open is kept until you quit the app.
 
