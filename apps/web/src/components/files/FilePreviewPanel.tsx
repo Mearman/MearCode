@@ -2669,7 +2669,7 @@ function FilePreviewPanelContent({
                   onOpenFile(path);
                 }}
                 onSelectedFilesChange={setSelectedFiles}
-                answersPanelFind={!previewPath}
+                answersPanelFind={openInShortcutEnabled && !previewPath}
                 workspaceMutationId={workspaceMutationId}
                 {...(previewPath
                   ? {

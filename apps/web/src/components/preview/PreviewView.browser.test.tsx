@@ -242,6 +242,7 @@ function view(onSendAnnotation?: ComponentProps<typeof PreviewView>["onSendAnnot
       threadRef={TEST_THREAD_REF}
       tabId="tab-1"
       visible
+      takesShortcuts
       {...(onSendAnnotation ? { onSendAnnotation } : {})}
     />
   );

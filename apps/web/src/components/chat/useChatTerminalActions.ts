@@ -31,7 +31,7 @@ import { resolveDiscoveredServerUrl } from "../../browser/browserTargetResolver"
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { cycleThreadTerminal } from "../../lib/cycleThreadTerminal";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
-import { uncoverTerminalDrawer } from "../../lib/revealThreadTerminal";
+import { showDrawerTerminal, uncoverTerminalDrawer } from "../../lib/revealThreadTerminal";
 import { readRightPanelSheetLayout } from "../../hooks/useRightPanelSheetLayout";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { confirmTerminalClose } from "../../lib/terminalCloseConfirm";
@@ -241,7 +241,9 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       place: (terminalId) =>
         reusableTerminalId === null
           ? storeNewTerminal(activeThreadRef, terminalId)
-          : storeEnsureTerminal(activeThreadRef, terminalId, { open: true }),
+          : showDrawerTerminal(activeThreadRef, terminalId, {
+              sheetLayout: readRightPanelSheetLayout(view),
+            }),
       ...(reusableTerminalId === null
         ? { size: { cols: SCRIPT_TERMINAL_COLS, rows: SCRIPT_TERMINAL_ROWS } }
         : { terminalId: reusableTerminalId }),
@@ -250,7 +252,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
       ...(options?.env ? { extraEnv: options.env } : {}),
     });
     if (!launched) return;
-    uncoverDrawer();
+    if (reusableTerminalId === null) uncoverDrawer();
     const targetTerminalId = launched.terminalId;
     focusTerminal(activeThreadRef, targetTerminalId);
     const reportFailure = (error?: unknown) =>

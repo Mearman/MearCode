@@ -72,7 +72,8 @@ interface RightPanelSurfaceContentProps {
   readonly surface: RightPanelSurface | null;
   /** Every open tab of this panel; a kept document leaves when its tab closes. */
   readonly surfaces: ReadonlyArray<RightPanelSurface>;
-  readonly activeSurfaceId: string | null;
+  /** True for the tab the user was in last, of all the chat's tabs on screen. */
+  readonly takesShortcuts: boolean;
   readonly threadRef: ScopedThreadRef;
   /** Null for a new thread that has no server thread yet. */
   readonly serverThreadRef: ScopedThreadRef | null;
@@ -217,7 +218,7 @@ function FilePanel(
       composerDraftTarget={props.composerDraftTarget}
       keybindings={props.keybindings}
       availableEditors={files.availableEditors}
-      openInShortcutEnabled={props.visible && shown}
+      openInShortcutEnabled={props.visible && props.takesShortcuts && shown}
       relativePath={surface.kind === "file" ? surface.relativePath : null}
       {...(attachment ? { attachment } : {})}
       keptDocumentPaths={props.keptDocumentPaths}
@@ -252,6 +253,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
             tabId={surface.resourceId}
             configuredUrls={getConfiguredPreviewUrls(props.previewScripts)}
             visible={visible}
+            takesShortcuts={props.takesShortcuts}
             onSendAnnotation={props.onSendAnnotation}
           />
         </Suspense>
@@ -284,7 +286,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
         <Suspense fallback={null}>
           <PullRequestDetailPanel
             getShortcutContext={props.getShortcutContext}
-            shortcutsEnabled={visible && props.activeSurfaceId === surface.id}
+            shortcutsEnabled={visible && props.takesShortcuts}
             key={`${scopedThreadKey(threadRef)}:${surface.id}`}
             environmentId={
               (surface.environmentId as EnvironmentId | undefined) ?? props.environmentId
@@ -411,7 +413,7 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
           key={surface.id}
           panelRef={threadRef}
           surface={surface}
-          visible={visible && props.activeSurfaceId === surface.id}
+          visible={visible}
           onBackToSubagents={props.onBackToSubagents}
           onOpenInMainView={
             props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined

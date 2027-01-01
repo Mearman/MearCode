@@ -46,20 +46,26 @@ export function revealThreadTerminal(
     focusTerminalOnNavigation(threadRef, terminalId);
     return;
   }
-  const drawer = useTerminalUiStateStore.getState();
-  const moved = panesOf(threadRef).find(
-    ({ paneId, surfaces }) =>
-      paneId !== WORKSPACE_PANES.terminal &&
-      surfaces.some((tab) => tab.kind === "terminal" && tab.terminalIds.includes(terminalId)),
-  );
-  const tab = moved?.surfaces.find(
-    (candidate) => candidate.kind === "terminal" && candidate.terminalIds.includes(terminalId),
-  );
-  if (tab?.kind === "terminal") {
-    showTab(threadRef, { ...tab, activeTerminalId: terminalId });
-  } else {
-    uncoverTerminalDrawer(threadRef, options);
-    drawer.ensureTerminal(threadRef, terminalId, { open: true, active: true });
-  }
+  showDrawerTerminal(threadRef, terminalId, options);
   focusTerminalOnNavigation(threadRef, terminalId);
+}
+
+/** Shows a terminal of the drawer's, in the drawer unless its tab is in another pane. */
+export function showDrawerTerminal(
+  threadRef: ScopedThreadRef,
+  terminalId: string,
+  options: { readonly sheetLayout: boolean },
+): void {
+  const moved = panesOf(threadRef)
+    .filter(({ paneId }) => paneId !== WORKSPACE_PANES.terminal)
+    .flatMap(({ surfaces }) => surfaces)
+    .find((tab) => tab.kind === "terminal" && tab.terminalIds.includes(terminalId));
+  if (moved?.kind === "terminal") {
+    showTab(threadRef, { ...moved, activeTerminalId: terminalId });
+    return;
+  }
+  uncoverTerminalDrawer(threadRef, options);
+  useTerminalUiStateStore
+    .getState()
+    .ensureTerminal(threadRef, terminalId, { open: true, active: true });
 }

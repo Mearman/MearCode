@@ -11,7 +11,11 @@ import { type ComponentProps, use } from "react";
 
 import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
 import { useThreadPreviewState } from "../../previewStateStore";
-import type { ThreadRightPanelState } from "../../rightPanelStore";
+import {
+  selectActiveRightPanelSurface,
+  type ThreadRightPanelState,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { useEnvironmentScope } from "../../state/session";
 import {
   moveTabs,
@@ -28,6 +32,7 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TabsPlace, WorkspaceTab, WorkspaceTabPane } from "../workspace/WorkspaceWindow";
 import { PaneCornersContext, useWorkspaceWindow } from "../workspace/workspaceWindowContext";
+import { BackgroundThreadContext } from "./backgroundThread";
 import { ThreadRightPanelSurfaceContent } from "./ThreadWorkspaceReaders";
 
 /** The parts of a strip that differ from pane to pane. */
@@ -288,7 +293,7 @@ export function DrawerTabs({
 
 export type ChatTabContentProps = Omit<
   ComponentProps<typeof ThreadRightPanelSurfaceContent>,
-  "surface" | "surfaces" | "activeSurfaceId" | "visible"
+  "surface" | "surfaces" | "takesShortcuts" | "visible"
 >;
 
 /**
@@ -311,6 +316,10 @@ export function ChatTabContents({
   readonly draws: "every-pane" | "the-sheet" | "all-but-the-sheet";
 }) {
   const { threadRef } = content;
+  const background = use(BackgroundThreadContext);
+  const userSurfaceId = useRightPanelStore(
+    (state) => selectActiveRightPanelSurface(state.byThreadKey, threadRef)?.id,
+  );
   const panes = usePaneTabs(threadRef, panel).filter(({ paneId }) =>
     paneId === WORKSPACE_PANES.panel
       ? panelPresent && draws !== "all-but-the-sheet"
@@ -327,7 +336,7 @@ export function ChatTabContents({
           {...content}
           surface={surface}
           surfaces={surfaces}
-          activeSurfaceId={surface?.id ?? null}
+          takesShortcuts={!background && surface !== null && surface.id === userSurfaceId}
           visible={paneId === WORKSPACE_PANES.panel ? panelVisible : true}
         />
       </WorkspaceTab>

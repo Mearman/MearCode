@@ -93,7 +93,7 @@ import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestA
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import { closeChat, goToNextChat, openChatBeside, toggleChatMaximized } from "~/chatPanes";
 import { useTerminalUiStateStore } from "~/terminalUiStateStore";
-import { enterPane, moveTabs, panesOf } from "~/threadTabs";
+import { enterPane, panesOf } from "~/threadTabs";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
@@ -1887,11 +1887,13 @@ it("opening the right panel keeps the chat on screen", async () => {
   await expect.element(page.getByTestId("composer-editor")).toBeVisible();
 });
 
-it("gives a panel terminal a pane of its own from the window's layout, and another thread the chat's", async () => {
+it("drags a panel terminal to a pane of its own, and gives another thread the chat's", async () => {
   const thread = threadWithHistory("thread-panes", 1);
   const other = threadWithHistory("thread-other", 1);
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   using _environment = installFakeEnvironment([thread, other]);
+  // The tab is dragged to where the styles put the chat.
+  using _style = appStyle();
   const terminal = {
     threadId: thread.id,
     terminalId: "term-1",
@@ -1925,8 +1927,13 @@ it("gives a panel terminal a pane of its own from the window's layout, and anoth
     element.closest("[data-tabset]")?.getAttribute("data-tabset-id");
   expect(paneOf(canvas)).toBe("panel");
 
-  const terminalTab = panesOf(threadRef).find(({ paneId }) => paneId === "panel")!.selected!;
-  act(() => void moveTabs(threadRef, [terminalTab], { to: "edge", paneId: "chat", edge: "right" }));
+  const tab = document.querySelector('[data-right-panel-tabbar] [data-active-tab="true"]')!;
+  const chatPane = document.querySelector('[data-tabset-id="chat"]')!;
+  const { width, height } = chatPane.getBoundingClientRect();
+  await userEvent.dragAndDrop(tab, chatPane, {
+    steps: 8,
+    targetPosition: { x: width - 20, y: height / 2 },
+  });
   await vi.waitFor(() => expect(paneOf(canvas)).toMatch(/^tabs/));
   expect(attach).toHaveBeenCalledOnce();
 
