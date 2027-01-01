@@ -57,7 +57,7 @@ import {
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
-import { isChatShown } from "../chatPanes";
+import { isChatShown } from "../workspaceLayoutStore";
 import { isThreadPoppedOut, isThreadPopoutFocused, revealThreadPopout } from "../threadPopoutStore";
 import { toastManager } from "./ui/toast";
 import { hasUnseenPermissionDenial } from "@t3tools/client-runtime/state/thread-settled";

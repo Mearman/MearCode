@@ -100,6 +100,7 @@ import {
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
+  addThread,
   answerRpc,
   dispatchedCommands,
   holdThreadFrames,
@@ -2017,6 +2018,19 @@ it("opens a thread in a split pane, and types and shortcuts go to the pane the u
   await vi.waitFor(() => expect(alphaComposer.textContent).toBe("for alpha!"));
   expect(composer(beta).textContent).toBe("for beta");
 
+  // F6 goes through one chat after the other, and the link goes along.
+  for (const [thread, area] of [
+    [beta, "conversation"],
+    [beta, "composer"],
+  ] as const) {
+    await userEvent.keyboard("{F6}");
+    const focused = document.activeElement?.closest("[data-workspace-area]");
+    expect(focused?.getAttribute("data-workspace-area")).toBe(area);
+    await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${thread.id}`));
+  }
+  await act(() => void goToNextChat(1));
+  await vi.waitFor(() => expect(document.activeElement).toBe(alphaComposer));
+
   // Off screen the chat is not mounted, and it comes back with its draft.
   await act(() => void toggleChatMaximized());
   await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual([alpha.title]));
@@ -2131,6 +2145,45 @@ it("drops a sidebar thread at a pane's edge, attaches each pane's terminal once,
   await act(() => removeThread(gamma.id));
   await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual(["Thread beta"]));
   expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`);
+});
+
+it("starts a new thread in its pane while the user is in another", async () => {
+  const other = threadWithHistory("beside-new", 1);
+  using _environment = installFakeEnvironment([other], { acceptCommands: true });
+  const threadId = ThreadId.make("new-in-pane");
+  const draftId = DraftId.make("draft-in-pane");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId,
+      envMode: "local",
+      workspaceExplicit: true,
+    });
+  const launched = Promise.withResolvers<void>();
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, () => {
+    launched.resolve();
+    return Effect.never;
+  });
+  useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {} });
+  await page.viewport(1400, 900);
+  await using app = await openApp(`/draft/${draftId}`);
+  const path = () => app.router.state.location.pathname;
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await act(() => openChatBeside(scopeThreadRef(ENVIRONMENT_ID, other.id), "right"));
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${other.id}`));
+  await act(() => void goToNextChat(1));
+  await vi.waitFor(() => expect(path()).toBe(`/draft/${draftId}`));
+  await userEvent.click(composersByThread().get("New thread")!);
+  await userEvent.keyboard("start here{Enter}");
+  await act(() => void goToNextChat(1));
+  await launched.promise;
+  await act(() => addThread({ ...threadWithHistory("started", 1), id: threadId }));
+
+  await expect.element(page.getByText("Answer 0 for started.")).toBeVisible();
+  expect([...composersByThread().keys()]).toEqual(["Thread started", "Thread beside-new"]);
+  expect(path()).toBe(`/${ENVIRONMENT_ID}/${other.id}`);
+  await act(() => void goToNextChat(1));
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${threadId}`));
 });
 
 it("leaves a deleted thread's link when the environment has no other threads", async () => {

@@ -787,6 +787,21 @@ export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
   Effect.runSync(Queue.offer(subscriber, { kind: "event", sequence, event }));
 }
 
+/** Adds a thread to the list, as a new chat's first message does. */
+export function addThread(thread: FakeThread): void {
+  threads = [...threads, thread];
+  if (shellSubscriber === null) throw new Error("No subscription to the thread list");
+  sequence += 1;
+  Effect.runSync(
+    Queue.offer(shellSubscriber, {
+      kind: "thread.updated",
+      sequence,
+      location: "active",
+      thread: shellOf(thread),
+    }),
+  );
+}
+
 /** Deletes a thread as another client would: it leaves the list, and its detail says so. */
 export function removeThread(threadId: ThreadId): void {
   threads = threads.map((thread) =>

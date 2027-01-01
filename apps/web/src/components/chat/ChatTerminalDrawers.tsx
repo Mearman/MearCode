@@ -12,7 +12,7 @@ import type { TerminalContextSelection } from "../../lib/terminalContext";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import { useThreadRefs } from "../../state/entities";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
-import { useShownChats } from "../../chatPanes";
+import { useShownChats } from "../../workspaceLayoutStore";
 import { useThreadPopoutStore } from "../../threadPopoutStore";
 import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
