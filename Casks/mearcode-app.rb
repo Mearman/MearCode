@@ -21,9 +21,9 @@ cask "mearcode-app" do
   on_linux do
     arch arm: "arm64", intel: "x86_64"
 
-    version "0.41.0"
-    sha256 arm64_linux:  "010a7ae6ee453f9de35ed5ec3ba92f24a61713d8bf7c56a7eeee4e192c8ae2b5",
-           x86_64_linux: "ba9d82db0c12e4e9b114e9057a22f17bbbda57ea10cd58880f4101947cd7094a"
+    version "0.42.0"
+    sha256 arm64_linux:  "3d26e10fef74866a8022b70a3dcdd5507850ebf2c90070addad32bb1319884ad",
+           x86_64_linux: "6e87c1628cbe77571a026e9668ff466b9c0f9c84400f4d54fe9eed202376c1d5"
 
     url "https://github.com/Mearman/MearCode/releases/download/v#{version}/MearCode-#{arch}.AppImage"
 
@@ -40,7 +40,7 @@ cask "mearcode-app" do
 
   caveats <<~TEXT
     MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc.
-    The macOS build is signed ad hoc and is not notarised: after the first blocked launch, allow it
+    The macOS build is not notarised: after the first blocked launch, allow it
     in System Settings > Privacy & Security. It cannot update itself; use brew upgrade.
   TEXT
 end
