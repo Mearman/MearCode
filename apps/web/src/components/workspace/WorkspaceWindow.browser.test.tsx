@@ -5,7 +5,7 @@ import { stepChatPane } from "@t3tools/client-runtime/workspace-layout";
 import { tabPanes } from "@t3tools/client-runtime/workspace-tabs";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { FILL_PREVIEW_VIEWPORT } from "@t3tools/contracts/preview";
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -98,6 +98,18 @@ function Terminal() {
   );
 }
 
+/** The drawer finds a terminal that the server has as it opens, in an effect like the window's own. */
+function FoundTerminal() {
+  const isOpen = useTerminalUiStateStore(
+    (state) => state.terminalUiStateByThreadKey["machine:panes"]?.terminalOpen === true,
+  );
+  useEffect(() => {
+    if (!isOpen) return;
+    useTerminalUiStateStore.getState().reconcileTerminalIds(threadRef, ["found"], "first");
+  }, [isOpen]);
+  return null;
+}
+
 /** The thread's tabs, each pane's as the window has it. The panel is as wide as it makes itself. */
 function Tabs() {
   const workspaceWindow = useWorkspaceWindow();
@@ -131,13 +143,16 @@ function Tabs() {
 }
 
 /** A window on a thread whose panel has a browser page and a terminal, over the page's own layer. */
-async function openWindow(windowId = mainWorkspaceWindowId()) {
+async function openWindow(windowId = mainWorkspaceWindowId(), children: ReactNode = null) {
   await using stack = new AsyncDisposableStack();
   // Wide enough for panes beside the chat.
   await page.viewport(1400, 900);
   const panel = useRightPanelStore.getState();
   // The windows here are all the page's own, so that moves of their tabs find it.
-  useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
+  useTerminalUiStateStore.setState({
+    terminalUiStateByThreadKey: {},
+    serverObservationsByThreadKey: {},
+  });
   panel.openBrowser(threadRef, PAGE);
   panel.openTerminal(threadRef, "one");
   const container = document.createElement("div");
@@ -147,6 +162,7 @@ async function openWindow(windowId = mainWorkspaceWindowId()) {
       <AppAtomRegistryProvider>
         <WorkspaceWindow windowId={windowId} threadRef={threadRef}>
           <Tabs />
+          {children}
         </WorkspaceWindow>
         <HostedBrowserWebview
           threadRef={threadRef}
@@ -295,6 +311,14 @@ it("keeps the panel closed for a tab in another pane, and closes it with its las
   expect(panesOf(threadRef).flatMap(({ surfaces }) => surfaces.map(({ id }) => id))).toEqual([
     TERMINAL.id,
   ]);
+});
+
+it("keeps showing a tab in the drawer when a terminal opens there before the window saved its layout", async () => {
+  await using _app = await openWindow(undefined, <FoundTerminal />);
+  await move(BROWSER, { to: "pane", paneId: "terminal" });
+  const drawer = panesOf(threadRef).find(({ paneId }) => paneId === "terminal");
+  expect(drawer?.surfaces.map(({ id }) => id)).toEqual([BROWSER.id, "terminal:group-found"]);
+  expect(drawer?.selected?.id).toBe(BROWSER.id);
 });
 
 it("keeps the panes of tabs when the chat's pane moves past them", async () => {

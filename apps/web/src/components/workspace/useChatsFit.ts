@@ -9,6 +9,7 @@ import { useLayoutEffect, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
+import { saveChatsRoom } from "~/threadTabs";
 
 /**
  * What the window has room for: every pane, or only the chats, with the other panes' tabs in the
@@ -16,7 +17,11 @@ import { observeResize } from "~/lib/observeResize";
  */
 export type PanesFit = "all" | "chats" | "one";
 
-export function useChatsFit(root: HTMLElement | null, layout: WorkspaceLayout): PanesFit {
+export function useChatsFit(
+  windowId: string,
+  root: HTMLElement | null,
+  layout: WorkspaceLayout,
+): PanesFit {
   const [fit, setFit] = useState<PanesFit>("all");
   const measure = useStableCallback(() => {
     const column = root?.querySelector(`[data-split-id="${CHAT_COLUMN}"]`);
@@ -25,7 +30,11 @@ export function useChatsFit(root: HTMLElement | null, layout: WorkspaceLayout): 
     const { width, height } = column.getBoundingClientRect();
     // A maximized panel covers the chats for now, which says nothing about their room.
     if (width === 0) return;
-    const room = { width, height: height - (drawer?.getBoundingClientRect().height ?? 0) };
+    const drawerHeight = drawer?.getBoundingClientRect().height ?? 0;
+    const room = { width, height: height - drawerHeight };
+    const panel = root?.querySelector(`[data-tabset-id="${WORKSPACE_PANES.panel}"]`);
+    const panelWidth = panel?.getBoundingClientRect().width ?? 0;
+    saveChatsRoom(windowId, { ...room, panelWidth, drawerHeight });
     setFit(
       chatPanesFit(layout, room)
         ? "all"

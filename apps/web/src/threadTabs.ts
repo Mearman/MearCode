@@ -6,6 +6,7 @@ import {
 import {
   chatPaneOf,
   chatPanes,
+  chatPanesFit,
   isHomePaneId,
   maximizeChatPane,
   maximizedPane,
@@ -88,6 +89,35 @@ function layoutWith(threadRef: ScopedThreadRef): WorkspaceLayout | undefined {
 /** Whether the window that shows a chat has room for panes of tabs beside it. */
 const hasRoomForPanes = (threadRef: ScopedThreadRef): boolean =>
   useWorkspaceLayoutStore.getState().withoutTabPanes[tabWindowOf(threadRef)] !== true;
+
+/** The pixels a window's chats and their panes of tabs share, and those the panel and the drawer take. */
+export interface ChatsRoom {
+  readonly width: number;
+  readonly height: number;
+  readonly panelWidth: number;
+  readonly drawerHeight: number;
+}
+const chatsRooms = new Map<string, ChatsRoom>();
+export const saveChatsRoom = (windowId: string, room: ChatsRoom): void => {
+  chatsRooms.set(windowId, room);
+};
+
+/** Whether every pane is usable in a layout that tabs were moved in. Unmeasured windows have room. */
+function fitsWindow(
+  threadRef: ScopedThreadRef,
+  last: WorkspaceLayout,
+  next: WorkspaceLayout,
+): boolean {
+  const room = chatsRooms.get(tabWindowOf(threadRef));
+  if (room === undefined) return true;
+  // The panel and the drawer close when their last tab leaves.
+  const leaves = (paneId: string) =>
+    tabIdsIn(last, threadRef, paneId).length > 0 && tabIdsIn(next, threadRef, paneId).length === 0;
+  return chatPanesFit(next, {
+    width: room.width + (leaves(WORKSPACE_PANES.panel) ? room.panelWidth : 0),
+    height: room.height + (leaves(WORKSPACE_PANES.terminal) ? room.drawerHeight : 0),
+  });
+}
 
 /** The pane of tabs the user is in, by window. A chat is none, so what it opens goes to the panel. */
 const userPanes = new Map<string, { readonly threadKey: string; readonly paneId: string }>();
@@ -260,6 +290,7 @@ function followTabs(
     asked,
     lastUsed,
     byUser,
+    isFound = false,
   }: {
     readonly before: ReadonlyArray<RightPanelSurface>;
     readonly after: ReadonlyArray<RightPanelSurface>;
@@ -269,6 +300,8 @@ function followTabs(
     /** The tab that was used last before. */
     readonly lastUsed: string | null;
     readonly byUser: boolean;
+    /** The tab used last now is one that nobody chose. */
+    readonly isFound?: boolean;
   },
 ): void {
   const last = layoutWith(threadRef);
@@ -281,7 +314,7 @@ function followTabs(
   const closedIn = closed && paneOfTab(last, idOf(closed));
   // The stores fall back to any other tab. The one the user sees now is beside the closed one.
   const fellBack = closed !== undefined && asked === undefined;
-  let layout = readLayout(threadRef, fellBack);
+  let layout = readLayout(threadRef, fellBack || isFound);
   if (layout === undefined) return;
   for (const surface of removed) {
     const id = idOf(surface);
@@ -390,13 +423,18 @@ useTerminalUiStateStore.subscribe((next, last) => {
     const [lastUsed, used] = [surfaceOf(before), surfaceOf(after)];
     const wasClosed =
       lastUsed !== undefined && !drawerTerminalSurfaces(after).some(({ id }) => id === lastUsed);
+    // A terminal that the server already had is not one that anybody asked for now.
+    const isOnServer = (state: typeof next) =>
+      state.serverObservationsByThreadKey[threadKey]?.ids.includes(after.activeTerminalId) === true;
+    const isFound = isOnServer(next) && !isOnServer(last);
     followTabs(threadRef, {
       before: drawerTerminalSurfaces(before),
       after: drawerTerminalSurfaces(after),
       homeId: WORKSPACE_PANES.terminal,
-      asked: used === lastUsed || wasClosed ? undefined : used,
+      asked: used === lastUsed || wasClosed || isFound ? undefined : used,
       lastUsed: lastUsed ?? null,
       byUser: false,
+      isFound,
     });
     // The drawer's last terminal takes it along, but not while it has other tabs.
     if (before.terminalOpen && !after.terminalOpen && after.terminalIds.length === 0) {
@@ -520,10 +558,11 @@ function movedLayout(
 ): WorkspaceLayout | undefined {
   const [first] = surfaces;
   const moved = applyMove(layout, threadRef, surfaces, move);
-  if (moved === undefined || first === undefined || hasRoomForPanes(threadRef)) return moved;
-  // A small window would not show a move to any other pane.
+  if (moved === undefined || first === undefined) return moved;
   const paneId = paneOfTab(moved, panelTabId(threadRef, first));
-  return paneId !== undefined && isHomePaneId(paneId) ? moved : undefined;
+  if (paneId !== undefined && isHomePaneId(paneId)) return moved;
+  // Without room for a pane more, every pane of tabs would go to the panel.
+  return hasRoomForPanes(threadRef) && fitsWindow(threadRef, layout, moved) ? moved : undefined;
 }
 
 function applyMove(

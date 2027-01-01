@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test"
 
 import { type RightPanelSurface, useRightPanelStore } from "./rightPanelStore";
 import { useTerminalUiStateStore } from "./terminalUiStateStore";
-import { enterPane, moveTabs, panesOf, reopenInPlace } from "./threadTabs";
+import { enterPane, moveTabs, panesOf, reopenInPlace, saveChatsRoom } from "./threadTabs";
 import {
   mainWorkspaceWindowId,
   saveWindowLayout,
@@ -22,9 +22,18 @@ beforeAll(() => vi.stubGlobal("window", new EventTarget()));
 afterAll(() => vi.unstubAllGlobals());
 beforeEach(() => {
   useRightPanelStore.setState({ byThreadKey: {} });
-  useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
+  useTerminalUiStateStore.setState({
+    terminalUiStateByThreadKey: {},
+    serverObservationsByThreadKey: {},
+  });
   useWorkspaceLayoutStore.setState({ layouts: {}, threads: {}, windows: {}, focus: {} });
   enterPane(ref, undefined);
+  saveChatsRoom(mainWorkspaceWindowId(), {
+    width: 1000,
+    height: 800,
+    panelWidth: 0,
+    drawerHeight: 0,
+  });
   saveWindowLayout(mainWorkspaceWindowId(), showPageInLayout(undefined, readShownPage(ref)));
 });
 
@@ -81,6 +90,34 @@ it("leaves the other panes as they are when a tab closes, and goes on in the sam
   panel().closeSurfaces(ref, ["subagents"]);
   expect(shape()).toEqual(["panel: files *pull-requests"]);
   expect(panel().byThreadKey["machine:tabs"]?.activeSurfaceId).toBe("pull-requests");
+});
+
+it("shows a terminal that was asked for, but not one that the server already had", () => {
+  panel().open(ref, "diff");
+  moveTabs(ref, [DIFF], { to: "pane", paneId: "terminal" });
+  drawer().reconcileTerminalIds(ref, ["running"], "first");
+  expect(shape()).toEqual(["terminal: *diff terminal:group-running"]);
+  drawer().newTerminal(ref, "new");
+  expect(shape()).toEqual(["terminal: diff terminal:group-running *terminal:group-new"]);
+});
+
+it("splits a pane only where every pane stays usable, with the room that an emptied panel leaves", () => {
+  const room = (width: number) =>
+    saveChatsRoom(mainWorkspaceWindowId(), {
+      width,
+      height: 600,
+      panelWidth: 300,
+      drawerHeight: 0,
+    });
+  panel().open(ref, "files");
+  panel().open(ref, "diff");
+  room(400);
+  expect(moveTabs(ref, [DIFF], { to: "edge", paneId: "chat", edge: "right" })).toBe(false);
+  expect(shape()).toEqual(["panel: files *diff"]);
+  expect(moveTabs(ref, [DIFF], { to: "edge", paneId: "chat", edge: "bottom" })).toBe(true);
+  panel().closeSurfaces(ref, ["files"]);
+  moveTabs(ref, [DIFF], { to: "pane", paneId: "panel" });
+  expect(moveTabs(ref, [DIFF], { to: "edge", paneId: "chat", edge: "right" })).toBe(true);
 });
 
 it("keeps a split apart from a later terminal that takes the name of its first one", () => {

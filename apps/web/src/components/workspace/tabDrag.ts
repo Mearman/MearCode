@@ -1,10 +1,5 @@
 import type { PaneEdge } from "@t3tools/client-runtime/workspace-layout";
-import {
-  MIN_TAB_PANE_HEIGHT,
-  MIN_TAB_PANE_WIDTH,
-  isHomePaneId,
-  isChatPaneId,
-} from "@t3tools/client-runtime/workspace-layout";
+import { isHomePaneId, isChatPaneId } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useSyncExternalStore } from "react";
 
@@ -113,32 +108,30 @@ function findTabDrop(
       ? null
       : allowed({ move: { to: "pane", paneId }, rect: dropRect(rect, "center"), isLine: false });
   if (isHomePaneId(paneId)) return into();
-  const beside = (edge: PaneEdge) =>
-    allowed({ move: { to: "edge", paneId, edge }, rect: dropRect(rect, edge), isLine: false });
-  const { nearest, isNear } = nearestEdge(point, rect);
-  if (isNear && nearest !== undefined) return beside(nearest);
+  const moveTo = (edge: PaneEdge) => ({ to: "edge", paneId, edge }) as const;
+  const beside = (edge: PaneEdge): TabDrop => ({
+    move: moveTo(edge),
+    rect: dropRect(rect, edge),
+    isLine: false,
+  });
+  const edges = edgesByDistance(point, rect);
+  const nearest = edges.find(({ edge }) => canMoveTabs(threadRef, surfaces, moveTo(edge)));
+  if (nearest !== undefined && nearest.distance < EDGE_SHARE) return beside(nearest.edge);
   // Another chat does not take the tab in its pane, only next to it.
-  return into() ?? (nearest === undefined || !isChatPaneId(paneId) ? null : beside(nearest));
+  return into() ?? (nearest === undefined || !isChatPaneId(paneId) ? null : beside(nearest.edge));
 }
 
-function nearestEdge(point: Point, pane: DOMRect) {
+function edgesByDistance(point: Point, pane: DOMRect) {
   const across = (point.x - pane.left) / pane.width;
   const down = (point.y - pane.top) / pane.height;
-  const isWide = pane.width >= 2 * MIN_TAB_PANE_WIDTH;
-  const isHigh = pane.height >= 2 * MIN_TAB_PANE_HEIGHT;
-  const edges = [
-    { edge: "left", distance: across, fits: isWide },
-    { edge: "right", distance: 1 - across, fits: isWide },
-    { edge: "top", distance: down, fits: isHigh },
-    { edge: "bottom", distance: 1 - down, fits: isHigh },
-  ] as const;
-  const [nearest] = edges
-    .filter(({ fits }) => fits)
-    .toSorted((left, right) => left.distance - right.distance);
-  return {
-    nearest: nearest?.edge,
-    isNear: nearest !== undefined && nearest.distance < EDGE_SHARE,
-  };
+  return (
+    [
+      { edge: "left", distance: across },
+      { edge: "right", distance: 1 - across },
+      { edge: "top", distance: down },
+      { edge: "bottom", distance: 1 - down },
+    ] as const
+  ).toSorted((left, right) => left.distance - right.distance);
 }
 
 /** The place between the tabs of a strip that is nearest to a point. */
