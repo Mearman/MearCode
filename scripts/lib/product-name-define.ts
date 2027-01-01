@@ -22,8 +22,8 @@ export function productNameDefine(
         ...(appId === undefined || appId === ""
           ? {}
           : { __T3CODE_DESKTOP_APP_ID__: JSON.stringify(appId) }),
-        ...(env.T3CODE_DESKTOP_AD_HOC_SIGNED === "1"
-          ? { __T3CODE_DESKTOP_AD_HOC_SIGNED__: "true" }
+        ...(env.T3CODE_DESKTOP_MAC_SELF_UPDATE_OFF === "1"
+          ? { __T3CODE_DESKTOP_MAC_SELF_UPDATE_OFF__: "true" }
           : {}),
         __T3CODE_BUILD_ISSUES_ENABLED__: JSON.stringify(env.T3CODE_ISSUES_ENABLED === "1"),
       };

@@ -43,7 +43,7 @@ export interface UpdatesHarnessOptions {
   readonly backendInstances?: ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>;
   readonly env?: Record<string, string | undefined>;
   readonly platform?: NodeJS.Platform;
-  readonly adHocSigned?: boolean;
+  readonly macSelfUpdateOff?: boolean;
   readonly packageType?: string | undefined;
   /** Whether `dpkg --search` finds the running executable. */
   readonly dpkgSearchFinds?: boolean;
@@ -214,7 +214,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     isPackaged: true,
     resourcesPath: "/missing/resources",
     runningUnderArm64Translation: false,
-    ...(options.adHocSigned === undefined ? {} : { adHocSigned: options.adHocSigned }),
+    ...(options.macSelfUpdateOff === undefined ? {} : { macSelfUpdateOff: options.macSelfUpdateOff }),
   }).pipe(
     Layer.provide(
       Layer.mergeAll(

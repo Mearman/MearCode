@@ -182,7 +182,8 @@ jobs:
           exit 1
 
       # Both the CLI archive and the desktop installer must be signed before publication. MearCode has
-      # no certificates: its Windows builds are unsigned and its macOS builds are signed ad hoc.
+      # no certificate Apple or Microsoft issued: its Windows builds are unsigned, and its macOS builds
+      # are signed with a self-signed certificate ("Trust a self-signed macOS signing certificate").
       - name: Require signing for stable and nightly releases
         if: >-
           github.repository == 'pingdotgg/t3code' &&
@@ -557,12 +558,54 @@ jobs:
           T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'pingdotgg/t3code' && inputs.release_channel || 'dev' }}
         run: node apps/server/scripts/cli.ts build-exe --verbose ${{ inputs.platform == 'win' && format('--target win-{0}', inputs.arch) || '' }}
 
+      # A certificate with none of the App Store Connect keys is self-signed; the CLI import and
+      # "Build desktop artifact" read `p12`. codesign offers only identities the system trusts, and
+      # `security import` cannot read OpenSSL 3's default .p12 encryption, so this trusts the
+      # certificate and re-encodes it to a file only those steps are given.
+      - name: Trust a self-signed macOS signing certificate
+        id: self_signed
+        if: inputs.platform == 'mac'
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEYS: ${{ secrets.APPLE_API_KEY }}${{ secrets.APPLE_API_KEY_ID }}${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CSC_LINK" || -z "$CSC_KEY_PASSWORD" || -n "$APPLE_API_KEYS" ]]; then
+            exit 0
+          fi
+          openssl3="$(brew --prefix openssl@3)/bin/openssl"
+          signing_dir="$RUNNER_TEMP/t3-self-signed"
+          mkdir -m 700 "$signing_dir"
+          keychain="$RUNNER_TEMP/t3-self-signed-trust.keychain-db"
+          keychain_password="$(openssl rand -hex 16)"
+          source_path="$signing_dir/source.p12"
+          pem_path="$signing_dir/identity.pem"
+          cert_path="$signing_dir/signing.p12"
+          trap 'rm -f "$source_path" "$pem_path"; security delete-keychain "$keychain" 2>/dev/null || true' EXIT
+          printf '%s' "$CSC_LINK" | base64 --decode > "$source_path"
+          if ! PASS="$CSC_KEY_PASSWORD" "$openssl3" pkcs12 -legacy -in "$source_path" -passin env:PASS -noenc -out "$pem_path"; then
+            echo "::error::CSC_LINK could not be opened with CSC_KEY_PASSWORD." >&2
+            exit 1
+          fi
+          PASS="$CSC_KEY_PASSWORD" "$openssl3" pkcs12 -export -legacy -in "$pem_path" -passout env:PASS -out "$cert_path"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security import "$cert_path" -k "$keychain" -P "$CSC_KEY_PASSWORD"
+          security find-certificate -a -p "$keychain" > "$signing_dir/certificate.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+            -k /Library/Keychains/System.keychain "$signing_dir/certificate.pem"
+          echo "p12=$cert_path" >> "$GITHUB_OUTPUT"
+          echo "certificate=$signing_dir/certificate.pem" >> "$GITHUB_OUTPUT"
+          echo "Trusted the self-signed macOS signing certificate for code signing."
+
       - name: Import macOS signing certificate for the CLI archive
         if: inputs.cli_archive && inputs.platform == 'mac'
         shell: bash
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          SELF_SIGNED_P12: ${{ steps.self_signed.outputs.p12 }}
         run: |
           set -euo pipefail
           if [[ -z "$CSC_LINK" || -z "$CSC_KEY_PASSWORD" ]]; then
@@ -572,7 +615,11 @@ jobs:
           keychain="$RUNNER_TEMP/t3-cli-signing.keychain-db"
           keychain_password="$(openssl rand -hex 16)"
           cert_path="$RUNNER_TEMP/t3-cli-signing.p12"
-          printf '%s' "$CSC_LINK" | base64 --decode > "$cert_path"
+          if [[ -n "$SELF_SIGNED_P12" ]]; then
+            cp "$SELF_SIGNED_P12" "$cert_path"
+          else
+            printf '%s' "$CSC_LINK" | base64 --decode > "$cert_path"
+          fi
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
@@ -580,6 +627,9 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+          if [[ -z "$identity" && -n "$SELF_SIGNED_P12" ]]; then
+            identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\([^"]*\)".*/\1/p' | head -n 1)"
+          fi
           if [[ -z "$identity" ]]; then
             echo "No Developer ID Application identity found in CSC_LINK." >&2
             exit 1
@@ -756,8 +806,10 @@ jobs:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: true
           T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
           T3CODE_DESKTOP_UNTRUSTED_BUNDLE: ${{ inputs.untrusted_bundle }}
-          CSC_LINK: ${{ secrets.CSC_LINK }}
+          # electron-builder reads CSC_LINK as a file path as well as base64.
+          CSC_LINK: ${{ steps.self_signed.outputs.p12 || secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          SELF_SIGNED_P12: ${{ steps.self_signed.outputs.p12 }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -812,6 +864,11 @@ jobs:
 
               echo "macOS signing enabled."
               args+=(--signed)
+            elif [[ -n "$SELF_SIGNED_P12" ]]; then
+              # The certificate alone: no notarization, provisioning profile or passkey entitlements.
+              export T3CODE_MACOS_SELF_SIGNED=true
+              echo "macOS signing enabled (self-signed, not notarized)."
+              args+=(--signed)
             else
               echo "macOS signing disabled (missing one or more Apple signing secrets)."
             fi
@@ -838,6 +895,27 @@ jobs:
           fi
 
           vp run dist:desktop:artifact "${args[@]}"
+
+      # macOS keys privacy grants on this certificate, so an app without it loses them on every update.
+      - name: Check that the app carries the self-signed certificate
+        if: steps.self_signed.outputs.certificate != ''
+        shell: bash
+        env:
+          CERTIFICATE: ${{ steps.self_signed.outputs.certificate }}
+        run: |
+          set -euo pipefail
+          app_dir="$(mktemp -d "$RUNNER_TEMP/t3-signed-app.XXXXXXXX")"
+          ditto -x -k release/*-${{ inputs.arch }}.zip "$app_dir"
+          app="$(ls -d "$app_dir"/*.app)"
+          codesign --verify --deep --strict "$app"
+          (cd "$app_dir" && codesign -d --extract-certificates "$app")
+          expected="$(openssl x509 -in "$CERTIFICATE" -noout -fingerprint -sha256)"
+          actual="$(openssl x509 -inform DER -in "$app_dir/codesign0" -noout -fingerprint -sha256)"
+          codesign -d -r- "$app"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::The app is signed with $actual, not the certificate in CSC_LINK ($expected)."
+            exit 1
+          fi
 
       # The CLI was submitted without waiting so Apple reviews it while the
       # desktop builds. Notarization does not change the archive bytes, but
@@ -1028,6 +1106,11 @@ jobs:
           name: resource-monitor-${{ inputs.resource_key }}
           path: resource-monitor-publish/${{ inputs.resource_key }}/*
           if-no-files-found: error
+
+      - name: Remove the self-signed certificate
+        if: always() && steps.self_signed.outputs.p12 != ''
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP:?}/t3-self-signed" "${RUNNER_TEMP:?}/t3-cli-signing.p12"
 
   verify:
     name: Verify

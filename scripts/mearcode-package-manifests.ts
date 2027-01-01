@@ -194,7 +194,7 @@ cask "mearcode-app" do
 
   caveats <<~TEXT
     ${UNOFFICIAL}
-    The macOS build is signed ad hoc and is not notarised: after the first blocked launch, allow it
+    The macOS build is not notarised: after the first blocked launch, allow it
     in System Settings > Privacy & Security. It cannot update itself; use brew upgrade.
   TEXT
 end

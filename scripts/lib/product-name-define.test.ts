@@ -32,16 +32,16 @@ it("defines the product name as a string literal for the bundle", () => {
   expect(forkProductName({ T3CODE_DESKTOP_PRODUCT_NAME: " MearCode " })).toBe("MearCode");
 });
 
-it("defines a fork's app id and that its macOS build is signed ad hoc", () => {
+it("defines a fork's app id and that its macOS build does not update itself", () => {
   expect(
     productNameDefine({
       T3CODE_DESKTOP_PRODUCT_NAME: "MearCode",
       T3CODE_DESKTOP_APP_ID: "example.fork",
-      T3CODE_DESKTOP_AD_HOC_SIGNED: "1",
+      T3CODE_DESKTOP_MAC_SELF_UPDATE_OFF: "1",
     }),
   ).toMatchObject({
     __T3CODE_DESKTOP_APP_ID__: '"example.fork"',
-    __T3CODE_DESKTOP_AD_HOC_SIGNED__: "true",
+    __T3CODE_DESKTOP_MAC_SELF_UPDATE_OFF__: "true",
   });
 });
 
