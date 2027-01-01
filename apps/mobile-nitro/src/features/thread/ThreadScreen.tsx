@@ -211,6 +211,7 @@ import {
 import {
   ThreadInspectorPreviewContext,
   type ThreadInspectorPreviewTarget,
+  threadInspectorSurface,
 } from "./threadInspectorContext.ts";
 import { BackgroundWorkLines } from "./ThreadBackgroundWorkScreen.tsx";
 import { ThreadGuestShareBar, useThreadGuestShare } from "./ThreadGuestShareBar.tsx";
@@ -1005,6 +1006,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                 {
                   key: "files",
                   title: m(msg({ context: "screen title, workspace files" })`Files`),
+                  surface: { kind: "files" } as const,
                   render: () => (
                     <ThreadFilesInspectorPane
                       environmentId={environmentId}
@@ -1038,6 +1040,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           {
             key: "review",
             title: m(msg({ context: "screen title, thread code review" })`Review`),
+            surface: { kind: "diff" },
             render: () => (
               <ThreadReviewScreen
                 inspector={{
@@ -1053,6 +1056,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           {
             key: "terminal",
             title: m(msg({ context: "screen title" })`Terminal`),
+            surface:
+              inspectorTerminalId === undefined
+                ? undefined
+                : { kind: "terminal", terminalId: inspectorTerminalId },
             render: () => (
               <ThreadTerminalScreen
                 inspector={{
@@ -1075,6 +1082,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
           {
             key: "agents",
             title: m(msg("Agents")),
+            surface: { kind: "subagents" },
             render: () => (
               <ThreadInspectorPreviewContext.Provider
                 value={canUseInspectorColumn ? openInspectorPreview : null}
@@ -1138,6 +1146,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                       ? m(msg({ context: "screen title" })`Browser`)
                       : (previewTarget.title ?? m(msg("Thread"))),
                   headerShown: previewTarget.type !== "localPreview",
+                  surface: threadInspectorSurface(previewTarget),
                   render: () => {
                     if (previewTarget.type === "localPreview") {
                       return (

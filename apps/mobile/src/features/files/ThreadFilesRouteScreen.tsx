@@ -982,7 +982,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       content={{
         active: "files",
         resetKeys: [threadId, cwd],
-        panes: [{ key: "files", render: renderInspector }],
+        panes: [{ key: "files", surface: { kind: "files" }, render: renderInspector }],
       }}
     />
   ) : null;

@@ -1,3 +1,8 @@
+import {
+  PANEL_COLUMN_MIN_WINDOW_WIDTH,
+  type WorkspaceTabData,
+} from "@t3tools/client-runtime/workspace-layout";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { SplitDisplayMode, StackNavigationProp } from "nitro-ui-navigation";
 
 import type { TabRoutes } from "../routes.ts";
@@ -132,9 +137,6 @@ export function reconcileMountedInspectorPanes(
   }
   return { routeKey, mountedKeys: nextKeys };
 }
-
-/** Minimum viewport width (pt) to host the side-by-side 3rd Inspector column; narrower windows present it in a bottom sheet. Matches apps/mobile's FILE_INSPECTOR_MIN_VIEWPORT_WIDTH. */
-export const FILE_INSPECTOR_MIN_VIEWPORT_WIDTH = 820;
 
 export interface InspectorVisibilityState {
   /** Root detail route key (`base[1]?.key ?? null`) the inspector was opened under; a different one resets visibility. */
@@ -274,9 +276,22 @@ export function supportsInspectorColumn(input: {
 }): boolean {
   if (input.isCollapsed) return false;
   if (input.containerWidth > 0) {
-    return input.containerWidth >= FILE_INSPECTOR_MIN_VIEWPORT_WIDTH;
+    return input.containerWidth >= PANEL_COLUMN_MIN_WINDOW_WIDTH;
   }
   return input.fallback;
+}
+
+/** The thread whose page a route is, or undefined on another page. */
+export function threadOfRoute(
+  params: object | undefined,
+): Pick<WorkspaceTabData, "environmentId" | "threadId"> | undefined {
+  if (params === undefined || !("environmentId" in params) || !("threadId" in params)) {
+    return undefined;
+  }
+  const { environmentId, threadId } = params;
+  return typeof environmentId === "string" && typeof threadId === "string"
+    ? { environmentId: EnvironmentId.make(environmentId), threadId: ThreadId.make(threadId) }
+    : undefined;
 }
 
 /**

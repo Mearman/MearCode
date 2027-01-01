@@ -18,6 +18,7 @@ import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
+import { showMobilePage } from "@t3tools/client-runtime/workspace-layout";
 import { useAtomValue } from "@effect/atom-react";
 import {
   CommonActions,
@@ -421,13 +422,21 @@ function AdaptiveWorkspaceLayoutContent(
   // Without a column the inspector is a sheet, opened only on request for the route on top, and
   // shown again when that route returns to the top.
   const [inspectorSheetRoute, setInspectorSheetRoute] = useState<string | null>(null);
-  const inspectorSheetOpen =
-    !fileInspector.supported &&
-    !workspacePage &&
-    inspectorSheetRoute !== null &&
-    workspaceInspector?.active === true &&
-    workspaceInspector.routeKey === inspectorSheetRoute;
-  const inspectorActive = workspaceInspector?.active ?? false;
+  const shownInspector =
+    !workspacePage && workspaceInspector?.active ? workspaceInspector : undefined;
+  const { panelPlace } = showMobilePage({
+    thread: parseActiveThreadPath(pathname) ?? undefined,
+    // Only a column a screen fills makes room, so a stale preference can't hide the sidebar.
+    panel: shownInspector && {
+      surface: shownInspector.content.panes.find(
+        (pane) => pane.key === shownInspector.content.active,
+      )?.surface,
+      openBeside: fileInspectorPreferredVisible,
+      openOver: inspectorSheetRoute !== null && shownInspector.routeKey === inspectorSheetRoute,
+    },
+    panelHasRoom: fileInspector.supported,
+  });
+  const inspectorSheetOpen = panelPlace === "sheet";
   const panes = useMemo(
     () =>
       deriveWorkspacePaneLayout({
@@ -437,24 +446,20 @@ function AdaptiveWorkspaceLayoutContent(
         nativeWorkspace,
         primarySidebarFloats: sidebarFloats,
         primarySidebarPreferredVisible: showPrimarySidebar,
-        // Only a column a screen fills makes room, so a stale preference can't hide the sidebar.
-        auxiliaryPanePreferredVisible:
-          !workspacePage && inspectorActive && fileInspectorPreferredVisible,
+        auxiliaryPanePreferredVisible: panelPlace === "column",
         auxiliaryPanePreferredWidth: fileInspectorPreferredWidth ?? undefined,
         nativeInspectorWidth,
       }),
     [
       nativeInspectorWidth,
       horizontalSafeArea,
-      fileInspectorPreferredVisible,
       fileInspectorPreferredWidth,
-      inspectorActive,
       layout,
       nativeWorkspace,
+      panelPlace,
       showPrimarySidebar,
       sidebarFloats,
       width,
-      workspacePage,
     ],
   );
   // Routes still on the stack remember their reveal, so going back to one keeps the user's choice.

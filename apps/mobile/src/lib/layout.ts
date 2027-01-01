@@ -1,3 +1,5 @@
+import { PANEL_COLUMN_MIN_WINDOW_WIDTH } from "@t3tools/client-runtime/workspace-layout";
+
 import { scaledTypographyLineHeight } from "./appearancePreferences";
 import { MOBILE_TYPOGRAPHY } from "./typography";
 import type { NativeLayoutMetrics } from "./reserved-regions";
@@ -65,7 +67,6 @@ export function deriveThreadWorkLogSizing(input: {
 }
 
 const AUXILIARY_PANE_MIN_WIDTH = 260;
-const FILE_INSPECTOR_MIN_VIEWPORT_WIDTH = 820;
 // The inspector keeps its own width, so the sidebar steps aside only when the page would get
 // narrower than this: landscape 11" and 13" iPads keep three columns, portrait ones don't.
 export const INSPECTOR_MIN_MAIN_WIDTH = 320;
@@ -303,8 +304,7 @@ export function deriveFileInspectorPaneLayout(input: {
   readonly preferredWidth?: number;
 }): FileInspectorPaneLayout {
   const viewportWidth = Math.max(0, input.viewportWidth);
-  const supported =
-    input.layout.usesSplitView && viewportWidth >= FILE_INSPECTOR_MIN_VIEWPORT_WIDTH;
+  const supported = input.layout.usesSplitView && viewportWidth >= PANEL_COLUMN_MIN_WINDOW_WIDTH;
 
   return {
     supported,

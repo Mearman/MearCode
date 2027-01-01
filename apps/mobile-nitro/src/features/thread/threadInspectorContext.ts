@@ -1,3 +1,4 @@
+import type { WorkspaceSurface } from "@t3tools/client-runtime/workspace-layout";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createContext, useContext } from "react";
 
@@ -23,6 +24,27 @@ export type ThreadInspectorPreviewTarget =
       readonly environmentId: EnvironmentId;
       readonly url: string;
     };
+
+/** The tab that shows what a preview target does, or undefined where no tab can. */
+export function threadInspectorSurface(
+  target: ThreadInspectorPreviewTarget,
+): WorkspaceSurface | undefined {
+  switch (target.type) {
+    case "thread":
+      return { kind: "thread", threadId: target.threadId };
+    case "linkedThread":
+      return {
+        kind: "linked-thread",
+        viaEnvironmentId: target.viaEnvironmentId,
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        label: target.label,
+        title: target.title ?? null,
+      };
+    case "localPreview":
+      return undefined;
+  }
+}
 
 /**
  * Provided by ThreadScreen on expanded split views so subagents, side chats, linked threads, and

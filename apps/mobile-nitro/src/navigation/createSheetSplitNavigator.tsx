@@ -1,3 +1,4 @@
+import { showMobilePage } from "@t3tools/client-runtime/workspace-layout";
 import {
   Activity,
   type ReactNode,
@@ -67,6 +68,7 @@ import {
   SplitInspectorRegistryContext,
   SplitRoleContext,
   supportsInspectorColumn,
+  threadOfRoute,
   type TabSplitController,
   unregisterTabSplitController,
 } from "./splitView.ts";
@@ -402,14 +404,24 @@ function SheetSplitNavigator({
     inspectorRequest.key === focusedKey &&
     ((requestedConfig !== undefined && requestedConfig.panes.length > 0) ||
       (requestedDescriptor !== undefined && isInspector(requestedDescriptor.options.inspector)));
-  const isInspectorColumnVisible =
-    inspectorColumnSupported && (effectiveVisibility.showsColumn || isRequestShown) && hasInspector;
-  const inspectorSheetOpen =
-    !inspectorColumnSupported &&
-    focusedKey !== undefined &&
-    (effectiveVisibility.sheetRouteKey === focusedKey || isRequestShown) &&
-    hasInspector;
-  const isInspectorVisible = isInspectorColumnVisible || inspectorSheetOpen;
+  const { panelPlace } = showMobilePage({
+    thread: threadOfRoute(focused?.params),
+    panel: hasInspector
+      ? {
+          surface: registeredInspector?.panes.find(
+            (pane) => pane.key === registeredInspector.active,
+          )?.surface,
+          openBeside: effectiveVisibility.showsColumn || isRequestShown,
+          openOver:
+            (focusedKey !== undefined && effectiveVisibility.sheetRouteKey === focusedKey) ||
+            isRequestShown,
+        }
+      : undefined,
+    panelHasRoom: inspectorColumnSupported,
+  });
+  const isInspectorColumnVisible = panelPlace === "column";
+  const inspectorSheetOpen = panelPlace === "sheet";
+  const isInspectorVisible = panelPlace !== undefined;
 
   useLayoutEffect(() => {
     if (inspectorRequest === undefined) return;

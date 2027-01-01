@@ -182,7 +182,11 @@ import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./threa
 import { InspectorContentScope, ThreadInspectorPreview } from "./thread-inspector-preview";
 import { useStartSideChat } from "./useStartSideChat";
 import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
-import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspector-navigation";
+import {
+  threadInspectorSurface,
+  type ThreadInspectorMode,
+  type ThreadInspectorTarget,
+} from "./thread-inspector-navigation";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import {
   forgetWorkspaceThread,
@@ -1120,13 +1124,19 @@ function ThreadRouteContent(
               ? [
                   {
                     key: "preview",
+                    surface: previewTarget && threadInspectorSurface(previewTarget),
                     render: renderPreviewInspector,
                   },
                 ]
               : []),
-            { key: "files", render: renderFilesInspector, prewarm: true },
+            {
+              key: "files",
+              surface: { kind: "files" },
+              render: renderFilesInspector,
+              prewarm: true,
+            },
             { key: "git", render: renderGitInspector, prewarm: true },
-            { key: "agents", render: renderAgentsInspector },
+            { key: "agents", surface: { kind: "subagents" }, render: renderAgentsInspector },
             ...(props.renderInspector ? [{ key: "route", render: props.renderInspector }] : []),
           ],
         };
