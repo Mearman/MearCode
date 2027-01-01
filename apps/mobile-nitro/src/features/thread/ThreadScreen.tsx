@@ -94,6 +94,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, part, plural } from "gt-i18n";
 import {
   memo,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -570,6 +571,8 @@ export function ThreadScreen(props: {
   readonly splitItems?: ReadonlyArray<MenuItem>;
   /** The header spans both chats of a split. */
   readonly headerWidth?: number;
+  /** The chats of this one's pane as tabs, on a tablet where the pane has several. */
+  readonly chatTabs?: ReactNode;
 }) {
   const theme = useTheme();
   const bottomInset = useBottomInset();
@@ -1464,6 +1467,7 @@ export function ThreadScreen(props: {
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
         ) : null}
+        {props.chatTabs}
         {sideChatsShown.length > 0 ? (
           <ThreadSideChatsRow
             sideChats={sideChatsShown}
@@ -1509,6 +1513,7 @@ export function ThreadScreen(props: {
       missingWorkspace,
       openThreadReview,
       runControls.queuedCount,
+      props.chatTabs,
       shell,
       sideChatsShown,
       threadRef,

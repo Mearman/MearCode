@@ -24,6 +24,9 @@ export type HardwareKeyboardCommand =
   | "cycleHost"
   | "arrangeThreads"
   | "splitPane"
+  // Reached from the command palette; the native keys have no shortcut for these.
+  | "openTab"
+  | "reopenChat"
   | "nextPane"
   | "previousPane"
   | "closePane"
