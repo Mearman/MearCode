@@ -151,8 +151,9 @@ function clampDrawerHeight(height: number, maxHeight: number): number {
   return Math.min(Math.max(Math.round(safeHeight), MIN_DRAWER_HEIGHT), maxHeight);
 }
 
+/** The chat and the drawer under it, which share the column's height. */
 function chatColumnOf(drawer: HTMLElement | null): HTMLElement | null {
-  return drawer?.closest<HTMLElement>("[data-chat-column]") ?? null;
+  return drawer?.closest<HTMLElement>('[data-split-id="chat-column"]') ?? null;
 }
 
 function readDrawerLayout(column: HTMLElement | null): Omit<DrawerLayout, "composerHeight"> {

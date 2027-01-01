@@ -3,6 +3,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { Button } from "../components/ui/button";
+import { useWorkspaceWindow } from "../components/workspace/WorkspaceWindow";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { useOwnerWindow } from "../lib/ownerWindow";
 import { useReturnToMainWindow } from "../threadPopoutActions";
@@ -69,6 +70,7 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
     fitSourceContent = false,
     children,
   } = props;
+  const workspaceElements = useWorkspaceWindow()?.elements;
   const presentationRef = useRef({ visible, cornerRadius, zIndex });
   const updateRef = useRef<(() => void) | null>(null);
   const [lifted, setLifted] = useState<{ zIndex: number; container: Element } | null>(null);
@@ -125,13 +127,26 @@ function MainWindowBrowserSurfaceSlot(props: BrowserSurfaceSlotProps) {
     if (panel) observed.push(panel);
     // Sidebar width changes move the slot without changing its size or column offset.
     observed.push(...document.querySelectorAll('[data-slot="sidebar-gap"]'));
-    const stopObserving = observeResize(observed, update);
+    // Nor does a neighbouring pane that changes size, or a tab that moves to a pane as large.
+    const workspaceRoot = element.closest("[data-workspace-window]");
+    const observePanes = () =>
+      observeResize(
+        [...observed, ...(workspaceRoot?.querySelectorAll("[data-split] > [data-panel]") ?? [])],
+        update,
+      );
+    let stopObserving = observePanes();
+    const stopListening = workspaceElements?.onMoved(() => {
+      stopObserving();
+      stopObserving = observePanes();
+      update();
+    });
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
     // A sheet slides in with a transform, which moves the slot without resizing anything.
     sheet?.addEventListener("transitionend", update);
     const disconnectFocus = connectBrowserSurfaceFocus(element, tabId);
     return () => {
+      stopListening?.();
       stopObserving();
       disconnectFocus();
       sheet?.removeEventListener("transitionend", update);

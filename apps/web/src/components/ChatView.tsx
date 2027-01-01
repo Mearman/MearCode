@@ -303,6 +303,7 @@ import {
 } from "../hooks/useSettings";
 import { useDeadlinePassed, useNowAfter, useNowAfterDeadlines } from "../hooks/useDeadline";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
+import { useWorkspaceWindow, WorkspacePane, WorkspaceParts } from "./workspace/WorkspaceWindow";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
@@ -1012,7 +1013,10 @@ export default function ChatView(props: ChatViewProps) {
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
-  const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
+  const workspaceWindow = useWorkspaceWindow();
+  // An embedded chat draws in place, inside one of its parent window's panes.
+  const panes = embedded ? null : workspaceWindow;
+  const workspaceLayoutElement = panes?.root ?? null;
   const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
     useState<TerminalLaunchContext | null>(null);
@@ -4198,7 +4202,11 @@ export default function ChatView(props: ChatViewProps) {
   };
 
   if (!activeThread) {
-    return embedded ? null : <NoActiveThreadState />;
+    return embedded ? null : (
+      <WorkspacePane paneId="chat" window={panes} className="contents">
+        <NoActiveThreadState />
+      </WorkspacePane>
+    );
   }
 
   const rightPanelContent = activeThreadRef ? (
@@ -4315,15 +4323,18 @@ export default function ChatView(props: ChatViewProps) {
   const detailsTaskList = embedded ? null : findLatestTaskList(serverProjection);
 
   const content = (
-    <div
-      ref={setWorkspaceLayoutElement}
-      className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
-    >
+    <WorkspaceParts window={panes}>
       {embedded ? null : (
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
       )}
-      {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
-      <div
+      {rightPanelControlsAtRoot && !embedded ? (
+        <WorkspacePane paneId="titlebar" window={panes} className="contents">
+          {panelLayoutControls}
+        </WorkspacePane>
+      ) : null}
+      <WorkspacePane
+        paneId="chat"
+        window={panes}
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
           rightPanelMaximized ? "w-0 flex-none" : "flex-1",
@@ -5064,6 +5075,7 @@ export default function ChatView(props: ChatViewProps) {
           <ChatTerminalDrawers
             activeThreadKey={activeThreadKey}
             activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
+            inert={rightPanelMaximized}
             composerHeight={composerReservedHeight}
             launchContext={activeTerminalLaunchContext ?? null}
             onTerminalOpenChange={setTerminalOpenStable}
@@ -5079,7 +5091,7 @@ export default function ChatView(props: ChatViewProps) {
         {activeThreadRef && !embedded ? (
           <RightPanelTerminalReconciler threadRef={activeThreadRef} />
         ) : null}
-      </div>
+      </WorkspacePane>
 
       {rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel
@@ -5197,7 +5209,7 @@ export default function ChatView(props: ChatViewProps) {
         threadKey={routeThreadKey}
         onAttachFile={canAttachPreviewFile ? onAttachPreviewFile : undefined}
       />
-    </div>
+    </WorkspaceParts>
   );
   return (
     <FileMetadataThreadProvider

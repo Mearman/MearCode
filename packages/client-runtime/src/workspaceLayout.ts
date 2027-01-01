@@ -415,12 +415,14 @@ export function showThreadInLayout(
           ? undefined
           : base.maximizedTabsetId,
   });
-  return layout !== undefined && Equal.equals(withoutUndefined(next), withoutUndefined(layout))
-    ? layout
-    : next;
+  return layout !== undefined && isSameWorkspaceLayout(next, layout) ? layout : next;
 }
 
 /** An absent field and one set to undefined are the same layout, and are saved as the same JSON. */
+export function isSameWorkspaceLayout(left: WorkspaceLayout, right: WorkspaceLayout): boolean {
+  return Equal.equals(withoutUndefined(left), withoutUndefined(right));
+}
+
 function withoutUndefined(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutUndefined);
   if (typeof value !== "object" || value === null) return value;

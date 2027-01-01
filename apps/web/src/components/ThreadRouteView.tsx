@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopedThreadKey,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   threadErrorText,
@@ -25,10 +29,12 @@ import {
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
+import { WorkspaceWindow } from "./workspace/WorkspaceWindow";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
+import { mainWorkspaceWindowId } from "../workspaceLayoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -247,6 +253,8 @@ export function ThreadRouteView({
   }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
 
   let view: React.ReactNode = null;
+  /** The thread whose chat `view` is. */
+  let shownThreadRef: ScopedThreadRef | null = null;
   let redirect: React.ReactNode = null;
   if (target.kind === "draft") {
     if (
@@ -258,6 +266,7 @@ export function ThreadRouteView({
       // A draft whose thread is already live and hidden (mid-promotion): never mount it.
       redirect = <Navigate to="/" replace />;
     } else if (draftSession) {
+      shownThreadRef = scopeThreadRef(draftSession.environmentId, draftSession.threadId);
       view = (
         <ChatView
           key={target.draftId}
@@ -282,6 +291,7 @@ export function ThreadRouteView({
       );
     } else if (draftRedirect) {
       // Same slot and key as the server route renders, so the swap keeps this instance.
+      shownThreadRef = draftRedirect;
       view = (
         <ChatView
           key={target.draftId}
@@ -319,6 +329,7 @@ export function ThreadRouteView({
       </>
     );
   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {
+    shownThreadRef = target.threadRef;
     view = (
       <ChatView
         key={nextHandoffKey?.key}
@@ -335,7 +346,15 @@ export function ThreadRouteView({
       inert={inert}
     >
       <BackgroundThreadContext value={background}>
-        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+        <HiddenThreadContext value={background}>
+          {shownThreadRef === null ? (
+            view
+          ) : (
+            <WorkspaceWindow windowId={mainWorkspaceWindowId()} threadRef={shownThreadRef}>
+              {view}
+            </WorkspaceWindow>
+          )}
+        </HiddenThreadContext>
       </BackgroundThreadContext>
       {background ? null : redirect}
     </SidebarInset>
