@@ -1,17 +1,15 @@
 import { WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
-import type { ReactNode, Ref } from "react";
+import type { ReactNode } from "react";
 
 import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
 import type { ThreadRightPanelState } from "../../rightPanelStore";
 import { usePaneTabs } from "../../workspaceSurfaces";
 import { RightPanelSheet } from "../RightPanelSheet";
-import type { RightPanelTabsHandle } from "../RightPanelTabs";
 import { TabsPlace, WorkspacePane } from "../workspace/WorkspaceWindow";
 import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
 import { type ChatTabStripProps, PaneTabStrip } from "./ChatTabPanes";
 
 interface ChatRightPanelProps {
-  readonly ref: Ref<RightPanelTabsHandle>;
   readonly strip: ChatTabStripProps;
   /** The panel's state as it is drawn, which outlives the thread's own while the panel closes. */
   readonly panel: ThreadRightPanelState | null;
@@ -42,7 +40,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     widthStorageKey: props.widthStorageKey,
   });
   if (pane === undefined) return null;
-  const tabs = { ...props.strip, ref: props.ref, pane, open: props.open, inlineSize };
+  const tabs = { ...props.strip, pane, open: props.open, inlineSize };
   if (!props.sheet) {
     return (
       <WorkspacePane paneId="panel" window={workspaceWindow} className="contents">

@@ -13,7 +13,12 @@ import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
 import { useThreadPreviewState } from "../../previewStateStore";
 import type { ThreadRightPanelState } from "../../rightPanelStore";
 import { useEnvironmentScope } from "../../state/session";
-import { moveTabs, showChatInPane, toggleTabPaneMaximized } from "../../threadTabs";
+import {
+  moveTabs,
+  registerStripSelection,
+  showChatInPane,
+  toggleTabPaneMaximized,
+} from "../../threadTabs";
 import { type PaneTabs, usePaneContents, usePaneTabs } from "../../workspaceSurfaces";
 import { cn } from "~/lib/utils";
 import { drawerPlace } from "../PersistentThreadTerminals";
@@ -27,7 +32,6 @@ import { ThreadRightPanelSurfaceContent } from "./ThreadWorkspaceReaders";
 /** The parts of a strip that differ from pane to pane. */
 type PaneStripProps = Pick<
   RightPanelTabsProps,
-  | "ref"
   | "mode"
   | "open"
   | "inlineSize"
@@ -42,6 +46,7 @@ type PaneStripProps = Pick<
 export type ChatTabStripProps = Omit<
   RightPanelTabsProps,
   | keyof PaneStripProps
+  | "ref"
   | "previewSessions"
   | "desktopByTabId"
   | "previewRuntimeTabId"
@@ -75,6 +80,11 @@ export function PaneTabStrip({
   return (
     <RightPanelTabs
       {...props}
+      ref={(handle) =>
+        handle === null
+          ? undefined
+          : registerStripSelection(threadRef, paneId, handle.closeSelectedTabs)
+      }
       pane={{ threadRef, paneId, ...(corners ? { corners } : {}) }}
       surfaces={surfaces}
       activeSurfaceId={selected?.id ?? null}

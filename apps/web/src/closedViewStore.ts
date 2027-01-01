@@ -18,7 +18,23 @@ export type ClosedView =
       threadRef: ScopedThreadRef;
       surface: Exclude<RightPanelSurface, { kind: "terminal" }>;
     }
-  | { kind: "browser"; threadRef: ScopedThreadRef; snapshot: PreviewSessionSnapshot };
+  | { kind: "browser"; threadRef: ScopedThreadRef; snapshot: PreviewSessionSnapshot }
+  /** Terminals that closed together. Their shells are gone, so new ones start in the same folders. */
+  | {
+      kind: "terminal";
+      threadRef: ScopedThreadRef;
+      /** The id of their tab, which can still be open when they were a part of its split. */
+      tabId: string;
+      inDrawer: boolean;
+      splitDirection?: "vertical" | undefined;
+      /** Null where the folder was not known, for the thread's own. */
+      locations: ReadonlyArray<ClosedTerminalLocation | null>;
+    };
+
+interface ClosedTerminalLocation {
+  readonly cwd: string;
+  readonly worktreePath: string | null;
+}
 
 export type ClosedViewEntry = ClosedView & { id: string };
 
@@ -42,6 +58,9 @@ const sameTarget = (entry: ClosedViewEntry, view: ClosedView): boolean => {
       return view.kind === "panel-tab" && entry.surface.id === view.surface.id;
     case "browser":
       return view.kind === "browser" && entry.snapshot.tabId === view.snapshot.tabId;
+    // Closing another terminal of the same split is a close of its own.
+    case "terminal":
+      return false;
   }
 };
 
@@ -51,11 +70,24 @@ const isPersistentView = (entry: ClosedViewEntry) =>
 const isThreadRef = Schema.is(ScopedThreadRef);
 const isSnapshot = Schema.is(PreviewSessionSnapshot);
 const isAttachment = Schema.is(ChatFileAttachment);
+const isClosedTerminal = Schema.is(
+  Schema.Struct({
+    tabId: Schema.String,
+    inDrawer: Schema.Boolean,
+    splitDirection: Schema.optional(Schema.Literal("vertical")),
+    locations: Schema.NonEmptyArray(
+      Schema.NullOr(
+        Schema.Struct({ cwd: Schema.String, worktreePath: Schema.NullOr(Schema.String) }),
+      ),
+    ),
+  }),
+);
 
 const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
   const view = entry as ClosedViewEntry | null;
   if (!view || typeof view.id !== "string" || !isThreadRef(view.threadRef)) return false;
   if (view.kind === "browser") return isSnapshot(view.snapshot);
+  if (view.kind === "terminal") return isClosedTerminal(view);
   if (view.kind !== "panel-tab") return false;
   const surface = view.surface;
   if (!surface || typeof surface.id !== "string") return false;
@@ -167,7 +199,8 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
           return createMemoryStorage();
         }
       }),
-      version: 3,
+      // Builds of version 3 take every entry that is no panel tab for a browser.
+      version: 4,
       migrate: (persisted) => {
         const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)
           ?.entries;

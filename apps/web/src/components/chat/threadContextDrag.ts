@@ -1,5 +1,9 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { PaneEdge } from "@t3tools/client-runtime/workspace-layout";
+import {
+  isChatPaneId,
+  isHomePaneId,
+  type PaneEdge,
+} from "@t3tools/client-runtime/workspace-layout";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type RefObject, useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
@@ -95,12 +99,14 @@ function findPaneDrop(point: { x: number; y: number }, count: number): PaneDrop 
   if (count !== 1 || findDropTarget(point) !== null) return null;
   const pane = document
     .elementFromPoint(point.x, point.y)
-    ?.closest("[data-chat-pane]")
+    ?.closest("[data-chat-pane], [data-tab-pane]")
     ?.closest<HTMLElement>("[data-tabset-id]");
   const paneId = pane?.dataset["tabsetId"];
-  if (!pane || paneId === undefined) return null;
+  if (!pane || paneId === undefined || isHomePaneId(paneId)) return null;
   const rect = pane.getBoundingClientRect();
   const edge = chatDropEdge(point, rect);
+  // A pane without a chat has none to replace.
+  if (edge === "center" && !isChatPaneId(paneId)) return null;
   return { paneId, edge, rect: dropRect(rect, edge) };
 }
 

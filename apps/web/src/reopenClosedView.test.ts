@@ -77,7 +77,8 @@ describe("reopenClosedView", () => {
       const openPreview = vi.fn();
       const reopened = await reopenClosedView(entries[0]!, {
         openPreview,
-        workspaceAvailable: true,
+        openTerminal: async () => ({ _tag: "Success" }),
+        workspace: { root: "/repo", worktreePath: null },
       });
       expect(reopened).toBe(true);
       const state = selectThreadRightPanelState(
@@ -99,7 +100,8 @@ describe("reopenClosedView", () => {
     const reopen = (view: Parameters<typeof reopenClosedView>[0]) =>
       reopenClosedView(view, {
         openPreview: vi.fn(async () => AsyncResult.success({ ...snapshot, tabId: "new-tab" })),
-        workspaceAvailable: true,
+        openTerminal: async () => ({ _tag: "Success" }),
+        workspace: { root: "/repo", worktreePath: null },
       });
     await reopen({ kind: "panel-tab", threadRef, surface: { id: "diff", kind: "diff" } });
     await reopen({ kind: "browser", threadRef, snapshot });
@@ -114,7 +116,11 @@ describe("reopenClosedView", () => {
     const openPreview = vi.fn(async () => AsyncResult.success({ ...snapshot, tabId: "new-tab" }));
     const result = await reopenClosedView(
       { kind: "browser", threadRef, snapshot },
-      { openPreview, workspaceAvailable: false },
+      {
+        openPreview,
+        openTerminal: async () => ({ _tag: "Success" }),
+        workspace: undefined,
+      },
     );
     expect(result).toBe(true);
     expect(openPreview).toHaveBeenCalledWith({

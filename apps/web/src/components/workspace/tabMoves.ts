@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
 import type { useGT } from "gt-react";
 
 import type { RightPanelSurface } from "~/rightPanelStore";
@@ -13,8 +14,10 @@ import {
   canMoveTabs,
   moveTabs,
   paneOfSurface,
-  resetTabs,
   readHasMovedTabs,
+  readLastTab,
+  readUserTab,
+  resetTabs,
   type TabMove,
   tabWindowOf,
 } from "~/threadTabs";
@@ -36,6 +39,39 @@ export const TAB_MOVES = [
   "reset",
 ] as const;
 export type TabMoveAction = "move" | (typeof TAB_MOVES)[number];
+
+/** The command of each move. A tab that has the focus is moved, or else the one used last. */
+export const TAB_MOVE_COMMANDS = {
+  "tab.moveEarlier": "move-earlier",
+  "tab.moveLater": "move-later",
+  "tab.moveLeft": "move-left",
+  "tab.moveRight": "move-right",
+  "tab.moveUp": "move-up",
+  "tab.moveDown": "move-down",
+  "tab.splitRight": "split-right",
+  "tab.splitDown": "split-down",
+  "tab.moveToPanel": "to-panel",
+  "tab.moveToDrawer": "to-drawer",
+  "tab.moveToChat": "to-chat",
+  "tab.resetPlaces": "reset",
+} as const satisfies Partial<Record<KeybindingCommand, TabMoveAction>>;
+export type TabMoveCommand = keyof typeof TAB_MOVE_COMMANDS;
+
+export const isTabMoveCommand = (command: string): command is TabMoveCommand =>
+  command in TAB_MOVE_COMMANDS;
+
+/** The tab a command moves: the one the user is in, or the one they were in before they typed. */
+export const readTabToMove = (threadRef: ScopedThreadRef): RightPanelSurface | undefined =>
+  readUserTab(threadRef)?.surface ?? readLastTab(threadRef);
+
+export function runTabMoveCommand(threadRef: ScopedThreadRef, command: TabMoveCommand): boolean {
+  const surface = readTabToMove(threadRef);
+  const action = TAB_MOVE_COMMANDS[command];
+  return (
+    (surface !== undefined || action === "reset") &&
+    runTabMove(threadRef, surface === undefined ? [] : [surface], action)
+  );
+}
 
 const STEPS: Partial<Record<TabMoveAction, PaneEdge>> = {
   "move-left": "left",
@@ -100,26 +136,28 @@ export function runTabMove(
   return move !== undefined && moveTabs(threadRef, surfaces, move);
 }
 
+const moveLabels = (gt: ReturnType<typeof useGT>) => ({
+  "move-earlier": gt`Before the previous tab`,
+  "move-later": gt`After the next tab`,
+  "move-left": gt`To the left`,
+  "move-right": gt`To the right`,
+  "move-up": gt`Up`,
+  "move-down": gt`Down`,
+  "split-right": gt`To a new pane on the right`,
+  "split-down": gt`To a new pane below`,
+  "to-panel": gt`To the panel`,
+  "to-drawer": gt`To the terminal drawer`,
+  "to-chat": gt`Next to the chat's own tab`,
+  reset: gt`Put all tabs back`,
+});
+
 /** The moves that would change something, for the menu of a tab. */
 export function tabMoveMenu(
   threadRef: ScopedThreadRef,
   surfaces: ReadonlyArray<RightPanelSurface>,
   gt: ReturnType<typeof useGT>,
 ): ReadonlyArray<ContextMenuItem<TabMoveAction>> {
-  const labels = {
-    "move-earlier": gt`Before the previous tab`,
-    "move-later": gt`After the next tab`,
-    "move-left": gt`To the left`,
-    "move-right": gt`To the right`,
-    "move-up": gt`Up`,
-    "move-down": gt`Down`,
-    "split-right": gt`To a new pane on the right`,
-    "split-down": gt`To a new pane below`,
-    "to-panel": gt`To the panel`,
-    "to-drawer": gt`To the terminal drawer`,
-    "to-chat": gt`Next to the chat's own tab`,
-    reset: gt`Put all tabs back`,
-  };
+  const labels = moveLabels(gt);
   return TAB_MOVES.flatMap((id) =>
     canRunTabMove(threadRef, surfaces, id)
       ? [{ id, label: labels[id], separatorBefore: id === "split-right" || id === "reset" }]

@@ -497,6 +497,10 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
+import { closeChat } from "../chatPanes";
+import { closeThreadPopout } from "../threadPopoutStore";
+import { closeStripSelection, readUserTab } from "../threadTabs";
+import { isTabMoveCommand } from "./workspace/tabMoves";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import {
   ChatTabContents,
@@ -505,7 +509,6 @@ import {
   type ChatTabStripProps,
   DrawerTabs,
 } from "./chat/ChatTabPanes";
-import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
@@ -2990,6 +2993,7 @@ export default function ChatView(props: ChatViewProps) {
     createBrowserSurfaceStable,
     duplicateBrowserSurfaceStable,
     keepFileSurfaceStable,
+    moveActiveTabStable,
     onOpenToolDiffStable,
     openChangesFromThreadPanelStable,
     openFileSurfaceStable,
@@ -3504,12 +3508,26 @@ export default function ChatView(props: ChatViewProps) {
     }
   });
 
-  const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
   const turnNavigationRef = useRef<TimelineTurnNavigation>(null);
-  const closeActiveRightPanelSurfaceStable = useStableCallback(() => {
-    if (rightPanelTabsRef.current?.closeSelectedTabs()) return;
-    if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
-  });
+  /** Closes what the user is in: a tab, or a chat that shares the window or has one of its own. */
+  const closeActivePart = (): boolean => {
+    if (!activeThreadRef || embedded) return false;
+    const pageId = ownerDocument.activeElement?.getAttribute("data-preview-server-tab");
+    const focusedPage = pageId
+      ? rightPanelState.surfaces.find((surface) => surface.id === `browser:${pageId}`)
+      : undefined;
+    const tab = readUserTab(activeThreadRef);
+    const surface = focusedPage ?? tab?.surface;
+    if (surface === undefined) {
+      if (!poppedOut) return closeChat();
+      closeThreadPopout(activeThreadRef);
+      return true;
+    }
+    if (!focusedPage && tab && closeStripSelection(activeThreadRef, tab.paneId)) return true;
+    closeRightPanelSurface(surface);
+    return true;
+  };
+  const closeActivePartStable = useStableCallback(closeActivePart);
 
   const findStepRef = useChatShortcuts({
     enabled: activeThreadId !== null && !backgroundThread,
@@ -3530,10 +3548,7 @@ export default function ChatView(props: ChatViewProps) {
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
-      "rightPanel.close": ({ event }) => {
-        if (!activeRightPanelSurface) return false;
-        if (!event.repeat) closeActiveRightPanelSurfaceStable();
-      },
+      "rightPanel.close": ({ event }) => (event.repeat ? undefined : closeActivePart()),
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
       },
@@ -3611,7 +3626,8 @@ export default function ChatView(props: ChatViewProps) {
       if (action === "terminal.toggle") toggleTerminalVisibilityStable();
       else if (action === "rightPanel.toggle") toggleRightPanelStable();
       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
-      else if (action === "rightPanel.close") closeActiveRightPanelSurfaceStable();
+      else if (action === "rightPanel.close") closeActivePartStable();
+      else if (isTabMoveCommand(action)) moveActiveTabStable(action);
       else if (action === "thread.copyReference" && !isCommandPaletteOpen()) {
         copyActiveThreadReferenceStable();
       }
@@ -3623,7 +3639,8 @@ export default function ChatView(props: ChatViewProps) {
     toggleTerminalVisibilityStable,
     toggleRightPanelStable,
     toggleRightPanelMaximizedStable,
-    closeActiveRightPanelSurfaceStable,
+    closeActivePartStable,
+    moveActiveTabStable,
     copyActiveThreadReferenceStable,
   ]);
 
@@ -5178,7 +5195,6 @@ export default function ChatView(props: ChatViewProps) {
         <>
           {rightPanelPresent ? (
             <ChatRightPanel
-              ref={rightPanelTabsRef}
               strip={tabStrip}
               panel={renderedRightPanelState}
               open={rightPanelOpen}
