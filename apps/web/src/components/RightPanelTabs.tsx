@@ -190,6 +190,8 @@ export interface RightPanelTabsProps {
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
   pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
+  /** Set when `children` also draw tabs that are in other panes, so they stay without a tab here. */
+  drawsMovedTabs?: boolean;
   children: ReactNode;
 }
 
@@ -2032,9 +2034,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
           />
-        ) : (
-          props.children
-        )}
+        ) : null}
+        {props.activeSurfaceId !== null || props.drawsMovedTabs ? props.children : null}
       </div>
     </PreviewPanelShell>
   );

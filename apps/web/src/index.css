@@ -1148,6 +1148,43 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     outline: none;
   }
 
+  /* A window's panes, in the elements that react-resizable-panels draws. Its panels scroll and claim
+     touches for resizing, and both are the content's own here. */
+  [data-workspace-window] [data-split],
+  [data-workspace-window] [data-split] > [data-panel] > div {
+    touch-action: auto !important;
+  }
+  [data-workspace-window] [data-split] > [data-panel] > div {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    overflow: visible !important;
+  }
+  /* Where nothing is split off, the panel is as wide and the terminal drawer as high as it makes
+     itself. The chat has the rest. */
+  [data-split-id="window"] > [data-panel]:has(> div > [data-tabset-id="panel"]),
+  [data-split-id="chat-column"] > [data-panel]:has(> div > [data-tabset-id="terminal"]) {
+    flex: none !important;
+  }
+  [data-split-id="window"] > [data-panel]:has(> div > [data-split-id="chat-column"]),
+  [data-split-id="chat-column"] > [data-panel]:has(> div > [data-tabset-id="chat"]) {
+    flex-grow: 1 !important;
+  }
+  [data-workspace-maximized-pane="panel"]
+    [data-split-id="window"]
+    > [data-panel]:has(> div > [data-split-id="chat-column"]) {
+    flex: 0 0 0px !important;
+  }
+  [data-workspace-maximized-pane="panel"]
+    [data-split-id="window"]
+    > [data-panel]:has(> div > [data-tabset-id="panel"]) {
+    flex: 1 1 0px !important;
+  }
+  /* A frame would take a dragged tab's pointer, and its drop. */
+  [data-workspace-tab-drag] :is(iframe, webview) {
+    pointer-events: none !important;
+  }
+
   [data-preview-panel-mode="inline"] [data-right-panel-surface-content] [data-surface-subheader] {
     height: calc(var(--spacing) * 7);
     min-height: calc(var(--spacing) * 7);

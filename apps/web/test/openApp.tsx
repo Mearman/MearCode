@@ -20,6 +20,24 @@ export async function openApp(path: string, beforeRender?: (router: AppRouter) =
   const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
   await router.load();
   beforeRender?.(router);
+  // Most tests have no app stylesheet. A Workspace without a height gives its panes none, and one
+  // without the app's rules gives a closed panel as much room as the chat. Under the stylesheet
+  // these rules change nothing.
+  const style = document.createElement("style");
+  style.textContent = `
+    [data-workspace-window] { height: 600px }
+    [data-workspace] { height: 100% }
+    [data-split] > [data-panel]:has([data-tabset-id="chat"]) { flex-grow: 100 !important }
+  `;
+  document.head.append(style);
   // AppRoot brings its own router.
-  return { ...(await render(<AppRoot router={router} />, { router: false })), router };
+  const screen = await render(<AppRoot router={router} />, { router: false });
+  return {
+    ...screen,
+    router,
+    async [Symbol.asyncDispose]() {
+      style.remove();
+      await screen[Symbol.asyncDispose]();
+    },
+  };
 }

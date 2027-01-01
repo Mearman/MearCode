@@ -2,8 +2,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
 import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
 import { useThreadPreviewState } from "../../previewStateStore";
+import { usePlacedPanelTabs } from "../../workspaceSurfaces";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
+import { WorkspacePane } from "../workspace/WorkspaceWindow";
+import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
 
 type ChatRightPanelProps = Omit<
   RightPanelTabsProps,
@@ -39,8 +42,23 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     onCloseSheet,
     maximized,
     layoutControls,
-    ...tabs
+    surfaces,
+    activeSurfaceId,
+    ...rest
   } = props;
+  const workspaceWindow = useWorkspaceWindow();
+  const placed = usePlacedPanelTabs(
+    workspaceWindow?.windowId,
+    threadRef,
+    surfaces,
+    surfaces.find(({ id }) => id === activeSurfaceId) ?? null,
+  );
+  const tabs = {
+    ...rest,
+    surfaces: placed.surfaces,
+    activeSurfaceId: placed.selected?.id ?? null,
+    drawsMovedTabs: placed.moved.length > 0,
+  };
   const inlineSize = usePreviewPanelInlineSize({
     container: workspaceLayoutElement,
     widthStorageKey,
@@ -50,15 +68,17 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId);
   if (!sheet) {
     return (
-      <RightPanelTabs
-        {...tabs}
-        mode="inline"
-        maximized={maximized}
-        inlineSize={inlineSize}
-        previewSessions={previewState.sessions}
-        desktopByTabId={previewState.desktopByTabId}
-        previewRuntimeTabId={resolvePreviewRuntimeTabId}
-      />
+      <WorkspacePane paneId="panel" window={workspaceWindow} className="contents">
+        <RightPanelTabs
+          {...tabs}
+          mode="inline"
+          maximized={maximized}
+          inlineSize={inlineSize}
+          previewSessions={previewState.sessions}
+          desktopByTabId={previewState.desktopByTabId}
+          previewRuntimeTabId={resolvePreviewRuntimeTabId}
+        />
+      </WorkspacePane>
     );
   }
   return (
