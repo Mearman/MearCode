@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { mSource, msg, T, useGT, useMessages } from "gt-react";
-import { contextMenuSourceOf } from "../contextMenuSource";
+import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../contextMenuSource";
 import {
   preloadPullRequestDetailPanel,
   preloadRightPanelSurface,
@@ -1342,6 +1342,7 @@ function RightPanelTab(
       onAuxClick={(event) => onAuxClick(event, surface)}
       onContextMenu={(event) => onContextMenu(event, surface)}
       {...listeners}
+      onKeyDown={openContextMenuFromKeyboard}
       ref={setNodeRef}
       style={{ transform: translation, transition }}
       className={cn(
