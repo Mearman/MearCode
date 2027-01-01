@@ -30,7 +30,6 @@ import { createPortal } from "react-dom";
 import {
   normalizeWorkspaceModel,
   Workspace,
-  type WorkspaceChangedMeta,
   type WorkspaceImperativeHandle,
   type WorkspaceModel,
 } from "react-resizable-panels";
@@ -128,8 +127,6 @@ export function WorkspaceWindow({
   windowId,
   threadRef,
   onGoToChat,
-  canArrange = false,
-  workspaceRef,
   children,
 }: {
   /** Names the window's saved layout. Give a window with another id another key. */
@@ -138,10 +135,6 @@ export function WorkspaceWindow({
   readonly threadRef: ScopedThreadRef;
   /** Hears which chat the user went to, for the link to follow. */
   readonly onGoToChat?: (thread: WorkspaceThread, options: { readonly opened: boolean }) => void;
-  /** Lets the user drag tabs into other panes and resize the panes. */
-  readonly canArrange?: boolean;
-  /** Gets the Workspace's handle, which moves tabs, while it is mounted. */
-  readonly workspaceRef?: (handle: WorkspaceImperativeHandle<WorkspaceTabData> | null) => void;
   readonly children: ReactNode | ((chat: WindowChat) => ReactNode);
 }) {
   const view = useOwnerWindow();
@@ -232,8 +225,6 @@ export function WorkspaceWindow({
         elements={elements}
         layout={shownLayout}
         soloPaneId={soloPaneId}
-        canArrange={canArrange}
-        workspaceRef={workspaceRef}
       />
       <ElementPlace element={elements.parking} />
       <ShownLayoutContext value={shownLayout}>
@@ -275,18 +266,12 @@ function WorkspacePanes({
   elements,
   layout,
   soloPaneId,
-  canArrange,
-  workspaceRef,
 }: {
   readonly windowId: string;
   readonly elements: WorkspaceElements;
   readonly layout: WorkspaceLayout;
   /** The one pane on screen of several. */
   readonly soloPaneId: string | undefined;
-  readonly canArrange: boolean;
-  readonly workspaceRef:
-    | ((handle: WorkspaceImperativeHandle<WorkspaceTabData> | null) => void)
-    | undefined;
 }) {
   const [initialModel] = useState(() => toWorkspaceModel(layout));
   const [arrangement, setArrangement] = useState(0);
@@ -299,15 +284,9 @@ function WorkspacePanes({
     appliedLayout.current = layout;
     const model = toWorkspaceModel(layout);
     const handle = handleRef.current;
-    // A move the user made comes back as the layout it was saved as.
     if (handle !== null && !isSameWorkspaceLayout(handle.getModel(), model)) handle.setModel(model);
   }, [layout]);
-  const onModelChanged = useStableCallback(
-    (model: WorkspaceModel<WorkspaceTabData>, { reason }: WorkspaceChangedMeta) => {
-      if (reason !== "set-model") saveWindowLayout(windowId, model);
-      setArrangement((count) => count + 1);
-    },
-  );
+  const onModelChanged = useStableCallback(() => setArrangement((count) => count + 1));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells what follows its pane around the page once the Workspace has moved it
   useLayoutEffect(
     () => elements.moved(),
@@ -339,10 +318,6 @@ function WorkspacePanes({
     elements,
     soloPaneId,
   ]);
-  const setHandle = (handle: WorkspaceImperativeHandle<WorkspaceTabData> | null) => {
-    handleRef.current = handle;
-    workspaceRef?.(handle);
-  };
   return (
     <WorkspaceIdContext value={windowId}>
       <WorkspaceElementsContext value={elements}>
@@ -350,14 +325,15 @@ function WorkspacePanes({
           className="min-h-0 min-w-0 flex-1"
           classNames={CLASS_NAMES}
           defaultModel={initialModel}
-          disabled={!canArrange}
+          // Tabs, chats and the lines between them are moved by the app, in the layout.
+          disabled
           elementRef={workspaceElement}
           onModelChanged={onModelChanged}
           renderSeparator={renderDivider}
           renderTab={renderNothing}
           renderTabContent={renderNothing}
           renderTabsetToolbar={renderPaneAnchor}
-          workspaceRef={setHandle}
+          workspaceRef={handleRef}
         />
       </WorkspaceElementsContext>
     </WorkspaceIdContext>
@@ -441,7 +417,12 @@ export function WorkspaceTabPane({
   return (
     <>
       {/* First, so the content is in the page when it measures itself. */}
-      <ElementAnchor element={element} place={paneId} show={elements.showPane} />
+      <ElementAnchor
+        element={element}
+        place={paneId}
+        show={elements.showPane}
+        discard={elements.discard}
+      />
       {createPortal(children, element)}
     </>
   );
@@ -472,7 +453,12 @@ export function WorkspaceTab({
   return (
     <>
       {/* First, so the content is in the page when it measures itself. */}
-      <ElementAnchor element={element} place={place} show={elements.showTab} />
+      <ElementAnchor
+        element={element}
+        place={place}
+        show={elements.showTab}
+        discard={elements.discard}
+      />
       {createPortal(children, element)}
     </>
   );
@@ -482,14 +468,16 @@ function ElementAnchor({
   element,
   place,
   show,
+  discard,
 }: {
   readonly element: HTMLElement;
   readonly place: string;
   readonly show: (place: string, element: HTMLElement) => () => void;
+  readonly discard: (element: HTMLElement) => void;
 }) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- puts the element where the window's layout has what it draws
   useLayoutEffect(() => show(place, element), [element, place, show]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- takes the element out of the page with the content it draws
-  useLayoutEffect(() => () => element.remove(), [element]);
+  useLayoutEffect(() => () => discard(element), [discard, element]);
   return null;
 }

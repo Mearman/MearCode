@@ -12,9 +12,11 @@ import {
   type PaneEdge,
   showPageInLayout,
   threadArrangement,
+  threadTabs,
   WORKSPACE_PANES,
   type WorkspaceLayout,
   workspaceTabId,
+  workspaceTabsets,
   type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
 import {
@@ -71,8 +73,21 @@ export const tabWindowOf = (threadRef: ScopedThreadRef): string =>
     ? popoutWorkspaceWindowId(scopedThreadKey(threadRef))
     : mainWorkspaceWindowId();
 
+/** The layout of the window that shows a thread's chat. Undefined before one has drawn it. */
+function layoutWith(threadRef: ScopedThreadRef): WorkspaceLayout | undefined {
+  const { layouts } = useWorkspaceLayoutStore.getState();
+  const tabId = workspaceTabId(threadRef);
+  const isDrawn = Object.values(layouts).some((layout) =>
+    chatPanes(layout).some(({ tab }) => tab?.id === tabId),
+  );
+  const layout = isDrawn ? layouts[tabWindowOf(threadRef)] : undefined;
+  return layout !== undefined && chatPaneOf(layout, threadRef) !== undefined ? layout : undefined;
+}
+
 /** The pane of tabs the user is in, by window. A chat is none, so what it opens goes to the panel. */
 const userPanes = new Map<string, { readonly threadKey: string; readonly paneId: string }>();
+const userWindowOf = (threadRef: ScopedThreadRef): string =>
+  isThreadPoppedOut(threadRef) ? scopedThreadKey(threadRef) : "main";
 
 const readPanel = (threadRef: ScopedThreadRef) =>
   selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
@@ -89,12 +104,11 @@ function readLayout(
   /** Leaves out which tab the thread's stores used last, for when they only fell back to it. */
   forgetsLastUsed = false,
 ): WorkspaceLayout | undefined {
-  const windowId = tabWindowOf(threadRef);
-  const { layouts, focus } = useWorkspaceLayoutStore.getState();
-  const layout = layouts[windowId];
-  if (layout === undefined || chatPaneOf(layout, threadRef) === undefined) return undefined;
+  const layout = layoutWith(threadRef);
+  if (layout === undefined) return undefined;
+  const { focus } = useWorkspaceLayoutStore.getState();
   const chats = chatPanes(layout);
-  const focused = chats.find(({ id }) => id === focus[windowId]?.paneId) ?? chats[0];
+  const focused = chats.find(({ id }) => id === focus[tabWindowOf(threadRef)]?.paneId) ?? chats[0];
   const pageOf = (thread: WorkspaceThread) => {
     const page = readShownPage(thread);
     return forgetsLastUsed && workspaceTabId(thread) === workspaceTabId(threadRef)
@@ -121,9 +135,8 @@ function saveLayout(threadRef: ScopedThreadRef, layout: WorkspaceLayout): void {
 
 /** Tells a thread's stores where its tabs are, and remembers that for the next time it opens. */
 export function recordTabPlaces(threadRef: ScopedThreadRef): void {
-  const windowId = tabWindowOf(threadRef);
-  const layout = useWorkspaceLayoutStore.getState().layouts[windowId];
-  if (layout === undefined || chatPaneOf(layout, threadRef) === undefined) return;
+  const layout = layoutWith(threadRef);
+  if (layout === undefined) return;
   const panel = panesOf(threadRef).find(({ paneId }) => paneId === WORKSPACE_PANES.panel);
   const inPanel = new Set(panel?.surfaces.map(({ id }) => id));
   useRightPanelStore.getState().setSurfacePlaces(threadRef, {
@@ -135,7 +148,7 @@ export function recordTabPlaces(threadRef: ScopedThreadRef): void {
 
 /** The panes that have tabs of a chat, as they are on screen. */
 export const panesOf = (threadRef: ScopedThreadRef): ReadonlyArray<PaneTabs> =>
-  readPaneTabs(readShownLayout(tabWindowOf(threadRef)), threadRef);
+  readPaneTabs(layoutWith(threadRef) && readShownLayout(tabWindowOf(threadRef)), threadRef);
 
 /** The pane that has a tab of a chat. */
 export const paneOfSurface = (
@@ -173,17 +186,16 @@ function targetOf(
   surface: RightPanelSurface,
   byUser: boolean,
 ): Target | undefined {
+  const layout = layoutWith(threadRef);
+  if (layout === undefined) return undefined;
   const windowId = tabWindowOf(threadRef);
-  const { layouts, withoutTabPanes } = useWorkspaceLayoutStore.getState();
-  const layout = layouts[windowId];
-  if (layout === undefined || withoutTabPanes[windowId] === true) return undefined;
-  if (chatPaneOf(layout, threadRef) === undefined) return undefined;
+  if (useWorkspaceLayoutStore.getState().withoutTabPanes[windowId] === true) return undefined;
   const place =
     reopening || ONE_OF_A_KIND.has(surface.kind)
       ? readClosedPlaces(threadRef)[panelTabId(threadRef, surface)]
       : undefined;
   if (place !== undefined) return place;
-  const user = userPanes.get(windowId);
+  const user = userPanes.get(userWindowOf(threadRef));
   return byUser &&
     user !== undefined &&
     user.threadKey === scopedThreadKey(threadRef) &&
@@ -219,8 +231,8 @@ function followTabs(
     readonly byUser: boolean;
   },
 ): void {
-  const last = useWorkspaceLayoutStore.getState().layouts[tabWindowOf(threadRef)];
-  if (last === undefined || chatPaneOf(last, threadRef) === undefined) return;
+  const last = layoutWith(threadRef);
+  if (last === undefined) return;
   const added = after.filter(({ id }) => !before.some((surface) => surface.id === id));
   const removed = before.filter(({ id }) => !after.some((surface) => surface.id === id));
   if (added.length + removed.length === 0 && asked === undefined) return;
@@ -248,8 +260,8 @@ function followTabs(
   }
   const askedFor = asked === undefined ? undefined : after.find(({ id }) => id === asked);
   if (askedFor !== undefined) layout = selectTab(layout, idOf(askedFor)) ?? layout;
-  settleHomes(threadRef, last, layout);
   saveLayout(threadRef, layout);
+  settleHomes(threadRef, last, layout);
   if (!fellBack) return;
   const panes = panesOf(threadRef);
   const next =
@@ -265,14 +277,12 @@ function settleHomes(
   next: WorkspaceLayout,
   opensFor: ReadonlyArray<string> = [],
 ): void {
-  const tabsIn = (layout: WorkspaceLayout | undefined, paneId: string) =>
-    readPaneTabsIn(layout, threadRef, paneId);
   const panels = useRightPanelStore.getState();
   const drawers = useTerminalUiStateStore.getState();
   const [inPanel, inDrawer] = [WORKSPACE_PANES.panel, WORKSPACE_PANES.terminal].map((paneId) => ({
-    before: tabsIn(last, paneId).length,
-    after: tabsIn(next, paneId).length,
-    isOpenedFor: tabsIn(next, paneId).some((id) => opensFor.includes(id)),
+    before: tabIdsIn(last, threadRef, paneId).length,
+    after: tabIdsIn(next, threadRef, paneId).length,
+    isOpenedFor: tabIdsIn(next, threadRef, paneId).some((id) => opensFor.includes(id)),
   })) as [PaneChange, PaneChange];
   const panel = readPanel(threadRef);
   if (inPanel.isOpenedFor && !panel.isOpen) panels.show(threadRef);
@@ -290,16 +300,14 @@ interface PaneChange {
   readonly isOpenedFor: boolean;
 }
 
-const readPaneTabsIn = (
+const tabIdsIn = (
   layout: WorkspaceLayout | undefined,
   threadRef: ScopedThreadRef,
   paneId: string,
-): ReadonlyArray<string> =>
-  layout === undefined
-    ? []
-    : (readPaneTabs(layout, threadRef)
-        .find((pane) => pane.paneId === paneId)
-        ?.surfaces.map((surface) => panelTabId(threadRef, surface)) ?? []);
+): ReadonlyArray<string> => {
+  const pane = layout && workspaceTabsets(layout).find(({ id }) => id === paneId);
+  return pane === undefined ? [] : threadTabs(pane, threadRef).map(({ id }) => id);
+};
 
 useRightPanelStore.subscribe((next, last) => {
   if (next.byThreadKey === last.byThreadKey && next.lastActivation === last.lastActivation) return;
@@ -351,8 +359,8 @@ useTerminalUiStateStore.subscribe((next, last) => {
     });
     // The drawer's last terminal takes it along, but not while it has other tabs.
     if (before.terminalOpen && !after.terminalOpen && after.terminalIds.length === 0) {
-      const layout = useWorkspaceLayoutStore.getState().layouts[tabWindowOf(threadRef)];
-      if (readPaneTabsIn(layout, threadRef, WORKSPACE_PANES.terminal).length > 0) {
+      const drawer = WORKSPACE_PANES.terminal;
+      if (tabIdsIn(layoutWith(threadRef), threadRef, drawer).length > 0) {
         next.setDrawerOpen(threadRef, true);
       }
     }
@@ -370,12 +378,11 @@ function makeActive(threadRef: ScopedThreadRef, surface: RightPanelSurface): voi
 
 /** Says that the user went to a pane of tabs, or with undefined to the chat. */
 export function enterPane(threadRef: ScopedThreadRef, paneId: string | undefined): void {
-  const windowId = tabWindowOf(threadRef);
   if (paneId === undefined) {
-    userPanes.delete(windowId);
+    userPanes.delete(userWindowOf(threadRef));
     return;
   }
-  userPanes.set(windowId, { threadKey: scopedThreadKey(threadRef), paneId });
+  userPanes.set(userWindowOf(threadRef), { threadKey: scopedThreadKey(threadRef), paneId });
   const selected = panesOf(threadRef).find((pane) => pane.paneId === paneId)?.selected;
   if (!selected) return;
   const active = activeSurfaceOnScreen(readPanel(threadRef));
@@ -388,7 +395,7 @@ export function enterPane(threadRef: ScopedThreadRef, paneId: string | undefined
 
 /** Whether a pane is the one that the shortcut for a new tab opens one in. */
 export function takesNewTabs(threadRef: ScopedThreadRef, paneId: string): boolean {
-  const user = userPanes.get(tabWindowOf(threadRef));
+  const user = userPanes.get(userWindowOf(threadRef));
   const userPaneId = user?.threadKey === scopedThreadKey(threadRef) ? user.paneId : undefined;
   return paneId === (userPaneId ?? WORKSPACE_PANES.panel);
 }
@@ -397,9 +404,13 @@ export function takesNewTabs(threadRef: ScopedThreadRef, paneId: string): boolea
 export function readUserTab(
   threadRef: ScopedThreadRef,
 ): { readonly paneId: string; readonly surface: RightPanelSurface } | undefined {
-  const user = userPanes.get(tabWindowOf(threadRef));
+  const user = userPanes.get(userWindowOf(threadRef));
   if (user?.threadKey !== scopedThreadKey(threadRef)) return undefined;
-  const pane = panesOf(threadRef).find(({ paneId }) => paneId === user.paneId);
+  const isClosed =
+    user.paneId === WORKSPACE_PANES.panel
+      ? !readPanel(threadRef).isOpen
+      : user.paneId === WORKSPACE_PANES.terminal && !readDrawer(threadRef).terminalOpen;
+  const pane = panesOf(threadRef).find(({ paneId }) => paneId === user.paneId && !isClosed);
   return pane?.selected ? { paneId: pane.paneId, surface: pane.selected } : undefined;
 }
 

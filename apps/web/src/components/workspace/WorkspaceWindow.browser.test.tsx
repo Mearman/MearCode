@@ -1,12 +1,13 @@
 import "~/index.css";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { WorkspaceTabData } from "@t3tools/client-runtime/workspace-layout";
+import { stepChatPane } from "@t3tools/client-runtime/workspace-layout";
+import { tabPanes } from "@t3tools/client-runtime/workspace-tabs";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { FILL_PREVIEW_VIEWPORT } from "@t3tools/contracts/preview";
 import { useEffect, useRef } from "react";
-import type { WorkspaceImperativeHandle } from "react-resizable-panels";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 // Preload gives the page its bridge before any module loads, and the modules look for it then.
 vi.hoisted(() => {
@@ -30,26 +31,45 @@ vi.hoisted(() => {
 import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
 import { browserSurfaceElementId } from "~/browser/browserSurfaceStore";
 import { HostedBrowserWebview } from "~/browser/HostedBrowserWebview";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { type RightPanelSurface, useRightPanelStore } from "~/rightPanelStore";
 import { webGhosttyHost } from "~/terminal/ghostty/host";
-import { useWorkspaceLayoutStore } from "~/workspaceLayoutStore";
-import { panelTabId, usePlacedPanelTabs, useShownTabs } from "~/workspaceSurfaces";
+import { moveTabs, panesOf, type TabMove } from "~/threadTabs";
+import { useTerminalUiStateStore } from "~/terminalUiStateStore";
+import {
+  mainWorkspaceWindowId,
+  readWindowLayout,
+  useWorkspaceLayoutStore,
+} from "~/workspaceLayoutStore";
+import { usePaneContents, usePaneTabs } from "~/workspaceSurfaces";
 import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
-import { render } from "../../../test/render";
-import { PanelTabsPlace, WorkspacePane, WorkspaceTab, WorkspaceWindow } from "./WorkspaceWindow";
+import { act, render } from "../../../test/render";
+import {
+  TabsPlace,
+  WorkspacePane,
+  WorkspaceTab,
+  WorkspaceTabPane,
+  WorkspaceWindow,
+} from "./WorkspaceWindow";
 import { useWorkspaceWindow } from "./workspaceWindowContext";
 
 const threadRef = scopeThreadRef(EnvironmentId.make("machine"), ThreadId.make("panes"));
-const TERMINAL = panelTabId(threadRef, {
+const PAGE = "page";
+const TERMINAL: RightPanelSurface = {
   id: "terminal:one",
   kind: "terminal",
   resourceId: "one",
   terminalIds: ["one"],
   activeTerminalId: "one",
+};
+const BROWSER: RightPanelSurface = { id: `browser:${PAGE}`, kind: "preview", resourceId: PAGE };
+const move = (tab: RightPanelSurface, to: TabMove) =>
+  act(() => expect(moveTabs(threadRef, [tab], to)).toBe(true));
+const toEdge = (edge: "left" | "right" | "top" | "bottom", paneId = "chat"): TabMove => ({
+  to: "edge",
+  paneId,
+  edge,
 });
-const BROWSER = panelTabId(threadRef, { id: "browser:page", kind: "preview", resourceId: "page" });
-const PAGE = "page";
 
 function Terminal() {
   const ref = useRef<HTMLDivElement>(null);
@@ -77,42 +97,46 @@ function Terminal() {
   );
 }
 
-/** The thread's panel, as wide as it makes itself, drawing its selected tab. */
-function Panel() {
+/** The thread's tabs, each pane's as the window has it. The panel is as wide as it makes itself. */
+function Tabs() {
   const workspaceWindow = useWorkspaceWindow();
-  const { surfaces, activeSurfaceId } = useRightPanelStore(
-    (state) => state.byThreadKey[`${threadRef.environmentId}:${threadRef.threadId}`]!,
-  );
-  const { selected, moved } = usePlacedPanelTabs(
-    workspaceWindow?.windowId,
-    threadRef,
-    surfaces,
-    surfaces.find(({ id }) => id === activeSurfaceId) ?? null,
-  );
+  const panes = usePaneTabs(threadRef);
   return (
-    <WorkspacePane paneId="panel" window={workspaceWindow} className="flex w-75 flex-col">
-      <PanelTabsPlace />
-      {useShownTabs(threadRef, selected, moved).map(({ key, tabId, surface }) => {
-        return (
-          <WorkspaceTab key={key} tabId={tabId}>
-            {surface.kind === "terminal" ? (
-              <Terminal />
-            ) : (
-              <BrowserSurfaceSlot tabId={PAGE} visible className="min-h-0 flex-1" />
-            )}
-          </WorkspaceTab>
-        );
-      })}
-    </WorkspacePane>
+    <>
+      <WorkspacePane paneId="panel" window={workspaceWindow} className="flex w-75 flex-col">
+        <TabsPlace place="panel" />
+      </WorkspacePane>
+      {panes.flatMap(({ paneId }) =>
+        paneId === "panel" || paneId === "terminal" ? (
+          []
+        ) : (
+          <WorkspaceTabPane key={paneId} paneId={paneId}>
+            <div className="flex flex-1 flex-col">
+              <TabsPlace place={paneId} />
+            </div>
+          </WorkspaceTabPane>
+        ),
+      )}
+      {usePaneContents(threadRef, panes).map(({ key, paneId, selected }) => (
+        <WorkspaceTab key={key} place={paneId}>
+          {selected?.kind === "terminal" ? <Terminal /> : null}
+          {selected?.kind === "preview" ? (
+            <BrowserSurfaceSlot tabId={PAGE} visible className="min-h-0 flex-1" />
+          ) : null}
+        </WorkspaceTab>
+      ))}
+    </>
   );
 }
 
-const workspace: { handle: WorkspaceImperativeHandle<WorkspaceTabData> | null } = { handle: null };
-
 /** A window on a thread whose panel has a browser page and a terminal, over the page's own layer. */
-async function openWindow(windowId: string) {
+async function openWindow(windowId = mainWorkspaceWindowId()) {
   await using stack = new AsyncDisposableStack();
+  // Wide enough for panes beside the chat.
+  await page.viewport(1400, 900);
   const panel = useRightPanelStore.getState();
+  // The windows here are all the page's own, so that moves of their tabs find it.
+  useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
   panel.openBrowser(threadRef, PAGE);
   panel.openTerminal(threadRef, "one");
   const container = document.createElement("div");
@@ -120,15 +144,8 @@ async function openWindow(windowId: string) {
   stack.use(
     await render(
       <AppAtomRegistryProvider>
-        <WorkspaceWindow
-          windowId={windowId}
-          threadRef={threadRef}
-          canArrange
-          workspaceRef={(handle) => {
-            workspace.handle = handle;
-          }}
-        >
-          <Panel />
+        <WorkspaceWindow windowId={windowId} threadRef={threadRef}>
+          <Tabs />
         </WorkspaceWindow>
         <HostedBrowserWebview
           threadRef={threadRef}
@@ -155,7 +172,16 @@ async function openWindow(windowId: string) {
     return found!;
   });
   const resources = stack.move();
-  return { canvas, webview, [Symbol.asyncDispose]: () => resources.disposeAsync() };
+  return {
+    canvas,
+    webview,
+    async [Symbol.asyncDispose]() {
+      await resources.disposeAsync();
+      const { windows } = useWorkspaceLayoutStore.getState();
+      useWorkspaceLayoutStore.setState({ layouts: {}, threads: {}, windows });
+      useRightPanelStore.setState({ byThreadKey: {} });
+    },
+  };
 }
 
 /** The pane an element is drawn in; one that a split made has an id from the Workspace. */
@@ -174,9 +200,8 @@ const expectPageOverSlot = (inPane: (pane: string | null | undefined) => boolean
   });
 
 it("keeps a terminal and a browser page when their tabs split off and move", async () => {
-  await using app = await openWindow("split");
+  await using app = await openWindow();
   const { canvas, webview } = app;
-  const handle = workspace.handle!;
   const frame = document.querySelector("iframe")!;
   Object.assign(frame.contentWindow!, { loadedOnce: true });
   // Electron ends the page of a webview that leaves the document.
@@ -187,22 +212,23 @@ it("keeps a terminal and a browser page when their tabs split off and move", asy
   });
   observer.observe(layer, { childList: true, subtree: true });
 
-  handle.moveTab(TERMINAL, { tabsetId: "panel", region: "right" });
+  await move(TERMINAL, toEdge("right"));
   await expectPageOverSlot((pane) => pane === "panel");
   const terminalPane = paneOf(canvas)!;
   expect(terminalPane).not.toBe("panel");
 
   // Nothing is left in the panel then, and both tabs still draw.
-  handle.moveTab(BROWSER, { tabsetId: terminalPane, region: "bottom" });
+  await move(BROWSER, toEdge("bottom", terminalPane));
   await expectPageOverSlot((pane) => pane !== "panel" && pane !== terminalPane);
 
-  handle.moveTab(TERMINAL, { tabsetId: "panel", index: 0 });
+  await move(TERMINAL, { to: "pane", paneId: "panel" });
   await vi.waitFor(() => expect(paneOf(canvas)).toBe("panel"));
 
-  // The panel's own pane mounts again, in a split with the page.
-  handle.moveTab(BROWSER, { tabsetId: "panel", region: "top" });
-  await vi.waitFor(() => expect(document.querySelectorAll("[data-split]")).toHaveLength(3));
+  // The chat's own pane mounts again, in a split with the page.
+  await move(BROWSER, toEdge("top"));
   await expectPageOverSlot((pane) => pane !== "panel");
+  await move(BROWSER, { to: "pane", paneId: "chat" });
+  await expectPageOverSlot((pane) => pane === "chat");
 
   expect([...document.querySelectorAll("canvas")]).toEqual([canvas]);
   expect([...document.querySelectorAll("webview")]).toEqual([webview]);
@@ -213,17 +239,15 @@ it("keeps a terminal and a browser page when their tabs split off and move", asy
 });
 
 it("keeps a browser page over its tab when its pane moves without changing size", async () => {
-  await using app = await openWindow("swap");
-  const handle = workspace.handle!;
-  handle.moveTab(TERMINAL, { tabsetId: "panel", region: "right" });
-  await expectPageOverSlot((pane) => pane === "panel");
+  await using app = await openWindow();
+  await move(TERMINAL, toEdge("right"));
   const terminalPane = paneOf(app.canvas)!;
-  handle.moveTab(BROWSER, { tabsetId: terminalPane, region: "bottom" });
+  await move(BROWSER, toEdge("bottom", terminalPane));
   await expectPageOverSlot((pane) => pane !== "panel");
 
   const slot = document.querySelector("[data-browser-surface-slot]")!;
   const below = slot.getBoundingClientRect();
-  handle.moveTabset(paneOf(slot)!, { tabsetId: terminalPane, region: "top" });
+  await move(BROWSER, toEdge("top", terminalPane));
   await vi.waitFor(() => expect(slot.getBoundingClientRect().y).toBeLessThan(below.y));
   expect(slot.getBoundingClientRect().height).toBe(below.height);
   await expectPageOverSlot((pane) => pane !== "panel");
@@ -233,59 +257,48 @@ it("opens a window as it was left, and keeps the layouts of other windows", asyn
   const later = { layout: { version: 2, from: "a later build" }, savedAt: 1 };
   useWorkspaceLayoutStore.setState({ windows: { later } });
   {
-    await using app = await openWindow("left");
-    workspace.handle!.moveTab(TERMINAL, { tabsetId: "panel", region: "right" });
+    await using app = await openWindow();
+    await move(TERMINAL, toEdge("right"));
     await vi.waitFor(() => expect(paneOf(app.canvas)).not.toBe("panel"));
   }
   // A reload leaves only what was written to storage.
-  useWorkspaceLayoutStore.setState({ layouts: {} });
+  useWorkspaceLayoutStore.setState({ layouts: {}, threads: {} });
   await useWorkspaceLayoutStore.persist.rehydrate();
   {
-    await using app = await openWindow("left");
+    await using app = await openWindow();
     await vi.waitFor(() => expect(paneOf(app.canvas)).not.toBe("panel"));
   }
-  await using other = await openWindow("other");
-  expect(paneOf(other.canvas)).toBe("panel");
   expect(useWorkspaceLayoutStore.getState().windows["later"]).toEqual(later);
 });
 
-it("gives frames and browser pages no part in dragging a tab", async () => {
-  await using app = await openWindow("drag");
-  useRightPanelStore.getState().openBrowser(threadRef, PAGE);
-  await expectPageOverSlot((pane) => pane === "panel");
-  const source = document.createElement("div");
-  const frame = document.createElement("iframe");
-  document.body.append(source, frame);
-  await using _elements = {
-    [Symbol.asyncDispose]: async () => {
-      source.remove();
-      frame.remove();
-    },
-  };
-  const takesPointer = () =>
-    [frame, app.webview].map((element) => getComputedStyle(element).pointerEvents !== "none");
-  const pointer = (type: string, clientX: number) =>
-    new PointerEvent(type, {
-      bubbles: true,
-      button: type === "pointermove" ? -1 : 0,
-      buttons: 1,
-      clientX,
-      clientY: 200,
-      isPrimary: true,
-      pointerId: 1,
-      pointerType: "mouse",
-    });
-  source.addEventListener("pointerdown", (event) => {
-    void workspace.handle!.startExternalDrag(event, {
-      tab: { id: "dragged", data: { ...threadRef, surface: { kind: "diff" } } },
-    });
-  });
-  expect(takesPointer()).toEqual([true, true]);
+it("keeps the panel closed for a tab in another pane, and closes it with its last tab", async () => {
+  await using _app = await openWindow();
+  const panel = () => useRightPanelStore.getState();
+  const stateOf = () => panel().byThreadKey["machine:panes"]!;
+  await move(TERMINAL, toEdge("bottom"));
+  await act(() => panel().close(threadRef));
+  await act(() => panel().openTerminal(threadRef, "one"));
+  expect(stateOf()).toMatchObject({ isOpen: false, activeSurfaceId: TERMINAL.id });
+  await act(() => panel().openBrowser(threadRef, PAGE));
+  expect(stateOf().isOpen).toBe(true);
 
-  source.dispatchEvent(pointer("pointerdown", 400));
-  document.dispatchEvent(pointer("pointermove", 440));
-  await vi.waitFor(() => expect(takesPointer()).toEqual([false, false]));
+  await move(BROWSER, { to: "pane", paneId: "terminal" });
+  expect(stateOf().isOpen).toBe(false);
+  const drawer = () =>
+    useTerminalUiStateStore.getState().terminalUiStateByThreadKey["machine:panes"];
+  expect(drawer()?.terminalOpen).toBe(true);
+  // The drawer's store has no terminal, and the drawer stays open for the tab it has.
+  expect(drawer()?.terminalIds).toEqual([]);
+  await act(() => panel().closeSurface(threadRef, BROWSER.id));
+  expect(drawer()?.terminalOpen ?? false).toBe(false);
+  expect(panesOf(threadRef).flatMap(({ surfaces }) => surfaces.map(({ id }) => id))).toEqual([
+    TERMINAL.id,
+  ]);
+});
 
-  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  await vi.waitFor(() => expect(takesPointer()).toEqual([true, true]));
+it("keeps the panes of tabs when the chat's pane moves past them", async () => {
+  await using _app = await openWindow();
+  await move(TERMINAL, toEdge("right"));
+  const layout = readWindowLayout(mainWorkspaceWindowId())!;
+  expect(tabPanes(stepChatPane(layout, "chat", "right")!)).toHaveLength(1);
 });

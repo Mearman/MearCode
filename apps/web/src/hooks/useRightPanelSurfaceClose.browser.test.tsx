@@ -100,12 +100,14 @@ function setup(mode: "single" | "all") {
   });
   fixture.confirm = () => confirmation;
   function Harness({ threadRef }: { threadRef: ScopedThreadRef }) {
-    const { closeSurface, closeAllSurfaces } = useRightPanelSurfaceClose({
+    const { closeSurface, closeSelectedSurfaces } = useRightPanelSurfaceClose({
       threadRef,
       terminalLabelsById: new Map(),
     });
     return (
-      <button onClick={() => (mode === "all" ? closeAllSurfaces() : closeSurface(surface))}>
+      <button
+        onClick={() => (mode === "all" ? closeSelectedSurfaces([surface]) : closeSurface(surface))}
+      >
         Close original terminal
       </button>
     );
