@@ -77,7 +77,7 @@ function Terminal() {
     <>
       <div ref={ref} data-testid="terminal" className="relative min-h-0 flex-1" />
       {/* A frame that leaves the document, even for a moment, loads its page again. */}
-      <iframe title="Beside the terminal" className="h-10" />
+      <iframe title="Beside the terminal" className="h-10" sandbox="allow-same-origin" />
     </>
   );
 }
