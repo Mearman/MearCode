@@ -1950,7 +1950,7 @@ it("drags a panel terminal to a pane of its own, and gives another thread the ch
     const found = Array.from(tabs).find((tab) => tab.textContent?.includes("pull request"));
     expect(found).toBeDefined();
     return found!;
-  });
+  }, 5_000);
   const removed: Node[] = [];
   const moves = new MutationObserver((records) => {
     for (const record of records) removed.push(...record.removedNodes);

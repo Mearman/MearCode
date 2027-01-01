@@ -99,6 +99,7 @@ vi.mock("~/rightPanelStore", () => ({
   },
   rightPanelHostRef: (ref: unknown) => ref,
   startPanelOpen: () => (open: () => void) => open(),
+  provideOpensAway: () => undefined,
   selectThreadRightPanelState: () => ({
     isOpen: true,
     activeSurfaceId: "device",
