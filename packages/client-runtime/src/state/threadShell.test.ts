@@ -26,7 +26,11 @@ import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
-import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
+import {
+  chatTabStatus,
+  resolveThreadListRowStatus,
+  resolveThreadListStatus,
+} from "./threadStatus.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
@@ -632,6 +636,10 @@ describe("v2 thread shell lists", () => {
         const row = registry.get(threads.threadShellAtom({ environmentId, threadId: shell.id }))!;
         expect(resolveThreadListRowStatus(row)).toBe(status);
         expect(isThreadWorking(row)).toBe(status !== "action");
+        // A chat's tab says the same.
+        expect(chatTabStatus(row)).toBe(
+          { action: "attention", working: "working", waiting: null }[status],
+        );
       }
     }
   });

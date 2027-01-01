@@ -2,20 +2,29 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
+import savedBeforeChatTabs from "../test/fixtures/layout-before-chat-tabs.json" with { type: "json" };
+
 import {
   type ChatFocus,
   chatPaneAt,
   chatPanes,
   chatPanesFit,
+  chatTabPlace,
+  chatTabs,
   CLOSED_PANE,
   closeChatPane,
+  closeChatTab,
   cornerChatPanes,
   decodeWorkspaceLayout,
   keepChatPane,
+  keepChatTab,
   maximizeChatPane,
   maximizedPane,
   moveDivider,
   nextChatPane,
+  nextChatTab,
+  openChatTab,
+  paneWithChat,
   type PaneEdge,
   resolveChatFocus,
   type ShownPage,
@@ -24,6 +33,9 @@ import {
   showPageInLayout,
   splitChatPane,
   stepChatPane,
+  stepChatTab,
+  stepChatTabInPane,
+  threadArrangement,
   WORKSPACE_PANES,
   type WorkspaceLayout,
   type WorkspaceNode,
@@ -540,3 +552,177 @@ describe("showMobilePage", () => {
     expect(workspaceTabList(shown.layout)).toEqual({ tabs: [], selectedId: undefined });
   });
 });
+
+describe("chats as tabs of a pane", () => {
+  const chat = (name: string) => ({ ...thread, threadId: ThreadId.make(name) });
+  const page = (name: string, extra: Partial<ShownPage> = {}): ShownPage => ({
+    thread: chat(name),
+    panel: CLOSED_PANE,
+    terminal: CLOSED_PANE,
+    ...extra,
+  });
+  const reload = (layout: WorkspaceLayout) =>
+    Option.getOrThrow(decodeWorkspaceLayout(JSON.parse(JSON.stringify(layout))));
+  /** Each chat pane as the user sees its strip: `a b* c`, the shown chat starred, `+` kept. */
+  const strips = (layout: WorkspaceLayout) =>
+    chatPanes(layout).map(({ tab: shown, chats }) =>
+      chats
+        .map(
+          ({ id, data }) => `${data.threadId}${data.kept ? "+" : ""}${id === shown?.id ? "*" : ""}`,
+        )
+        .join(" "),
+    );
+  const tabsOf = (layout: WorkspaceLayout, paneId: string) =>
+    workspaceTabsets(layout)
+      .find(({ id }) => id === paneId)
+      ?.tabs.map(({ data }) => `${data.threadId}:${data.surface?.kind ?? "chat"}`);
+  const alone = showPageInLayout(undefined, page("a"));
+  const withTabs = (names: ReadonlyArray<string>) =>
+    names.reduce<WorkspaceLayout>(
+      (layout, name) => openChatTab(layout, "chat", chat(name)) ?? layout,
+      alone,
+    );
+
+  it("replaces a preview, and opens a new tab beside a chat the user kept", () => {
+    expect(strips(showPageInLayout(alone, page("b")))).toEqual(["b*"]);
+    const kept = keepChatTab(alone, chat("a"))!;
+    const beside = showPageInLayout(kept, page("b"));
+    expect(strips(beside)).toEqual(["a+ b*"]);
+    // The next one takes the preview's place, not the kept chat's.
+    expect(strips(showPageInLayout(beside, page("c")))).toEqual(["a+ c*"]);
+    expect(keepChatTab(kept, chat("a"))).toBeUndefined();
+  });
+
+  it("shows a chat that waits in a pane instead of opening it again", () => {
+    const two = withTabs(["b"]);
+    expect(strips(two)).toEqual(["a b+*"]);
+    const back = showPageInLayout(two, page("a"));
+    expect(strips(back)).toEqual(["a* b+"]);
+    expect(showPageInLayout(back, page("a"))).toBe(back);
+    expect(paneWithChat(back, chat("b"))?.id).toBe("chat");
+    expect(resolveChatFocus(back, { paneId: "chat" }, chat("b"))).toEqual({
+      paneId: "chat",
+      thread: chat("b"),
+    });
+  });
+
+  it("keeps the tabs of the shown chat only, and brings them back where they were", () => {
+    const diff: ShownPage["panel"] = {
+      surfaces: [{ kind: "diff" }],
+      selected: { kind: "diff" },
+      open: true,
+    };
+    const withDiff = showPageInLayout(alone, page("a", { panel: diff }));
+    const inChatPane = openChatTab(withDiff, "chat", chat("a"))!;
+    // The diff moved next to the chat, as a user can drag it.
+    const moved = reload({
+      ...inChatPane,
+      root: mapTabsetsOf(inChatPane, (tabset) =>
+        tabset.id === "chat"
+          ? { ...tabset, tabs: [...tabset.tabs, ...panelTabs(inChatPane)] }
+          : tabset.id === "panel"
+            ? { ...tabset, tabs: [] }
+            : tabset,
+      ),
+    });
+    const shownA = showPageInLayout(moved, page("a", { panel: diff }));
+    expect(tabsOf(shownA, "chat")).toEqual(["a:chat", "a:diff"]);
+    const arrangement = threadArrangement(shownA, page("a", { panel: diff }));
+    const withB = showPageInLayout(openChatTab(shownA, "chat", chat("b"))!, page("b"));
+    expect(tabsOf(withB, "chat")).toEqual(["a:chat", "b:chat"]);
+    const backToA = showPageInLayout(
+      withB,
+      page("a", { panel: diff, arrangement: () => arrangement }),
+    );
+    expect(tabsOf(backToA, "chat")).toEqual(["a:chat", "a:diff", "b:chat"]);
+    expect(strips(backToA)).toEqual(["a+* b+"]);
+  });
+
+  it("moves a tab between panes with the tabs beside it, and reorders it in its own", () => {
+    const two = splitChatPane(withTabs(["b"]), "chat", "right", chat("c"))!.layout;
+    expect(strips(two)).toEqual(["a b+*", "c*"]);
+    const moved = openChatTab(two, "chat:2", chat("a"))!;
+    expect(strips(moved)).toEqual(["b+*", "c a+*"]);
+    // The last chat of a pane takes its pane along.
+    expect(strips(openChatTab(moved, "chat:2", chat("b"))!)).toEqual(["c a+ b+*"]);
+    const three = withTabs(["b", "c"]);
+    expect(strips(three)).toEqual(["a b+ c+*"]);
+    expect(strips(openChatTab(three, "chat", chat("c"), 0)!)).toEqual(["c+* a b+"]);
+    expect(strips(stepChatTabInPane(three, chat("a"), 1)!)).toEqual(["b+ a+* c+"]);
+    expect(stepChatTabInPane(three, chat("c"), 1)).toBeUndefined();
+    expect(openChatTab(three, "chat", chat("c"))).toBeUndefined();
+    expect(chatTabPlace(three, chat("b"))).toEqual({ paneId: "chat", index: 1 });
+    expect(chatTabs(three).map(({ data }) => data.threadId)).toEqual(["a", "b", "c"]);
+  });
+
+  it("closes a tab, shows the chat shown before it, and keeps the last chat", () => {
+    const three = showPageInLayout(withTabs(["b", "c"]), page("a"));
+    const closed = closeChatTab(three, chat("a"))!;
+    expect(strips(closed.layout)).toEqual(["b+ c+*"]);
+    expect(closed.nextPaneId).toBe("chat");
+    expect(strips(closeChatTab(three, chat("b"))!.layout)).toEqual(["a* c+"]);
+    const split = splitChatPane(alone, "chat", "right", chat("b"))!.layout;
+    expect(strips(closeChatTab(split, chat("b"))!.layout)).toEqual(["a*"]);
+    expect(closeChatTab(alone, chat("a"))).toBeUndefined();
+  });
+
+  it("splits a tab out into a pane of its own, also at an edge of its own pane", () => {
+    const three = withTabs(["b", "c"]);
+    const split = splitChatPane(three, "chat", "right", chat("b"))!;
+    expect(strips(split.layout)).toEqual(["a c+*", "b+*"]);
+    expect(split.paneId).toBe("chat:2");
+    expect(strips(stepChatTab(three, chat("c"), "bottom")!)).toEqual(["a b+*", "c+*"]);
+    // A chat alone in its pane moves the pane, and into a pane beside goes in as a tab.
+    const two = splitChatPane(alone, "chat", "right", chat("b"))!.layout;
+    expect(strips(stepChatTab(two, chat("b"), "left")!)).toEqual(["a b+*"]);
+  });
+
+  it("goes round the chats of a pane", () => {
+    const three = withTabs(["b", "c"]);
+    expect(nextChatTab(three, "chat", 1)).toEqual(chat("a"));
+    expect(nextChatTab(three, "chat", -1)).toEqual(chat("b"));
+    expect(nextChatTab(alone, "chat", 1)).toBeUndefined();
+  });
+
+  it("reads a layout the build before chat tabs saved, and opens threads as it did", () => {
+    const saved = Option.getOrThrow(decodeWorkspaceLayout(savedBeforeChatTabs.layout));
+    // The pages the fixture was drawn with.
+    const a = page("a", {
+      panel: {
+        surfaces: [{ kind: "diff" }, { kind: "files" }],
+        selected: { kind: "files" },
+        open: true,
+      },
+      terminal: {
+        surfaces: [{ kind: "terminal", terminalId: "one" }],
+        selected: { kind: "terminal", terminalId: "one" },
+        open: true,
+      },
+    });
+    const b = page("b", {
+      panel: { surfaces: [{ kind: "diff" }], selected: { kind: "diff" }, open: false },
+    });
+    expect(showPageInLayout(saved, a, "chat", [b])).toBe(saved);
+    expect(strips(saved)).toEqual(["a*", "b*"]);
+    expect(tabsOf(saved, "chat")).toEqual(["a:chat", "a:terminal"]);
+    expect(tabsOf(saved, "tabs:2")).toEqual(["a:diff"]);
+    // A plain open still takes the focused chat's place.
+    const opened = showPageInLayout(saved, page("c"), "chat:2", [a]);
+    expect(strips(opened)).toEqual(["a*", "c*"]);
+    expect(reload(opened)).toEqual(opened);
+  });
+});
+
+function mapTabsetsOf(
+  layout: WorkspaceLayout,
+  change: (tabset: ReturnType<typeof workspaceTabsets>[number]) => unknown,
+): WorkspaceNode {
+  const visit = (node: WorkspaceNode): WorkspaceNode =>
+    node.type === "tabset"
+      ? (change(node) as WorkspaceNode)
+      : { ...node, children: node.children.map(visit) };
+  return visit(layout.root);
+}
+
+const panelTabs = (layout: WorkspaceLayout) =>
+  workspaceTabsets(layout).find(({ id }) => id === WORKSPACE_PANES.panel)?.tabs ?? [];

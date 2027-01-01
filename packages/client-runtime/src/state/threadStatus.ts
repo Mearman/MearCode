@@ -141,6 +141,27 @@ export function resolveThreadListRowStatus(thread: ThreadListRowStatusInput): Th
   return hasUnseenRunFailure(thread) ? status : "ready";
 }
 
+/** What a chat's tab shows of its thread: it needs the user, it is working, or it has an unread result. */
+export type ChatTabStatus = "attention" | "working" | "unread";
+
+export function chatTabStatus(thread: ThreadListRowStatusInput): ChatTabStatus | null {
+  const status = resolveThreadListRowStatus(thread);
+  switch (status) {
+    case "approval":
+    case "input":
+    case "action":
+    case "request":
+      return "attention";
+    case "preparing":
+    case "working":
+      return "working";
+    case "ready":
+      return hasUnseenCompletion(thread) ? "unread" : null;
+    default:
+      return null;
+  }
+}
+
 /** Whether a row steps back visually: it is busy, or it is read and has nothing new. */
 export function shouldRecedeThreadListRow(input: {
   readonly status: ThreadListStatus;

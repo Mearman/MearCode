@@ -97,6 +97,10 @@ export const WorkspaceTabData = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   surface: Schema.optional(WorkspaceSurface),
+  /**
+   * A chat tab the user kept open. Opening another thread in the pane replaces a chat tab that is not kept, as a preview, so tabs pile up only when the user asks for them.
+   */
+  kept: Schema.optional(Schema.Literal(true)),
 });
 export type WorkspaceTabData = typeof WorkspaceTabData.Type;
 
@@ -228,10 +232,30 @@ function tidySelection<Tabset extends WorkspaceTabset | WorkspaceFloatingTabset>
 
 const isCollapsed = (node: WorkspaceNode) => node.type === "tabset" && node.collapsed === true;
 
+/**
+ * Each chat's tabs in a chat pane follow its own tab, so the strip shows them as one group and moving a chat moves the group. The order of the chats, and of the tabs within a group, is kept.
+ */
+function groupChats(tabs: ReadonlyArray<WorkspaceTab>): ReadonlyArray<WorkspaceTab> {
+  const chats = new Set(tabs.flatMap((tab) => (isChatTab(tab) ? [tab.id] : [])));
+  if (chats.size === 0) return tabs;
+  const grouped = tabs.flatMap((tab) =>
+    isChatTab(tab)
+      ? [tab, ...tabs.filter((other) => !isChatTab(other) && ownerOf(other) === tab.id)]
+      : [],
+  );
+  const orphans = tabs.filter((tab) => !isChatTab(tab) && !chats.has(ownerOf(tab)));
+  const next = [...grouped, ...orphans];
+  return next.every((tab, index) => tab === tabs[index]) ? tabs : next;
+}
+
 function tidyNode(node: WorkspaceNode, isRoot: boolean): WorkspaceNode | null {
   if (node.type === "tabset") {
     if (node.tabs.length === 0 && !isRoot && !node.keepWhenEmpty) return null;
-    return { ...tidySelection(node), collapsed: node.collapsible ? node.collapsed : undefined };
+    const tabs = isChatPaneId(node.id) ? groupChats(node.tabs) : node.tabs;
+    return {
+      ...tidySelection({ ...node, tabs }),
+      collapsed: node.collapsible ? node.collapsed : undefined,
+    };
   }
   let children = node.children.flatMap((child): ReadonlyArray<WorkspaceNode> => {
     const next = tidyNode(child, false);
@@ -536,10 +560,9 @@ function selectTabOf(
 }
 
 /**
- * The layout of a window whose focused chat is `page`, from its last layout. A thread that no pane
- * shows takes the focused pane, or else the first, and its tabs go where they last were; the other
- * chats stay. `others` are the pages of those, whose tabs stay as they are without one. A closed
- * panel or drawer is collapsed. Returns `layout` itself when nothing changed.
+ * The layout of a window whose focused chat is `page`. A thread with a tab is shown where it is, else
+ * opens in the focused pane as a preview (`openChatIn`), its tabs where they last were. `others` are
+ * the chats the other panes show. A closed panel or drawer collapses. Returns `layout` if unchanged.
  */
 export function showPageInLayout(
   layout: WorkspaceLayout | undefined,
@@ -552,14 +575,16 @@ export function showPageInLayout(
   const lastChats = chatPanes(last);
   const pageTabId = thread && workspaceTabId(thread);
   const focused =
-    lastChats.find(({ tab }) => tab !== undefined && tab.id === pageTabId) ??
+    lastChats.find(({ chats }) => chats.some(({ id }) => id === pageTabId)) ??
     lastChats.find(({ id }) => id === focusedPaneId) ??
     lastChats[0];
-  const isNew = thread !== undefined && focused !== undefined && focused.tab?.id !== pageTabId;
-  const base = [page, ...others].reduce(
-    arrangeNewTabs,
-    isNew ? openChatIn(last, focused.id, thread) : last,
-  );
+  const start =
+    thread === undefined || focused === undefined || focused.tab?.id === pageTabId
+      ? last
+      : focused.chats.some(({ id }) => id === pageTabId)
+        ? selectIn(last, focused.id, workspaceTabId(thread))
+        : openChatIn(last, focused.id, thread);
+  const base = [page, ...others].reduce(arrangeNewTabs, start);
 
   const chatIds = new Set<string>();
   const chats = chatPanes(base).flatMap(({ id, tab }) => {
@@ -568,7 +593,8 @@ export function showPageInLayout(
     return [{ id, tab }];
   });
   const open = new Map<string, OpenPage>();
-  const taken = new Set(chatIds);
+  // A chat waiting behind another is a tab too, which a side chat's tab must not show again.
+  const taken = new Set([...chatIds, ...chatTabs(base).map(({ id }) => id)]);
   for (const shown of [page, ...others]) {
     const owner = shown.thread && workspaceTabId(shown.thread);
     if (owner === undefined || open.has(owner) || !chatIds.has(owner)) continue;
@@ -579,6 +605,7 @@ export function showPageInLayout(
     [...open].map(([owner, shown]) => [owner, placeOpenTabs(shown, owner, lastTabsets)]),
   );
 
+  const waiting = new Set<string>();
   const fill = <Tabset extends WorkspaceTabset | WorkspaceFloatingTabset>(
     tabset: Tabset,
   ): Tabset => {
@@ -603,17 +630,36 @@ export function showPageInLayout(
             },
           ];
     });
-    const first = ofChats.find(({ id }) => id === pageTabId) ?? ofChats[0];
     const pane = { [WORKSPACE_PANES.panel]: panel, [WORKSPACE_PANES.terminal]: terminal }[
       tabset.id
     ];
+    const emptyChatPane =
+      isChatPaneId(tabset.id) && chat === undefined
+        ? // The first chat pane stays when it is empty, but not beside other chats.
+          { keepWhenEmpty: tabset.id === focused?.id ? true : undefined }
+        : {};
+    if (isChatPaneId(tabset.id) && thread !== undefined) {
+      // The chat the pane shows has its tabs beside it. The others wait as their own tabs.
+      const own = ofChats.find(({ id }) => id === chat?.id);
+      const tabs = tabset.tabs.flatMap((tab) => {
+        if (!isChatTab(tab)) return [];
+        if (tab.id === chat?.id) return own?.tabs ?? [tab];
+        if (chatIds.has(tab.id) || waiting.has(tab.id)) return [];
+        waiting.add(tab.id);
+        return [tab];
+      });
+      return {
+        ...tabset,
+        tabs,
+        ...emptyChatPane,
+        selectedId: own?.selectedId ?? chat?.id,
+      };
+    }
+    const first = ofChats.find(({ id }) => id === pageTabId) ?? ofChats[0];
     return {
       ...tabset,
       tabs: ofChats.flatMap(({ tabs }) => tabs),
-      // The first chat pane stays when it is empty, but not beside other chats.
-      ...(isChatPaneId(tabset.id) && chat === undefined
-        ? { keepWhenEmpty: tabset.id === focused?.id ? true : undefined }
-        : {}),
+      ...emptyChatPane,
       selectedId: first?.selectedId,
       recentTabIds:
         ofChats.length > 1 ? ofChats.flatMap(({ selectedId }) => selectedId ?? []) : undefined,
@@ -659,27 +705,73 @@ function arrangeNewTabs(
   return arranged === undefined ? layout : arrangeThread(layout, thread, arranged);
 }
 
-/** Shows a thread in the place of a pane's chat, whose tabs go with it. */
+/**
+ * Opens a thread in a pane as a preview: in the place of the chat it shows if that is a preview too,
+ * else of another preview chat in the pane, else in a new tab after the chat it shows. The tabs of
+ * the chat it showed leave with it.
+ */
 function openChatIn(
   layout: WorkspaceLayout,
   paneId: string,
   thread: WorkspaceThread,
 ): WorkspaceLayout {
-  const leaving = chatPanes(layout).find(({ id }) => id === paneId)?.tab;
+  const target = chatPanes(layout).find(({ id }) => id === paneId);
+  const leaving = target?.tab;
+  const replaced =
+    leaving !== undefined && leaving.data.kept !== true
+      ? leaving
+      : target?.chats.find(({ data }) => data.kept !== true);
   const tab: WorkspaceTab = { id: workspaceTabId(thread), data: threadOf(thread) };
-  const isLeaving = (shown: WorkspaceTab) => leaving !== undefined && ownerOf(shown) === leaving.id;
+  const isLeaving = (shown: WorkspaceTab) =>
+    leaving !== undefined && !isChatTab(shown) && ownerOf(shown) === leaving.id;
   const without = <Tabset extends WorkspaceTabset | WorkspaceFloatingTabset>(
     tabset: Tabset,
-  ): Tabset =>
-    tabset.id === paneId
-      ? { ...tabset, tabs: [tab], selectedId: tab.id }
-      : tabset.tabs.some(isLeaving)
+  ): Tabset => {
+    if (tabset.id !== paneId) {
+      return tabset.tabs.some(isLeaving)
         ? { ...tabset, tabs: tabset.tabs.filter((shown) => !isLeaving(shown)) }
         : tabset;
+    }
+    const kept = tabset.tabs.filter((shown) => !isLeaving(shown));
+    const at = kept.findIndex(({ id }) => id === (replaced ?? leaving)?.id);
+    const tabs =
+      replaced !== undefined
+        ? kept.map((shown) => (shown.id === replaced.id ? tab : shown))
+        : [...kept.slice(0, at + 1), tab, ...kept.slice(at + 1)];
+    return withSelected({ ...tabset, tabs }, tab.id);
+  };
   return tidyLayout({
     ...layout,
     root: mapTabsets(layout.root, without),
     floating: layout.floating?.map(without),
+  });
+}
+
+/**
+ * Selects a tab. The panel, the drawer and the chat panes remember the tabs selected before: the
+ * panel and the drawer what they showed for each chat, a chat pane the chats it showed.
+ */
+export function withSelected<
+  Tabset extends Pick<WorkspaceTabset, "id" | "selectedId" | "recentTabIds">,
+>(tabset: Tabset, tabId: string): Tabset {
+  return {
+    ...tabset,
+    selectedId: tabId,
+    recentTabIds:
+      isHomePaneId(tabset.id) || isChatPaneId(tabset.id)
+        ? [tabId, tabset.selectedId ?? "", ...(tabset.recentTabIds ?? [])]
+        : undefined,
+  };
+}
+
+/** Selects a tab of a pane. */
+function selectIn(layout: WorkspaceLayout, paneId: string, tabId: string): WorkspaceLayout {
+  const select = <Tabset extends WorkspaceTabset | WorkspaceFloatingTabset>(tabset: Tabset) =>
+    tabset.id === paneId ? withSelected(tabset, tabId) : tabset;
+  return tidyLayout({
+    ...layout,
+    root: mapTabsets(layout.root, select),
+    floating: layout.floating?.map(select),
   });
 }
 
@@ -746,7 +838,23 @@ function arrangeThread(
       ? { ...node, id, children: node.children.map(rename) }
       : { ...node, id };
   };
-  const own = rename(around);
+  const renamed = rename(around);
+  const chatTabId = workspaceTabId(thread);
+  // The other chats of the pane keep their tabs there, with the chat's own group where its tab is.
+  const own = mapTabsets(renamed, (tabset) => {
+    const current = tabsetsOf(layout.root).find(({ id }) => id === pane.id);
+    if (tabset.id !== pane.id || current === undefined) return tabset;
+    const group = (chat: WorkspaceTab) =>
+      tabset.tabs.flatMap((tab) =>
+        ownerOf(tab) !== chatTabId ? [] : tab.id === chatTabId ? [chat] : [tab],
+      );
+    return {
+      ...current,
+      tabs: current.tabs.flatMap((tab) => (tab.id === chatTabId ? group(tab) : [tab])),
+      selectedId: tabset.selectedId ?? current.selectedId,
+      size: tabset.size,
+    };
+  });
   const replace = (node: WorkspaceNode): WorkspaceNode =>
     node.id === pane.id
       ? { ...own, size: node.size }
@@ -754,7 +862,9 @@ function arrangeThread(
         ? { ...node, children: node.children.map(replace) }
         : node;
   const arranged =
-    own.type === "tabset" && own.tabs.length < 2 ? layout : withChatArea(layout, replace(area));
+    renamed.type === "tabset" && renamed.tabs.length < 2
+      ? layout
+      : withChatArea(layout, replace(area));
   const homes = new Map(tabsetsOf(arrangement.root).map((tabset) => [tabset.id, tabset]));
   return tidyLayout({
     ...arranged,
@@ -784,15 +894,35 @@ export function mapTabsets(
 
 export interface ChatPane {
   readonly id: string;
-  /** Undefined in a pane that has no chat, on a page that is not a thread's. */
+  /** The chat the pane shows. Undefined in a pane that has no chat, on a page that is not a thread's. */
   readonly tab: WorkspaceTab | undefined;
+  /** Every chat that has a tab in the pane, in the order of their tabs. Only `tab` is drawn. */
+  readonly chats: ReadonlyArray<WorkspaceTab>;
+}
+
+/**
+ * The chat a pane shows: the one whose tab, or one of whose tabs, is selected. The others wait as tabs, and have none of their other tabs in the layout until they are shown again.
+ */
+function shownChatOf(
+  tabset: Pick<WorkspaceTabset, "tabs" | "selectedId" | "recentTabIds">,
+): WorkspaceTab | undefined {
+  const chats = tabset.tabs.filter(isChatTab);
+  const used = [tabset.selectedId, ...(tabset.recentTabIds ?? [])].flatMap((id) => {
+    const tab = tabset.tabs.find((candidate) => candidate.id === id);
+    return tab === undefined ? [] : [ownerOf(tab)];
+  });
+  return used.flatMap((owner) => chats.find(({ id }) => id === owner) ?? [])[0] ?? chats[0];
 }
 
 /** The chat panes in reading order, which is the order the keyboard and a switcher go through them. */
 export function chatPanes(layout: WorkspaceLayout): ReadonlyArray<ChatPane> {
   return tabsetsOf(layout.root)
     .filter(({ id }) => isChatPaneId(id))
-    .map(({ id, tabs }) => ({ id, tab: tabs.find(isChatTab) }));
+    .map((tabset) => ({
+      id: tabset.id,
+      tab: shownChatOf(tabset),
+      chats: tabset.tabs.filter(isChatTab),
+    }));
 }
 
 /** The pane that shows a thread's chat. */
@@ -803,6 +933,19 @@ export const chatPaneOf = (
   const tabId = workspaceTabId(thread);
   return chatPanes(layout).find(({ tab }) => tab?.id === tabId);
 };
+
+/** The pane that has a thread's chat as a tab, shown or waiting behind another chat's. */
+export const paneWithChat = (
+  layout: WorkspaceLayout,
+  thread: WorkspaceThread,
+): ChatPane | undefined => {
+  const tabId = workspaceTabId(thread);
+  return chatPanes(layout).find(({ chats }) => chats.some(({ id }) => id === tabId));
+};
+
+/** Every chat that has a tab in a window, in reading order, which a phone switches between. */
+export const chatTabs = (layout: WorkspaceLayout): ReadonlyArray<WorkspaceTab> =>
+  chatPanes(layout).flatMap(({ chats }) => chats);
 
 /** Which chat pane of a window the user is in. */
 export interface ChatFocus {
@@ -827,9 +970,12 @@ export function resolveChatFocus(
   const linkedTabId = workspaceTabId(linked);
   const focused = chats.find(({ id }) => id === focus?.paneId);
   if (focused?.tab !== undefined && focus?.leaving === linkedTabId) {
-    return { paneId: focused.id, thread: focused.tab.data };
+    return { paneId: focused.id, thread: threadOf(focused.tab.data) };
   }
-  const pane = chats.find(({ tab }) => tab?.id === linkedTabId) ?? focused ?? chats[0];
+  const pane =
+    chats.find(({ chats: tabs }) => tabs.some(({ id }) => id === linkedTabId)) ??
+    focused ??
+    chats[0];
   return { paneId: pane?.id ?? WORKSPACE_PANES.chat, thread: linked };
 }
 
@@ -961,8 +1107,9 @@ export function besideNode(
 
 /**
  * Shows a thread in a pane of its own at an edge of another pane, which gives it half its room, or
- * as much as each of the others where they all have the same. One that is shown already moves there,
- * since a thread's chat is in one place. Undefined where nothing would change.
+ * as much as each of the others where they all have the same. One that is open already moves there
+ * with the tabs it has beside it, since a thread's chat is in one place: its whole pane, or out of a
+ * pane it shares with other chats, which can be the target. Undefined where nothing would change.
  */
 export function splitChatPane(
   layout: WorkspaceLayout,
@@ -970,31 +1117,248 @@ export function splitChatPane(
   edge: PaneEdge,
   thread: WorkspaceThread,
 ): { readonly layout: WorkspaceLayout; readonly paneId: string } | undefined {
-  const shown = chatPaneOf(layout, thread);
-  if (shown !== undefined) {
-    const moved = moveChatPane(layout, shown.id, targetPaneId, edge);
-    return moved && { layout: moved, paneId: shown.id };
+  const open = paneWithChat(layout, thread);
+  if (open !== undefined && open.chats.length === 1) {
+    const moved = moveChatPane(layout, open.id, targetPaneId, edge);
+    return moved && { layout: moved, paneId: open.id };
   }
-  const area = chatAreaOf(layout);
+  const taken = open === undefined ? undefined : takeChat(layout, thread);
+  const left = taken?.layout ?? layout;
+  const area = chatAreaOf(left);
   if (area === undefined || !tabsetsOf(area).some(({ id }) => id === targetPaneId)) {
     return undefined;
   }
-  const { environmentId, threadId } = thread;
-  const data = { environmentId, threadId };
-  const tab = { id: workspaceTabId(data), data };
+  const tab = { id: workspaceTabId(thread), data: threadOf(thread) };
+  const tabs = taken?.group ?? [tab];
   const pane: WorkspaceTabset = {
     type: "tabset",
     id: freeId(layout, WORKSPACE_PANES.chat),
-    tabs: [tab],
-    selectedId: tab.id,
+    tabs,
+    selectedId: taken?.selectedId ?? tab.id,
   };
   return {
-    layout: withChatArea(
-      layout,
-      besideNode(area, targetPaneId, edge, pane, freeId(layout, "split")),
-    ),
+    layout: withChatArea(left, besideNode(area, targetPaneId, edge, pane, freeId(layout, "split"))),
     paneId: pane.id,
   };
+}
+
+/**
+ * Takes a chat's tab, and those beside it in its pane, out of a pane it shares with other chats. The
+ * pane shows the chat it showed before, or the one beside, if it showed this one.
+ */
+function takeChat(
+  layout: WorkspaceLayout,
+  thread: WorkspaceThread,
+):
+  | {
+      readonly layout: WorkspaceLayout;
+      readonly group: ReadonlyArray<WorkspaceTab>;
+      readonly selectedId: string | undefined;
+      readonly paneId: string;
+    }
+  | undefined {
+  const pane = paneWithChat(layout, thread);
+  const tabset = pane && tabsetsOf(layout.root).find(({ id }) => id === pane.id);
+  if (pane === undefined || tabset === undefined || pane.chats.length < 2) return undefined;
+  const tabId = workspaceTabId(thread);
+  const group = tabset.tabs.filter((tab) => ownerOf(tab) === tabId);
+  const rest = tabset.tabs.filter((tab) => ownerOf(tab) !== tabId);
+  const isShown = pane.tab?.id === tabId;
+  const index = pane.chats.findIndex(({ id }) => id === tabId);
+  const others = pane.chats.filter(({ id }) => id !== tabId);
+  const next =
+    (tabset.recentTabIds ?? []).flatMap((id) => others.find((chat) => chat.id === id) ?? [])[0] ??
+    others[Math.max(index - 1, 0)];
+  const take = (node: WorkspaceTabset): WorkspaceTabset =>
+    node.id !== pane.id
+      ? node
+      : isShown && next !== undefined
+        ? withSelected({ ...node, tabs: rest }, next.id)
+        : { ...node, tabs: rest };
+  return {
+    layout: tidyLayout({ ...layout, root: mapTabsets(layout.root, take) }),
+    group,
+    selectedId:
+      tabset.selectedId !== undefined && group.some(({ id }) => id === tabset.selectedId)
+        ? tabset.selectedId
+        : tabId,
+    paneId: pane.id,
+  };
+}
+
+/**
+ * Keeps a thread's chat open as a tab of a chat pane, at an index among the chats there or else after
+ * the chat the pane shows, and shows it. A thread that has a tab elsewhere moves here with the tabs
+ * beside it, and a pane it leaves without a chat closes. In its own pane an index reorders it.
+ * Undefined where nothing would change.
+ */
+export function openChatTab(
+  layout: WorkspaceLayout,
+  paneId: string,
+  thread: WorkspaceThread,
+  index?: number,
+): WorkspaceLayout | undefined {
+  const tabId = workspaceTabId(thread);
+  const target = chatPanes(layout).find(({ id }) => id === paneId);
+  if (target === undefined) return undefined;
+  const from = paneWithChat(layout, thread);
+  const fromTabset = from && tabsetsOf(layout.root).find(({ id }) => id === from.id);
+  const group = (fromTabset?.tabs ?? [{ id: tabId, data: threadOf(thread) }]).flatMap((tab) =>
+    ownerOf(tab) !== tabId
+      ? []
+      : tab.id === tabId
+        ? [{ ...tab, data: { ...threadOf(tab.data), kept: true as const } }]
+        : [tab],
+  );
+  const isHere = from?.id === paneId;
+  const left =
+    from === undefined || isHere
+      ? layout
+      : from.chats.length === 1
+        ? withoutPane(layout, from.id)
+        : takeChat(layout, thread)?.layout;
+  const place = left && tabsetsOf(left.root).find(({ id }) => id === paneId);
+  if (left === undefined || place === undefined) return undefined;
+  const rest = place.tabs.filter((tab) => ownerOf(tab) !== tabId);
+  const chats = rest.filter(isChatTab);
+  const shownId = shownChatOf(place)?.id;
+  const before =
+    index === undefined
+      ? isHere
+        ? place.tabs.find(({ id }) => id === tabId)
+        : chats[chats.findIndex(({ id }) => id === shownId) + 1]
+      : chats[Math.max(index, 0)];
+  const keepsPlace = isHere && index === undefined;
+  const at = keepsPlace
+    ? place.tabs.findIndex(({ id }) => id === tabId)
+    : before === undefined
+      ? rest.length
+      : rest.findIndex(({ id }) => id === before.id);
+  const tabs = keepsPlace
+    ? place.tabs.flatMap((tab) => (tab.id === tabId ? group.slice(0, 1) : [tab]))
+    : [...rest.slice(0, at), ...group, ...rest.slice(at)];
+  const selectedId =
+    fromTabset?.selectedId !== undefined && group.some(({ id }) => id === fromTabset.selectedId)
+      ? fromTabset.selectedId
+      : tabId;
+  const put = (tabset: WorkspaceTabset): WorkspaceTabset =>
+    tabset.id === paneId ? withSelected({ ...tabset, tabs }, selectedId) : tabset;
+  const next = tidyLayout({ ...left, root: mapTabsets(left.root, put) });
+  return isSameWorkspaceLayout(next, layout) ? undefined : next;
+}
+
+/** Where a chat's tab is, to open it there again after it closed. */
+export interface ChatTabPlace {
+  readonly paneId: string;
+  /** Among the chats of the pane. */
+  readonly index: number;
+}
+
+export function chatTabPlace(
+  layout: WorkspaceLayout,
+  thread: WorkspaceThread,
+): ChatTabPlace | undefined {
+  const pane = paneWithChat(layout, thread);
+  const tabId = workspaceTabId(thread);
+  return pane && { paneId: pane.id, index: pane.chats.findIndex(({ id }) => id === tabId) };
+}
+
+/**
+ * Closes a thread's chat tab and every tab of the chat, and says which pane the user is in then if
+ * they were in that chat: the same one where it had other chats, which shows the one shown before or
+ * the one beside, else the pane that takes its room. The last chat of a window stays. The thread
+ * itself runs on.
+ */
+export function closeChatTab(
+  layout: WorkspaceLayout,
+  thread: WorkspaceThread,
+): { readonly layout: WorkspaceLayout; readonly nextPaneId: string } | undefined {
+  const pane = paneWithChat(layout, thread);
+  if (pane === undefined) return undefined;
+  if (pane.chats.length === 1) return closeChatPane(layout, pane.id);
+  const taken = takeChat(layout, thread);
+  if (taken === undefined) return undefined;
+  const tabId = workspaceTabId(thread);
+  const without = <Tabset extends WorkspaceTabset | WorkspaceFloatingTabset>(
+    tabset: Tabset,
+  ): Tabset => ({ ...tabset, tabs: tabset.tabs.filter((tab) => ownerOf(tab) !== tabId) });
+  return {
+    layout: tidyLayout({
+      ...taken.layout,
+      root: mapTabsets(taken.layout.root, without),
+      floating: taken.layout.floating?.map(without),
+    }),
+    nextPaneId: pane.id,
+  };
+}
+
+/** Keeps a chat tab that was opened as a preview. Undefined where it is kept or not open. */
+export function keepChatTab(
+  layout: WorkspaceLayout,
+  thread: WorkspaceThread,
+): WorkspaceLayout | undefined {
+  const tabId = workspaceTabId(thread);
+  const pane = paneWithChat(layout, thread);
+  const tab = pane?.chats.find(({ id }) => id === tabId);
+  if (tab === undefined || tab.data.kept === true) return undefined;
+  return tidyLayout({
+    ...layout,
+    root: mapTabsets(layout.root, (tabset) =>
+      tabset.id !== pane?.id
+        ? tabset
+        : {
+            ...tabset,
+            tabs: tabset.tabs.map((other) =>
+              other.id === tabId ? { ...other, data: { ...other.data, kept: true } } : other,
+            ),
+          },
+    ),
+  });
+}
+
+/** The chat a step away among the chats of a pane, around the ends. Undefined for the only one. */
+export function nextChatTab(
+  layout: WorkspaceLayout,
+  paneId: string,
+  step: 1 | -1,
+): WorkspaceThread | undefined {
+  const pane = chatPanes(layout).find(({ id }) => id === paneId);
+  if (pane === undefined || pane.chats.length < 2) return undefined;
+  const index = pane.chats.findIndex(({ id }) => id === pane.tab?.id);
+  const next = pane.chats[(index + step + pane.chats.length) % pane.chats.length];
+  return next && threadOf(next.data);
+}
+
+/** Moves a chat's tab past the next or previous chat of its pane. Undefined at the end. */
+export function stepChatTabInPane(
+  layout: WorkspaceLayout,
+  thread: WorkspaceThread,
+  step: 1 | -1,
+): WorkspaceLayout | undefined {
+  const place = chatTabPlace(layout, thread);
+  const pane = place && chatPanes(layout).find(({ id }) => id === place.paneId);
+  if (place === undefined || pane === undefined) return undefined;
+  const index = place.index + step;
+  return index < 0 || index >= pane.chats.length
+    ? undefined
+    : openChatTab(layout, place.paneId, thread, index);
+}
+
+/**
+ * Moves a chat one step towards an edge, as the arrow of a keyboard would: its tab into the chat
+ * pane there, else out of a pane it shares into one of its own, else its whole pane along the edge.
+ */
+export function stepChatTab(
+  layout: WorkspaceLayout,
+  thread: WorkspaceThread,
+  edge: PaneEdge,
+): WorkspaceLayout | undefined {
+  const from = paneWithChat(layout, thread);
+  if (from === undefined) return undefined;
+  const beside = chatPaneAt(layout, from.id, edge);
+  if (beside !== undefined) return openChatTab(layout, beside, thread);
+  if (from.chats.length > 1) return splitChatPane(layout, from.id, edge, thread)?.layout;
+  return stepChatPane(layout, from.id, edge);
 }
 
 /** Moves a chat's pane to an edge of another. Undefined where nothing would change. */
