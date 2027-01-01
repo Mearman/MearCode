@@ -99,6 +99,7 @@ export function ChatPane({
   focused,
   split,
   solo,
+  hidden,
   onScreen,
   atLeftCorner,
   atRightCorner,
@@ -128,7 +129,17 @@ export function ChatPane({
     windowId,
     elements,
     root,
-    chat: { paneId, element, focused, split, solo, atLeftCorner, atRightCorner, besidePanel },
+    chat: {
+      paneId,
+      element,
+      focused,
+      split,
+      solo,
+      hidden,
+      atLeftCorner,
+      atRightCorner,
+      besidePanel,
+    },
   };
   const goHere = () => {
     if (!focused) goToChatPane(paneId, { windowId });

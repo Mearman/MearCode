@@ -22,6 +22,8 @@ export interface WorkspaceChatValue {
   readonly split: boolean;
   /** It is the only chat on screen though there are others, and how that came about. */
   readonly solo: "maximized" | "narrow" | undefined;
+  /** One of its tabs, or a maximized pane of tabs, is on screen in its place. */
+  readonly hidden: boolean;
   /** It is at the window's upper left, beside or under what the window draws there. */
   readonly atLeftCorner: boolean;
   readonly atRightCorner: boolean;

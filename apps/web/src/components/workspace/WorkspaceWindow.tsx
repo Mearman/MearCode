@@ -238,6 +238,7 @@ export function WorkspaceWindow({
         <PaneCornersContext value={corners}>
           {slots.map(({ key, paneId, tab }) => {
             const focused = paneId === focusedPaneId;
+            const behindTab = tab !== undefined && shownTabIn(shownLayout, paneId) !== tab.id;
             const chat = { threadRef: tab?.data ?? focus.thread, paneId, focused, split };
             return (
               <ChatPane
@@ -250,12 +251,13 @@ export function WorkspaceWindow({
                 focused={focused}
                 split={split}
                 solo={solo}
+                hidden={behindTab || (soloPaneId !== undefined && paneId !== soloPaneId)}
                 onScreen={solo === undefined || focused}
                 atLeftCorner={paneId === corners.left}
                 atRightCorner={paneId === corners.right}
                 besidePanel={panelOpen}
                 covered={layout.maximizedTabsetId === WORKSPACE_PANES.panel}
-                behindTab={tab !== undefined && shownTabIn(shownLayout, paneId) !== tab.id}
+                behindTab={behindTab}
               >
                 {typeof children === "function" ? children(chat) : children}
               </ChatPane>
