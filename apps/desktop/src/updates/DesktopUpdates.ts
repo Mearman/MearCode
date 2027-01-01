@@ -459,7 +459,7 @@ function getAutoUpdateDisabledReason(args: {
     return "Automatic updates are disabled by the T3CODE_DISABLE_AUTO_UPDATE setting.";
   }
   if (args.cannotSelfUpdate) {
-    return "This build is signed ad hoc and cannot update itself. Run brew upgrade, or download the newer release.";
+    return "This macOS build cannot update itself. Run brew upgrade, or download the newer release.";
   }
   if (args.manualInstall) return null;
   if (args.platform === "linux" && !args.canInstallLinuxPackage) {

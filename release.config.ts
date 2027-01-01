@@ -7,7 +7,7 @@ const types = [
 ];
 
 const notice =
-  "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc. The macOS builds are added after the release is published, are signed ad hoc and are not notarised.";
+  "MearCode is an unofficial fork based on the T3 Code source code, not affiliated with, endorsed by or maintained by T3 Tools, Inc. The macOS builds are added after the release is published and are not notarised.";
 
 // GitHub refuses a release body over 125,000 characters, and by then the tag is already pushed. The rest is left for what mearcode-release-android.yml adds.
 const longestNotes = 120_000;

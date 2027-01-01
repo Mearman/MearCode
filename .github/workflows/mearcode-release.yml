@@ -166,7 +166,7 @@ jobs:
           T3CODE_TELEMETRY_CHANNEL: dev
           T3CODE_DESKTOP_PRODUCT_NAME: MearCode
           T3CODE_DESKTOP_APP_ID: uk.mearman.mearcode
-          T3CODE_DESKTOP_AD_HOC_SIGNED: "1"
+          T3CODE_DESKTOP_MAC_SELF_UPDATE_OFF: "1"
           # The repository has Issues on, so the boot error may offer its report link.
           T3CODE_ISSUES_ENABLED: "1"
           T3CODE_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}

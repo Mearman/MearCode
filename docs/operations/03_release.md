@@ -84,9 +84,15 @@ Set secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_
 - **Workflow changes:** GitHub refuses the run's token a tag on a commit whose `.github/workflows` differs from `main`'s. A change there holds releases until that commit or a later one passes CI.
 - **The `mearcode-release` branch:** semantic-release refuses to release a branch that is behind its remote, so each run recreates this branch at the chosen commit and releases from it. Never commit to it, and keep branch rules off it.
 - **T3 Connect:** on, with the public identifiers in `.env.example`, against upstream's hosted service. Desktop and mobile sign in by email code only: a provider sign-in returns to upstream's link scheme, and passkeys need upstream's signing. Mobile shows its own form for that, because Clerk's native screen always offers every method. The web client a MearCode server serves cannot sign in, because Clerk accepts only upstream's browser origins. `mearcode connect` signs in a host from the command line.
-- **Signing:** macOS is signed ad hoc and publishes no update feed, because an ad-hoc signature cannot accept an update. Windows is unsigned. Android signs with a key that is committed to the repository.
+- **Signing:** macOS is signed with MearCode's own certificate ([macOS signing](#macos-signing)) and publishes no update feed. Windows is unsigned. Android signs with a key that is committed to the repository.
 
 - **Homebrew and Scoop:** `scripts/mearcode-push-package-manifests.sh` commits `Formula/`, `Casks/` and `bucket/` to `main` after a release is published and again after each architecture's macOS files are added. Each platform's part names the newest release that has that platform's files, so Linux and Windows move on without waiting for macOS, and a late run cannot take one back. That push starts no CI, so its commit is released only as part of a later one. Branch rules on `main` must let it through.
+
+### macOS signing
+
+`mearcode-release-macos.yml` signs with the self-signed certificate in two repository secrets: `CSC_LINK`, the `.p12` as base64, and `CSC_KEY_PASSWORD`, its password. macOS ties a privacy grant such as Full Disk Access to the app's signature. An ad-hoc signature is different in every build, so each update would lose those grants; this certificate is the same in all of them. It does not satisfy Gatekeeper, and macOS still asks for the keychain password after an update unless keychain encryption is off in Settings.
+
+Keep the certificate. A build signed with a different one counts as a different app, so everyone would have to grant access again, and anything that checks the certificate's fingerprint would refuse it. Without the two secrets a build is signed ad hoc and its log says so. With them, the job fails unless the finished app carries that certificate. A dry run signs in the same way.
 
 ### Android signing
 

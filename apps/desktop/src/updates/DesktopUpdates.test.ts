@@ -75,7 +75,7 @@ describe("DesktopUpdates", () => {
     }),
   );
 
-  it.effect("turns updates off for a macOS build signed ad hoc, and only on macOS", () =>
+  it.effect("turns updates off for a macOS build published without a feed, and only on macOS", () =>
     Effect.gen(function* () {
       const stateOn = (platform: NodeJS.Platform) =>
         Effect.scoped(
@@ -88,7 +88,7 @@ describe("DesktopUpdates", () => {
           Effect.provide(
             makeHarness({
               platform,
-              adHocSigned: true,
+              macSelfUpdateOff: true,
               packageType: "deb\n",
               dpkgSearchFinds: true,
             }).layer,

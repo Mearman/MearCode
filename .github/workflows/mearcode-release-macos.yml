@@ -4,7 +4,7 @@ run-name: macOS assets for ${{ inputs.dry_run_ref == '' && 'v' || 'a dry run of 
 # Builds the macOS assets of a release mearcode-release.yml has published, and adds them to it. That
 # workflow starts this one. macOS runners are scarce and GitHub has no job priorities, so one
 # release at a time asks for them here, and no Linux or Windows job waits for either.
-# macOS is signed ad hoc, so no signing secret is used. See docs/operations/03_release.md#mearcode.
+# CSC_LINK and CSC_KEY_PASSWORD hold MearCode's own signing certificate. See docs/operations/03_release.md#macos-signing.
 
 on:
   workflow_dispatch:
@@ -132,6 +132,9 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/release-desktop.yml
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
     with:
       version: ${{ inputs.version }}
       ref: ${{ needs.plan.outputs.ref }}
@@ -193,6 +196,9 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/release-desktop.yml
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
     with:
       version: ${{ inputs.version }}
       ref: ${{ needs.plan.outputs.ref }}
