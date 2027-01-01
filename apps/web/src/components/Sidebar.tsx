@@ -221,7 +221,8 @@ import {
   isThreadTriageAction,
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
-import { openChatBeside, readHasChats } from "../chatPanes";
+import { openChatBeside, openChatInNewTab, readHasChats } from "../chatPanes";
+import { isChatShown } from "../workspaceLayoutStore";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
 import { openThreadInNewWindow, popOutThread } from "../threadPopoutActions";
 import { isThreadWindowModifier, resolveThreadClick } from "../threadClick";
@@ -3718,6 +3719,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
                 isPoppedOut: wasPoppedOut,
                 split: !readHasChats() || threadKey === routeThreadKey ? undefined : "open",
+                canOpenTab: readHasChats() && !isChatShown(threadRef),
                 ...(threadKey === routeThreadKey
                   ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
                   : {}),
@@ -3769,6 +3771,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "select":
             toggleThreadSelection(threadKey);
+            return;
+          case "open-tab":
+            openChatInNewTab(threadRef);
             return;
           case "split:right":
           case "split:bottom":

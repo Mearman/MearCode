@@ -19,6 +19,8 @@ export type ClosedView =
       surface: Exclude<RightPanelSurface, { kind: "terminal" }>;
     }
   | { kind: "browser"; threadRef: ScopedThreadRef; snapshot: PreviewSessionSnapshot }
+  /** A chat's tab in a pane of the main window. The thread ran on, so it opens as it is. */
+  | { kind: "chat"; threadRef: ScopedThreadRef; paneId: string; index: number }
   /** Terminals that closed together. Their shells are gone, so new ones start in the same folders. */
   | {
       kind: "terminal";
@@ -58,6 +60,8 @@ const sameTarget = (entry: ClosedViewEntry, view: ClosedView): boolean => {
       return view.kind === "panel-tab" && entry.surface.id === view.surface.id;
     case "browser":
       return view.kind === "browser" && entry.snapshot.tabId === view.snapshot.tabId;
+    case "chat":
+      return view.kind === "chat";
     // Closing another terminal of the same split is a close of its own.
     case "terminal":
       return false;
@@ -87,6 +91,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
   const view = entry as ClosedViewEntry | null;
   if (!view || typeof view.id !== "string" || !isThreadRef(view.threadRef)) return false;
   if (view.kind === "browser") return isSnapshot(view.snapshot);
+  if (view.kind === "chat")
+    return typeof view.paneId === "string" && Number.isSafeInteger(view.index);
   if (view.kind === "terminal") return isClosedTerminal(view);
   if (view.kind !== "panel-tab") return false;
   const surface = view.surface;

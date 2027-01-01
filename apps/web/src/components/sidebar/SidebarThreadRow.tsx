@@ -8,6 +8,7 @@ import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
+import { openChatInNewTab } from "../../chatPanes";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
@@ -1227,6 +1228,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const handleClick = (event: ReactMouseEvent) => {
     onThreadClick(event, threadRef);
   };
+  // A middle click opens the thread in a tab it keeps, beside the chat the user is in.
+  const handleAuxClick = (event: ReactMouseEvent) => {
+    if (event.button !== 1 || props.preview) return;
+    event.preventDefault();
+    openChatInNewTab(threadRef);
+  };
   const wokeAt = isWoke ? props.wokeAt : null;
   const handleDismissWoke = wokeAt === null ? null : () => onAcknowledgeWoke(threadRef, wokeAt);
   const handleContextMenu = (event: ReactMouseEvent) => {
@@ -2050,6 +2057,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 outline ? "ps-3" : inFolder && "ps-9",
               )}
               onClick={handleClick}
+              onAuxClick={handleAuxClick}
               onFocusCapture={prepareSnooze}
               onPointerOverCapture={prepareSnooze}
               onPointerEnter={intentPrefetch.onPointerEnter}
@@ -2280,6 +2288,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-busy={isRegeneratingTitle || undefined}
             className={rowSurfaceClassName}
             onClick={handleClick}
+            onAuxClick={handleAuxClick}
             onFocusCapture={prepareSnooze}
             onPointerOverCapture={prepareSnooze}
             onPointerEnter={intentPrefetch.onPointerEnter}

@@ -29,7 +29,7 @@ import {
   type AddProjectRemoteSource,
   type AddProjectRemoteSourceReadiness,
 } from "@t3tools/client-runtime/operations/projects";
-import type { PaneEdge } from "@t3tools/client-runtime/workspace-layout";
+import type { ChatPlace } from "../chatPanes";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef, EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { FilesystemBrowseEntry } from "@t3tools/contracts/filesystem";
@@ -95,8 +95,8 @@ export interface WorkspaceFolderPickerTarget {
 
 export type CommandPaletteOpenIntent =
   | { readonly kind: "new-thread-in" | "change-theme" }
-  /** Picks the thread for a new pane at this edge of the chat the user is in. */
-  | { readonly kind: "beside"; readonly edge: PaneEdge }
+  /** Picks the thread for a new pane at this edge of the chat the user is in, or a new tab. */
+  | { readonly kind: "beside"; readonly edge: ChatPlace }
   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
   | {
       readonly kind: "add-project";
@@ -130,7 +130,7 @@ export type CommandPaletteUiAction =
     }
   | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
   | { readonly _tag: "OpenNewThreadIn" }
-  | { readonly _tag: "OpenBeside"; readonly edge: PaneEdge }
+  | { readonly _tag: "OpenBeside"; readonly edge: ChatPlace }
   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
   | { readonly _tag: "OpenChangeTheme" }
   | {

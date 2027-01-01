@@ -7,7 +7,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type RefObject, useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
-import { chatDropEdge, openChatBeside, openChatInPane } from "../../chatPanes";
+import { chatDropEdge, openChatBeside, openChatInNewTab } from "../../chatPanes";
 import type { ThreadContextDropRef } from "./threadContextDrop.logic";
 
 export const THREAD_CONTEXT_DROP_EVENT = "t3-thread-context-drop";
@@ -169,7 +169,7 @@ export function dropThreadContext(
   const [thread] = threads;
   if (pane !== null && thread !== undefined) {
     const threadRef = scopeThreadRef(thread.environmentId, thread.threadId);
-    if (pane.edge === "center") openChatInPane(threadRef, pane.paneId);
+    if (pane.edge === "center") openChatInNewTab(threadRef, pane.paneId);
     else openChatBeside(threadRef, pane.edge, pane.paneId);
     return true;
   }

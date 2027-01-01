@@ -57,6 +57,7 @@ import {
   resolveThreadRouteTarget,
 } from "../threadRoutes";
 import { CHAT_PANE_COMMANDS } from "../shortcuts/chatPaneCommands";
+import { readHasChatTab } from "../chatPanes";
 import { toastManager } from "./ui/toast";
 import { isTabMoveCommand, TAB_MOVE_COMMANDS } from "./workspace/tabMoves";
 import { readIssueListPreferences } from "./issue/issueListPreferences";
@@ -132,7 +133,10 @@ export function ReopenClosedViewShortcut({
   const popoutKey = popoutThreadRef && scopedThreadKey(popoutThreadRef);
   const belongsToWindow = (entry: ClosedViewEntry) =>
     popoutKey === undefined ||
-    (entry.kind !== "browser" && scopedThreadKey(entry.threadRef) === popoutKey);
+    // Browsers and chat tabs open in the main window.
+    (entry.kind !== "browser" &&
+      entry.kind !== "chat" &&
+      scopedThreadKey(entry.threadRef) === popoutKey);
   const hasClosedView = () => useClosedViewStore.getState().entries.some(belongsToWindow);
   const m = useMessages();
   const gt = useGT();
@@ -197,6 +201,7 @@ export function ReopenClosedViewShortcut({
             : true,
           shellLive: appAtomRegistry.get(environmentShell.stateValueAtom(id)).status === "live",
           panel,
+          chatOpen: false,
         };
       }
       if (isGlobalPullRequests(ref) || isGlobalIssues(ref)) {
@@ -207,6 +212,7 @@ export function ReopenClosedViewShortcut({
           sideChatExists: true,
           shellLive: true,
           panel,
+          chatOpen: false,
         };
       }
       const shellLive =
@@ -231,6 +237,7 @@ export function ReopenClosedViewShortcut({
             ?.shellThreadFamilies === true,
         shellLive,
         panel,
+        chatOpen: entry.kind === "chat" && readHasChatTab(ref),
       };
     });
   };

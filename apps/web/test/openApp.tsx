@@ -1,5 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { Profiler, type ProfilerOnRenderCallback } from "react";
 
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -12,8 +13,13 @@ type AppRouter = ReturnType<typeof getRouter>;
 /**
  * Boots the whole app at `path`, with onboarding done. Install the fake environment first.
  * `beforeRender` gets the loaded router, for a test that watches where the first render goes.
+ * `onRender` hears each commit of the app, for a test that counts them.
  */
-export async function openApp(path: string, beforeRender?: (router: AppRouter) => void) {
+export async function openApp(
+  path: string,
+  beforeRender?: (router: AppRouter) => void,
+  onRender?: ProfilerOnRenderCallback,
+) {
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -32,7 +38,17 @@ export async function openApp(path: string, beforeRender?: (router: AppRouter) =
   `;
   document.head.append(style);
   // AppRoot brings its own router.
-  const screen = await render(<AppRoot router={router} />, { router: false });
+  const app = <AppRoot router={router} />;
+  const screen = await render(
+    onRender === undefined ? (
+      app
+    ) : (
+      <Profiler id="app" onRender={onRender}>
+        {app}
+      </Profiler>
+    ),
+    { router: false },
+  );
   return {
     ...screen,
     router,

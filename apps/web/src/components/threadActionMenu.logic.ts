@@ -11,6 +11,7 @@ export type ThreadActionMenuId =
   | "popout"
   | "split"
   | `split:${"right" | "bottom"}`
+  | "open-tab"
   | "select"
   | "new-thread-on-branch"
   | "turn-into-project"
@@ -119,6 +120,8 @@ export interface ThreadActionMenuState {
    * other thread opens beside the open one.
    */
   readonly split?: "pick" | "open" | undefined;
+  /** The thread can open as a new tab of the pane the user is in, where it is not shown already. */
+  readonly canOpenTab?: boolean;
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
   /** Sidebar rows only: they are what a selection holds. */
@@ -184,6 +187,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "split",
     "split:right",
     "split:bottom",
+    "open-tab",
     "select",
     "new-thread-on-branch",
     "project-settings",
@@ -274,6 +278,7 @@ export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, Keybind
   popout: "thread.popout",
   "split:right": "pane.splitRight",
   "split:bottom": "pane.splitDown",
+  "open-tab": "pane.openTab",
   settle: "thread.settle",
   unsettle: "thread.settle",
   pin: "thread.pin",
@@ -300,6 +305,15 @@ function withShortcutDetails(
         : {}),
     };
   });
+}
+
+function openTabItems(
+  canOpenTab: boolean | undefined,
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  return canOpenTab === true
+    ? [{ id: "open-tab", label: resolve(msg("Open in new tab")), icon: "message-square" }]
+    : [];
 }
 
 function splitItems(
@@ -569,6 +583,7 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...openTabItems(state.canOpenTab, resolve).map(({ icon: _icon, ...item }) => item),
       ...splitItems(state.split, resolve).map(({ icon: _icon, ...item }) => item),
       ...submenuOrSingle(
         {
@@ -634,6 +649,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...openTabItems(state.canOpenTab, resolve),
     ...splitItems(state.split, resolve),
     ...(state.branch
       ? [{ ...newThreadOnBranchItem(state.branch, resolve), icon: "message-square-plus" }]

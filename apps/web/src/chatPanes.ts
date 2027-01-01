@@ -2,7 +2,16 @@ import {
   chatPaneOf,
   chatPanes,
   type ChatPane,
+  chatTabPlace,
+  type ChatTabPlace,
   closeChatPane,
+  closeChatTab,
+  keepChatTab,
+  nextChatTab,
+  openChatTab,
+  paneWithChat,
+  stepChatTab,
+  stepChatTabInPane,
   keepChatPane,
   maximizeChatPane,
   maximizedPane,
@@ -23,11 +32,13 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { AnyRouter } from "@tanstack/react-router";
 
+import { useClosedViewStore } from "./closedViewStore";
 import { useComposerDraftStore } from "./composerDraftStore";
 import { getClientSettings } from "./hooks/useSettings";
 import { requestWorkspaceFocus } from "./lib/workspaceFocus";
 import { closeThreadPopout, isThreadPoppedOut } from "./threadPopoutStore";
 import { readUserTab, threadRefOf } from "./threadTabs";
+import { selectTab } from "@t3tools/client-runtime/workspace-tabs";
 import {
   buildDraftThreadRouteParams,
   buildThreadRouteParams,
@@ -159,19 +170,200 @@ export function openChatBeside(
   requestWorkspaceFocus({ area: "composer" });
 }
 
-/** Opens a thread in the place of the chat in a pane. */
-export function openChatInPane(threadRef: ScopedThreadRef, paneId: string): void {
+// Chats as tabs of a pane. A pane shows one of its chats, and the others wait as tabs.
+
+/** Saves a layout in which the user goes to a chat, which the window's link then follows. */
+function goToChatIn(chats: Chats, layout: WorkspaceLayout, threadRef: ScopedThreadRef): void {
+  const pane = chatPaneOf(layout, threadRef);
+  if (pane === undefined) return;
+  if (!chats.onScreen) {
+    saveWindowLayout(chats.windowId, layout);
+    navigate(threadRef);
+    return;
+  }
+  saveWindowLayout(chats.windowId, layout, {
+    ...focusOn(chats, pane.id, threadRef),
+    opened: true,
+  });
+  requestWorkspaceFocus({ area: "composer" });
+}
+
+/** Shows a chat that waits as a tab in its pane, and puts the user there. */
+export function showChatTab(threadRef: ScopedThreadRef): void {
   const chats = readChats();
-  const shown = chats && chatPaneOf(chats.layout, threadRef);
-  if (shown === undefined) goToChatPane(paneId);
-  navigate(threadRef);
+  const pane = chats && paneWithChat(chats.layout, threadRef);
+  if (chats === undefined || pane === undefined) {
+    navigate(threadRef);
+    return;
+  }
+  const next = selectTab(chats.layout, workspaceTabId(threadRef)) ?? chats.layout;
+  goToChatIn(chats, next, threadRef);
 }
 
 /**
- * Runs what goes to a thread, such as starting a new one, so that the thread opens in a pane of its
- * own beside the chat the user is in. The thread is known only once it is on its way.
+ * Opens a thread as a tab it keeps, in a pane or else the one the user is in, at an index among the
+ * chats there or after the one it shows. A thread open in another tab moves there.
  */
-export async function runBesideChat(edge: PaneEdge, run: () => Promise<void>): Promise<void> {
+export function openChatInNewTab(
+  threadRef: ScopedThreadRef,
+  paneId?: string,
+  index?: number,
+): void {
+  const chats = readChats();
+  // The user asks for it here.
+  if (isThreadPoppedOut(threadRef)) closeThreadPopout(threadRef);
+  const next = chats && openChatTab(chats.layout, paneId ?? chats.focusedPaneId, threadRef, index);
+  if (chats === undefined || next === undefined) {
+    if (chats !== undefined && paneWithChat(chats.layout, threadRef) !== undefined) {
+      showChatTab(threadRef);
+    } else navigate(threadRef);
+    return;
+  }
+  goToChatIn(chats, next, threadRef);
+}
+
+/**
+ * Opens a closed chat tab again where it was, or in the pane the user is in where that pane is
+ * gone. Leaves the user where they are: going there is the caller's. Says whether it opened.
+ */
+export function reopenChatTab(
+  threadRef: ScopedThreadRef,
+  { paneId, index }: ChatTabPlace,
+): boolean {
+  const chats = readChats();
+  if (chats === undefined) return false;
+  const hasPane = chatPanes(chats.layout).some(({ id }) => id === paneId);
+  const next = openChatTab(
+    chats.layout,
+    hasPane ? paneId : chats.focusedPaneId,
+    threadRef,
+    hasPane ? index : undefined,
+  );
+  if (next === undefined) return paneWithChat(chats.layout, threadRef) !== undefined;
+  saveWindowLayout(chats.windowId, next);
+  return true;
+}
+
+/** Where a thread's chat tab is in the main window, to open it there again after it closes. */
+export function readChatTabPlace(threadRef: ScopedThreadRef): ChatTabPlace | undefined {
+  const chats = readChats();
+  return chats && chatTabPlace(chats.layout, threadRef);
+}
+
+/** Whether the main window has a thread's chat as a tab, shown or waiting. */
+export function readHasChatTab(threadRef: ScopedThreadRef): boolean {
+  const chats = readChats();
+  return chats !== undefined && paneWithChat(chats.layout, threadRef) !== undefined;
+}
+
+/**
+ * Closes a thread's chat tab, by default the one the user is in. The pane shows the chat shown
+ * before it, or closes when it had no other. The last chat stays, and the thread runs on.
+ */
+export function closeChatTabOf(threadRef?: ScopedThreadRef): boolean {
+  const chats = readChats();
+  const target = threadRef ?? readFocusedChat();
+  if (chats === undefined || !chats.onScreen || target === undefined) return false;
+  const place = chatTabPlace(chats.layout, target);
+  const closed = closeChatTab(chats.layout, target);
+  if (closed === undefined || place === undefined) return false;
+  useClosedViewStore.getState().remember({ kind: "chat", threadRef: target, ...place });
+  const wasFocused =
+    chatPanes(chats.layout).find(({ id }) => id === chats.focusedPaneId)?.tab?.id ===
+    workspaceTabId(target);
+  const next = chatPanes(closed.layout).find(({ id }) => id === closed.nextPaneId)?.tab;
+  saveWindowLayout(
+    chats.windowId,
+    closed.layout,
+    wasFocused && next !== undefined ? focusOn(chats, closed.nextPaneId, next.data) : undefined,
+  );
+  if (wasFocused) requestWorkspaceFocus({ area: "composer" });
+  return true;
+}
+
+/** The other chats of the pane a thread's chat tab is in. */
+export function readOtherChatsOf(threadRef: ScopedThreadRef): ReadonlyArray<ScopedThreadRef> {
+  const chats = readChats();
+  const tabId = workspaceTabId(threadRef);
+  const pane = chats && paneWithChat(chats.layout, threadRef);
+  return (pane?.chats ?? []).flatMap(({ id, data }) => (id === tabId ? [] : [threadRefOf(data)]));
+}
+
+/** Keeps a chat tab that opened as a preview, so the next thread opens beside it. */
+export function keepChatTabOf(threadRef?: ScopedThreadRef): boolean {
+  const chats = readChats();
+  const target = threadRef ?? readFocusedChat();
+  const next = chats && target && keepChatTab(chats.layout, target);
+  if (chats === undefined || next === undefined) return false;
+  saveWindowLayout(chats.windowId, next);
+  return true;
+}
+
+/** Whether a chat tab opened as a preview, which the next thread opened in its pane replaces. */
+export function readIsChatTabPreview(threadRef: ScopedThreadRef): boolean {
+  const chats = readChats();
+  const pane = chats && paneWithChat(chats.layout, threadRef);
+  const tab = pane?.chats.find(({ id }) => id === workspaceTabId(threadRef));
+  return tab !== undefined && tab.data.kept !== true;
+}
+
+/** Shows the next or previous chat of the pane the user is in. */
+export function goToNextChatTab(step: 1 | -1): boolean {
+  const chats = readChats();
+  const next = chats?.onScreen ? nextChatTab(chats.layout, chats.focusedPaneId, step) : undefined;
+  if (next === undefined) return false;
+  showChatTab(threadRefOf(next));
+  return true;
+}
+
+/** Where a chat tab can be moved to, as the moves of other tabs. */
+export type ChatTabMove =
+  | { readonly to: "pane"; readonly paneId: string; readonly index?: number }
+  | { readonly to: "edge"; readonly paneId: string; readonly edge: PaneEdge }
+  | { readonly to: "step"; readonly edge: PaneEdge }
+  | { readonly to: "place"; readonly step: 1 | -1 };
+
+function chatTabMoved(
+  layout: WorkspaceLayout,
+  threadRef: ScopedThreadRef,
+  move: ChatTabMove,
+): WorkspaceLayout | undefined {
+  switch (move.to) {
+    case "pane":
+      return openChatTab(layout, move.paneId, threadRef, move.index);
+    case "edge":
+      return splitChatPane(layout, move.paneId, move.edge, threadRef)?.layout;
+    case "step":
+      return stepChatTab(layout, threadRef, move.edge);
+    case "place":
+      return stepChatTabInPane(layout, threadRef, move.step);
+  }
+}
+
+/** Whether a move of a chat tab would change anything, for menus that offer it. */
+export function canMoveChatTab(threadRef: ScopedThreadRef, move: ChatTabMove): boolean {
+  const chats = readChats();
+  return chats?.onScreen === true && chatTabMoved(chats.layout, threadRef, move) !== undefined;
+}
+
+/** Moves a chat tab, and puts the user in it. */
+export function moveChatTab(threadRef: ScopedThreadRef, move: ChatTabMove): boolean {
+  const chats = readChats();
+  const next = chats?.onScreen ? chatTabMoved(chats.layout, threadRef, move) : undefined;
+  if (chats === undefined || next === undefined) return false;
+  goToChatIn(chats, maximizeChatPane(next, undefined), threadRef);
+  return true;
+}
+
+/** Where a thread picked for the chat the user is in opens: at an edge of it, or in a new tab. */
+export type ChatPlace = PaneEdge | "tab";
+
+/**
+ * Runs what goes to a thread, such as starting a new one, so that the thread opens in a pane of its
+ * own beside the chat the user is in, or in a new tab of its pane. The thread is known only once it
+ * is on its way.
+ */
+export async function runBesideChat(place: ChatPlace, run: () => Promise<void>): Promise<void> {
   const stop = router?.subscribe("onBeforeNavigate", ({ toLocation }) => {
     const target = resolveThreadRouteTarget(router?.matchRoutes(toLocation).at(-1)?.params ?? {});
     const session =
@@ -182,8 +374,11 @@ export async function runBesideChat(edge: PaneEdge, run: () => Promise<void>): P
     const chats = readChats();
     if (!threadRef || chats === undefined) return;
     stop?.();
-    const next = splitChatPane(chats.layout, chats.focusedPaneId, edge, threadRef);
-    if (next !== undefined) saveWindowLayout(chats.windowId, next.layout);
+    const next =
+      place === "tab"
+        ? openChatTab(chats.layout, chats.focusedPaneId, threadRef)
+        : splitChatPane(chats.layout, chats.focusedPaneId, place, threadRef)?.layout;
+    if (next !== undefined) saveWindowLayout(chats.windowId, next);
   });
   try {
     await run();

@@ -1,6 +1,10 @@
 import type { useGT } from "gt-react";
 import {
+  ArrowLeftIcon,
   ArrowLeftRightIcon,
+  ArrowRightIcon,
+  PinIcon,
+  PlusIcon,
   Columns2Icon,
   Maximize2Icon,
   Minimize2Icon,
@@ -11,7 +15,12 @@ import {
 
 import {
   closeChat,
+  closeChatTabOf,
   goToNextChat,
+  goToNextChatTab,
+  keepChatTabOf,
+  readIsChatTabPreview,
+  readOtherChatsOf,
   moveChat,
   readCanMaximize,
   readChatMoves,
@@ -23,13 +32,7 @@ import {
 } from "../chatPanes";
 import { openCommandPalette } from "../commandPaletteBus";
 import { type CommandPaletteActionItem, ITEM_ICON_CLASS } from "./CommandPalette.logic";
-import {
-  canRunTabMove,
-  isTabMoveCommand,
-  readTabToMove,
-  runTabMoveCommand,
-  TAB_MOVE_COMMANDS,
-} from "./workspace/tabMoves";
+import { canRunTabMoveCommand, isTabMoveCommand, runTabMoveCommand } from "./workspace/tabMoves";
 
 /** What the palette does with the window's chats. Read as it renders, which it does anew each time it opens. */
 export function chatPaneItems(
@@ -77,7 +80,7 @@ export function chatPaneItems(
         },
       ]
     : [];
-  const panes = [...splits, ...tabItems(gt), ...maximize];
+  const panes = [...splits, ...chatTabItems(gt), ...tabItems(gt), ...maximize];
   if (!readIsSplit()) return panes;
   const moves = {
     left: { title: gt`Move pane left`, command: "pane.moveLeft" },
@@ -117,11 +120,72 @@ export function chatPaneItems(
   ];
 }
 
+/** What the palette does with the chats of the pane the user is in, as tabs. */
+function chatTabItems(gt: ReturnType<typeof useGT>): ReadonlyArray<CommandPaletteActionItem> {
+  const searchTerms = ["tab", "chat", "thread", "pane"];
+  const open: CommandPaletteActionItem = {
+    kind: "action",
+    value: "action:pane-open-tab",
+    title: gt`Open thread in new tab…`,
+    searchTerms: [...searchTerms, "open", "new"],
+    icon: <PlusIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "pane.openTab",
+    keepOpen: true,
+    run: async () => openCommandPalette({ open: "beside", edge: "tab" }),
+  };
+  const threadRef = readFocusedChat();
+  if (threadRef === undefined) return [open];
+  const others = readOtherChatsOf(threadRef).length;
+  const keep: ReadonlyArray<CommandPaletteActionItem> = readIsChatTabPreview(threadRef)
+    ? [
+        {
+          kind: "action",
+          value: "action:tab-keep-open",
+          title: gt`Keep tab open`,
+          searchTerms: [...searchTerms, "keep", "pin", "preview"],
+          icon: <PinIcon className={ITEM_ICON_CLASS} />,
+          shortcutCommand: "tab.keepOpen",
+          run: async () => void keepChatTabOf(threadRef),
+        },
+      ]
+    : [];
+  if (others === 0) return [open, ...keep];
+  return [
+    open,
+    ...keep,
+    {
+      kind: "action",
+      value: "action:pane-next-tab",
+      title: gt`Show next chat tab`,
+      searchTerms: [...searchTerms, "next", "switch"],
+      icon: <ArrowRightIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "pane.nextTab",
+      run: async () => void goToNextChatTab(1),
+    },
+    {
+      kind: "action",
+      value: "action:pane-previous-tab",
+      title: gt`Show previous chat tab`,
+      searchTerms: [...searchTerms, "previous", "switch"],
+      icon: <ArrowLeftIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "pane.previousTab",
+      run: async () => void goToNextChatTab(-1),
+    },
+    {
+      kind: "action",
+      value: "action:tab-close-chat",
+      title: gt`Close chat tab`,
+      searchTerms: [...searchTerms, "close"],
+      icon: <XIcon className={ITEM_ICON_CLASS} />,
+      run: async () => void closeChatTabOf(threadRef),
+    },
+  ];
+}
+
 /** The places the tab the user was in can go to, as its own menu offers them. */
 function tabItems(gt: ReturnType<typeof useGT>): ReadonlyArray<CommandPaletteActionItem> {
   const threadRef = readFocusedChat();
   if (threadRef === undefined) return [];
-  const surface = readTabToMove(threadRef);
   const titles = {
     "tab.moveEarlier": gt`Move tab before the previous one`,
     "tab.moveLater": gt`Move tab after the next one`,
@@ -138,9 +202,7 @@ function tabItems(gt: ReturnType<typeof useGT>): ReadonlyArray<CommandPaletteAct
   };
   return Object.keys(titles)
     .filter(isTabMoveCommand)
-    .filter((command) =>
-      canRunTabMove(threadRef, surface === undefined ? [] : [surface], TAB_MOVE_COMMANDS[command]),
-    )
+    .filter((command) => canRunTabMoveCommand(threadRef, command))
     .map((command) => ({
       kind: "action",
       value: `action:${command}`,
