@@ -674,7 +674,9 @@ export class GhosttyTerminalSurface {
 
   private readonly mount: HTMLElement;
   /** The window that shows the terminal: a thread pop-out's, or this page's. */
-  private readonly view: Window;
+  private view: Window;
+  /** Stops following the document the terminal is shown in; `rebind` binds the next one. */
+  private unbindDocument: () => void;
   private measuredCols = 1;
   private measuredRows = 1;
   private sharedGrid: { readonly cols: number; readonly rows: number } | null = null;
@@ -686,11 +688,11 @@ export class GhosttyTerminalSurface {
   private hasSize = false;
   private metrics: GhosttyCellMetrics;
   private fontFamily: string;
-  private requestedFontFamily: string | undefined;
+  /** The newest font asked for, which `fontFamily` and `fontSize` become once it has loaded. */
+  private requestedFont: GhosttyTerminalFont;
   private fontSize: number;
   private fontEpoch = 0;
   private pendingFontEpoch: number | null = null;
-  private readonly stopObservingResize: () => void;
   private readonly scrollbarThumb: HTMLDivElement;
   private snapshot: GhosttySnapshot | null = null;
   // Scrollback search reads the entire terminal. Selection and scrolling do
@@ -834,15 +836,13 @@ export class GhosttyTerminalSurface {
     this.visible = options.visible ?? true;
     this.theme = options.theme;
     this.fontFamily = fontFamily;
-    this.requestedFontFamily = options.font?.family;
+    this.requestedFont = options.font ?? {};
     this.fontSize = terminalFontSize(options.font?.size);
     this.installEvents();
     // The input is mounted before the core loads, so focus can land before the listeners.
     this.focused = input.ownerDocument.activeElement === input;
-    this.watchDevicePixelRatio();
     this.reducedMotionMedia?.addEventListener("change", this.onReducedMotionChange);
-    mount.ownerDocument.fonts.addEventListener("loadingdone", this.onFontsLoaded);
-    this.stopObservingResize = this.host.observeResize(mount, () => this.fit());
+    this.unbindDocument = this.bindDocument();
   }
 
   static async create(
@@ -962,6 +962,30 @@ export class GhosttyTerminalSurface {
     }
   }
 
+  /**
+   * Follows the mount into the document it was moved to, such as an extra window's, and keeps the
+   * terminal: its screen, selection, scroll position and running program. Call it in the same task
+   * as the move, so no input or frame of the new window is missed. Does nothing while the mount is
+   * still in the same document. Resolves once the terminal's fonts are loaded and drawn there.
+   */
+  async rebind(): Promise<void> {
+    const doc = this.mount.ownerDocument;
+    const view = doc.defaultView ?? window;
+    if (this.disposed || view === this.view) return;
+    // The window a press began in never reports its end here.
+    this.endScrollbarPress();
+    this.setSelectionAutoscroll(0);
+    this.unbindDocument();
+    this.view = view;
+    this.unbindDocument = this.bindDocument();
+    // Chromium drops focus from a moved element without a blur event.
+    this.setFocused(doc.activeElement === this.input);
+    this.fit();
+    // A document draws with its own fonts, so load them here and measure the grid with them.
+    await ensureTerminalSymbolsFont(doc);
+    await this.setFont(this.requestedFont);
+  }
+
   setVisible(visible: boolean): void {
     if (this.disposed || this.visible === visible) return;
     this.visible = visible;
@@ -1035,6 +1059,7 @@ export class GhosttyTerminalSurface {
     // Commit fields with loaded metrics; the epoch makes the newest overlapping call win.
     const epoch = ++this.fontEpoch;
     this.pendingFontEpoch = epoch;
+    this.requestedFont = font;
     const fontFamily = await loadTerminalFontFamily(
       this.host,
       this.mount.ownerDocument.fonts,
@@ -1044,7 +1069,6 @@ export class GhosttyTerminalSurface {
     if (this.disposed || epoch !== this.fontEpoch) return;
     this.pendingFontEpoch = null;
     this.fontFamily = fontFamily;
-    this.requestedFontFamily = font.family;
     this.fontSize = fontSize;
     this.applyFontMetrics();
   }
@@ -1073,7 +1097,7 @@ export class GhosttyTerminalSurface {
     if (this.disposed) return;
     // Explicit loads validate and apply the newest request; ignore their events for the old face.
     if (this.pendingFontEpoch !== null) return;
-    const fontFamily = terminalFontFamily(this.host, this.requestedFontFamily);
+    const fontFamily = terminalFontFamily(this.host, this.requestedFont.family);
     if (fontFamily !== this.fontFamily) {
       this.fontFamily = fontFamily;
       this.applyFontMetrics();
@@ -1375,11 +1399,8 @@ export class GhosttyTerminalSurface {
     if (this.disposed) return;
     this.disposed = true;
     this.clearHoveredLink();
-    this.stopObservingResize();
+    this.unbindDocument();
     this.stopObservingI18n();
-    this.mount.ownerDocument.fonts.removeEventListener("loadingdone", this.onFontsLoaded);
-    this.dprMedia?.removeEventListener("change", this.onDevicePixelRatioChange);
-    this.dprMedia = null;
     this.reducedMotionMedia?.removeEventListener("change", this.onReducedMotionChange);
     if (this.selectionScrollTimer !== null) window.clearInterval(this.selectionScrollTimer);
     if (this.resizeNotifyTimer !== null) {
@@ -2386,12 +2407,33 @@ export class GhosttyTerminalSurface {
     this.scrollViewport(delta);
   };
 
+  /** Listens to the document and window that show the terminal, until the returned function runs. */
+  private bindDocument(): () => void {
+    const { mount, view } = this;
+    const { fonts } = mount.ownerDocument;
+    // App shortcuts stop propagation at window, so observe the same capture target.
+    view.addEventListener("keyup", this.onWindowKeyUp, { capture: true });
+    view.addEventListener("keydown", this.onWindowKeyDown, { capture: true });
+    view.addEventListener("pointerup", this.onWindowPointerRelease);
+    view.addEventListener("pointercancel", this.onWindowPointerRelease);
+    fonts.addEventListener("loadingdone", this.onFontsLoaded);
+    this.watchDevicePixelRatio();
+    const stopObservingResize = this.host.observeResize(mount, () => this.fit());
+    return () => {
+      view.removeEventListener("keyup", this.onWindowKeyUp, { capture: true });
+      view.removeEventListener("keydown", this.onWindowKeyDown, { capture: true });
+      view.removeEventListener("pointerup", this.onWindowPointerRelease);
+      view.removeEventListener("pointercancel", this.onWindowPointerRelease);
+      fonts.removeEventListener("loadingdone", this.onFontsLoaded);
+      this.dprMedia?.removeEventListener("change", this.onDevicePixelRatioChange);
+      this.dprMedia = null;
+      stopObservingResize();
+    };
+  }
+
   private installEvents(): void {
     this.input.addEventListener("keydown", this.onKeyDown);
     this.input.addEventListener("keyup", this.onKeyUp);
-    // App shortcuts stop propagation at window, so observe the same capture target.
-    this.view.addEventListener("keyup", this.onWindowKeyUp, { capture: true });
-    this.view.addEventListener("keydown", this.onWindowKeyDown, { capture: true });
     this.input.addEventListener("focus", this.onFocus);
     this.input.addEventListener("blur", this.onBlur);
     this.input.addEventListener("beforeinput", this.onBeforeInput);
@@ -2416,15 +2458,11 @@ export class GhosttyTerminalSurface {
     this.scrollbar.addEventListener("pointerup", this.onScrollbarPointerUp);
     this.scrollbar.addEventListener("pointercancel", this.onScrollbarPointerUp);
     this.scrollbar.addEventListener("keydown", this.onScrollbarKeyDown);
-    this.view.addEventListener("pointerup", this.onWindowPointerRelease);
-    this.view.addEventListener("pointercancel", this.onWindowPointerRelease);
   }
 
   private removeEvents(): void {
     this.input.removeEventListener("keydown", this.onKeyDown);
     this.input.removeEventListener("keyup", this.onKeyUp);
-    this.view.removeEventListener("keyup", this.onWindowKeyUp, { capture: true });
-    this.view.removeEventListener("keydown", this.onWindowKeyDown, { capture: true });
     this.input.removeEventListener("focus", this.onFocus);
     this.input.removeEventListener("blur", this.onBlur);
     this.input.removeEventListener("beforeinput", this.onBeforeInput);
@@ -2450,8 +2488,6 @@ export class GhosttyTerminalSurface {
     this.scrollbar.removeEventListener("pointercancel", this.onScrollbarPointerUp);
     this.scrollbar.removeEventListener("keydown", this.onScrollbarKeyDown);
     this.endScrollbarPress();
-    this.view.removeEventListener("pointerup", this.onWindowPointerRelease);
-    this.view.removeEventListener("pointercancel", this.onWindowPointerRelease);
   }
 
   private scrollViewport(deltaRows: number): void {
