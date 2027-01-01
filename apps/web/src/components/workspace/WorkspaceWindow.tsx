@@ -435,6 +435,7 @@ export function TabsPlace({ place }: { readonly place: string }) {
   return (
     <div
       className="contents"
+      data-tabs-place
       ref={(host) => (host ? elements?.placeTabs(place, host) : undefined)}
     />
   );

@@ -512,6 +512,9 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
         ["splitPane", gt`Open another chat…`, ["split", "pane", "side by side", "beside"]],
         ["nextPane", gt`Go to next chat`, ["split", "pane", "switch", "open chats"]],
         ["closePane", gt`Close this chat`, ["split", "pane", "unsplit"]],
+        ["nextPanel", gt`Go to next panel`, ["panel", "tab", "switch", "open panels"]],
+        ["closePanel", gt`Close panel`, ["panel", "tab", "close"]],
+        ["reopenPanel", gt`Reopen closed panel`, ["panel", "tab", "restore", "undo"]],
       ] as const;
       actions.push(
         ...threadActions.map(([command, title, searchTerms]) => ({

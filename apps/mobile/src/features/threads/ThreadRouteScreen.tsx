@@ -180,6 +180,7 @@ import {
 } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { ThreadInspectorHeader, type ThreadInspectorPresentation } from "./thread-inspector-header";
 import { InspectorContentScope, ThreadInspectorPreview } from "./thread-inspector-preview";
+import { openPanel, usePanelTabs } from "./usePanelTabs";
 import { useStartSideChat } from "./useStartSideChat";
 import { useThreadStatusAnnouncements } from "./useThreadStatusAnnouncements";
 import {
@@ -766,6 +767,7 @@ function ThreadRouteContent(
   const gt = useGT();
   const m = useMessages();
   const { layout, showInspector, toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
+  const { panes } = useWorkspacePaneState();
   const onReconnectEnvironment = useRetryEnvironment();
   const {
     selectedThread,
@@ -929,23 +931,55 @@ function ThreadRouteContent(
   const threadId = firstRouteParam(params.threadId);
   const routeThreadIdentity =
     environmentIdRaw !== null && threadId !== null ? `${environmentIdRaw}:${threadId}` : null;
-  // The chosen mode survives thread switches; "route" only applies while the route
-  // supplies an inspector, which is also the default whenever it does.
-  const [chosenInspectorMode, setChosenInspectorMode] = useState<ThreadInspectorMode | null>(null);
   const previewTarget = props.inspectorPresentation ? undefined : params.inspector;
-  const inspectorMode = (() => {
+  // The last one keeps its tab while another panel is in front, until the thread changes.
+  const [lastPreview, setLastPreview] = useState<{
+    readonly thread: string | null;
+    readonly target: ThreadInspectorTarget;
+  } | null>(null);
+  if (previewTarget && lastPreview?.target !== previewTarget) {
+    setLastPreview({ thread: routeThreadIdentity, target: previewTarget });
+  }
+  const keptPreview = lastPreview?.thread === routeThreadIdentity ? lastPreview.target : undefined;
+  const keptPreviewThread = useQuietThreadShell(
+    keptPreview === undefined
+      ? null
+      : scopeThreadRef(
+          EnvironmentId.make(keptPreview.environmentId),
+          ThreadId.make(keptPreview.threadId),
+        ),
+  );
+  const panelTabs = usePanelTabs({
+    enabled: !props.inspectorPresentation && selectedThread !== null,
+    titles: {
+      files: selectedThreadCwd === null ? undefined : gt`Files`,
+      git: gt({ context: "screen title" })`Git`,
+      agents: gt`Agents`,
+      preview:
+        keptPreview && (keptPreviewThread?.title ?? keptPreview.linked?.title ?? gt`Side chat`),
+    },
+    onShow: (key) => {
+      navigation.setParams({ inspector: key === "preview" ? keptPreview : undefined });
+      openPanel(key);
+      showInspector();
+    },
+    onClosed: () => {
+      navigation.setParams({ inspector: undefined });
+      if (panes.auxiliaryPaneVisible) toggleAuxiliaryPane();
+    },
+  });
+  // A route that brings a files panel of its own shows that one.
+  const inspectorMode = ((): ThreadInspectorMode | null => {
     if (previewTarget) return "preview";
-    const mode =
-      props.renderInspector === undefined
-        ? chosenInspectorMode === "route"
-          ? null
-          : chosenInspectorMode
-        : chosenInspectorMode === null || chosenInspectorMode === "route"
-          ? "route"
-          : chosenInspectorMode;
-    return mode === "files" && selectedThreadCwd === null ? null : mode;
+    const { active } = panelTabs;
+    if (active === "git" || active === "agents") return active;
+    if (props.renderInspector !== undefined) return "route";
+    return active === "files" ? active : null;
   })();
-  const revealPreview = useEffectEvent(() => showInspector());
+  const revealPreview = useEffectEvent(() => {
+    openPanel("preview");
+    showInspector();
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the workspace navigator's inspector pane when route params bring a preview target
   useEffect(() => {
     if (previewTarget) revealPreview();
@@ -1020,7 +1054,7 @@ function ThreadRouteContent(
 
   const handleOpenGitInspector = () => {
     navigation.setParams({ inspector: undefined });
-    setChosenInspectorMode("git");
+    openPanel("git");
     showInspector();
   };
   const handleOpenFilesInspector = () => {
@@ -1028,7 +1062,7 @@ function ThreadRouteContent(
       return;
     }
     navigation.setParams({ inspector: undefined });
-    setChosenInspectorMode(props.renderInspector === undefined ? "files" : "route");
+    openPanel("files");
     showInspector();
   };
   const handleOpenAgentsInspector = () => {
@@ -1036,7 +1070,7 @@ function ThreadRouteContent(
       return;
     }
     navigation.setParams({ inspector: undefined });
-    setChosenInspectorMode("agents");
+    openPanel("agents");
     showInspector();
   };
   useHardwareKeyboardCommand(
@@ -1677,6 +1711,7 @@ function ThreadRouteContent(
       onPress: () => toggleActivity("background"),
     });
   }
+  if (panelTabs.menuItem !== null) activityItems.push(panelTabs.menuItem);
   activityItems.push(...(props.splitItems ?? []));
   const activityMenu: AppBarMenu | null = activityItems.length
     ? { title: gt`More actions`, icon: "ellipsis", items: activityItems }

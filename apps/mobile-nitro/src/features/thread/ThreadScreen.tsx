@@ -213,6 +213,7 @@ import {
   type ThreadInspectorPreviewTarget,
   threadInspectorSurface,
 } from "./threadInspectorContext.ts";
+import { openPanel, usePanelTabs } from "./usePanelTabs.ts";
 import { BackgroundWorkLines } from "./ThreadBackgroundWorkScreen.tsx";
 import { ThreadGuestShareBar, useThreadGuestShare } from "./ThreadGuestShareBar.tsx";
 import { useCanShareWithGuest } from "./ThreadGuestShareScreen.tsx";
@@ -468,15 +469,19 @@ function toggled<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
   return next;
 }
 
-type ThreadInspectorMode =
-  | "files"
-  | "git"
-  | "review"
-  | "terminal"
-  | "agents"
-  | "browser"
-  | "device"
-  | "preview";
+const THREAD_INSPECTOR_MODES = [
+  "files",
+  "git",
+  "review",
+  "terminal",
+  "agents",
+  "browser",
+  "device",
+  "preview",
+] as const;
+type ThreadInspectorMode = (typeof THREAD_INSPECTOR_MODES)[number];
+const isThreadInspectorMode = (key: string | undefined): key is ThreadInspectorMode =>
+  THREAD_INSPECTOR_MODES.some((mode) => mode === key);
 
 export type ThreadInspectorPreviewProps = DetailRoutes["Thread"] & {
   readonly onMaximize: () => void;
@@ -579,7 +584,6 @@ export function ThreadScreen(props: {
   const canUseInspectorColumn = useCanUseSplitInspector() && primary;
   const canUseInspector = useCanUseInspectorSheet() && primary;
   const split = useOptionalSplitView();
-  const [chosenInspectorMode, setChosenInspectorMode] = useState<ThreadInspectorMode | null>(null);
   const [inspectorTerminalId, setInspectorTerminalId] = useState<string | undefined>(undefined);
   const [previewTarget, setPreviewTarget] = useState<ThreadInspectorPreviewTarget | null>(null);
   const environmentLabel = useAtomValue(
@@ -707,21 +711,43 @@ export function ThreadScreen(props: {
   const hostPressure = useThreadHostPressureNote(environmentId, threadId);
 
   const { cwd } = useThreadWorkspace(threadRef);
-  const activeInspectorMode: ThreadInspectorMode = (() => {
-    if (chosenInspectorMode !== null) {
-      if (chosenInspectorMode === "files" && cwd === null) return "git";
-      if (chosenInspectorMode === "preview" && previewTarget === null) {
-        return cwd === null ? "git" : "files";
-      }
-      return chosenInspectorMode;
-    }
-    return cwd === null ? "git" : "files";
-  })();
+  // Only the column has room for the panels that are screens of their own on a phone.
+  const inColumn = (title: string) => (canUseInspectorColumn ? title : undefined);
+  const panelTabs = usePanelTabs({
+    enabled: canUseInspector && split !== null,
+    titles: {
+      files: cwd === null ? undefined : m(msg({ context: "screen title, workspace files" })`Files`),
+      git: m(msg({ context: "screen title" })`Git`),
+      review: inColumn(m(msg({ context: "screen title, thread code review" })`Review`)),
+      terminal: inColumn(m(msg({ context: "screen title" })`Terminal`)),
+      agents: inColumn(m(msg("Agents"))),
+      browser: inColumn(m(msg({ context: "screen title" })`Browser`)),
+      device: inColumn(m(msg({ context: "screen title" })`Devices`)),
+      preview:
+        previewTarget === null
+          ? undefined
+          : inColumn(
+              previewTarget.type === "localPreview"
+                ? m(msg({ context: "screen title" })`Browser`)
+                : (previewTarget.title ?? m(msg("Thread"))),
+            ),
+    },
+    onShow: (key) => {
+      openPanel(key);
+      split?.showInspector();
+    },
+    onClosed: () => split?.hideInspector(),
+  });
+  const activeInspectorMode: ThreadInspectorMode = isThreadInspectorMode(panelTabs.active)
+    ? panelTabs.active
+    : cwd === null
+      ? "git"
+      : "files";
 
   const openInspectorMode = useCallback(
     (mode: ThreadInspectorMode) => {
       if (!canUseInspector || split === null) return;
-      setChosenInspectorMode(mode);
+      openPanel(mode);
       split.showInspector();
     },
     [canUseInspector, split],
@@ -732,7 +758,7 @@ export function ThreadScreen(props: {
       if (split.isInspectorVisible && activeInspectorMode === mode) {
         split.hideInspector();
       } else {
-        setChosenInspectorMode(mode);
+        openPanel(mode);
         split.showInspector();
       }
     },
@@ -750,7 +776,7 @@ export function ThreadScreen(props: {
         return;
       }
       setPreviewTarget(target);
-      setChosenInspectorMode("preview");
+      openPanel("preview");
       split.showInspector();
     },
     [canUseInspectorColumn, environmentId, split, threadId],
@@ -1004,7 +1030,7 @@ export function ThreadScreen(props: {
           : `thread:${previewTarget.environmentId}:${previewTarget.threadId}:${previewTarget.fromAgents ? "agents" : ""}`;
   const shouldMountInspector =
     canUseInspector &&
-    (canUseInspectorColumn || chosenInspectorMode !== null || split?.isInspectorVisible === true);
+    (canUseInspectorColumn || panelTabs.active !== undefined || split?.isInspectorVisible === true);
   const inspectorConfig: SplitInspectorConfig | null = !shouldMountInspector
     ? null
     : {
@@ -1366,7 +1392,8 @@ export function ThreadScreen(props: {
           headerActions.length +
             1 +
             Number(terminalMenuItems.length > 0) +
-            Number(splitMenu !== undefined),
+            Number(splitMenu !== undefined) +
+            Number(panelTabs.menu !== null),
         )
       : { title, subtitle };
 
@@ -1509,6 +1536,7 @@ export function ThreadScreen(props: {
               : {
                   menus: [
                     ...(splitMenu ? [splitMenu] : []),
+                    ...(panelTabs.menu ? [panelTabs.menu] : []),
                     {
                       id: "git",
                       title: gitMenu.title,

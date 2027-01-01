@@ -36,7 +36,11 @@ import {
 } from "../../rightPanelStore";
 import { paneOfSurface, showTab } from "../../threadTabs";
 import { closeRightPanel } from "../../lib/closeRightPanel";
-import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../../lib/workspaceFocus";
+import {
+  requestWorkspaceContentFocus,
+  requestWorkspaceFocus,
+  tabAreaName,
+} from "../../lib/workspaceFocus";
 import { readThreadPreviewState, setActivePreviewTab } from "../../previewStateStore";
 import { isBrowserSettingsReadError } from "../../browser/openFileInPreview";
 import { addBrowserSurface } from "../preview/addBrowserSurface";
@@ -307,14 +311,15 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       const kind = sideThreadKindOf(
         readThreadShell(scopeThreadRef(activeThreadRef.environmentId, surface.threadId)),
       );
+      const area = tabAreaName(paneOfSurface(activeThreadRef, surface.id)?.paneId);
       // A thread with no composer, or one not known yet, takes focus as any other tab does.
       requestWorkspaceFocus(
         kind !== null && sideThreadComposer(kind) === "composer"
           ? {
-              area: "panel",
+              area,
               selector: `[data-side-chat-pane="${CSS.escape(surface.threadId)}"] [data-workspace-area="composer"] [contenteditable="true"]`,
             }
-          : { area: "panel" },
+          : { area },
       );
     }
     if (surface.kind === "diff" && !diffOpen) {

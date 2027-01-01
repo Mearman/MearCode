@@ -1,5 +1,6 @@
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import { isHomePaneId, WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
 import { dismissContextMenu } from "../contextMenuFallback";
 import { useRightPanelStore } from "../rightPanelStore";
 import { threadPopoutWindow } from "../threadPopoutStore";
@@ -17,6 +18,8 @@ const DIALOG_SELECTOR =
   '[role="dialog"]:not([aria-modal="false"]), [role="alertdialog"]:not([aria-modal="false"]), [aria-modal="true"], dialog[open]';
 const FOCUS_BOUNDARY_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [data-slot$="-popup"]:not([data-slot="tooltip-popup"]):not([role="tooltip"])';
+const TAB_HOLDER_SELECTOR =
+  "[data-tabs-place], [data-workspace-content], [data-right-panel-kept-surface]";
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [contenteditable="true"], [tabindex]';
 
@@ -29,6 +32,12 @@ export function workspaceAreaProps(name: string, order: number, label?: string) 
     tabIndex: -1,
   } as const;
 }
+
+/** The name of the area that a pane of tabs is, by the pane's id. */
+export const tabAreaName = (paneId: string | undefined): string =>
+  paneId === undefined || isHomePaneId(paneId)
+    ? (paneId ?? WORKSPACE_PANES.panel)
+    : `tabs:${paneId}`;
 
 export interface WorkspaceFocusTarget {
   area: string;
@@ -105,6 +114,18 @@ function revealInScrollers(target: HTMLElement) {
     if (rect.top < box.top) scroller.scrollTop -= box.top - rect.top;
     else if (rect.bottom > box.bottom) scroller.scrollTop += rect.bottom - box.bottom;
   }
+}
+
+/**
+ * What the selected tab of a pane draws, without the elements that hold it. File panels sit in a
+ * wrapper, and one holding a kept document stays mounted, inert, behind the selected tab.
+ */
+function tabContentOf(holder: Element): ReadonlyArray<Node> {
+  return Array.from(holder.childNodes).flatMap((node) => {
+    if (!isElementOfAnyWindow(node)) return [node];
+    if (!node.matches(TAB_HOLDER_SELECTOR)) return [node];
+    return node.hasAttribute("inert") ? [] : tabContentOf(node);
+  });
 }
 
 /** Keeps area focus local, like VS Code's layout service focusPart/visible-neighbour actions. */
@@ -244,20 +265,18 @@ export function createWorkspaceFocusController(doc: Document) {
           ) ??
           areas.find((element) => element.dataset.workspaceArea === "conversation") ??
           areas.find((element) => element.dataset.workspaceArea === "panel"))
-        : areas.find((element) => element.dataset.workspaceArea === name);
+        : (areas.find(
+            (element) =>
+              element.dataset.workspaceArea === name &&
+              (!selector || element.querySelector(selector) !== null),
+          ) ??
+          // What a tab of the panel asks for is in another pane once the tab is.
+          (name === "panel" && selector
+            ? areas.find((element) => element.querySelector(selector) !== null)
+            : undefined));
     if (!area) return false;
     const surface = area.querySelector("[data-right-panel-surface-content]");
-    // File panels sit in a wrapper, and one holding a kept document stays mounted, inert,
-    // behind the selected tab. Only the selected tab's own nodes count as its content.
-    const content = surface
-      ? Array.from(surface.childNodes).flatMap((node) =>
-          isElementOfAnyWindow(node) && node.hasAttribute("data-right-panel-kept-surface")
-            ? node.hasAttribute("inert")
-              ? []
-              : Array.from(node.childNodes)
-            : [node],
-        )
-      : null;
+    const content = surface ? tabContentOf(surface) : null;
     // A lazy surface's Suspense fallback is empty. Wait for its content instead
     // of claiming focus on the tab strip before the useful controls mount.
     if (content?.length === 0) return false;
