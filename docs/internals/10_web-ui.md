@@ -112,6 +112,12 @@ A window can have several chats. Each is a full `ChatView` in a pane of its own.
   the window is split, and `moveInto` puts scroll positions back after that.
 - A thread's chat is in one place. `useIsChatShown()` says whether a pane has it, as
   `useThreadPopout()` does for a window.
+- A chat pane can hold several chats as tabs. It shows the chat that owns its selected tab, which is
+  what `chatPanes().tab` and `chatPaneOf` mean; `paneWithChat` also finds a chat waiting behind another.
+  A waiting chat has only its own tab in the layout: its other tabs leave when it is hidden and come back
+  from its arrangement when shown, so a pane of tabs still holds one chat's tabs, all on screen.
+- A chat tab without `kept` is a preview, which `showPageInLayout` replaces with the next thread opened
+  in its pane. Layouts saved before chat tabs have previews only, so threads open as they did.
 
 ## Thread pop-out windows
 
