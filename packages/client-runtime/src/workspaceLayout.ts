@@ -280,8 +280,19 @@ function tabsetsOf(node: WorkspaceNode): ReadonlyArray<WorkspaceTabset> {
   return node.type === "tabset" ? [node] : node.children.flatMap(tabsetsOf);
 }
 
-/** The panes every window has: a page, which is a thread's chat, its panel and its terminal drawer. */
+/**
+ * The panes every window starts with: a thread's chat, its panel and its terminal drawer. A window
+ * that is split has more chat panes, and may have closed the first one. The panel and the drawer are
+ * the focused chat's.
+ */
 export const WORKSPACE_PANES = { chat: "chat", panel: "panel", terminal: "terminal" } as const;
+
+/** Whether a pane shows a chat. The ones a split adds are numbered. */
+export const isChatPaneId = (id: string): boolean =>
+  id === WORKSPACE_PANES.chat || id.startsWith(`${WORKSPACE_PANES.chat}:`);
+
+/** A thread, in its environment. */
+export type WorkspaceThread = Pick<WorkspaceTabData, "environmentId" | "threadId">;
 
 /** What a thread has open in its panel or terminal drawer. */
 export interface ShownPane {
@@ -296,7 +307,7 @@ export interface ShownPane {
 
 export interface ShownPage {
   /** Undefined on a page that is not a thread's, which has no tabs. */
-  readonly thread: Pick<WorkspaceTabData, "environmentId" | "threadId"> | undefined;
+  readonly thread: WorkspaceThread | undefined;
   readonly panel: ShownPane;
   readonly terminal: ShownPane;
 }
@@ -312,6 +323,8 @@ const homePane = (id: string): WorkspaceTabset => ({
   keepWhenEmpty: true,
 });
 
+const CHAT_COLUMN = "chat-column";
+
 /** The chat above the terminal drawer, and the panel beside both. */
 const ONE_PAGE_LAYOUT: WorkspaceLayout = {
   version: 1,
@@ -322,7 +335,7 @@ const ONE_PAGE_LAYOUT: WorkspaceLayout = {
     children: [
       {
         type: "split",
-        id: "chat-column",
+        id: CHAT_COLUMN,
         orientation: "vertical",
         children: [
           homePane(WORKSPACE_PANES.chat),
@@ -341,16 +354,33 @@ export function workspaceTabsets(
   return [...tabsetsOf(layout.root), ...(layout.floating ?? [])];
 }
 
+/** Every window has one column of its chats above the drawer, and a panel. */
+const isComplete = (layout: WorkspaceLayout): boolean => {
+  const area = chatAreaOf(layout);
+  return (
+    area !== undefined &&
+    tabsetsOf(area).some(({ id }) => isChatPaneId(id)) &&
+    tabsetsOf(layout.root).some(({ id }) => id === WORKSPACE_PANES.panel)
+  );
+};
+
 /**
- * The layout of a window that shows one page, with what the page has open now. `layout` is the
- * window's last layout: a tab that was moved to another pane stays there, and tabs of other threads
- * leave. A closed panel or drawer is a collapsed pane that keeps its tabs. Returns `layout` itself
- * when nothing changed.
+ * The layout of a window whose focused chat is `page`, from its last layout. A thread that no pane
+ * shows takes the focused pane, or else the first; the other chats and the thread's moved panel tabs
+ * stay. A closed panel or drawer is collapsed. Returns `layout` itself when nothing changed.
  */
 export function showPageInLayout(
   layout: WorkspaceLayout | undefined,
   { thread, panel, terminal }: ShownPage,
+  focusedPaneId?: string,
 ): WorkspaceLayout {
+  const base = layout !== undefined && isComplete(layout) ? layout : ONE_PAGE_LAYOUT;
+  const chats = chatPanes(base);
+  const pageTabId = thread && workspaceTabId(thread);
+  const focused =
+    chats.find(({ tab }) => tab !== undefined && tab.id === pageTabId) ??
+    chats.find(({ id }) => id === focusedPaneId) ??
+    chats[0];
   const open = new Map<string, WorkspaceTab>();
   const tabsFor = (surfaces: ReadonlyArray<WorkspaceSurface | undefined>) =>
     surfaces.flatMap((surface) => {
@@ -367,16 +397,17 @@ export function showPageInLayout(
       open.set(tab.id, tab);
       return [tab];
     });
-  const panes = new Map<string, { readonly tabs: WorkspaceTab[]; readonly shown?: ShownPane }>([
-    [WORKSPACE_PANES.chat, { tabs: tabsFor([undefined]) }],
-    [WORKSPACE_PANES.panel, { tabs: tabsFor(panel.surfaces), shown: panel }],
-    [WORKSPACE_PANES.terminal, { tabs: tabsFor(terminal.surfaces), shown: terminal }],
-  ]);
+  const panes = new Map<string, { readonly tabs: WorkspaceTab[]; readonly shown?: ShownPane }>();
+  for (const { id, tab } of chats) {
+    if (id === focused?.id) panes.set(id, { tabs: tabsFor([undefined]) });
+    else if (thread !== undefined && tab !== undefined && !open.has(tab.id)) {
+      open.set(tab.id, tab);
+      panes.set(id, { tabs: [tab] });
+    } else panes.set(id, { tabs: [] });
+  }
+  panes.set(WORKSPACE_PANES.panel, { tabs: tabsFor(panel.surfaces), shown: panel });
+  panes.set(WORKSPACE_PANES.terminal, { tabs: tabsFor(terminal.surfaces), shown: terminal });
 
-  const isComplete =
-    layout !== undefined &&
-    [...panes.keys()].every((id) => tabsetsOf(layout.root).some((tabset) => tabset.id === id));
-  const base = isComplete ? layout : ONE_PAGE_LAYOUT;
   const movedIds = new Set(
     workspaceTabsets(base).flatMap(({ id, tabs }) =>
       panes.has(id) ? [] : tabs.map((tab) => tab.id),
@@ -394,25 +425,398 @@ export function showPageInLayout(
     return {
       ...tabset,
       tabs,
+      // The first chat pane stays when it is empty, but not beside other chats.
+      ...(isChatPaneId(tabset.id) && tabs.length === 0
+        ? { keepWhenEmpty: tabset.id === focused?.id ? true : undefined }
+        : {}),
       // A pane that tabs were moved to selects among them itself.
       selectedId: tabs.some(({ id }) => id === selectedId) ? selectedId : tabset.selectedId,
       ...(pane?.shown ? { collapsed: pane.shown.open ? undefined : true } : {}),
     };
   };
-  const fillNode = (node: WorkspaceNode): WorkspaceNode =>
-    node.type === "tabset" ? fill(node) : { ...node, children: node.children.map(fillNode) };
   const next = tidyLayout({
     version: 1,
-    root: fillNode(base.root),
+    root: mapTabsets(base.root, fill),
     floating: base.floating?.map(fill),
     maximizedTabsetId:
       panel.open && panel.maximized
         ? WORKSPACE_PANES.panel
         : base.maximizedTabsetId === WORKSPACE_PANES.panel
           ? undefined
-          : base.maximizedTabsetId,
+          : // Another chat the user goes to takes over all the room.
+            maximizedChatPane(base) === undefined
+            ? base.maximizedTabsetId
+            : focused?.id,
   });
   return layout !== undefined && isSameWorkspaceLayout(next, layout) ? layout : next;
+}
+
+function mapTabsets(
+  node: WorkspaceNode,
+  change: (tabset: WorkspaceTabset) => WorkspaceTabset,
+): WorkspaceNode {
+  return node.type === "tabset"
+    ? change(node)
+    : { ...node, children: node.children.map((child) => mapTabsets(child, change)) };
+}
+
+// Splits with chats. The functions below take and return whole layouts, which every client draws.
+
+export interface ChatPane {
+  readonly id: string;
+  /** Undefined in a pane that has no chat, on a page that is not a thread's. */
+  readonly tab: WorkspaceTab | undefined;
+}
+
+/** The chat panes in reading order, which is the order the keyboard and a switcher go through them. */
+export function chatPanes(layout: WorkspaceLayout): ReadonlyArray<ChatPane> {
+  return tabsetsOf(layout.root)
+    .filter(({ id }) => isChatPaneId(id))
+    .map(({ id, tabs }) => ({ id, tab: tabs[0] }));
+}
+
+/** The pane that shows a thread's chat. */
+export const chatPaneOf = (
+  layout: WorkspaceLayout,
+  thread: WorkspaceThread,
+): ChatPane | undefined => {
+  const tabId = workspaceTabId(thread);
+  return chatPanes(layout).find(({ tab }) => tab?.id === tabId);
+};
+
+/** Which chat pane of a window the user is in. */
+export interface ChatFocus {
+  readonly paneId: string;
+  /**
+   * The chat the window's link named when the user went to this pane. The link follows a moment
+   * later, and until it does it does not say where the user is.
+   */
+  readonly leaving?: string | undefined;
+}
+
+/**
+ * The focused pane and the chat in it, for a window whose link names `linked`. The link opens a
+ * thread where it is shown, or else in the focused pane.
+ */
+export function resolveChatFocus(
+  layout: WorkspaceLayout | undefined,
+  focus: ChatFocus | undefined,
+  linked: WorkspaceThread,
+): { readonly paneId: string; readonly thread: WorkspaceThread } {
+  const chats = layout === undefined || !isComplete(layout) ? [] : chatPanes(layout);
+  const linkedTabId = workspaceTabId(linked);
+  const focused = chats.find(({ id }) => id === focus?.paneId);
+  if (focused?.tab !== undefined && focus?.leaving === linkedTabId) {
+    return { paneId: focused.id, thread: focused.tab.data };
+  }
+  const pane = chats.find(({ tab }) => tab?.id === linkedTabId) ?? focused ?? chats[0];
+  return { paneId: pane?.id ?? WORKSPACE_PANES.chat, thread: linked };
+}
+
+/** A side of a pane, or of all chats. Left and right are sides of the screen. */
+export type PaneEdge = "left" | "right" | "top" | "bottom";
+
+const axisOf = (edge: PaneEdge) =>
+  edge === "left" || edge === "right" ? ("horizontal" as const) : ("vertical" as const);
+const comesFirst = (edge: PaneEdge) => edge === "left" || edge === "top";
+
+/** The split that holds the chats above the drawer. */
+function chatColumnOf(node: WorkspaceNode): WorkspaceSplit | undefined {
+  if (node.type === "tabset") return undefined;
+  const hasDrawer = node.children.some(({ id }) => id === WORKSPACE_PANES.terminal);
+  if (hasDrawer) return node.children.length > 1 ? node : undefined;
+  for (const child of node.children) {
+    const found = chatColumnOf(child);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** All chats as one tree, without the drawer, which shares a split with chats that are stacked. */
+function chatAreaOf(layout: WorkspaceLayout): WorkspaceNode | undefined {
+  const column = chatColumnOf(layout.root);
+  const children = column?.children.filter(({ id }) => id !== WORKSPACE_PANES.terminal) ?? [];
+  const [only] = children;
+  if (only === undefined) return undefined;
+  return children.length === 1
+    ? { ...only, size: 100 }
+    : { type: "split", id: "chats", orientation: "vertical", children: shares(children) };
+}
+
+function withChatArea(layout: WorkspaceLayout, area: WorkspaceNode): WorkspaceLayout {
+  const column = chatColumnOf(layout.root);
+  const replace = (node: WorkspaceNode): WorkspaceNode =>
+    node.type === "tabset"
+      ? node
+      : node === column
+        ? {
+            ...node,
+            children: [
+              // The drawer's height is its own, so its share means nothing.
+              { ...area, size: 50 },
+              ...node.children
+                .filter(({ id }) => id === WORKSPACE_PANES.terminal)
+                .map((drawer) => ({ ...drawer, size: 50 })),
+            ],
+          }
+        : { ...node, children: node.children.map(replace) };
+  return tidyLayout({ ...layout, root: replace(layout.root), maximizedTabsetId: undefined });
+}
+
+/** Every child's share of its split in percent. A layout that was never resized has none. */
+function shares(children: ReadonlyArray<WorkspaceNode>): ReadonlyArray<WorkspaceNode> {
+  const known = children.every(({ size }) => typeof size === "number");
+  return fillSplit(
+    known ? children : children.map((child) => ({ ...child, size: 100 / children.length })),
+  );
+}
+
+/** An id no node of the tree has. It comes from the layout alone, so each client makes the same. */
+function freeId(layout: WorkspaceLayout, prefix: string): string {
+  const used = new Set<string>();
+  const visit = (node: WorkspaceNode) => {
+    used.add(node.id);
+    if (node.type === "split") node.children.forEach(visit);
+  };
+  visit(layout.root);
+  for (let number = 2; ; number++) {
+    const id = `${prefix}:${number}`;
+    if (!used.has(id)) return id;
+  }
+}
+
+function besideNode(
+  node: WorkspaceNode,
+  targetId: string,
+  edge: PaneEdge,
+  added: WorkspaceNode,
+  splitId: string,
+): WorkspaceNode {
+  if (node.id === targetId) {
+    const [first, second] = comesFirst(edge) ? [added, node] : [node, added];
+    return {
+      type: "split",
+      id: splitId,
+      orientation: axisOf(edge),
+      size: node.size,
+      children: [
+        { ...first, size: 50 },
+        { ...second, size: 50 },
+      ],
+    };
+  }
+  // A split inside one of its own kind merges into it when the layout is tidied.
+  return node.type === "tabset"
+    ? node
+    : {
+        ...node,
+        children: shares(node.children).map((child) =>
+          besideNode(child, targetId, edge, added, splitId),
+        ),
+      };
+}
+
+/**
+ * Shows a thread in a pane of its own at an edge of another pane, which gives it half its room. One
+ * that is shown already moves there, since a thread's chat is in one place. Undefined where nothing
+ * would change.
+ */
+export function splitChatPane(
+  layout: WorkspaceLayout,
+  targetPaneId: string,
+  edge: PaneEdge,
+  thread: WorkspaceThread,
+): { readonly layout: WorkspaceLayout; readonly paneId: string } | undefined {
+  const shown = chatPaneOf(layout, thread);
+  if (shown !== undefined) {
+    const moved = moveChatPane(layout, shown.id, targetPaneId, edge);
+    return moved && { layout: moved, paneId: shown.id };
+  }
+  const area = chatAreaOf(layout);
+  if (area === undefined || !chatPanes(layout).some(({ id }) => id === targetPaneId)) {
+    return undefined;
+  }
+  const { environmentId, threadId } = thread;
+  const data = { environmentId, threadId };
+  const tab = { id: workspaceTabId(data), data };
+  const pane: WorkspaceTabset = {
+    type: "tabset",
+    id: freeId(layout, WORKSPACE_PANES.chat),
+    tabs: [tab],
+    selectedId: tab.id,
+  };
+  return {
+    layout: withChatArea(
+      layout,
+      besideNode(area, targetPaneId, edge, pane, freeId(layout, "split")),
+    ),
+    paneId: pane.id,
+  };
+}
+
+/** Moves a chat's pane to an edge of another. Undefined where nothing would change. */
+function moveChatPane(
+  layout: WorkspaceLayout,
+  paneId: string,
+  targetPaneId: string,
+  edge: PaneEdge,
+): WorkspaceLayout | undefined {
+  const pane = tabsetsOf(layout.root).find(({ id }) => id === paneId);
+  if (pane === undefined || paneId === targetPaneId) return undefined;
+  const without = chatAreaOf(withoutPane(layout, paneId));
+  if (without === undefined) return undefined;
+  const next = withChatArea(
+    layout,
+    besideNode(without, targetPaneId, edge, pane, freeId(layout, "split")),
+  );
+  return hasSameArrangement(next, layout) ? undefined : next;
+}
+
+/**
+ * Moves a chat's pane one step towards an edge, as dragging it there would: past the pane on that
+ * side, or else along that whole edge. Undefined where it is as far as it goes.
+ */
+export function stepChatPane(
+  layout: WorkspaceLayout,
+  paneId: string,
+  edge: PaneEdge,
+): WorkspaceLayout | undefined {
+  const beside = chatPaneAt(layout, paneId, edge);
+  if (beside !== undefined) return moveChatPane(layout, paneId, beside, edge);
+  const pane = tabsetsOf(layout.root).find(({ id }) => id === paneId);
+  const without = chatAreaOf(withoutPane(layout, paneId));
+  if (pane === undefined || without === undefined || chatPanes(layout).length < 2) return undefined;
+  const next = withChatArea(
+    layout,
+    besideNode(without, without.id, edge, pane, freeId(layout, "split")),
+  );
+  return hasSameArrangement(next, layout) ? undefined : next;
+}
+
+/** The chat pane next to one on a side, or undefined at the edge of the chats. */
+export function chatPaneAt(
+  layout: WorkspaceLayout,
+  paneId: string,
+  edge: PaneEdge,
+): string | undefined {
+  const find = (node: WorkspaceNode): string | undefined => {
+    if (node.type === "tabset") return undefined;
+    const index = node.children.findIndex((child) =>
+      tabsetsOf(child).some(({ id }) => id === paneId),
+    );
+    const child = node.children[index];
+    if (child === undefined) return undefined;
+    const inside = find(child);
+    if (inside !== undefined || node.orientation !== axisOf(edge)) return inside;
+    const beside = node.children[index + (comesFirst(edge) ? -1 : 1)];
+    return beside && tabsetsOf(beside).find(({ id }) => isChatPaneId(id))?.id;
+  };
+  const area = chatAreaOf(layout);
+  return area && find(area);
+}
+
+/** The next or previous chat pane in reading order, around the ends. */
+export function nextChatPane(
+  layout: WorkspaceLayout,
+  paneId: string,
+  step: 1 | -1,
+): ChatPane | undefined {
+  const chats = chatPanes(layout);
+  const index = chats.findIndex(({ id }) => id === paneId);
+  return chats[(index + step + chats.length) % chats.length];
+}
+
+/**
+ * Closes a chat's pane, and says which one the user is in then: the one that takes its room, if the
+ * user was in it. The last chat stays. The thread itself runs on.
+ */
+export function closeChatPane(
+  layout: WorkspaceLayout,
+  paneId: string,
+): { readonly layout: WorkspaceLayout; readonly nextPaneId: string } | undefined {
+  const chats = chatPanes(layout);
+  const index = chats.findIndex(({ id }) => id === paneId);
+  const next = chats[index - 1] ?? chats[index + 1];
+  if (index === -1 || next === undefined) return undefined;
+  return { layout: withoutPane(layout, paneId), nextPaneId: next.id };
+}
+
+/** Closes every chat's pane but one. */
+export function keepChatPane(layout: WorkspaceLayout, paneId: string): WorkspaceLayout {
+  return chatPanes(layout).reduce(
+    (rest, { id }) => (id === paneId ? rest : withoutPane(rest, id)),
+    layout,
+  );
+}
+
+function withoutPane(layout: WorkspaceLayout, paneId: string): WorkspaceLayout {
+  return tidyLayout({
+    ...layout,
+    root: mapTabsets(layout.root, (tabset) =>
+      tabset.id === paneId
+        ? { ...tabset, tabs: [], keepWhenEmpty: undefined, selectedId: undefined }
+        : tabset,
+    ),
+  });
+}
+
+/** Gives one chat pane all the room, or with undefined gives every one its room back. */
+export const maximizeChatPane = (
+  layout: WorkspaceLayout,
+  paneId: string | undefined,
+): WorkspaceLayout => tidyLayout({ ...layout, maximizedTabsetId: paneId });
+
+/** The chat pane that has all the room, if one does. A chat alone has it anyway. */
+export const maximizedChatPane = (layout: WorkspaceLayout): string | undefined => {
+  const chats = chatPanes(layout);
+  return chats.length > 1 ? chats.find(({ id }) => id === layout.maximizedTabsetId)?.id : undefined;
+};
+
+/** Sets what shares of their split some of its children have, in percent of the whole split. */
+export function resizeSplit(
+  layout: WorkspaceLayout,
+  splitId: string,
+  sizes: Readonly<Record<string, number>>,
+): WorkspaceLayout {
+  const resize = (node: WorkspaceNode): WorkspaceNode =>
+    node.type === "tabset"
+      ? node
+      : {
+          ...node,
+          children: (node.id === splitId ? shares(node.children) : node.children).map((child) =>
+            resize(node.id === splitId ? { ...child, size: sizes[child.id] ?? child.size } : child),
+          ),
+        };
+  return tidyLayout({ ...layout, root: resize(layout.root) });
+}
+
+/** The narrowest and lowest a chat can be and still show a message above its composer. */
+export const MIN_CHAT_WIDTH = 300;
+export const MIN_CHAT_HEIGHT = 260;
+
+/** Whether every chat has room to be used when the chats share this many pixels. */
+export function chatPanesFit(
+  layout: WorkspaceLayout,
+  { width, height }: { readonly width: number; readonly height: number },
+): boolean {
+  const fits = (node: WorkspaceNode, nodeWidth: number, nodeHeight: number): boolean =>
+    node.type === "tabset"
+      ? nodeWidth >= MIN_CHAT_WIDTH && nodeHeight >= MIN_CHAT_HEIGHT
+      : shares(node.children).every((child) => {
+          const share = typeof child.size === "number" ? child.size / 100 : 1;
+          return node.orientation === "horizontal"
+            ? fits(child, nodeWidth * share, nodeHeight)
+            : fits(child, nodeWidth, nodeHeight * share);
+        });
+  const area = chatAreaOf(layout);
+  return area === undefined || area.type === "tabset" || fits(area, width, height);
+}
+
+/** Whether two layouts have the same panes in the same places, whatever their sizes. */
+function hasSameArrangement(left: WorkspaceLayout, right: WorkspaceLayout): boolean {
+  const shapeOf = (node: WorkspaceNode): unknown =>
+    node.type === "tabset" ? node.id : [node.orientation, node.children.map(shapeOf)];
+  return JSON.stringify(shapeOf(left.root)) === JSON.stringify(shapeOf(right.root));
 }
 
 /** The window width from which a mobile client has room for a panel beside the page. */

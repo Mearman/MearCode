@@ -3,13 +3,28 @@ import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  type ChatFocus,
+  chatPaneAt,
+  chatPanes,
+  chatPanesFit,
   CLOSED_PANE,
+  closeChatPane,
   decodeWorkspaceLayout,
+  keepChatPane,
+  maximizeChatPane,
+  maximizedChatPane,
+  nextChatPane,
+  type PaneEdge,
+  resizeSplit,
+  resolveChatFocus,
   type ShownPage,
   showMobilePage,
   showPageInLayout,
+  splitChatPane,
+  stepChatPane,
   WORKSPACE_PANES,
   type WorkspaceLayout,
+  type WorkspaceNode,
   type WorkspaceSurface,
   workspaceTabId,
   workspaceTabList,
@@ -286,6 +301,190 @@ describe("showPageInLayout", () => {
   it("starts again from a saved layout that lost a pane", () => {
     const layout = showPageInLayout(decode(pane("only", [tab("chat")])), shown());
     expect(Object.keys(panes(layout))).toEqual(["chat", "terminal", "panel"]);
+  });
+});
+
+describe("chats in split panes", () => {
+  const chat = (name: string) => ({ ...thread, threadId: ThreadId.make(name) });
+  const page = (name: string, extra: Partial<ShownPage> = {}): ShownPage => ({
+    thread: chat(name),
+    panel: CLOSED_PANE,
+    terminal: CLOSED_PANE,
+    ...extra,
+  });
+  const nameOf = (tabs: ReadonlyArray<{ readonly data: { readonly threadId: string } }>) =>
+    tabs[0]?.data.threadId ?? "empty";
+  /** The chats as the user sees them: `a|b` beside each other, `a/b` stacked. */
+  const shape = (layout: WorkspaceLayout): string => {
+    const draw = (node: WorkspaceNode): string | undefined => {
+      if (node.type === "tabset") return node.id.startsWith("chat") ? nameOf(node.tabs) : undefined;
+      const children = node.children.flatMap((child) => draw(child) ?? []);
+      return children.length < 2
+        ? children[0]
+        : `(${children.join(node.orientation === "horizontal" ? "|" : "/")})`;
+    };
+    return draw(layout.root)!;
+  };
+  const paneOf = (layout: WorkspaceLayout, name: string) =>
+    chatPanes(layout).find(({ tab: shown }) => shown?.data.threadId === name)!.id;
+  const split = (layout: WorkspaceLayout, target: string, edge: PaneEdge, name: string) =>
+    splitChatPane(layout, paneOf(layout, target), edge, chat(name))!.layout;
+  const alone = showPageInLayout(undefined, page("a"));
+  const reload = (layout: WorkspaceLayout) =>
+    Option.getOrThrow(decodeWorkspaceLayout(JSON.parse(JSON.stringify(layout))));
+  const sizes = (layout: WorkspaceLayout) =>
+    Object.fromEntries(workspaceTabsets(layout).map(({ tabs, ...rest }) => [nameOf(tabs), rest]));
+
+  it("opens a chat at each edge of another", () => {
+    expect(
+      (["left", "right", "top", "bottom"] as const).map((edge) =>
+        shape(split(alone, "a", edge, "b")),
+      ),
+    ).toEqual(["(b|a)", "(a|b)", "(b/a)", "(a/b)"]);
+    const two = split(alone, "a", "right", "b");
+    expect(shape(split(two, "b", "bottom", "c"))).toBe("(a|(b/c))");
+    expect(shape(split(two, "a", "right", "c"))).toBe("(a|c|b)");
+    expect(shape(split(split(alone, "a", "bottom", "b"), "a", "right", "c"))).toBe("((a|c)/b)");
+  });
+
+  it("halves the room of the pane it splits, and leaves the others theirs", () => {
+    const three = split(split(alone, "a", "right", "b"), "b", "right", "c");
+    expect(sizes(three)).toMatchObject({ a: { size: 50 }, b: { size: 25 }, c: { size: 25 } });
+  });
+
+  it("keeps the drawer under every chat and the panel beside them", () => {
+    for (const edge of ["right", "bottom"] as const) {
+      const ids = workspaceTabsets(split(alone, "a", edge, "b")).map(({ id }) => id);
+      expect(ids).toEqual(["chat", "chat:2", "terminal", "panel"]);
+    }
+  });
+
+  it("moves a chat that is open already instead of showing it twice", () => {
+    const three = split(split(alone, "a", "right", "b"), "b", "right", "c");
+    expect(shape(split(three, "a", "left", "c"))).toBe("(c|a|b)");
+    expect(shape(split(three, "a", "bottom", "c"))).toBe("((a/c)|b)");
+    // Where it is already, and on itself.
+    expect(splitChatPane(three, paneOf(three, "b"), "right", chat("c"))).toBeUndefined();
+    expect(splitChatPane(three, paneOf(three, "c"), "top", chat("c"))).toBeUndefined();
+  });
+
+  it("opens a thread in the focused pane, and keeps the other chats, also after a reload", () => {
+    const two = split(alone, "a", "right", "b");
+    const second = paneOf(two, "b");
+    const opened = showPageInLayout(reload(two), page("c"), second);
+    expect(shape(opened)).toBe("(a|c)");
+    expect(paneOf(opened, "c")).toBe(second);
+    expect(showPageInLayout(opened, page("c"), second)).toBe(opened);
+    expect(shape(showPageInLayout(two, page("c")))).toBe("(c|b)");
+    // One that is open is not opened again in the focused pane.
+    expect(showPageInLayout(two, page("a"), second)).toBe(two);
+  });
+
+  it("shows the focused chat's panel and drawer", () => {
+    const diff: ShownPage["panel"] = {
+      surfaces: [{ kind: "diff" }],
+      selected: { kind: "diff" },
+      open: true,
+    };
+    const two = split(showPageInLayout(undefined, page("a", { panel: diff })), "a", "right", "b");
+    const panelOf = (layout: WorkspaceLayout) =>
+      workspaceTabsets(layout).find(({ id }) => id === WORKSPACE_PANES.panel)!;
+    expect(panelOf(two)).toMatchObject({ tabs: [{ data: chat("a") }] });
+    expect(panelOf(showPageInLayout(two, page("b")))).toMatchObject({ tabs: [], collapsed: true });
+  });
+
+  it("closes a pane, and the chat beside it takes its room", () => {
+    const three = split(split(alone, "a", "right", "b"), "b", "bottom", "c");
+    const closed = closeChatPane(three, paneOf(three, "a"))!;
+    expect(shape(closed.layout)).toBe("(b/c)");
+    expect(closed.nextPaneId).toBe(paneOf(three, "b"));
+    const last = closeChatPane(closed.layout, paneOf(closed.layout, "c"))!;
+    expect(shape(last.layout)).toBe("b");
+    expect(closeChatPane(last.layout, last.nextPaneId)).toBeUndefined();
+    // The first pane is gone, and the window works as before.
+    const reopened = showPageInLayout(reload(last.layout), page("d"));
+    expect(shape(split(reopened, "d", "right", "a"))).toBe("(d|a)");
+    expect(shape(keepChatPane(three, paneOf(three, "c")))).toBe("c");
+  });
+
+  it("drops a pane whose chat a later build saved, also the first one", () => {
+    const two = split(alone, "a", "right", "b");
+    const saved = JSON.parse(JSON.stringify(two).replace('"threadId":"a"', '"threadId":7'));
+    const layout = Option.getOrThrow(decodeWorkspaceLayout(saved));
+    expect(shape(showPageInLayout(layout, page("b")))).toBe("b");
+  });
+
+  it("steps a pane past its neighbour, then along the whole edge, then no further", () => {
+    const two = split(alone, "a", "right", "b");
+    const step = (layout: WorkspaceLayout, name: string, edge: PaneEdge) => {
+      const next = stepChatPane(layout, paneOf(layout, name), edge);
+      return next && shape(next);
+    };
+    expect(step(two, "a", "right")).toBe("(b|a)");
+    expect(step(two, "a", "left")).toBeUndefined();
+    expect(step(two, "b", "bottom")).toBe("(a/b)");
+    const nested = split(split(two, "b", "bottom", "c"), "a", "bottom", "d");
+    expect(shape(nested)).toBe("((a/d)|(b/c))");
+    expect(step(nested, "a", "top")).toBe("(a/(d|(b/c)))");
+    expect(step(alone, "a", "right")).toBeUndefined();
+  });
+
+  it("finds the chat on each side, and the next one around the ends", () => {
+    const layout = split(split(alone, "a", "right", "b"), "b", "bottom", "c");
+    const at = (name: string, edge: PaneEdge) => chatPaneAt(layout, paneOf(layout, name), edge);
+    expect(at("a", "right")).toBe(paneOf(layout, "b"));
+    expect(at("c", "left")).toBe(paneOf(layout, "a"));
+    expect(at("c", "top")).toBe(paneOf(layout, "b"));
+    expect(at("a", "bottom")).toBeUndefined();
+    expect(nextChatPane(layout, paneOf(layout, "c"), 1)?.id).toBe(paneOf(layout, "a"));
+    expect(nextChatPane(layout, paneOf(layout, "a"), -1)?.id).toBe(paneOf(layout, "c"));
+  });
+
+  it("gives one chat all the room until it is split, and hands it to the chat the user goes to", () => {
+    const two = split(alone, "a", "right", "b");
+    const maximized = maximizeChatPane(two, paneOf(two, "a"));
+    expect(maximizedChatPane(maximized)).toBe(paneOf(two, "a"));
+    expect(maximizedChatPane(showPageInLayout(maximized, page("b")))).toBe(paneOf(two, "b"));
+    expect(maximizedChatPane(split(maximized, "a", "right", "c"))).toBeUndefined();
+    expect(maximizeChatPane(maximized, undefined)).toEqual(two);
+    expect(maximizedChatPane(maximizeChatPane(alone, "chat"))).toBeUndefined();
+  });
+
+  it("resizes the chats that share a split, stacked ones without the drawer", () => {
+    const two = split(alone, "a", "bottom", "b");
+    const resized = resizeSplit(two, "chat-column", { chat: 30, "chat:2": 20 });
+    expect(sizes(resized)).toMatchObject({ a: { size: 60 }, b: { size: 40 } });
+    expect(chatPanesFit(resized, { width: 400, height: 650 })).toBe(true);
+    expect(chatPanesFit(resized, { width: 400, height: 640 })).toBe(false);
+  });
+
+  it("has room for one chat in a window of any size", () => {
+    const narrow = { width: 320, height: 200 };
+    expect(chatPanesFit(alone, narrow)).toBe(true);
+    const two = split(alone, "a", "right", "b");
+    expect(chatPanesFit(two, { width: 599, height: 800 })).toBe(false);
+    expect(chatPanesFit(two, { width: 600, height: 800 })).toBe(true);
+  });
+
+  it("follows the window's link, except while the link still names the chat the user left", () => {
+    const two = split(alone, "a", "right", "b");
+    const [first, second] = [paneOf(two, "a"), paneOf(two, "b")];
+    const resolve = (focus: ChatFocus | undefined, linked: string) => {
+      const { paneId, thread: shown } = resolveChatFocus(two, focus, chat(linked));
+      return [paneId, shown.threadId];
+    };
+    expect(resolve(undefined, "b")).toEqual([second, "b"]);
+    expect(resolve({ paneId: first }, "b")).toEqual([second, "b"]);
+    expect(resolve({ paneId: second, leaving: workspaceTabId(chat("a")) }, "a")).toEqual([
+      second,
+      "b",
+    ]);
+    // A link opened in the meantime wins, in the pane the user went to.
+    expect(resolve({ paneId: second, leaving: workspaceTabId(chat("a")) }, "c")).toEqual([
+      second,
+      "c",
+    ]);
+    expect(resolveChatFocus(undefined, undefined, chat("a")).paneId).toBe("chat");
   });
 });
 
