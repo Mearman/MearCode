@@ -364,7 +364,8 @@ export type ChatPlace = PaneEdge | "tab";
  * is on its way.
  */
 export async function runBesideChat(place: ChatPlace, run: () => Promise<void>): Promise<void> {
-  const stop = router?.subscribe("onBeforeNavigate", ({ toLocation }) => {
+  // Not onBeforeNavigate: the router skips it while a past redirect is still recorded.
+  const stop = router?.subscribe("onBeforeLoad", ({ toLocation }) => {
     const target = resolveThreadRouteTarget(router?.matchRoutes(toLocation).at(-1)?.params ?? {});
     const session =
       target?.kind === "draft"
