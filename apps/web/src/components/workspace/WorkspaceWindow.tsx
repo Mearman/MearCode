@@ -179,7 +179,7 @@ export function WorkspaceWindow({
     goToChat,
   ]);
 
-  const fit = useChatsFit(windowId, root, layout);
+  const fit = useChatsFit(windowId, root, layout, focus.thread);
   // The panel lies over the chats in a narrow window, where no pane can be beside them.
   const isSheet = useRightPanelSheetLayout();
   const hasRoomForTabPanes = !isSheet && fit === "all";

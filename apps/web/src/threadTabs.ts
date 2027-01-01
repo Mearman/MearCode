@@ -201,6 +201,22 @@ export function followRoom(
   if (hasRoom && isOpen && before > 0 && after === 0) panels.close(threadRef);
 }
 
+/**
+ * Whether the panel is closed once every pane of a layout is on screen, so that they have its room. It
+ * can still be wide then: it closes only after the tabs that a small window put in it have left.
+ */
+export function leavesPanelClosed(
+  windowId: string,
+  layout: WorkspaceLayout,
+  threadRef: ScopedThreadRef,
+): boolean {
+  const isFolded = useWorkspaceLayoutStore.getState().withoutTabPanes[windowId] === true;
+  return (
+    tabIdsIn(layout, threadRef, WORKSPACE_PANES.panel).length === 0 &&
+    (isFolded || !readPanel(threadRef).isOpen)
+  );
+}
+
 /** The panes that have tabs of a chat, as they are on screen. */
 export const panesOf = (threadRef: ScopedThreadRef): ReadonlyArray<PaneTabs> =>
   readPaneTabs(layoutWith(threadRef) && readShownLayout(tabWindowOf(threadRef)), threadRef);
