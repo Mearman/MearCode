@@ -1,0 +1,33 @@
+# Throwaway: runs only on the spike's probe branch and never merges.
+name: Spike Electron drag
+on:
+  push:
+    branches: [chore/verify-workspace-layout-library]
+permissions:
+  contents: read
+jobs:
+  drag:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: spike-electron
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: spike-electron
+      - run: npm install --no-audit --no-fund && node build.mjs
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq xvfb xdotool openbox libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+          xvfb-run -a -s "-screen 0 1280x900x24" bash -c 'openbox & sleep 1; npx electron --no-sandbox .'
+      - if: runner.os == 'macOS'
+        run: swiftc drag.swift -o drag && npx electron .
+      - if: runner.os == 'Windows'
+        run: npx electron .
