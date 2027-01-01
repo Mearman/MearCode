@@ -1,7 +1,9 @@
+import { WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { panesOf, showTab } from "../threadTabs";
 import { closeRightPanel } from "./closeRightPanel";
 import { focusTerminalOnNavigation } from "./terminalFocus";
 
@@ -44,10 +46,20 @@ export function revealThreadTerminal(
     focusTerminalOnNavigation(threadRef, terminalId);
     return;
   }
-  uncoverTerminalDrawer(threadRef, options);
-  useTerminalUiStateStore.getState().ensureTerminal(threadRef, terminalId, {
-    open: true,
-    active: true,
-  });
+  const drawer = useTerminalUiStateStore.getState();
+  const moved = panesOf(threadRef).find(
+    ({ paneId, surfaces }) =>
+      paneId !== WORKSPACE_PANES.terminal &&
+      surfaces.some((tab) => tab.kind === "terminal" && tab.terminalIds.includes(terminalId)),
+  );
+  const tab = moved?.surfaces.find(
+    (candidate) => candidate.kind === "terminal" && candidate.terminalIds.includes(terminalId),
+  );
+  if (tab?.kind === "terminal") {
+    showTab(threadRef, { ...tab, activeTerminalId: terminalId });
+  } else {
+    uncoverTerminalDrawer(threadRef, options);
+    drawer.ensureTerminal(threadRef, terminalId, { open: true, active: true });
+  }
   focusTerminalOnNavigation(threadRef, terminalId);
 }

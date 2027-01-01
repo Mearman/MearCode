@@ -5,7 +5,7 @@ import {
   closeChatPane,
   keepChatPane,
   maximizeChatPane,
-  maximizedChatPane,
+  maximizedPane,
   MIN_CHAT_HEIGHT,
   MIN_CHAT_WIDTH,
   moveDivider,
@@ -249,7 +249,7 @@ const readSplitChats = (): Chats | undefined => {
 export function toggleChatMaximized(paneId?: string): boolean {
   const chats = readSplitChats();
   if (chats === undefined) return false;
-  const maximized = maximizedChatPane(chats.layout) !== undefined;
+  const maximized = maximizedPane(chats.layout) !== undefined;
   saveWindowLayout(
     chats.windowId,
     maximizeChatPane(chats.layout, maximized ? undefined : (paneId ?? chats.focusedPaneId)),
@@ -287,15 +287,16 @@ export function readChatMoves(paneId?: string): ReadonlyArray<PaneEdge> {
 
 export const readIsChatMaximized = (): boolean => {
   const chats = readSplitChats();
-  return chats !== undefined && maximizedChatPane(chats.layout) !== undefined;
+  return chats !== undefined && maximizedPane(chats.layout) !== undefined;
 };
 
-/** Moves the line between two chats, and says how the two share their room then. */
+/** Moves the line between two panes, and says how the two share their room then. */
 export function resizeChats(windowId: string, splitId: string, firstIndex: number, share: number) {
   const layout = readWindowLayout(windowId);
-  if (layout !== undefined) {
-    saveWindowLayout(windowId, moveDivider(layout, splitId, firstIndex, share));
+  if (layout === undefined || useWorkspaceLayoutStore.getState().withoutTabPanes[windowId]) {
+    return;
   }
+  saveWindowLayout(windowId, moveDivider(layout, splitId, firstIndex, share));
 }
 
 /** Whether the main window shows a chat now. */

@@ -1,54 +1,36 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
-import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { focusTerminal, type TerminalFocusOwner } from "./terminalFocus";
+import { useRightPanelStore } from "../rightPanelStore";
+import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { panesOf, readUserTab, showTab } from "../threadTabs";
+import { isDrawerTerminal } from "../workspaceSurfaces";
+import { focusTerminal } from "./terminalFocus";
 
+/** Goes to the next terminal of the pane the user is in, through every split and tab of it. */
 export function cycleThreadTerminal(
   threadRef: ScopedThreadRef,
-  owner: TerminalFocusOwner,
   direction: "previous" | "next",
 ): boolean {
-  const drawer = useTerminalUiStateStore.getState();
-  const panels = useRightPanelStore.getState();
-  const drawerState = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
-  const panelState = selectThreadRightPanelState(panels.byThreadKey, threadRef);
-  const activeSurface = panelState.surfaces.find(
-    (surface) => surface.id === panelState.activeSurfaceId,
+  const user = readUserTab(threadRef);
+  if (user?.surface.kind !== "terminal") return false;
+  const { activeTerminalId } = user.surface;
+  const pane = panesOf(threadRef).find(({ paneId }) => paneId === user.paneId);
+  const terminals = (pane?.surfaces ?? []).flatMap((surface) =>
+    surface.kind === "terminal"
+      ? surface.terminalIds.map((terminalId) => ({ surface, terminalId }))
+      : [],
   );
-  const terminalOrder = new Map(drawerState.terminalIds.map((id, index) => [id, index]));
-  const groupRank = (ids: readonly string[]) =>
-    Math.min(...ids.map((id) => terminalOrder.get(id) ?? Number.POSITIVE_INFINITY));
-  const terminalIds =
-    owner === "drawer"
-      ? drawerState.terminalGroups
-          .toSorted((left, right) => groupRank(left.terminalIds) - groupRank(right.terminalIds))
-          .flatMap((group) => group.terminalIds)
-      : panelState.surfaces.flatMap((surface) =>
-          surface.kind === "terminal" ? surface.terminalIds : [],
-        );
-  const activeTerminalId =
-    owner === "drawer"
-      ? drawerState.activeTerminalId
-      : activeSurface?.kind === "terminal"
-        ? activeSurface.activeTerminalId
-        : null;
-  const index = activeTerminalId === null ? -1 : terminalIds.indexOf(activeTerminalId);
-  if (index === -1 || (owner === "drawer" ? !drawerState.terminalOpen : !panelState.isOpen))
-    return false;
+  const index = terminals.findIndex(({ terminalId }) => terminalId === activeTerminalId);
   const offset = direction === "next" ? 1 : -1;
-  const terminalId = terminalIds[(index + offset + terminalIds.length) % terminalIds.length];
-  if (terminalId === undefined) return false;
-  if (owner === "drawer") {
-    drawer.setActiveTerminal(threadRef, terminalId);
+  const next = terminals[(index + offset + terminals.length) % terminals.length];
+  if (index === -1 || next === undefined) return false;
+  const { surface, terminalId } = next;
+  if (isDrawerTerminal(threadRef, surface)) {
+    useTerminalUiStateStore.getState().setActiveTerminal(threadRef, terminalId);
   } else {
-    const surface = panelState.surfaces.find(
-      (surface) => surface.kind === "terminal" && surface.terminalIds.includes(terminalId),
-    );
-    if (!surface) return false;
-    panels.activateTerminal(threadRef, surface.id, terminalId);
-    panels.activateSurface(threadRef, surface.id);
+    useRightPanelStore.getState().activateTerminal(threadRef, surface.id, terminalId);
   }
+  showTab(threadRef, { ...surface, activeTerminalId: terminalId });
   focusTerminal(threadRef, terminalId);
   return true;
 }

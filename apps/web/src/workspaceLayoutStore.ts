@@ -2,10 +2,12 @@ import {
   type ChatFocus,
   chatPanes,
   decodeWorkspaceLayout,
+  isSameWorkspaceLayout,
   type WorkspaceLayout,
   workspaceTabId,
   type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
+import { collapseTabPanes, type TabPlace } from "@t3tools/client-runtime/workspace-tabs";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import { create } from "zustand";
@@ -22,6 +24,15 @@ interface SavedWindow {
   readonly savedAt: number;
 }
 
+/** Where a thread's tabs are, for when the thread opens again in this or another window. */
+interface SavedThread {
+  /** As `threadArrangement` gives it. Absent while the tabs are where they open by themselves. */
+  readonly arrangement?: unknown;
+  /** Where closed tabs were, by their id. */
+  readonly places?: Readonly<Record<string, TabPlace>>;
+  readonly savedAt: number;
+}
+
 interface WorkspaceLayoutStoreState {
   /** The layouts of the windows this page draws: its own, and in the desktop app its pop-outs. */
   readonly layouts: Readonly<Record<string, WorkspaceLayout>>;
@@ -29,8 +40,12 @@ interface WorkspaceLayoutStoreState {
   readonly focus: Readonly<Record<string, WindowChatFocus>>;
   /** The tab ids of the chats on screen, of each window that shows its chats now. */
   readonly shownChats: Readonly<Record<string, ReadonlyArray<string>>>;
+  /** The windows too small for panes of tabs, which show those tabs in the panel. */
+  readonly withoutTabPanes: Readonly<Record<string, boolean>>;
   /** Every window's last layout, also of windows other pages draw. */
   readonly windows: Record<string, SavedWindow>;
+  /** By the id of the thread's chat as a tab. */
+  readonly threads: Record<string, SavedThread>;
 }
 
 interface WindowChatFocus extends ChatFocus {
@@ -40,6 +55,10 @@ interface WindowChatFocus extends ChatFocus {
 
 /** Browser windows never say that they closed for good, so the ones used longest ago are forgotten. */
 const MAX_SAVED_WINDOWS = 50;
+/** As `MAX_SAVED_WINDOWS`, for threads whose tabs the user has moved. */
+const MAX_SAVED_THREADS = 200;
+/** As many as `closedViewStore` can reopen. */
+const MAX_CLOSED_PLACES = 20;
 
 const storage = createTabMergedStorage();
 
@@ -50,13 +69,15 @@ export const useWorkspaceLayoutStore = create<WorkspaceLayoutStoreState>()(
       layouts: {},
       focus: {},
       shownChats: {},
+      withoutTabPanes: {},
       windows: {},
+      threads: {},
     }),
     {
       name: "t3code:workspace-layouts:v1",
       version: 1,
       storage,
-      partialize: ({ windows }) => ({ windows }),
+      partialize: ({ windows, threads }) => ({ windows, threads }),
     },
   ),
 );
@@ -83,12 +104,95 @@ export function saveWindowLayout(
   useWorkspaceLayoutStore.setState(({ focus: focuses, layouts, windows }) => ({
     layouts: { ...layouts, [windowId]: layout },
     ...(focus === undefined ? {} : { focus: { ...focuses, [windowId]: focus } }),
-    windows: Object.fromEntries(
-      Object.entries({ ...windows, [windowId]: { layout, savedAt: Date.now() } })
-        .toSorted(([, left], [, right]) => right.savedAt - left.savedAt)
-        .slice(0, MAX_SAVED_WINDOWS),
-    ),
+    windows: latest({ ...windows, [windowId]: { layout, savedAt: Date.now() } }, MAX_SAVED_WINDOWS),
   }));
+}
+
+const latest = <Saved extends { readonly savedAt: number }>(
+  saved: Record<string, Saved>,
+  count: number,
+): Record<string, Saved> =>
+  Object.fromEntries(
+    Object.entries(saved)
+      .toSorted(([, left], [, right]) => right.savedAt - left.savedAt)
+      .slice(0, count),
+  );
+
+/** Where a thread's tabs were when it was last on screen. Undefined when none was moved. */
+export function readArrangement(thread: WorkspaceThread): WorkspaceLayout | undefined {
+  const saved = useWorkspaceLayoutStore.getState().threads[workspaceTabId(thread)]?.arrangement;
+  return saved === undefined ? undefined : Option.getOrUndefined(decodeWorkspaceLayout(saved));
+}
+
+export const readClosedPlaces = (thread: WorkspaceThread): Readonly<Record<string, TabPlace>> =>
+  useWorkspaceLayoutStore.getState().threads[workspaceTabId(thread)]?.places ?? {};
+
+function saveThread(
+  thread: WorkspaceThread,
+  change: (saved: Omit<SavedThread, "savedAt">) => Omit<SavedThread, "savedAt">,
+): void {
+  const id = workspaceTabId(thread);
+  storage.claim(id, "threads");
+  useWorkspaceLayoutStore.setState(({ threads: { [id]: saved, ...threads } }) => {
+    const { arrangement, places = {} } = change(saved ?? {});
+    if (arrangement === undefined && Object.keys(places).length === 0) return { threads };
+    return {
+      threads: latest(
+        { ...threads, [id]: { arrangement, places, savedAt: Date.now() } },
+        MAX_SAVED_THREADS,
+      ),
+    };
+  });
+}
+
+export function saveArrangement(
+  thread: WorkspaceThread,
+  arrangement: WorkspaceLayout | undefined,
+): void {
+  const last = readArrangement(thread);
+  const isSame =
+    last === arrangement ||
+    (last !== undefined && arrangement !== undefined && isSameWorkspaceLayout(last, arrangement));
+  if (!isSame) saveThread(thread, (saved) => ({ ...saved, arrangement }));
+}
+
+/** Remembers where a closed tab was, or with undefined forgets it. */
+export function saveClosedPlace(
+  thread: WorkspaceThread,
+  tabId: string,
+  place: TabPlace | undefined,
+): void {
+  if (place === undefined && readClosedPlaces(thread)[tabId] === undefined) return;
+  saveThread(thread, ({ places = {}, ...saved }) => {
+    const { [tabId]: _, ...others } = places;
+    return {
+      ...saved,
+      places:
+        place === undefined
+          ? others
+          : Object.fromEntries(
+              [...Object.entries(others), [tabId, place]].slice(-MAX_CLOSED_PLACES),
+            ),
+    };
+  });
+}
+
+/** Says whether a window has room for panes of tabs. */
+export function saveRoomForTabPanes(windowId: string, hasRoom: boolean): void {
+  useWorkspaceLayoutStore.setState((state) =>
+    (state.withoutTabPanes[windowId] ?? false) === !hasRoom
+      ? state
+      : { withoutTabPanes: { ...state.withoutTabPanes, [windowId]: !hasRoom } },
+  );
+}
+
+/** A window's panes as they are on screen, which a small window has fewer of than its layout. */
+export function readShownLayout(windowId: string): WorkspaceLayout | undefined {
+  const { layouts, withoutTabPanes } = useWorkspaceLayoutStore.getState();
+  const layout = layouts[windowId];
+  return layout !== undefined && withoutTabPanes[windowId] === true
+    ? collapseTabPanes(layout)
+    : layout;
 }
 
 export function saveChatFocus(windowId: string, focus: WindowChatFocus): void {

@@ -1169,6 +1169,18 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   [data-split-id="window"] > [data-panel]:has(> div > [data-split-id="chat-column"]) {
     flex-grow: 1 !important;
   }
+  /* The tabs beside a chat in its own pane are above it. */
+  [data-workspace-window] [data-tab-panels]:has(> [data-workspace-content="tab-pane"]) {
+    position: relative;
+    flex-direction: column;
+  }
+  /* It keeps its size behind them, or its messages would be laid out again each time. */
+  [data-behind-tab] > [data-chat-column] {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
   /* The one chat on screen of several has all their room. */
   [data-split] > [data-hidden-chats] {
     display: none !important;

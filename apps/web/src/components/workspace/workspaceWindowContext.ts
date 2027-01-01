@@ -1,3 +1,4 @@
+import type { WorkspaceLayout } from "@t3tools/client-runtime/workspace-layout";
 import { createContext, use } from "react";
 
 import type { WorkspaceElements } from "./workspaceElements";
@@ -39,3 +40,12 @@ export const useIsUnfocusedChat = () => use(WorkspaceWindowContext)?.chat.focuse
 
 /** The window of what the Workspace draws between chats, which belongs to none of them. */
 export const WorkspaceIdContext = createContext<string | null>(null);
+
+/** The window's panes as they are on screen. Only what draws tabs reads it, since it changes often. */
+export const ShownLayoutContext = createContext<WorkspaceLayout | undefined>(undefined);
+
+/** The panes at the window's upper left and right, beside or under what the window draws there. */
+export const PaneCornersContext = createContext<{
+  readonly left: string | undefined;
+  readonly right: string | undefined;
+}>({ left: undefined, right: undefined });

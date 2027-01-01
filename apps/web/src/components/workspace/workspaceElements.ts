@@ -1,5 +1,8 @@
 import { isHTMLElementOfAnyWindow } from "~/lib/ownerWindow";
 
+/** Names the element with the tabs of a pane, which styles look for. */
+const TAB_PANE_CONTENT = "tab-pane";
+
 /** The panes a window has one of. Its chats have elements of their own. */
 export type WorkspacePaneId = "panel" | "terminal";
 
@@ -18,21 +21,24 @@ export interface WorkspaceElements {
   readonly placePane: (paneId: string, host: HTMLElement) => () => void;
   /** An element for one chat's content, which goes wherever the chat's pane is. */
   readonly createChat: () => HTMLElement;
-  /** Says which pane a chat's element is in. */
-  readonly showChat: (paneId: string, element: HTMLElement) => () => void;
-  /** Marks the chat the user is in, for area focus, and takes a covered one out of reach. */
+  /** An element for the tabs of a pane that has no chat. */
+  readonly createTabPane: () => HTMLElement;
+  /** Says which pane an element of these two is in. */
+  readonly showPane: (paneId: string, element: HTMLElement) => () => void;
+  /**
+   * Marks the chat the user is in, for area focus, and takes one out of reach that the panel covers
+   * or that is behind one of its tabs.
+   */
   readonly markChat: (
     element: HTMLElement,
-    state: { readonly focused: boolean; readonly covered: boolean },
+    state: { readonly focused: boolean; readonly covered: boolean; readonly behindTab: boolean },
   ) => void;
-  /** An element for one tab's content, which goes wherever the tab's place is. */
+  /** An element for the content of tabs, which goes wherever the tabs' place is. */
   readonly createTab: () => HTMLElement;
-  /** Says which tab an element draws. It stays where it is when it draws another one. */
-  readonly showTab: (tabId: string, element: HTMLElement) => () => void;
-  /** Where the panel draws the tabs that are in the panel's own pane. */
-  readonly placePanelTabs: (host: HTMLElement) => () => void;
-  /** Where a tab that left the panel's pane draws. */
-  readonly placeTab: (tabId: string, host: HTMLElement) => () => void;
+  /** Says at which place an element draws: a pane, or a drawer out of sight. */
+  readonly showTab: (place: string, element: HTMLElement) => () => void;
+  /** Where the tabs of a place draw, until the returned function takes them out. */
+  readonly placeTabs: (place: string, host: HTMLElement) => () => void;
   /** Hears that content may have moved without changing size, which no ResizeObserver reports. */
   readonly onMoved: (listener: () => void) => () => void;
   readonly moved: () => void;
@@ -93,13 +99,13 @@ function restoreState(element: HTMLElement) {
  * Moves an element without removing it first where the browser can, which keeps its focus and the
  * pages of its frames. Its scroll positions are put back, and elsewhere its focus too.
  */
-function moveInto(parent: HTMLElement, element: HTMLElement) {
+function moveInto(parent: HTMLElement, element: HTMLElement, before: Node | null = null) {
   if (element.parentNode === parent) return;
   if (element.isConnected && !element.parentElement?.hidden) keepState(element);
   if (movesKeepState(parent) && parent.isConnected && element.isConnected) {
-    parent.moveBefore(element, null);
+    parent.moveBefore(element, before);
   } else {
-    parent.append(element);
+    parent.insertBefore(element, before);
   }
   if (parent.isConnected && !parent.hidden) restoreState(element);
 }
@@ -118,24 +124,29 @@ export function createWorkspaceElements(document: Document): WorkspaceElements {
     panel: create("panel"),
     terminal: create("terminal"),
   };
-  const paneContents = new Map<string, HTMLElement>(Object.entries(panes));
+  /** A chat's pane has its tabs, if there are any beside the chat, and then the chat. */
+  const paneContents = new Map<HTMLElement, string>(
+    Object.entries(panes).map(([paneId, element]) => [element, paneId]),
+  );
   const paneHosts = new Map<string, HTMLElement>();
   const arrangePane = (paneId: string) => {
-    const content = paneContents.get(paneId);
-    if (content !== undefined) moveInto(paneHosts.get(paneId) ?? parking, content);
+    const host = paneHosts.get(paneId) ?? parking;
+    for (const [element, shownIn] of paneContents) {
+      if (shownIn !== paneId) continue;
+      const isTabs = element.dataset["workspaceContent"] === TAB_PANE_CONTENT;
+      moveInto(host, element, isTabs && host !== parking ? host.firstChild : null);
+    }
   };
 
-  const tabs = new Map<string, HTMLElement>();
-  const tabPlaces = new Map<string, HTMLElement>();
-  let panelTabs: HTMLElement | null = null;
+  /** The place of each element that draws tabs. */
+  const tabs = new Map<HTMLElement, string>();
+  const tabHosts = new Map<string, HTMLElement>();
   const listeners = new Set<() => void>();
   const moved = () => {
     for (const listener of listeners) listener();
   };
   const arrangeTabs = () => {
-    for (const [tabId, element] of tabs) {
-      moveInto(tabPlaces.get(tabId) ?? panelTabs ?? parking, element);
-    }
+    for (const [element, place] of tabs) moveInto(tabHosts.get(place) ?? parking, element);
     moved();
   };
 
@@ -154,37 +165,32 @@ export function createWorkspaceElements(document: Document): WorkspaceElements {
       };
     },
     createChat: () => create("chat"),
-    showChat: (paneId, element) => {
-      paneContents.set(paneId, element);
+    createTabPane: () => create(TAB_PANE_CONTENT),
+    showPane: (paneId, element) => {
+      paneContents.set(element, paneId);
       arrangePane(paneId);
       moved();
       return () => {
-        if (paneContents.get(paneId) === element) paneContents.delete(paneId);
+        if (paneContents.get(element) === paneId) paneContents.delete(element);
       };
     },
-    markChat: (element, { focused, covered }) => {
+    markChat: (element, { focused, covered, behindTab }) => {
       element.dataset["chatPane"] = focused ? "focused" : "unfocused";
-      element.inert = covered;
+      element.toggleAttribute("data-behind-tab", behindTab);
+      element.inert = covered || behindTab;
     },
     createTab: () => create("tab"),
-    showTab: (tabId, element) => {
-      tabs.set(tabId, element);
+    showTab: (place, element) => {
+      tabs.set(element, place);
       arrangeTabs();
-      return () => void tabs.delete(tabId);
+      return () => void tabs.delete(element);
     },
-    placePanelTabs: (host) => {
-      panelTabs = host;
+    placeTabs: (place, host) => {
+      tabHosts.set(place, host);
       arrangeTabs();
       return () => {
-        panelTabs = null;
-        arrangeTabs();
-      };
-    },
-    placeTab: (tabId, host) => {
-      tabPlaces.set(tabId, host);
-      arrangeTabs();
-      return () => {
-        tabPlaces.delete(tabId);
+        if (tabHosts.get(place) !== host) return;
+        tabHosts.delete(place);
         arrangeTabs();
       };
     },

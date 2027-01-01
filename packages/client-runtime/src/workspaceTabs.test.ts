@@ -261,7 +261,7 @@ describe("a chat's tabs as it comes and goes", () => {
     const arrangement = threadArrangement(moved, A)!;
     const other = showPageInLayout(moved, page("b", "files"));
     expect(draw(other)).toBe("((b/-)|b.files)");
-    expect(draw(showPageInLayout(other, { ...A, arrangement: reload(arrangement) }))).toBe(
+    expect(draw(showPageInLayout(other, { ...A, arrangement: () => reload(arrangement) }))).toBe(
       draw(moved),
     );
   });
@@ -274,7 +274,11 @@ describe("a chat's tabs as it comes and goes", () => {
       "right",
       thread("b"),
     )!;
-    const opened = showPageInLayout(two.layout, { ...A, arrangement }, two.paneId);
+    const opened = showPageInLayout(
+      two.layout,
+      { ...A, arrangement: () => arrangement },
+      two.paneId,
+    );
     expect(draw(opened)).toBe("(((c|(a/diff))/one+two+agents*)|files)");
     expect(draw(closeChatPane(opened, two.paneId)!.layout)).toBe("((c/-)|-)");
   });

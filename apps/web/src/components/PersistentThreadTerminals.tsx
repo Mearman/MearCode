@@ -1,32 +1,30 @@
-import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
 import { projectScriptCwd, projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useMessages } from "gt-react";
-import { memo, Suspense, useEffect } from "react";
+import { memo, type ReactNode, Suspense, useEffect } from "react";
 import { useComposerDraftStore } from "../composerDraftStore";
-import { useStableCallback } from "../hooks/useStableCallback";
 import { lazyPanel } from "../lib/lazyPanel";
 import type { TerminalContextSelection } from "../lib/terminalContext";
-import { focusActiveDrawerTerminal, focusTerminal } from "../lib/terminalFocus";
 import { cn } from "~/lib/utils";
-import {
-  selectThreadRightPanelState,
-  useRightPanelStore,
-  type RightPanelSurface,
-} from "../rightPanelStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useProject, useThreadWorkspace } from "../state/entities";
-import { useEnvironmentScope } from "../state/session";
 import { useKnownTerminalSessions, useTerminalDrawerSessions } from "../state/terminalSessions";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { useThreadTerminalActions } from "./terminal/useThreadTerminalActions";
+import { usePaneTabs } from "../workspaceSurfaces";
+import { type TerminalTab, useTerminalTabActions } from "./terminal/useTerminalTabActions";
+import { WorkspaceTab } from "./workspace/WorkspaceWindow";
 import { resolveTerminalWorktreePath } from "./ChatView.logic";
 
 const ThreadTerminalDrawer = lazyPanel(() => import("./ThreadTerminalDrawer"));
-export const preloadThreadTerminalDrawer = ThreadTerminalDrawer.preload;
+const TerminalTabContent = lazyPanel(async () => ({
+  default: (await import("./ThreadTerminalDrawer")).TerminalTabContent,
+}));
+export const preloadThreadTerminalDrawer = () =>
+  Promise.all([ThreadTerminalDrawer.preload(), TerminalTabContent.preload()]);
 
 /** Where a drawer or panel opens new terminals when a script run overrides the thread's own. */
 export type PersistentTerminalLaunchContext = {
@@ -41,53 +39,25 @@ interface TerminalLaunchLocationWithEnv {
 }
 
 interface PersistentThreadTerminalDrawerProps {
-  threadRef: { environmentId: EnvironmentId; threadId: ThreadId };
-  threadId: ThreadId;
+  threadRef: ScopedThreadRef;
   active: boolean;
   composerHeight: number;
-  launchContext: PersistentTerminalLaunchContext | null;
-  onTerminalOpenChange: (open: boolean) => void;
-  toggleShortcutLabel: string | undefined;
-  splitShortcutLabel: string | undefined;
-  splitVerticalShortcutLabel: string | undefined;
-  newShortcutLabel: string | undefined;
-  closeShortcutLabel: string | undefined;
-  keybindings: ResolvedKeybindingsConfig;
-  onAddTerminalContext: (selection: TerminalContextSelection) => void;
+  /** The drawer's tabs and where they draw. A drawer that is out of sight has no tabs to press. */
+  children: ReactNode;
 }
 
+/** The drawer of one thread, which keeps its height and follows the terminals the server has. */
 export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDrawer({
   threadRef,
-  threadId,
   active,
   composerHeight,
-  launchContext,
-  onTerminalOpenChange,
-  toggleShortcutLabel,
-  splitShortcutLabel,
-  splitVerticalShortcutLabel,
-  newShortcutLabel,
-  closeShortcutLabel,
-  keybindings,
-  onAddTerminalContext,
+  children,
 }: PersistentThreadTerminalDrawerProps) {
-  const messages = useMessages();
-  const canOperateTerminal = useEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
-  const terminalActions = useThreadTerminalActions(threadRef);
-  const serverWorkspace = useThreadWorkspace(threadRef);
-  const draftThread = useComposerDraftStore((store) => store.getDraftThreadByRef(threadRef));
-  const projectRef = serverWorkspace
-    ? scopeProjectRef(threadRef.environmentId, serverWorkspace.projectId)
-    : draftThread
-      ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
-      : null;
-  const project = useProject(projectRef);
   const terminalUiState = useTerminalUiStateStore((state) =>
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef),
   );
   const visible = active && terminalUiState.terminalOpen;
-  const metadata = useTerminalDrawerSessions(threadRef.environmentId, threadId);
-  const knownTerminalSessions = metadata?.sessions;
+  const metadata = useTerminalDrawerSessions(threadRef.environmentId, threadRef.threadId);
   const snapshotId = metadata?.snapshotId;
   const panelSurfaces = useRightPanelStore(
     (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
@@ -95,42 +65,10 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
   const panelTerminalIds = new Set(
     panelSurfaces.flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : [])),
   );
-  const drawerTerminalSessions =
-    knownTerminalSessions?.filter((session) => !panelTerminalIds.has(session.target.terminalId)) ??
-    [];
-  const terminalLabelsById = new Map<string, string>();
-  for (const session of drawerTerminalSessions) {
-    terminalLabelsById.set(
-      session.target.terminalId,
-      resolveTerminalSessionLabel(session.target.terminalId, session.state.summary, messages),
-    );
-  }
-  const terminalLaunchLocationsById = new Map<string, TerminalLaunchLocationWithEnv>();
-  for (const session of drawerTerminalSessions) {
-    const summary = session.state.summary;
-    if (!project || !summary) continue;
-    const worktreePathForLaunch =
-      launchContext !== null ? launchContext.worktreePath : summary.worktreePath;
-    terminalLaunchLocationsById.set(session.target.terminalId, {
-      cwd: launchContext?.cwd ?? summary.cwd,
-      worktreePath: worktreePathForLaunch,
-      runtimeEnv: projectScriptRuntimeEnv({
-        project: { cwd: project.workspaceRoot },
-        worktreePath: worktreePathForLaunch,
-      }),
-    });
-  }
-  const serverOrderedTerminalIds = drawerTerminalSessions.map(
-    (session) => session.target.terminalId,
+  const serverOrderedTerminalIds = (metadata?.sessions ?? []).flatMap(({ target }) =>
+    panelTerminalIds.has(target.terminalId) ? [] : [target.terminalId],
   );
   const storeSetTerminalHeight = useTerminalUiStateStore((state) => state.setTerminalHeight);
-  const storeSplitTerminal = useTerminalUiStateStore((state) => state.splitTerminal);
-  const storeSplitTerminalVertical = useTerminalUiStateStore(
-    (state) => state.splitTerminalVertical,
-  );
-  const storeNewTerminal = useTerminalUiStateStore((state) => state.newTerminal);
-  const storeSetActiveTerminal = useTerminalUiStateStore((state) => state.setActiveTerminal);
-  const storeCloseTerminal = useTerminalUiStateStore((state) => state.closeTerminal);
   const reconcileTerminalIds = useTerminalUiStateStore((state) => state.reconcileTerminalIds);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the server's terminal list into the terminal UI store, which owns how local ids follow it
@@ -138,69 +76,9 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
     if (snapshotId === undefined) return;
     reconcileTerminalIds(threadRef, serverOrderedTerminalIds, snapshotId);
   }, [reconcileTerminalIds, serverOrderedTerminalIds, snapshotId, threadRef]);
-  const worktreePath = serverWorkspace?.worktreePath ?? draftThread?.worktreePath ?? null;
-  const effectiveWorktreePath = launchContext !== null ? launchContext.worktreePath : worktreePath;
-  const cwd =
-    launchContext?.cwd ??
-    (project
-      ? projectScriptCwd({
-          project: { cwd: project.workspaceRoot },
-          worktreePath: effectiveWorktreePath,
-        })
-      : null);
-  const runtimeEnv = project
-    ? projectScriptRuntimeEnv({
-        project: { cwd: project.workspaceRoot },
-        worktreePath: effectiveWorktreePath,
-      })
-    : {};
 
-  const setTerminalHeight = (height: number) => {
-    storeSetTerminalHeight(threadRef, height);
-  };
-
-  const launchDrawerTerminal = (place: (terminalId: string) => void) => {
-    if (!cwd) return;
-    const launched = terminalActions.launchTerminal({
-      place,
-      location: { cwd, worktreePath: effectiveWorktreePath },
-    });
-    if (!launched) return;
-    if (visible) focusTerminal(threadRef, launched.terminalId);
-    void launched.result;
-  };
-  const splitTerminal = useStableCallback(() =>
-    launchDrawerTerminal((terminalId) => storeSplitTerminal(threadRef, terminalId)),
-  );
-  const splitTerminalVertical = useStableCallback(() =>
-    launchDrawerTerminal((terminalId) => storeSplitTerminalVertical(threadRef, terminalId)),
-  );
-  const createNewTerminal = useStableCallback(() =>
-    launchDrawerTerminal((terminalId) => storeNewTerminal(threadRef, terminalId)),
-  );
-
-  const activateTerminal = (terminalId: string) => {
-    storeSetActiveTerminal(threadRef, terminalId);
-    if (visible) focusTerminal(threadRef, terminalId);
-  };
-
-  const closeTerminal = useStableCallback((terminalId: string) => {
-    if (!terminalActions.canWrite()) return;
-    terminalActions.closeTerminalSession(terminalId);
-    storeCloseTerminal(threadRef, terminalId);
-    if (visible) focusActiveDrawerTerminal(threadRef);
-  });
-
-  const handleAddTerminalContext = (selection: TerminalContextSelection) => {
-    if (!visible) {
-      return;
-    }
-    onAddTerminalContext(selection);
-  };
-
-  if (!project || (!terminalUiState.terminalOpen && !active) || !cwd) {
-    return null;
-  }
+  const hasProject = useThreadProject(threadRef) !== null;
+  if (!hasProject || (!terminalUiState.terminalOpen && !active)) return null;
 
   return (
     <ThreadTerminalDrawer.Ready>
@@ -216,88 +94,69 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
       >
         <div className="min-h-0 overflow-clip">
           <ThreadTerminalDrawer
-            threadRef={threadRef}
-            threadId={threadId}
-            cwd={cwd}
-            worktreePath={effectiveWorktreePath}
-            runtimeEnv={runtimeEnv}
             visible={visible}
             height={terminalUiState.terminalHeight}
             composerHeight={composerHeight}
-            // Known-session order is MRU and changes on focus; persisted store order keeps sidebar labels stable.
-            terminalIds={
-              canOperateTerminal ? terminalUiState.terminalIds : serverOrderedTerminalIds
-            }
-            activeTerminalId={terminalUiState.activeTerminalId}
-            terminalGroups={terminalUiState.terminalGroups}
-            activeTerminalGroupId={terminalUiState.activeTerminalGroupId}
-            onSplitTerminal={splitTerminal}
-            onSplitTerminalVertical={splitTerminalVertical}
-            onNewTerminal={createNewTerminal}
-            onHideTerminal={() => onTerminalOpenChange(false)}
-            toggleShortcutLabel={visible ? toggleShortcutLabel : undefined}
-            splitShortcutLabel={visible ? splitShortcutLabel : undefined}
-            splitVerticalShortcutLabel={visible ? splitVerticalShortcutLabel : undefined}
-            newShortcutLabel={visible ? newShortcutLabel : undefined}
-            closeShortcutLabel={visible ? closeShortcutLabel : undefined}
-            keybindings={keybindings}
-            onActiveTerminalChange={activateTerminal}
-            onCloseTerminal={closeTerminal}
-            onHeightChange={setTerminalHeight}
-            onAddTerminalContext={handleAddTerminalContext}
-            terminalLabelsById={terminalLabelsById}
-            terminalLaunchLocationsById={terminalLaunchLocationsById}
-          />
+            onHeightChange={(height) => storeSetTerminalHeight(threadRef, height)}
+          >
+            {children}
+          </ThreadTerminalDrawer>
         </div>
       </div>
     </ThreadTerminalDrawer.Ready>
   );
 });
 
-export interface PersistentThreadTerminalPanelProps {
+/** The project of a thread, also of one that has not started. */
+function useThreadProject(threadRef: ScopedThreadRef) {
+  const serverWorkspace = useThreadWorkspace(threadRef);
+  const draftThread = useComposerDraftStore((store) => store.getDraftThreadByRef(threadRef));
+  return useProject(
+    serverWorkspace
+      ? scopeProjectRef(threadRef.environmentId, serverWorkspace.projectId)
+      : draftThread
+        ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
+        : null,
+  );
+}
+
+interface TerminalTabProps {
   visible: boolean;
   threadRef: ScopedThreadRef;
-  surface: Extract<RightPanelSurface, { kind: "terminal" }>;
+  surface: TerminalTab;
   launchContext: PersistentTerminalLaunchContext | null;
   keybindings: ResolvedKeybindingsConfig;
   onAddTerminalContext: (selection: TerminalContextSelection) => void;
-  onSplitTerminal: () => void;
-  onSplitTerminalVertical: () => void;
-  onNewTerminal: () => void;
-  onActiveTerminalChange: (terminalId: string) => void;
-  onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
   splitShortcutLabel?: string | undefined;
   splitVerticalShortcutLabel?: string | undefined;
   newShortcutLabel?: string | undefined;
   closeShortcutLabel?: string | undefined;
 }
 
-export const PersistentThreadTerminalPanel = memo(function PersistentThreadTerminalPanel({
+/** The terminals of one tab, wherever the tab is. */
+const PersistentTerminalTab = memo(function PersistentTerminalTab({
   visible,
   threadRef,
   surface,
   launchContext,
   keybindings,
   onAddTerminalContext,
-  onSplitTerminal,
-  onSplitTerminalVertical,
-  onNewTerminal,
-  onActiveTerminalChange,
-  onCloseTerminal,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
   newShortcutLabel,
   closeShortcutLabel,
-}: PersistentThreadTerminalPanelProps) {
+}: TerminalTabProps) {
   const messages = useMessages();
   const serverWorkspace = useThreadWorkspace(threadRef);
   const draftThread = useComposerDraftStore((store) => store.getDraftThreadByRef(threadRef));
-  const projectRef = serverWorkspace
-    ? scopeProjectRef(threadRef.environmentId, serverWorkspace.projectId)
-    : draftThread
-      ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
-      : null;
-  const project = useProject(projectRef);
+  const project = useThreadProject(threadRef);
+  const actions = useTerminalTabActions(threadRef, launchContext);
+  const isDrawers = useRightPanelStore(
+    (state) =>
+      !selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces.some(
+        ({ id }) => id === surface.id,
+      ),
+  );
   const knownTerminalSessions = useKnownTerminalSessions({
     environmentId: threadRef.environmentId,
     threadId: threadRef.threadId,
@@ -351,15 +210,14 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
 
   return (
     <Suspense fallback={null}>
-      <ThreadTerminalDrawer
-        mode="panel"
+      <TerminalTabContent
+        owner={isDrawers ? "drawer" : "right-panel"}
         visible={visible}
         threadRef={threadRef}
         threadId={threadRef.threadId}
         cwd={cwd}
         worktreePath={worktreePath}
         runtimeEnv={runtimeEnv}
-        height={0}
         terminalIds={surface.terminalIds}
         activeTerminalId={surface.activeTerminalId}
         terminalGroups={[
@@ -372,16 +230,15 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
           },
         ]}
         activeTerminalGroupId={surface.id}
-        onSplitTerminal={onSplitTerminal}
-        onSplitTerminalVertical={onSplitTerminalVertical}
-        onNewTerminal={onNewTerminal}
+        onSplitTerminal={() => actions.split(surface)}
+        onSplitTerminalVertical={() => actions.split(surface, "vertical")}
+        onNewTerminal={() => actions.open(surface)}
         splitShortcutLabel={splitShortcutLabel}
         splitVerticalShortcutLabel={splitVerticalShortcutLabel}
         newShortcutLabel={newShortcutLabel}
         closeShortcutLabel={closeShortcutLabel}
-        onActiveTerminalChange={onActiveTerminalChange}
-        onCloseTerminal={onCloseTerminal}
-        onHeightChange={() => undefined}
+        onActiveTerminalChange={(terminalId) => actions.activate(surface, terminalId)}
+        onCloseTerminal={(terminalId, target) => actions.close(surface, terminalId, target)}
         onAddTerminalContext={onAddTerminalContext}
         terminalLabelsById={terminalLabelsById}
         terminalLaunchLocationsById={terminalLaunchLocationsById}
@@ -390,6 +247,47 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
     </Suspense>
   );
 });
+
+/** Where a drawer draws its tabs. Each thread has its own drawer, of which one is in sight. */
+export const drawerPlace = (threadRef: ScopedThreadRef): string =>
+  `${WORKSPACE_PANES.terminal}:${scopedThreadKey(threadRef)}`;
+
+/**
+ * Draws the terminals of a thread's tabs, each where its tab is. They are in one list, so a terminal
+ * stays mounted when its tab moves between the drawer, the panel and the panes beside the chat.
+ */
+export function ThreadTerminals({
+  threadRef,
+  drawerMounted,
+  drawerVisible,
+  panelMounted,
+  panelVisible,
+  ...props
+}: Omit<TerminalTabProps, "visible" | "surface"> & {
+  readonly drawerMounted: boolean;
+  readonly drawerVisible: boolean;
+  /** False for a thread that is not on screen, of which only the drawer stays mounted. */
+  readonly panelMounted: boolean;
+  readonly panelVisible: boolean;
+}) {
+  const panes = usePaneTabs(threadRef);
+  return panes.flatMap(({ paneId, selected }) => {
+    if (selected?.kind !== "terminal") return [];
+    const isDrawer = paneId === WORKSPACE_PANES.terminal;
+    const isPanel = paneId === WORKSPACE_PANES.panel;
+    if (isDrawer ? !drawerMounted : !panelMounted && isPanel) return [];
+    return (
+      <WorkspaceTab key={selected.id} place={isDrawer ? drawerPlace(threadRef) : paneId}>
+        <PersistentTerminalTab
+          {...props}
+          threadRef={threadRef}
+          surface={selected}
+          visible={isDrawer ? drawerVisible : isPanel ? panelVisible : true}
+        />
+      </WorkspaceTab>
+    );
+  });
+}
 
 /**
  * Panel terminals behind another tab have no viewport to see their session end,

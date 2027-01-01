@@ -1,6 +1,7 @@
 import { useMessages, msg } from "gt-react";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
+import { WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
@@ -33,6 +34,7 @@ import {
   useRightPanelStore,
   withPullRequestUrlHost,
 } from "../../rightPanelStore";
+import { paneOfSurface, showTab } from "../../threadTabs";
 import { closeRightPanel } from "../../lib/closeRightPanel";
 import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../../lib/workspaceFocus";
 import { readThreadPreviewState, setActivePreviewTab } from "../../previewStateStore";
@@ -129,7 +131,15 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       useDiffPanelStore.getState().byThreadKey[scopedThreadKey(activeThreadRef)]?.kind ===
         "tool-call";
     if (!diffAvailable && !diffOpen && !retainsToolCallDiff) return false;
-    if (diffOpen) return close(activeThreadRef);
+    if (diffOpen) {
+      const diff = surfaces.find((surface) => surface.kind === "diff");
+      const pane = diff && paneOfSurface(activeThreadRef, diff.id);
+      // In a pane of its own there is nothing to hide but the tab, which opens there again.
+      if (diff && pane && pane.paneId !== WORKSPACE_PANES.panel) {
+        return useRightPanelStore.getState().closeSurface(activeThreadRef, diff.id);
+      }
+      return close(activeThreadRef);
+    }
     onDiffPanelOpen?.();
     open(activeThreadRef, "diff");
   };
@@ -231,7 +241,12 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const togglePreviewPanel = () => {
     if (!activeThreadRef || !browserAvailable) return;
     if (previewPanelOpen) {
-      closePreviewPanel();
+      const pane =
+        activeRightPanelSurface && paneOfSurface(activeThreadRef, activeRightPanelSurface.id);
+      // A page in a pane of its own stays there, since closing its tab would end its session.
+      if (pane && pane.paneId !== WORKSPACE_PANES.panel)
+        requestWorkspaceContentFocus(view.document);
+      else closePreviewPanel();
       return;
     }
     if (!canOperatePreview) return;
@@ -267,7 +282,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     ) {
       return;
     }
-    useRightPanelStore.getState().activateSurface(activeThreadRef, surface.id);
+    showTab(activeThreadRef, surface);
     dockFloatingPreviewInPanel(activeThreadRef);
     if (surface.kind === "preview" && surface.resourceId) {
       setActivePreviewTab(activeThreadRef, surface.resourceId);
@@ -335,11 +350,6 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().setMaximized(activeThreadRef, !rightPanelMaximized);
   };
   const toggleRightPanelMaximizedStable = useStableCallback(toggleRightPanelMaximized);
-  const moveRightPanelSurfaces = (surfaceIds: readonly string[], targetId: string) => {
-    if (activeThreadRef)
-      useRightPanelStore.getState().moveSurfaces(activeThreadRef, surfaceIds, targetId);
-  };
-  const moveRightPanelSurfacesStable = useStableCallback(moveRightPanelSurfaces);
   const copyRightPanelFilePath = (relativePath: string) => {
     const cwd = gitCwd ?? activeProjectCwd;
     const clipboardPath = formatFilePathForClipboard(
@@ -405,7 +415,6 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     createBrowserSurfaceStable,
     duplicateBrowserSurfaceStable,
     keepFileSurfaceStable,
-    moveRightPanelSurfacesStable,
     onOpenToolDiffStable,
     onToggleDiffStable,
     openChangesFromThreadPanelStable,
