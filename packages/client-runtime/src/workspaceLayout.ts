@@ -6,6 +6,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -279,6 +280,196 @@ function tabsetsOf(node: WorkspaceNode): ReadonlyArray<WorkspaceTabset> {
   return node.type === "tabset" ? [node] : node.children.flatMap(tabsetsOf);
 }
 
+/** The panes every window has: a page, which is a thread's chat, its panel and its terminal drawer. */
+export const WORKSPACE_PANES = { chat: "chat", panel: "panel", terminal: "terminal" } as const;
+
+/** What a thread has open in its panel or terminal drawer. */
+export interface ShownPane {
+  /** In the order their tabs show. */
+  readonly surfaces: ReadonlyArray<WorkspaceSurface>;
+  /** Undefined when nothing is selected, such as in an empty panel. */
+  readonly selected: WorkspaceSurface | undefined;
+  readonly open: boolean;
+  /** An open pane that covers the others. */
+  readonly maximized?: boolean;
+}
+
+export interface ShownPage {
+  /** Undefined on a page that is not a thread's, which has no tabs. */
+  readonly thread: Pick<WorkspaceTabData, "environmentId" | "threadId"> | undefined;
+  readonly panel: ShownPane;
+  readonly terminal: ShownPane;
+}
+
+/** A pane that is closed and has no tabs. */
+export const CLOSED_PANE: ShownPane = { surfaces: [], selected: undefined, open: false };
+
+// A pane without tabs stays, so that opening it never moves the chat to another place in the tree.
+const homePane = (id: string): WorkspaceTabset => ({
+  type: "tabset",
+  id,
+  tabs: [],
+  keepWhenEmpty: true,
+});
+
+/** The chat above the terminal drawer, and the panel beside both. */
+const ONE_PAGE_LAYOUT: WorkspaceLayout = {
+  version: 1,
+  root: {
+    type: "split",
+    id: "window",
+    orientation: "horizontal",
+    children: [
+      {
+        type: "split",
+        id: "chat-column",
+        orientation: "vertical",
+        children: [
+          homePane(WORKSPACE_PANES.chat),
+          { ...homePane(WORKSPACE_PANES.terminal), collapsible: true },
+        ],
+      },
+      { ...homePane(WORKSPACE_PANES.panel), collapsible: true },
+    ],
+  },
+};
+
+/** Every pane, floating ones last. */
+export function workspaceTabsets(
+  layout: WorkspaceLayout,
+): ReadonlyArray<WorkspaceTabset | WorkspaceFloatingTabset> {
+  return [...tabsetsOf(layout.root), ...(layout.floating ?? [])];
+}
+
+/**
+ * The layout of a window that shows one page, with what the page has open now. `layout` is the
+ * window's last layout: a tab that was moved to another pane stays there, and tabs of other threads
+ * leave. A closed panel or drawer is a collapsed pane that keeps its tabs. Returns `layout` itself
+ * when nothing changed.
+ */
+export function showPageInLayout(
+  layout: WorkspaceLayout | undefined,
+  { thread, panel, terminal }: ShownPage,
+): WorkspaceLayout {
+  const open = new Map<string, WorkspaceTab>();
+  const tabsFor = (surfaces: ReadonlyArray<WorkspaceSurface | undefined>) =>
+    surfaces.flatMap((surface) => {
+      if (thread === undefined) return [];
+      const { environmentId, threadId } = thread;
+      const data: WorkspaceTabData = {
+        environmentId,
+        threadId,
+        ...(surface === undefined ? {} : { surface }),
+      };
+      const tab = { id: workspaceTabId(data), data };
+      // The same content twice is one tab, in the pane that lists it first.
+      if (open.has(tab.id)) return [];
+      open.set(tab.id, tab);
+      return [tab];
+    });
+  const panes = new Map<string, { readonly tabs: WorkspaceTab[]; readonly shown?: ShownPane }>([
+    [WORKSPACE_PANES.chat, { tabs: tabsFor([undefined]) }],
+    [WORKSPACE_PANES.panel, { tabs: tabsFor(panel.surfaces), shown: panel }],
+    [WORKSPACE_PANES.terminal, { tabs: tabsFor(terminal.surfaces), shown: terminal }],
+  ]);
+
+  const isComplete =
+    layout !== undefined &&
+    [...panes.keys()].every((id) => tabsetsOf(layout.root).some((tabset) => tabset.id === id));
+  const base = isComplete ? layout : ONE_PAGE_LAYOUT;
+  const movedIds = new Set(
+    workspaceTabsets(base).flatMap(({ id, tabs }) =>
+      panes.has(id) ? [] : tabs.map((tab) => tab.id),
+    ),
+  );
+  const fill = <Tabset extends WorkspaceTabset | WorkspaceFloatingTabset>(
+    tabset: Tabset,
+  ): Tabset => {
+    const pane = panes.get(tabset.id);
+    const tabs =
+      pane?.tabs.filter(({ id }) => !movedIds.has(id)) ??
+      tabset.tabs.flatMap(({ id }) => open.get(id) ?? []);
+    const selected = pane?.shown?.selected;
+    const selectedId = thread && selected && workspaceTabId({ ...thread, surface: selected });
+    return {
+      ...tabset,
+      tabs,
+      // A pane that tabs were moved to selects among them itself.
+      selectedId: tabs.some(({ id }) => id === selectedId) ? selectedId : tabset.selectedId,
+      ...(pane?.shown ? { collapsed: pane.shown.open ? undefined : true } : {}),
+    };
+  };
+  const fillNode = (node: WorkspaceNode): WorkspaceNode =>
+    node.type === "tabset" ? fill(node) : { ...node, children: node.children.map(fillNode) };
+  const next = tidyLayout({
+    version: 1,
+    root: fillNode(base.root),
+    floating: base.floating?.map(fill),
+    maximizedTabsetId:
+      panel.open && panel.maximized
+        ? WORKSPACE_PANES.panel
+        : base.maximizedTabsetId === WORKSPACE_PANES.panel
+          ? undefined
+          : base.maximizedTabsetId,
+  });
+  return layout !== undefined && isSameWorkspaceLayout(next, layout) ? layout : next;
+}
+
+/** The window width from which a mobile client has room for a panel beside the page. */
+export const PANEL_COLUMN_MIN_WINDOW_WIDTH = 820;
+
+/** The panel of a page in a mobile client. */
+export interface MobilePanel {
+  /** What it shows, if that can be a tab. */
+  readonly surface: WorkspaceSurface | undefined;
+  /** Whether it is open where it has room beside the page, which holds from page to page. */
+  readonly openBeside: boolean;
+  /** Whether it was opened over this page, where it has no room beside it. */
+  readonly openOver: boolean;
+}
+
+/**
+ * The layout of a mobile window, and where its panel draws: as a column beside the page where there
+ * is room, else as a sheet over it. Undefined while the panel is closed or the page has none.
+ */
+export function showMobilePage({
+  thread,
+  panel,
+  panelHasRoom,
+}: {
+  readonly thread: ShownPage["thread"];
+  readonly panel: MobilePanel | undefined;
+  readonly panelHasRoom: boolean;
+}): { readonly layout: WorkspaceLayout; readonly panelPlace: "column" | "sheet" | undefined } {
+  const layout = showPageInLayout(undefined, {
+    thread,
+    panel: {
+      surfaces: panel?.surface === undefined ? [] : [panel.surface],
+      selected: panel?.surface,
+      open: panel !== undefined && (panelHasRoom ? panel.openBeside : panel.openOver),
+    },
+    terminal: CLOSED_PANE,
+  });
+  const pane = workspaceTabsets(layout).find(({ id }) => id === WORKSPACE_PANES.panel);
+  const isOpen = pane !== undefined && !pane.collapsed;
+  return { layout, panelPlace: isOpen ? (panelHasRoom ? "column" : "sheet") : undefined };
+}
+
+/** An absent field and one set to undefined are the same layout, and are saved as the same JSON. */
+export function isSameWorkspaceLayout(left: WorkspaceLayout, right: WorkspaceLayout): boolean {
+  return Equal.equals(withoutUndefined(left), withoutUndefined(right));
+}
+
+function withoutUndefined(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutUndefined);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, field]) =>
+      field === undefined ? [] : [[key, withoutUndefined(field)]],
+    ),
+  );
+}
+
 /**
  * A tab's id: the same for the same content in every window, and different for different content.
  * A `Workspace` refuses a tab whose id it already holds, so a chat or a terminal cannot be open
@@ -356,7 +547,7 @@ export function workspaceTabList(
   layout: WorkspaceLayout,
   focusedTabId?: string | undefined,
 ): WorkspaceTabList {
-  const tabsets = [...tabsetsOf(layout.root), ...(layout.floating ?? [])];
+  const tabsets = workspaceTabsets(layout);
   const tabs = tabsets.flatMap((tabset) => tabset.tabs);
   if (tabs.some(({ id }) => id === focusedTabId)) return { tabs, selectedId: focusedTabId };
   const shown =
