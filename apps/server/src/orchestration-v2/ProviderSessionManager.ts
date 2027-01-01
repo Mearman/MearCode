@@ -117,6 +117,7 @@ const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
+const PROVIDER_SESSION_OPEN_TIMEOUT = Duration.minutes(2);
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
@@ -4512,6 +4513,8 @@ export const layerWithOptions = (
                 )
                 .pipe(
                   Effect.provideService(Scope.Scope, sessionScope),
+                  // An unanswered open holds the per-session lock before any turn is sent.
+                  Effect.timeout(PROVIDER_SESSION_OPEN_TIMEOUT),
                   // Bound scope close after cleanup; a wedged finalizer must not hold the open lock or interrupter.
                   Effect.onError(() =>
                     dropReservation.pipe(

@@ -1856,79 +1856,92 @@ it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
   }),
 );
 
-it.effect("ProviderSessionManagerV2 cleans up an open interrupted mid-handshake", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    const mcpConfigs = yield* Ref.make<
-      ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
-    >([]);
-    const handshakeStarted = yield* Deferred.make<void>();
-    const holdHandshake = yield* Ref.make(true);
-    const effect = Effect.gen(function* () {
-      const eventSink = yield* EventSink.EventSinkV2;
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const registry = yield* McpSessionRegistry.McpSessionRegistry;
-      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-      const now = yield* DateTime.now;
-      const threadId = ThreadId.make("thread-provider-session-manager-interrupted-open");
-      const providerSessionId = yield* idAllocator.allocate.providerSession({
-        providerInstanceId: modelSelection.instanceId,
-        threadId,
+it.effect.each(["interrupted", "timed out"])(
+  "ProviderSessionManagerV2 cleans up an open %s mid-handshake",
+  (outcome) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const handshakeStarted = yield* Deferred.make<void>();
+      const holdHandshake = yield* Ref.make(true);
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-interrupted-open");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+
+        const opening = yield* manager
+          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(handshakeStarted);
+        const issued = (yield* Ref.get(mcpConfigs)).at(-1);
+        const token = issued?.authorizationHeader.replace(/^Bearer\s+/, "");
+        assert.isDefined(token);
+        assert.isDefined(yield* registry.resolve(token!));
+
+        if (outcome === "timed out") {
+          yield* TestClock.adjust("2 minutes");
+          const result = yield* Fiber.join(opening).pipe(Effect.result);
+          assert.isTrue(Result.isFailure(result));
+          if (Result.isFailure(result)) {
+            assert.instanceOf(result.failure, ProviderSessionManager.ProviderSessionOpenError);
+          }
+        } else {
+          yield* Fiber.interrupt(opening);
+        }
+
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        assert.isUndefined(yield* registry.resolve(token!));
+        assert.isUndefined(yield* mcpSessions.read(threadId));
+        assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
+
+        yield* Ref.set(holdHandshake, false);
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const replacement = (yield* Ref.get(mcpConfigs)).at(-1);
+        const replacementToken = replacement?.authorizationHeader.replace(/^Bearer\s+/, "");
+        assert.isDefined(replacementToken);
+        assert.notEqual(replacementToken, token);
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.equal(projection.providerSessions.at(-1)?.status, "ready");
+
+        yield* manager.close(providerSessionId);
+        assert.isUndefined(yield* registry.resolve(replacementToken!));
       });
-      yield* eventSink.write({
-        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
-      });
 
-      const opening = yield* manager
-        .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
-        .pipe(Effect.forkScoped);
-      yield* Deferred.await(handshakeStarted);
-      const issued = (yield* Ref.get(mcpConfigs)).at(-1);
-      const token = issued?.authorizationHeader.replace(/^Bearer\s+/, "");
-      assert.isDefined(token);
-      assert.isDefined(yield* registry.resolve(token!));
-
-      yield* Fiber.interrupt(opening);
-
-      assert.equal((yield* Ref.get(state)).closeCount, 1);
-      assert.isUndefined(yield* registry.resolve(token!));
-      assert.isUndefined(yield* mcpSessions.read(threadId));
-      assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
-
-      yield* Ref.set(holdHandshake, false);
-      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
-      const replacement = (yield* Ref.get(mcpConfigs)).at(-1);
-      const replacementToken = replacement?.authorizationHeader.replace(/^Bearer\s+/, "");
-      assert.isDefined(replacementToken);
-      assert.notEqual(replacementToken, token);
-      const projection = yield* projectionStore.getThreadProjection(threadId);
-      assert.equal(projection.providerSessions.at(-1)?.status, "ready");
-
-      yield* manager.close(providerSessionId);
-      assert.isUndefined(yield* registry.resolve(replacementToken!));
-    });
-
-    yield* effect.pipe(
-      Effect.provide(
-        layerTest({
-          state,
-          idleTimeoutMs: 60_000,
-          mcpConfigs,
-          beforeOpen: () =>
-            Ref.get(holdHandshake).pipe(
-              Effect.flatMap((hold) =>
-                hold
-                  ? Deferred.succeed(handshakeStarted, undefined).pipe(Effect.andThen(Effect.never))
-                  : Effect.void,
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            mcpConfigs,
+            beforeOpen: () =>
+              Ref.get(holdHandshake).pipe(
+                Effect.flatMap((hold) =>
+                  hold
+                    ? Deferred.succeed(handshakeStarted, undefined).pipe(
+                        Effect.andThen(Effect.never),
+                      )
+                    : Effect.void,
+                ),
               ),
-            ),
-          spawnBeforeOpen: true,
-        }),
-      ),
-    );
-  }),
+            spawnBeforeOpen: true,
+          }),
+        ),
+      );
+    }),
 );
 
 // regression: #15571 an interrupted session start did not clean up
