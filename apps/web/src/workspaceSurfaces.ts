@@ -181,7 +181,7 @@ export interface PaneTabs {
 }
 
 /** The panes that have tabs of a chat, always with the panel and the drawer, by the window's layout. */
-export function paneTabs(
+function paneTabs(
   layout: WorkspaceLayout | undefined,
   threadRef: ScopedThreadRef,
   panel: PanelState,
