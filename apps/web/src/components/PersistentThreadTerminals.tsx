@@ -46,7 +46,7 @@ interface PersistentThreadTerminalDrawerProps {
   children: ReactNode;
 }
 
-/** The drawer of one thread, which keeps its height and follows the terminals the server has. */
+/** The drawer of one thread, which keeps its height. */
 export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerminalDrawer({
   threadRef,
   active,
@@ -57,25 +57,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef),
   );
   const visible = active && terminalUiState.terminalOpen;
-  const metadata = useTerminalDrawerSessions(threadRef.environmentId, threadRef.threadId);
-  const snapshotId = metadata?.snapshotId;
-  const panelSurfaces = useRightPanelStore(
-    (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
-  );
-  const panelTerminalIds = new Set(
-    panelSurfaces.flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : [])),
-  );
-  const serverOrderedTerminalIds = (metadata?.sessions ?? []).flatMap(({ target }) =>
-    panelTerminalIds.has(target.terminalId) ? [] : [target.terminalId],
-  );
   const storeSetTerminalHeight = useTerminalUiStateStore((state) => state.setTerminalHeight);
-  const reconcileTerminalIds = useTerminalUiStateStore((state) => state.reconcileTerminalIds);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the server's terminal list into the terminal UI store, which owns how local ids follow it
-  useEffect(() => {
-    if (snapshotId === undefined) return;
-    reconcileTerminalIds(threadRef, serverOrderedTerminalIds, snapshotId);
-  }, [reconcileTerminalIds, serverOrderedTerminalIds, snapshotId, threadRef]);
 
   const hasProject = useThreadProject(threadRef) !== null;
   if (!hasProject || (!terminalUiState.terminalOpen && !active)) return null;
@@ -271,7 +253,7 @@ export function ThreadTerminals({
   readonly panelVisible: boolean;
 }) {
   const panes = usePaneTabs(threadRef);
-  return panes.flatMap(({ paneId, selected }) => {
+  const tabs = panes.flatMap(({ paneId, selected }) => {
     if (selected?.kind !== "terminal") return [];
     const isDrawer = paneId === WORKSPACE_PANES.terminal;
     const isPanel = paneId === WORKSPACE_PANES.panel;
@@ -287,6 +269,43 @@ export function ThreadTerminals({
       </WorkspaceTab>
     );
   });
+  return (
+    <>
+      <DrawerTerminalReconciler threadRef={threadRef} />
+      {tabs}
+    </>
+  );
+}
+
+/**
+ * Keeps the drawer's terminals as the server lists them. They can be in other panes while the drawer
+ * is closed, so this does not wait for it. One that never opened has nothing to follow.
+ */
+function DrawerTerminalReconciler({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const isUsed = useTerminalUiStateStore((state) => {
+    const drawer = selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef);
+    return drawer.terminalOpen || drawer.terminalIds.length > 0;
+  });
+  const metadata = useTerminalDrawerSessions(threadRef.environmentId, threadRef.threadId);
+  const snapshotId = metadata?.snapshotId;
+  const panelSurfaces = useRightPanelStore(
+    (state) => selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces,
+  );
+  const panelTerminalIds = new Set(
+    panelSurfaces.flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : [])),
+  );
+  const serverOrderedTerminalIds = (metadata?.sessions ?? []).flatMap(({ target }) =>
+    panelTerminalIds.has(target.terminalId) ? [] : [target.terminalId],
+  );
+  const reconcileTerminalIds = useTerminalUiStateStore((state) => state.reconcileTerminalIds);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the server's terminal list into the terminal UI store, which owns how local ids follow it
+  useEffect(() => {
+    if (snapshotId === undefined || !isUsed) return;
+    reconcileTerminalIds(threadRef, serverOrderedTerminalIds, snapshotId);
+  }, [isUsed, reconcileTerminalIds, serverOrderedTerminalIds, snapshotId, threadRef]);
+
+  return null;
 }
 
 /**

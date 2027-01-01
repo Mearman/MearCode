@@ -63,10 +63,9 @@ function normalizeTerminalIds(terminalIds: string[]): string[] {
   return normalizedIds;
 }
 
-const GROUP_ID_PREFIX = "group-";
-
-function fallbackGroupId(terminalId: string): string {
-  return `${GROUP_ID_PREFIX}${terminalId}`;
+/** The group a new terminal of the drawer starts. */
+export function terminalGroupId(terminalId: string): string {
+  return `group-${terminalId}`;
 }
 
 function assignUniqueGroupId(baseId: string, usedGroupIds: Set<string>): string {
@@ -117,7 +116,7 @@ function normalizeTerminalGroups(
     const baseGroupId =
       group.id.trim().length > 0
         ? group.id.trim()
-        : fallbackGroupId(groupTerminalIds[0] ?? terminalIds[0] ?? "");
+        : terminalGroupId(groupTerminalIds[0] ?? terminalIds[0] ?? "");
     nextGroups.push({
       id: assignUniqueGroupId(baseGroupId, usedGroupIds),
       terminalIds: groupTerminalIds,
@@ -128,7 +127,7 @@ function normalizeTerminalGroups(
   for (const terminalId of terminalIds) {
     if (assignedTerminalIds.has(terminalId)) continue;
     nextGroups.push({
-      id: assignUniqueGroupId(fallbackGroupId(terminalId), usedGroupIds),
+      id: assignUniqueGroupId(terminalGroupId(terminalId), usedGroupIds),
       terminalIds: [terminalId],
     });
   }
@@ -276,7 +275,7 @@ function upsertTerminalIntoGroups(
 
   if (effectiveMode === "new") {
     const usedGroupIds = new Set(terminalGroups.map((group) => group.id));
-    const nextGroupId = assignUniqueGroupId(fallbackGroupId(terminalId), usedGroupIds);
+    const nextGroupId = assignUniqueGroupId(terminalGroupId(terminalId), usedGroupIds);
     terminalGroups.push({ id: nextGroupId, terminalIds: [terminalId] });
     return normalizeThreadTerminalUiState({
       ...normalized,
@@ -297,7 +296,7 @@ function upsertTerminalIntoGroups(
   if (activeGroupIndex < 0) {
     const usedGroupIds = new Set(terminalGroups.map((group) => group.id));
     const nextGroupId = assignUniqueGroupId(
-      fallbackGroupId(normalized.activeTerminalId),
+      terminalGroupId(normalized.activeTerminalId),
       usedGroupIds,
     );
     terminalGroups.push({ id: nextGroupId, terminalIds: [normalized.activeTerminalId] });
@@ -443,7 +442,7 @@ function closeThreadTerminal(
   const nextActiveTerminalGroupId =
     terminalGroups.find((group) => group.terminalIds.includes(nextActiveTerminalId))?.id ??
     terminalGroups[0]?.id ??
-    fallbackGroupId(nextActiveTerminalId);
+    terminalGroupId(nextActiveTerminalId);
 
   return normalizeThreadTerminalUiState({
     terminalOpen: normalized.terminalOpen,
@@ -491,7 +490,8 @@ const surfacesOfGroups = new WeakMap<ThreadTerminalGroup[], ReadonlyArray<Termin
 
 /**
  * The drawer's terminals as tabs: one for each that is alone, and one for each split. A tab is named
- * after its group, so it stays the same one when the first terminal of a split closes.
+ * after its group, so it stays the same one when the first terminal of a split closes. The panel names
+ * its tabs after a terminal, and a later terminal may take that name while the group still has it.
  */
 export function drawerTerminalSurfaces({
   terminalGroups,
@@ -509,11 +509,10 @@ export function drawerTerminalSurfaces({
         ? last.activeTerminalId
         : (terminalIds[0] ?? "");
     if (last?.activeTerminalId === active) return last;
-    const resourceId = id.startsWith(GROUP_ID_PREFIX) ? id.slice(GROUP_ID_PREFIX.length) : id;
     return {
-      id: `terminal:${resourceId}`,
+      id: `terminal:${id}`,
       kind: "terminal",
-      resourceId,
+      resourceId: id,
       terminalIds,
       activeTerminalId: active,
       ...(splitDirection === undefined ? {} : { splitDirection }),

@@ -426,13 +426,30 @@ const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface =>
   attachment,
 });
 
-const terminalSurface = (terminalId: string): RightPanelSurface => ({
+const terminalSurface = (terminalId: string): Extract<RightPanelSurface, { kind: "terminal" }> => ({
   id: `terminal:${terminalId}`,
   kind: "terminal",
   resourceId: terminalId,
   terminalIds: [terminalId],
   activeTerminalId: terminalId,
 });
+
+/** A split keeps the name of its first terminal after that closes, and a later one may take it. */
+function newTerminalSurface(
+  { surfaces }: ThreadRightPanelState,
+  terminalId: string,
+): RightPanelSurface {
+  const isTaken = (id: string) =>
+    surfaces.some(
+      (surface) =>
+        surface.kind === "terminal" &&
+        surface.resourceId === id &&
+        !surface.terminalIds.includes(terminalId),
+    );
+  let resourceId = terminalId;
+  for (let count = 2; isTaken(resourceId); count += 1) resourceId = `${terminalId}-${count}`;
+  return { ...terminalSurface(terminalId), id: `terminal:${resourceId}`, resourceId };
+}
 
 export type PullRequestSurface = Extract<RightPanelSurface, { kind: "pull-request" }>;
 
@@ -1565,7 +1582,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       openTerminal: (ref, terminalId) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) =>
-            upsertSurface(current, terminalSurface(terminalId)),
+            upsertSurface(current, newTerminalSurface(current, terminalId)),
           ),
         ),
       splitTerminal: (ref, surfaceId, terminalId, direction = "horizontal") =>
