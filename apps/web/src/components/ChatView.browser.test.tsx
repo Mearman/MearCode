@@ -1529,6 +1529,9 @@ it("keeps existing side chat tabs with their own pop-out through close, reopen a
     selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, parentRef).surfaces,
   ).toEqual([expect.objectContaining({ kind: "thread", threadId: sideChat.id })]);
   expect(threadPopoutWindow(otherRef)).toBe(otherWindow);
+  // In its chat the key closes the window, which brings the thread back.
+  await press(otherWindow, "w");
+  await vi.waitFor(() => expect(threadPopoutWindow(otherRef)).toBeUndefined());
 });
 
 it("returns focus to the pop-out composer when one of its menus closes", async () => {
@@ -2051,6 +2054,15 @@ it("opens a thread in a split pane, and types and shortcuts go to the pane the u
   await act(() => app.router.history.back());
   await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`));
   expect(composersByThread().size).toBe(2);
+
+  // In a chat the key closes its pane, and never the last one of the main window.
+  const closeKey = "{ControlOrMeta>}w{/ControlOrMeta}";
+  await userEvent.keyboard(closeKey);
+  await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual([beta.title]));
+  await vi.waitFor(() => expect(document.activeElement).toBe(composer(beta)));
+  await userEvent.keyboard(closeKey);
+  expect([...composersByThread().keys()]).toEqual([beta.title]);
+  expect(composer(beta).textContent).toBe("for beta");
 });
 
 it("drops a sidebar thread at a pane's edge, attaches each pane's terminal once, and closes panes", async () => {
