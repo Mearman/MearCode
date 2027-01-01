@@ -606,21 +606,34 @@ function besideNode(
       ],
     };
   }
+  if (node.type === "tabset") return node;
+  const children = shares(node.children);
+  // A third pane in a row nobody resized makes thirds. Halving the last one again and again would
+  // soon leave it too narrow to use.
+  const even =
+    node.orientation === axisOf(edge) &&
+    children.some(({ id }) => id === targetId) &&
+    children.every(({ size }) => Math.abs(Number(size) - 100 / children.length) < 0.5);
+  const share = 100 / (children.length + 1);
   // A split inside one of its own kind merges into it when the layout is tidied.
-  return node.type === "tabset"
-    ? node
-    : {
-        ...node,
-        children: shares(node.children).map((child) =>
-          besideNode(child, targetId, edge, added, splitId),
-        ),
-      };
+  return {
+    ...node,
+    children: children.map((child) =>
+      besideNode(
+        even ? { ...child, size: child.id === targetId ? share * 2 : share } : child,
+        targetId,
+        edge,
+        added,
+        splitId,
+      ),
+    ),
+  };
 }
 
 /**
- * Shows a thread in a pane of its own at an edge of another pane, which gives it half its room. One
- * that is shown already moves there, since a thread's chat is in one place. Undefined where nothing
- * would change.
+ * Shows a thread in a pane of its own at an edge of another pane, which gives it half its room, or
+ * as much as each of the others where they all have the same. One that is shown already moves there,
+ * since a thread's chat is in one place. Undefined where nothing would change.
  */
 export function splitChatPane(
   layout: WorkspaceLayout,

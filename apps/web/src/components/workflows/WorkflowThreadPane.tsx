@@ -12,7 +12,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { threadFamilies } from "../../state/threads";
 import { linkedThreadRouteParams, linkedThreadSurface } from "../../linkedThreadSurface";
-import { useIsChatShown } from "../../chatPanes";
+import { useIsChatShown } from "../../workspaceLayoutStore";
 import { useThreadPopout } from "../../threadPopoutStore";
 import { buildThreadRouteParams, isThreadRouteSnapshotAuthoritative } from "../../threadRoutes";
 import ChatView from "../ChatView";

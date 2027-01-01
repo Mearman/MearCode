@@ -1,11 +1,16 @@
 import {
   type ChatFocus,
+  chatPanes,
   decodeWorkspaceLayout,
   type WorkspaceLayout,
+  workspaceTabId,
+  type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { useShallow } from "zustand/react/shallow";
 
 import { isElectron } from "./env";
 import { createTabMergedStorage } from "./lib/storage";
@@ -138,3 +143,34 @@ export const mainWorkspaceWindowId = (): string => (thisWindowId ??= nameThisWin
 
 /** A thread's own desktop window, which finds its layout again the next time it opens. */
 export const popoutWorkspaceWindowId = (threadKey: string): string => `thread:${threadKey}`;
+
+/** Whether the main window shows a thread's chat in one of its panes, not as a tab of a panel. */
+export const isChatShown = (threadRef: ScopedThreadRef): boolean =>
+  (useWorkspaceLayoutStore.getState().shownChats[mainWorkspaceWindowId()] ?? []).includes(
+    workspaceTabId(threadRef),
+  );
+
+/** As `isChatShown`, for what a component draws. */
+export function useIsChatShown(threadRef: ScopedThreadRef | null): boolean {
+  const tabId = threadRef && workspaceTabId(threadRef);
+  return useWorkspaceLayoutStore(
+    (state) => tabId !== null && (state.shownChats[mainWorkspaceWindowId()] ?? []).includes(tabId),
+  );
+}
+
+const NO_CHATS: ReadonlyArray<WorkspaceThread> = [];
+
+/** The threads whose chats the main window has on screen. */
+export function useShownChats(): ReadonlyArray<WorkspaceThread> {
+  return useWorkspaceLayoutStore(
+    useShallow(({ layouts, shownChats }) => {
+      const windowId = mainWorkspaceWindowId();
+      const layout = layouts[windowId];
+      const shown = shownChats[windowId];
+      if (layout === undefined || shown === undefined) return NO_CHATS;
+      return chatPanes(layout).flatMap(({ tab }) =>
+        tab !== undefined && shown.includes(tab.id) ? [tab.data] : [],
+      );
+    }),
+  );
+}

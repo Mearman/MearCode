@@ -20,7 +20,6 @@ import {
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { AnyRouter } from "@tanstack/react-router";
-import { useShallow } from "zustand/react/shallow";
 
 import { useComposerDraftStore } from "./composerDraftStore";
 import { getClientSettings } from "./hooks/useSettings";
@@ -309,35 +308,4 @@ export const readIsSplit = (): boolean => readSplitChats() !== undefined;
 export function useChatPanes(windowId: string): ReadonlyArray<ChatPane> {
   const layout = useWorkspaceLayoutStore((state) => state.layouts[windowId]);
   return layout === undefined ? [] : chatPanes(layout);
-}
-
-/** Whether the main window shows a thread's chat in one of its panes, not as a tab of a panel. */
-export const isChatShown = (threadRef: ScopedThreadRef): boolean =>
-  (useWorkspaceLayoutStore.getState().shownChats[mainWorkspaceWindowId()] ?? []).includes(
-    workspaceTabId(threadRef),
-  );
-
-/** As `isChatShown`, for what a component draws. */
-export function useIsChatShown(threadRef: ScopedThreadRef | null): boolean {
-  const tabId = threadRef && workspaceTabId(threadRef);
-  return useWorkspaceLayoutStore(
-    (state) => tabId !== null && (state.shownChats[mainWorkspaceWindowId()] ?? []).includes(tabId),
-  );
-}
-
-const NO_CHATS: ReadonlyArray<WorkspaceThread> = [];
-
-/** The threads whose chats the main window has on screen. */
-export function useShownChats(): ReadonlyArray<WorkspaceThread> {
-  return useWorkspaceLayoutStore(
-    useShallow(({ layouts, shownChats }) => {
-      const windowId = mainWorkspaceWindowId();
-      const layout = layouts[windowId];
-      const shown = shownChats[windowId];
-      if (layout === undefined || shown === undefined) return NO_CHATS;
-      return chatPanes(layout).flatMap(({ tab }) =>
-        tab !== undefined && shown.includes(tab.id) ? [tab.data] : [],
-      );
-    }),
-  );
 }

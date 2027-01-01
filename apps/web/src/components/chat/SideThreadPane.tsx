@@ -52,7 +52,7 @@ import {
   useThreadLoadFailure,
 } from "../ThreadRouteView";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useIsChatShown } from "../../chatPanes";
+import { useIsChatShown } from "../../workspaceLayoutStore";
 import { useThreadPopout } from "../../threadPopoutStore";
 import { textDirection } from "../../textDirection";
 import ChatView from "../ChatView";

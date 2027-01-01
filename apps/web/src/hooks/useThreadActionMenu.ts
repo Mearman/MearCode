@@ -35,7 +35,8 @@ import { titleRegenerationToast } from "../components/threadTitleRegenerationToa
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
-import { isChatShown, openChatBeside, readHasChats } from "../chatPanes";
+import { openChatBeside, readHasChats } from "../chatPanes";
+import { isChatShown } from "../workspaceLayoutStore";
 import { openCommandPalette } from "../commandPaletteBus";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
 import { buildThreadRouteParams } from "../threadRoutes";

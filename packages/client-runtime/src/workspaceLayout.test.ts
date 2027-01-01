@@ -348,9 +348,17 @@ describe("chats in split panes", () => {
     expect(shape(split(split(alone, "a", "bottom", "b"), "a", "right", "c"))).toBe("((a|c)/b)");
   });
 
-  it("halves the room of the pane it splits, and leaves the others theirs", () => {
-    const three = split(split(alone, "a", "right", "b"), "b", "right", "c");
-    expect(sizes(three)).toMatchObject({ a: { size: 50 }, b: { size: 25 }, c: { size: 25 } });
+  it("gives chats side by side the same room until the user resizes one", () => {
+    const two = split(alone, "a", "right", "b");
+    const three = split(two, "b", "right", "c");
+    const third = { size: expect.closeTo(100 / 3) };
+    expect(sizes(three)).toMatchObject({ a: third, b: third, c: third });
+    const resized = moveDivider(two, "split:2", 0, 0.7);
+    expect(sizes(split(resized, "b", "right", "c"))).toMatchObject({
+      a: { size: 70 },
+      b: { size: expect.closeTo(15) },
+      c: { size: expect.closeTo(15) },
+    });
   });
 
   it("keeps the drawer under every chat and the panel beside them", () => {

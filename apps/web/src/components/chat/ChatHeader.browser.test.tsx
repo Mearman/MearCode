@@ -45,7 +45,7 @@ function header(title: string) {
         originTitle={null}
         originDescription={null}
         onOpenOrigin={() => {}}
-        rightPanelOpen={false}
+        controlsRoom="window"
         onNewThreadInProject={() => {}}
       />
       <div tabIndex={0}>Outside rename</div>
@@ -115,7 +115,7 @@ it("gives each breadcrumb entry the menu of the thread it names", async () => {
       ancestors={[{ ref: ref("root"), title: "Root" }]}
       onOpenAncestor={(threadRef) => void opened.push(threadRef.threadId)}
       onOpenOrigin={() => {}}
-      rightPanelOpen={false}
+      controlsRoom="window"
     />,
   );
 
@@ -158,7 +158,7 @@ it.each([
       originTitle="Archived source"
       originDescription={description}
       onOpenOrigin={openOrigin}
-      rightPanelOpen={false}
+      controlsRoom="window"
     />,
   );
 
