@@ -146,6 +146,13 @@ function pendingResponsePlugin(): Plugin {
   };
 }
 
+/** A point in a window: this page's for null, or the one `window.open` gave the name. */
+interface WindowPoint {
+  readonly window: string | null;
+  readonly x: number;
+  readonly y: number;
+}
+
 const browserTestProject = {
   extends: true,
   plugins: [pendingResponsePlugin()],
@@ -211,6 +218,47 @@ const browserTestProject = {
         // userEvent.wheel moves to its target first; this scrolls whatever is under the mouse.
         pointerWheel: async ({ page }, deltaY: number) => {
           await page.mouse.wheel(0, deltaY);
+        },
+        // Playwright's mouse drags within one page. This takes the drag the browser starts in one
+        // window and continues it in another, as the operating system does.
+        dragBetweenWindows: async ({ context, page }, from: WindowPoint, to: WindowPoint) => {
+          const connect = async ({ window: name }: WindowPoint) => {
+            if (name === null) return context.newCDPSession(page);
+            for (const candidate of context.pages()) {
+              if ((await candidate.evaluate(() => window.name)) === name) {
+                return context.newCDPSession(candidate);
+              }
+            }
+            throw new Error(`No window is named ${name}`);
+          };
+          const [source, target] = await Promise.all([connect(from), connect(to)]);
+          const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", offset: number) =>
+            source.send("Input.dispatchMouseEvent", {
+              type,
+              x: from.x + offset,
+              y: from.y,
+              button: "left",
+              buttons: type === "mouseReleased" ? 0 : 1,
+              clickCount: 1,
+            });
+          const dropped = new Promise<void>((resolve, reject) => {
+            source.once("Input.dragIntercepted", ({ data }) => {
+              const drop = async () => {
+                for (const type of ["dragEnter", "dragOver", "drop"] as const) {
+                  await target.send("Input.dispatchDragEvent", { type, x: to.x, y: to.y, data });
+                }
+              };
+              drop().then(resolve, reject);
+            });
+          });
+          await source.send("Input.setInterceptDrags", { enabled: true });
+          await mouse("mousePressed", 0);
+          await mouse("mouseMoved", 5);
+          await mouse("mouseMoved", 12);
+          await dropped;
+          await source.send("Input.setInterceptDrags", { enabled: false });
+          await mouse("mouseReleased", 12);
+          await Promise.all([source.detach(), target.detach()]);
         },
       },
     },

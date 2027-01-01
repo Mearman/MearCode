@@ -2,6 +2,12 @@ import { beforeEach } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
 
 declare module "vite-plus/test/browser" {
+  /** A point in a window: this page's for null, or the one `window.open` gave the name. */
+  interface WindowPoint {
+    readonly window: string | null;
+    readonly x: number;
+    readonly y: number;
+  }
   interface BrowserCommands {
     /** Defined in vite.config.ts. Moves Playwright's mouse off the page. */
     resetPointer: () => Promise<void>;
@@ -11,6 +17,8 @@ declare module "vite-plus/test/browser" {
     pointerUp: () => Promise<void>;
     /** Defined in vite.config.ts. Turns the wheel where the mouse is. */
     pointerWheel: (deltaY: number) => Promise<void>;
+    /** Defined in vite.config.ts. Drags from a point of one window to a point of another. */
+    dragBetweenWindows: (from: WindowPoint, to: WindowPoint) => Promise<void>;
   }
 }
 
