@@ -260,6 +260,14 @@ const browserTestProject = {
           await mouse("mouseReleased", 12);
           await Promise.all([source.detach(), target.detach()]);
         },
+        // Clicks a point in a named window, then presses keys there ("|" between them).
+        typeInWindow: async ({ context }, name: string, at: { x: number; y: number }, keys: string) => {
+          for (const candidate of context.pages()) {
+            if ((await candidate.evaluate(() => window.name)) !== name) continue;
+            await candidate.mouse.click(at.x, at.y);
+            for (const key of keys.split("|")) await candidate.keyboard.press(key);
+          }
+        },
       },
     },
   },

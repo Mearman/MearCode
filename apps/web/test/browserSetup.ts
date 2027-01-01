@@ -19,6 +19,7 @@ declare module "vite-plus/test/browser" {
     pointerWheel: (deltaY: number) => Promise<void>;
     /** Defined in vite.config.ts. Drags from a point of one window to a point of another. */
     dragBetweenWindows: (from: WindowPoint, to: WindowPoint) => Promise<void>;
+    typeInWindow: (name: string, at: { x: number; y: number }, keys: string) => Promise<void>;
   }
 }
 
