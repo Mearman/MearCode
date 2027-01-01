@@ -66,6 +66,27 @@ acts on the render it started in. A function that a child calls during render, o
 `await`, comes from a module-level factory memoized on its inputs, so its closure keeps only
 those inputs.
 
+## Window panes
+
+[WorkspaceWindow](../../apps/web/src/components/workspace/WorkspaceWindow.tsx) draws a window's chat,
+panel and terminal drawer through the `Workspace` of react-resizable-panels. The window's layout,
+which [`showPageInLayout`](../../packages/client-runtime/src/workspaceLayout.ts) derives from the
+thread's panel and drawer, says which panes there are and which tabs are in them. Mobile draws its
+columns from the same model.
+
+- Content goes into elements the window owns (`WorkspacePane`, `WorkspaceTab`), and the Workspace
+  places those. Key a tab's content by its tab id and keep it under one parent, or a move mounts it
+  again. It unmounts when the panel closes, since the panel draws it.
+- The panes are always there, empty or not. React or the library moving the chat to another place in
+  the page costs Safari its scroll positions, its focus and the pages of its frames.
+- `closest()`, CSS inheritance and `inert` follow the page. React events and contexts follow the
+  component tree, so the Workspace does not hear focus or presses inside a pane.
+- The panel and the drawer size, animate and maximize themselves. The library's own sizes are shares
+  of the window, and its maximized pane is drawn in another part of the page.
+- A hosted browser page is in a fixed layer over its tab, and follows it through
+  `WorkspaceElements.onMoved`. No ResizeObserver reports a pane that only changes place.
+- The library swaps neighbouring panes with a plain DOM move, which loads their frames again.
+
 ## Thread pop-out windows
 
 [ThreadPopoutHost](../../apps/web/src/components/ThreadPopoutHost.tsx) portals a thread into an
