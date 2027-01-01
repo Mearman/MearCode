@@ -1,4 +1,8 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
+
+import type { EnvironmentThreadShell } from "./state/models.ts";
+import { filterSearchableThreads } from "./state/threadSearch.ts";
 
 import {
   type ChatFocus,
@@ -152,4 +156,27 @@ export function nextOpenChat(open: OpenChats, step: 1 | -1): ChatPane | undefine
   const { layout, focus } = open;
   if (layout === undefined || focus === undefined || chatPanes(layout).length < 2) return undefined;
   return nextChatPane(layout, focus.paneId, step);
+}
+
+/**
+ * The chat thread commands act on: the one beside the route's while the user's last touch was in it.
+ * Typing there leaves the route alone, since going there would close the keyboard.
+ */
+export const touchedChatAtom = Atom.make<WorkspaceThread | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("touched-chat"),
+);
+
+/** The threads another pane can show: what search finds on connected machines, less what is open. */
+export function threadsToOpenBeside(
+  threads: ReadonlyArray<EnvironmentThreadShell>,
+  connected: ReadonlyArray<EnvironmentId>,
+  chats: ReadonlyArray<ChatPane>,
+): ReadonlyArray<EnvironmentThreadShell> {
+  const open = new Set(chats.map(({ tab }) => tab?.id));
+  return filterSearchableThreads(threads).filter(
+    ({ environmentId, id }) =>
+      connected.includes(environmentId) &&
+      !open.has(workspaceTabId({ environmentId, threadId: id })),
+  );
 }

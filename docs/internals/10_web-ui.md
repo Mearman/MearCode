@@ -87,6 +87,21 @@ columns from the same model.
   `WorkspaceElements.onMoved`. No ResizeObserver reports a pane that only changes place.
 - The library swaps neighbouring panes with a plain DOM move, which loads their frames again.
 
+A window can have several chats. Each is a full `ChatView` in a pane of its own.
+
+- [`chatPanes.ts`](../../apps/web/src/chatPanes.ts) is how the user arranges them, and changes only the
+  layout. The pane the user is in is set at once and the link follows, so nothing that reads the route
+  may decide which chat a key or a click is for.
+- One chat is focused. It alone has the window's panel, drawer, title bar controls, keys, paste and
+  composer focus. The others run as `BackgroundThreadContext`. Ask `useWorkspaceWindow()?.chat` when a
+  feature assumes one chat in the window.
+- A press counts when it ends. Going to a chat can open or close the panel, which moves what is under
+  the pointer.
+- A chat off screen is unmounted. Its draft and reading position are kept by thread. Panes re-nest when
+  the window is split, and `moveInto` puts scroll positions back after that.
+- A thread's chat is in one place. `useIsChatShown()` says whether a pane has it, as
+  `useThreadPopout()` does for a window.
+
 ## Thread pop-out windows
 
 [ThreadPopoutHost](../../apps/web/src/components/ThreadPopoutHost.tsx) portals a thread into an

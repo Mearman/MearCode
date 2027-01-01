@@ -66,6 +66,10 @@ public final class T3HardwareKeyboardManager {
     add("toggleInspector", "i", [.command, .alternate], "Toggle Inspector")
     add("cycleHost", "h", [.command, .shift], "Next Machine")
     add("arrangeThreads", "o", [.command, .alternate], "Arrange Threads")
+    add("splitPane", "\\", [.command, .shift], "Open Another Chat")
+    add("nextPane", "]", [.command, .alternate], "Next Chat")
+    add("previousPane", "[", [.command, .alternate], "Previous Chat")
+    add("closePane", "w", [.command, .alternate], "Close Chat")
     for index in 1...9 {
       add("thread.jump.\(index)", String(index), .command, "Go to Thread \(index)")
     }

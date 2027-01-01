@@ -21,6 +21,10 @@ export type HardwareKeyboardCommand =
   | "toggleSidebar"
   | "cycleHost"
   | "arrangeThreads"
+  | "splitPane"
+  | "nextPane"
+  | "previousPane"
+  | "closePane"
   // Native key capture reports the jump modifier held alone, and let go.
   | "threadJumpHold"
   | "threadJumpRelease";

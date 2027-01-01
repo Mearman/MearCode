@@ -787,6 +787,24 @@ export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
   Effect.runSync(Queue.offer(subscriber, { kind: "event", sequence, event }));
 }
 
+/** Deletes a thread as another client would: it leaves the list, and its detail says so. */
+export function removeThread(threadId: ThreadId): void {
+  threads = threads.map((thread) =>
+    thread.id === threadId ? { ...thread, deleted: true as const } : thread,
+  );
+  if (shellSubscriber === null) throw new Error("No subscription to the thread list");
+  sequence += 1;
+  Effect.runSync(
+    Queue.offer(shellSubscriber, {
+      kind: "thread.removed",
+      sequence,
+      location: "active",
+      threadId,
+      deleted: true,
+    }),
+  );
+}
+
 /** Answers the oldest unanswered command with the server's rejection. */
 export async function rejectPendingCommand(message: string): Promise<void> {
   const pending = pendingDispatches.shift();

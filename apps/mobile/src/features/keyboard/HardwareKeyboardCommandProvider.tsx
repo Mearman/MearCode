@@ -1,6 +1,8 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { msg, useMessages } from "gt-react-native";
 import { Platform } from "react-native";
+import { useAtomValue } from "@effect/atom-react";
+import { touchedChatAtom } from "@t3tools/client-runtime/open-chats";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
   createContext,
@@ -47,6 +49,9 @@ const EMPTY_COPY_FEEDBACK: GitActionProgress = {
 };
 const COPY_FEEDBACK_DISMISS_MS = 3_000;
 
+/** A thread's chat, without the pages over it such as its files. */
+const isThreadPath = (pathname: string) => /^\/threads\/[^/]+\/[^/]+\/?(?:\?|$)/.test(pathname);
+
 const CommandPaletteContext = createContext<ReactNode>(null);
 
 /** Render inside the workspace so palette actions share its navigation and pane state. */
@@ -62,7 +67,11 @@ export function HardwareKeyboardCommandProvider({
   const messages = useMessages();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
-  const activeThreadRef = useMemo(() => parseActiveThreadPath(pathname), [pathname]);
+  const touchedChat = useAtomValue(touchedChatAtom);
+  const activeThreadRef = useMemo(
+    () => (touchedChat && isThreadPath(pathname) ? touchedChat : parseActiveThreadPath(pathname)),
+    [pathname, touchedChat],
+  );
   // Quiet, so a streaming thread does not rebuild the copy target, `onCommand` and the palette.
   const activeThread = useQuietThreadShell(activeThreadRef);
   const copyTarget = useMemo(
@@ -196,7 +205,7 @@ export function HardwareKeyboardCommandProvider({
         return;
       }
 
-      const thread = parseActiveThreadPath(pathname);
+      const thread = activeThreadRef;
       if (!thread) return;
       if (command === "files" && !/\/files(?:\/|$)/.test(pathname)) {
         navigation.navigate("ThreadFiles", thread);
@@ -211,7 +220,7 @@ export function HardwareKeyboardCommandProvider({
         navigation.navigate("ThreadReview", thread);
       }
     },
-    [messages, copyTarget, navigation, pathname, showCopyFeedback],
+    [activeThreadRef, messages, copyTarget, navigation, pathname, showCopyFeedback],
   );
 
   const palette = useMemo(

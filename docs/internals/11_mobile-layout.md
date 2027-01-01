@@ -8,6 +8,9 @@
 - [`showMobilePage`](../../packages/client-runtime/src/workspaceLayout.ts) decides for both clients
   whether a page's inspector is a column or a sheet. Give a pane the `surface` it shows, so the
   window's layout has it as a tab.
+- [`showOpenChats`](../../packages/client-runtime/src/openChats.ts) keeps the chats a window has open in
+  the same layout web splits. The route names one. A tablet draws another beside it through
+  `ThreadPreviewRoute`, and never moves the route's own view. Thread commands go to the chat touched last.
 - Android mounts Home twice. For Back, accept focus or `usePaneRole() === "sidebar"`.
   Use [selectWorkspaceDetail](../../apps/mobile/src/features/layout/workspace/workspace-detail-selection.ts)
   to replace selection and `StackActions.push` for a Back path. Sidebar transitions also fire for layout changes.

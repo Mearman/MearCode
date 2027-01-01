@@ -169,7 +169,7 @@ const WorkspaceNode = Schema.Union([
   }),
 ]);
 
-const WorkspaceLayout = Schema.Struct({
+export const WorkspaceLayout = Schema.Struct({
   version: Schema.Literal(1),
   root: WorkspaceNode,
   /** Tabsets above the layout, the last one on top. */
