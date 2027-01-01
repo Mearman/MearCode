@@ -7,8 +7,8 @@
 export interface Exception {
   readonly kind: "never-sent" | "known-incompatibility";
   readonly root: string;
-  /** Given the value before encoding. */
-  readonly matches: (value: unknown) => boolean;
+  /** Given the value before encoding, and what is wrong with it. */
+  readonly matches: (value: unknown, problem: string) => boolean;
   readonly reason: string;
 }
 
@@ -16,6 +16,13 @@ const has = (key: string, expected: string) => (value: unknown) =>
   typeof value === "object" &&
   value !== null &&
   (value as Record<string, unknown>)[key] === expected;
+
+/** A message whose one fault is that commands for split panes are left out of its keybindings. */
+const dropsPaneKeybindings = (value: unknown, problem: string) =>
+  /\.keybindings: \d+ entries were written and \d+ read$/.test(problem) &&
+  [...JSON.stringify(value).matchAll(/"command":"([^"]+)","shortcut"/g)].every(([, command]) =>
+    command?.startsWith("pane."),
+  );
 
 export const EXCEPTIONS: ReadonlyArray<Exception> = [
   {
@@ -38,4 +45,11 @@ export const EXCEPTIONS: ReadonlyArray<Exception> = [
     reason:
       "A client of the pinned release that links an unsupported speech model file gets this answer. The link fails either way, but the client shows a generic request failure instead of the reason.",
   },
+  ...["config", "compact config", "config stream"].map((root): Exception => ({
+    kind: "known-incompatibility",
+    root,
+    matches: dropsPaneKeybindings,
+    reason:
+      "A client of the pinned release leaves out keybindings for commands it does not know. It has no split panes, so those shortcuts do nothing there.",
+  })),
 ];

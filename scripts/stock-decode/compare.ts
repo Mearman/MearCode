@@ -22,7 +22,7 @@ export function sweep(
   const used = new Set<Exception>();
   const problems = new Set<string>();
   const report = (value: unknown, problem: string) => {
-    const exception = applicable.find((candidate) => candidate.matches(value));
+    const exception = applicable.find((candidate) => candidate.matches(value, problem));
     if (exception) used.add(exception);
     else problems.add(`${root}: ${problem}\n  for ${JSON.stringify(value)?.slice(0, 600)}`);
   };
