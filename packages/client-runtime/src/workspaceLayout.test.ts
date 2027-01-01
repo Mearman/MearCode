@@ -9,13 +9,14 @@ import {
   chatPanesFit,
   CLOSED_PANE,
   closeChatPane,
+  cornerChatPanes,
   decodeWorkspaceLayout,
   keepChatPane,
   maximizeChatPane,
   maximizedChatPane,
+  moveDivider,
   nextChatPane,
   type PaneEdge,
-  resizeSplit,
   resolveChatFocus,
   type ShownPage,
   showMobilePage,
@@ -452,10 +453,18 @@ describe("chats in split panes", () => {
 
   it("resizes the chats that share a split, stacked ones without the drawer", () => {
     const two = split(alone, "a", "bottom", "b");
-    const resized = resizeSplit(two, "chat-column", { chat: 30, "chat:2": 20 });
+    const resized = moveDivider(two, "chat-column", 0, 0.6);
     expect(sizes(resized)).toMatchObject({ a: { size: 60 }, b: { size: 40 } });
     expect(chatPanesFit(resized, { width: 400, height: 650 })).toBe(true);
     expect(chatPanesFit(resized, { width: 400, height: 640 })).toBe(false);
+  });
+
+  it("names the chats in the upper corners", () => {
+    const layout = split(split(alone, "a", "bottom", "b"), "a", "right", "c");
+    expect(cornerChatPanes(layout)).toEqual({
+      left: paneOf(layout, "a"),
+      right: paneOf(layout, "c"),
+    });
   });
 
   it("has room for one chat in a window of any size", () => {

@@ -9,6 +9,7 @@ import { startHostFreezeToasts } from "./components/HostFreezeToastCoordinator";
 import { startLegacyThreadMigrationToast } from "./components/LegacyThreadMigrationToast";
 import { startPermissionUpdateNotices } from "./components/PermissionUpdateNotice";
 import { startGuideRunNotifications } from "./components/pullRequest/guide/PullRequestGuideRunCoordinator";
+import { installChatPaneCommands } from "./shortcuts/chatPaneCommands";
 import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommands";
 import { useStableCallback } from "./hooks/useStableCallback";
@@ -29,6 +30,7 @@ function AppNotifications({ router }: { readonly router: AppRouter }) {
   useEffect(() => {
     const stop = [
       installChatRouteCommands(router, m),
+      installChatPaneCommands(router),
       installCommandPaletteCommands(router, { messages: m }),
       startBackgroundThreadAnnouncements(appAtomRegistry, router, m),
       startHostFreezeToasts(m),

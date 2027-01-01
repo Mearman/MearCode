@@ -9,6 +9,8 @@ import type { MessageResolver } from "../i18n/messages";
 export type ThreadActionMenuId =
   | "find"
   | "popout"
+  | "split"
+  | `split:${"right" | "bottom"}`
   | "select"
   | "new-thread-on-branch"
   | "turn-into-project"
@@ -112,6 +114,11 @@ export interface ThreadActionMenuState {
   /** Labs pop-out windows are on, or the thread has a window to return from. */
   readonly canPopout?: boolean;
   readonly isPoppedOut?: boolean;
+  /**
+   * How the thread's menu splits the window: the open thread picks another to put beside it, and any
+   * other thread opens beside the open one.
+   */
+  readonly split?: "pick" | "open" | undefined;
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
   /** Sidebar rows only: they are what a selection holds. */
@@ -174,6 +181,9 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "organize",
     "hand-off",
     "popout",
+    "split",
+    "split:right",
+    "split:bottom",
     "select",
     "new-thread-on-branch",
     "project-settings",
@@ -262,6 +272,8 @@ export function buildGroupMenuItems(
 /** Thread actions whose keyboard shortcut runs the same action on the open thread. */
 export const THREAD_ACTION_SHORTCUTS: Partial<Record<ThreadActionMenuId, KeybindingCommand>> = {
   popout: "thread.popout",
+  "split:right": "pane.splitRight",
+  "split:bottom": "pane.splitDown",
   settle: "thread.settle",
   unsettle: "thread.settle",
   pin: "thread.pin",
@@ -280,8 +292,41 @@ function withShortcutDetails(
     if (item.id === "mark-unread" && !canToggleUnread) return item;
     const command = THREAD_ACTION_SHORTCUTS[item.id];
     const label = command ? shortcutLabel(command) : null;
-    return label ? { ...item, detail: label } : item;
+    return {
+      ...item,
+      ...(label ? { detail: label } : {}),
+      ...(item.id === "split" && item.children
+        ? { children: withShortcutDetails(item.children, shortcutLabel, canToggleUnread) }
+        : {}),
+    };
   });
+}
+
+function splitItems(
+  split: ThreadActionMenuState["split"],
+  resolve: MessageResolver,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  if (split === undefined) return [];
+  return [
+    {
+      id: "split",
+      label:
+        split === "pick"
+          ? resolve(msg({ context: "submenu, show another thread beside this one" })`Split`)
+          : resolve(msg("Open in split pane")),
+      icon: "columns-2",
+      children: [
+        {
+          id: "split:right",
+          label: split === "pick" ? resolve(msg("Right…")) : resolve(msg("To the right")),
+        },
+        {
+          id: "split:bottom",
+          label: split === "pick" ? resolve(msg("Down…")) : resolve(msg("Below")),
+        },
+      ],
+    },
+  ];
 }
 
 function snoozeChildren(
@@ -524,6 +569,7 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...splitItems(state.split, resolve).map(({ icon: _icon, ...item }) => item),
       ...submenuOrSingle(
         {
           id: "hand-off",
@@ -588,6 +634,7 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...splitItems(state.split, resolve),
     ...(state.branch
       ? [{ ...newThreadOnBranchItem(state.branch, resolve), icon: "message-square-plus" }]
       : []),

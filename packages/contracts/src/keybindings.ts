@@ -54,6 +54,19 @@ const THREAD_KEYBINDING_COMMANDS = [
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ] as const;
 
+const PANE_KEYBINDING_COMMANDS = [
+  "pane.splitRight",
+  "pane.splitDown",
+  "pane.close",
+  "pane.toggleMaximized",
+  "pane.focusNext",
+  "pane.focusPrevious",
+  "pane.moveLeft",
+  "pane.moveRight",
+  "pane.moveUp",
+  "pane.moveDown",
+] as const;
+
 const MODEL_PICKER_KEYBINDING_COMMANDS = [
   "modelPicker.toggle",
   "modelPicker.previousProvider",
@@ -124,6 +137,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "usage.period.week",
   "usage.period.month",
   "usage.period.quarter",
+  ...PANE_KEYBINDING_COMMANDS,
   ...MODEL_PICKER_KEYBINDING_COMMANDS,
   ...THREAD_KEYBINDING_COMMANDS,
 ] as const;

@@ -221,6 +221,7 @@ import {
   isThreadTriageAction,
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
+import { openChatBeside, readHasChats } from "../chatPanes";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
 import { openThreadInNewWindow, popOutThread } from "../threadPopoutActions";
 import { isThreadWindowModifier, resolveThreadClick } from "../threadClick";
@@ -2423,10 +2424,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         endThreadContextDrag();
         return false;
       }
-      moveThreadContextDragGhost(point, {
-        title: folderMove.thread.title.trim() || gt`Thread`,
-        count: 1,
-      });
+      moveThreadContextDragGhost(
+        point,
+        {
+          title: folderMove.thread.title.trim() || gt`Thread`,
+          count: 1,
+        },
+        false,
+      );
       return true;
     }
     restoreDragScroll();
@@ -3712,6 +3717,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
                 isPoppedOut: wasPoppedOut,
+                split: !readHasChats() || threadKey === routeThreadKey ? undefined : "open",
                 ...(threadKey === routeThreadKey
                   ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
                   : {}),
@@ -3763,6 +3769,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "select":
             toggleThreadSelection(threadKey);
+            return;
+          case "split:right":
+          case "split:bottom":
+            openChatBeside(threadRef, clicked.value === "split:right" ? "right" : "bottom");
             return;
           case "popout":
             if (wasPoppedOut) closeThreadPopout(threadRef);

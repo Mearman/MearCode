@@ -139,7 +139,12 @@ export function focusTerminalOnNavigation(threadRef: ScopedThreadRef, terminalId
 /** Restores composer or terminal focus; explicit terminal navigation takes precedence. */
 export function restoreFocusOnThreadEnter(
   threadRef: ScopedThreadRef,
-  content: { readonly root: HTMLElement; readonly focusComposer: (sideChatId?: string) => void },
+  content: {
+    readonly root: HTMLElement;
+    readonly focusComposer: (sideChatId?: string) => void;
+    /** The user entered by putting focus somewhere in the thread. */
+    readonly keepsFocus?: boolean;
+  },
 ): () => void {
   const threadKey = scopedThreadKey(threadRef);
   const requestedByHandler =
@@ -238,7 +243,7 @@ export function restoreFocusOnThreadEnter(
       focusTerminal(threadRef, previous.terminalId);
     } else content.focusComposer();
   };
-  if (requestedByHandler) remember();
+  if (requestedByHandler || content.keepsFocus === true) remember();
   else restore();
   const reentry = { threadKey, doc: content.root.ownerDocument, restore };
   reentryTargets.add(reentry);

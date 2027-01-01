@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./workspace-layout": "./src/workspaceLayout.ts",
+    "./open-chats": "./src/openChats.ts",
     "./state/agent-outputs": "./src/state/agentOutputs.ts",
     "./thread-message-jump": "./src/threadMessageJump.ts",
     "./send-point": "./src/sendPoint.ts",

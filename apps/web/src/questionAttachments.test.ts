@@ -316,7 +316,7 @@ it.each(["failed send", "stopped question"] as const)(
     // The composer can be a side chat docked beside the thread the route names.
     const parent = { environmentId, threadId: ThreadId.make("parent-thread") };
     const visible = notify.mock.calls.filter(([toast]) =>
-      shouldRenderThreadScopedToast(toast.data, parent),
+      shouldRenderThreadScopedToast(toast.data, [parent]),
     );
     expect(dropped.length === 0 || visible.length > 0).toBe(true);
   },

@@ -27,7 +27,7 @@ export async function openApp(path: string, beforeRender?: (router: AppRouter) =
   style.textContent = `
     [data-workspace-window] { height: 600px }
     [data-workspace] { height: 100% }
-    [data-split] > [data-panel]:has([data-tabset-id="chat"]) { flex-grow: 100 !important }
+    [data-split-id="window"] > [data-panel]:has([data-split-id="chat-column"]) { flex-grow: 100 !important }
   `;
   document.head.append(style);
   // AppRoot brings its own router.

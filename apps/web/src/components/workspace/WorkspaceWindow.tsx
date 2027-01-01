@@ -1,15 +1,25 @@
 import {
+  chatPanes,
+  cornerChatPanes,
+  isChatPaneId,
   isSameWorkspaceLayout,
+  maximizedChatPane,
+  resolveChatFocus,
   showPageInLayout,
   WORKSPACE_PANES,
   type WorkspaceLayout,
   type WorkspaceNode,
   type WorkspaceTabData,
+  workspaceTabId,
+  workspaceTabsets,
+  type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   type ComponentProps,
+  createContext,
   type ReactNode,
+  use,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -29,15 +39,20 @@ import {
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import {
+  publishShownChats,
   readWindowLayout,
+  saveChatFocus,
   saveWindowLayout,
   useWorkspaceLayoutStore,
 } from "~/workspaceLayoutStore";
 import { useShownPage } from "~/workspaceSurfaces";
 
+import { ChatPane, useChatSlots } from "./ChatPane";
+import { ChatDivider } from "./ChatDivider";
+import { useChatsFit } from "./useChatsFit";
 import {
   useWorkspaceWindow,
-  WorkspaceWindowContext,
+  WorkspaceIdContext,
   type WorkspaceWindowValue,
 } from "./workspaceWindowContext";
 import {
@@ -46,18 +61,25 @@ import {
   type WorkspacePaneId,
 } from "./workspaceElements";
 
-const isPaneId = (id: string): id is WorkspacePaneId =>
-  Object.values<string>(WORKSPACE_PANES).includes(id);
+/** Whether the window draws a pane's content itself, whichever tab the pane has selected. */
+const isWindowPaneId = (id: string): boolean =>
+  isChatPaneId(id) || id === WORKSPACE_PANES.panel || id === WORKSPACE_PANES.terminal;
 
 /**
- * The Workspace's copy of a layout. The panel and the drawer draw being closed and maximized
- * themselves, in place. The Workspace would draw a maximized pane in another part of the page.
+ * The Workspace's copy of a layout. Panes draw being closed and maximized themselves, in place. The
+ * Workspace would draw a maximized pane in another part of the page.
  */
 function toWorkspaceModel(layout: WorkspaceLayout): WorkspaceModel<WorkspaceTabData> {
   const expanded = (node: WorkspaceNode): WorkspaceNode =>
     node.type === "split"
       ? { ...node, children: node.children.map(expanded) }
-      : { ...node, collapsible: undefined, collapsed: undefined };
+      : {
+          ...node,
+          collapsible: undefined,
+          collapsed: undefined,
+          // The drawer is as high as it makes itself, and the chats have the rest between them.
+          ...(node.id === WORKSPACE_PANES.terminal ? { size: 0 } : {}),
+        };
   const model = normalizeWorkspaceModel<WorkspaceTabData>({
     ...layout,
     root: expanded(layout.root),
@@ -76,61 +98,146 @@ const CLASS_NAMES = {
   // Empty in the panes every window has, whose content is beside it.
   tabContent: "contents empty:hidden",
 };
+/** For what the Workspace draws, which belongs to no chat. */
+const WorkspaceElementsContext = createContext<WorkspaceElements | null>(null);
 const renderNothing = () => null;
+const renderDivider = (orientation: "horizontal" | "vertical") => (
+  <ChatDivider orientation={orientation} />
+);
 const renderPaneAnchor = ({ id }: { readonly id: string }) =>
-  isPaneId(id) ? <PaneAnchor paneId={id} /> : null;
+  isWindowPaneId(id) ? <PaneAnchor paneId={id} /> : null;
 const renderTabPlace = () => <TabPlace />;
 const renderTabDragShield = () => <TabDragShield />;
+
+/** A chat as the window draws it. */
+export interface WindowChat {
+  readonly threadRef: WorkspaceThread;
+  readonly paneId: string;
+  readonly focused: boolean;
+  /** There are other chats in the window. */
+  readonly split: boolean;
+}
 
 /**
  * Draws one window's panes through a Workspace: where each goes comes from the window's layout, and
  * what is in them from `children`, which draw into them with `WorkspacePane` and `WorkspaceTab`.
+ * With a function as `children`, the window can show several chats, and draws each with it.
  */
 export function WorkspaceWindow({
   windowId,
   threadRef,
+  onGoToChat,
   canArrange = false,
   workspaceRef,
   children,
 }: {
   /** Names the window's saved layout. Give a window with another id another key. */
   readonly windowId: string;
+  /** The chat the window's link names. */
   readonly threadRef: ScopedThreadRef;
+  /** Hears which chat the user went to, for the link to follow. */
+  readonly onGoToChat?: (thread: WorkspaceThread, options: { readonly opened: boolean }) => void;
   /** Lets the user drag tabs into other panes and resize the panes. */
   readonly canArrange?: boolean;
   /** Gets the Workspace's handle, which moves tabs, while it is mounted. */
   readonly workspaceRef?: (handle: WorkspaceImperativeHandle<WorkspaceTabData> | null) => void;
-  readonly children: ReactNode;
+  readonly children: ReactNode | ((chat: WindowChat) => ReactNode);
 }) {
   const view = useOwnerWindow();
   const [elements] = useState(() => createWorkspaceElements(view.document));
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [restored] = useState(() => readWindowLayout(windowId));
   const last = useWorkspaceLayoutStore((state) => state.layouts[windowId]) ?? restored;
-  const layout = showPageInLayout(last, useShownPage(threadRef));
+  const lastFocus = useWorkspaceLayoutStore((state) => state.focus[windowId]);
+  const focus = resolveChatFocus(last, lastFocus, threadRef);
+  const layout = showPageInLayout(last, useShownPage(focus.thread), focus.paneId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves the layout this window shows, which the next one to open with this id starts from. After the paint: a render here would hold up opening a thread
   useEffect(() => saveWindowLayout(windowId, layout), [layout, windowId]);
 
+  const { paneId: focusedPaneId } = focus;
+  const linkFollows = workspaceTabId(focus.thread) !== workspaceTabId(threadRef);
+  const leaving = linkFollows ? lastFocus?.leaving : undefined;
+  const goToChat = useStableCallback(() => {
+    if (linkFollows) onGoToChat?.(focus.thread, { opened: lastFocus?.opened === true });
+  });
+  const focusedTabId = workspaceTabId(focus.thread);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers the pane the user is in, and has the window's link follow them there
+  useEffect(() => {
+    saveChatFocus(windowId, { paneId: focusedPaneId, leaving });
+    goToChat();
+  }, [
+    windowId,
+    focusedPaneId,
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Another chat in the same pane is a place of its own.
+    focusedTabId,
+    leaving,
+    goToChat,
+  ]);
+
+  const chats = chatPanes(layout);
+  const slots = useChatSlots(chats);
+  const fit = useChatsFit(root, layout);
+  const split = chats.length > 1;
+  const solo = !split
+    ? undefined
+    : maximizedChatPane(layout) !== undefined
+      ? ("maximized" as const)
+      : fit
+        ? undefined
+        : ("narrow" as const);
+  const shownTabIds = chats.flatMap(({ id, tab }) =>
+    tab !== undefined && (solo === undefined || id === focusedPaneId) ? [tab.id] : [],
+  );
+  const shownChats = shownTabIds.join(" ");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells toasts, notifications and panels which chats are on screen for as long as they are
+  useEffect(() => publishShownChats(windowId, shownChats.split(" ")), [shownChats, windowId]);
+  const corners = cornerChatPanes(layout);
+  const panelOpen = workspaceTabsets(layout).some(
+    ({ id, collapsed }) => id === WORKSPACE_PANES.panel && !collapsed,
+  );
+
   return (
-    <WorkspaceWindowContext value={{ windowId, elements, root }}>
-      <div
-        ref={setRoot}
-        className={ROW_CLASS_NAME}
-        data-workspace-window
-        data-workspace-maximized-pane={layout.maximizedTabsetId}
-      >
-        <ElementPlace element={elements.titlebar} />
-        <WorkspacePanes
-          windowId={windowId}
-          elements={elements}
-          layout={layout}
-          canArrange={canArrange}
-          workspaceRef={workspaceRef}
-        />
-        <ElementPlace element={elements.parking} />
-        {children}
-      </div>
-    </WorkspaceWindowContext>
+    <div
+      ref={setRoot}
+      className={ROW_CLASS_NAME}
+      data-workspace-window
+      data-workspace-maximized-pane={
+        layout.maximizedTabsetId === WORKSPACE_PANES.panel ? WORKSPACE_PANES.panel : undefined
+      }
+    >
+      <ElementPlace element={elements.titlebar} />
+      <WorkspacePanes
+        windowId={windowId}
+        elements={elements}
+        layout={layout}
+        soloPaneId={solo === undefined ? undefined : focusedPaneId}
+        canArrange={canArrange}
+        workspaceRef={workspaceRef}
+      />
+      <ElementPlace element={elements.parking} />
+      {slots.map(({ key, paneId, tab }) => {
+        const focused = paneId === focusedPaneId;
+        const chat = { threadRef: tab?.data ?? focus.thread, paneId, focused, split };
+        return (
+          <ChatPane
+            key={key}
+            windowId={windowId}
+            elements={elements}
+            root={root}
+            paneId={paneId}
+            focused={focused}
+            split={split}
+            solo={solo}
+            atLeftCorner={solo === undefined ? paneId === corners.left : focused}
+            atRightCorner={solo === undefined ? paneId === corners.right : focused}
+            besidePanel={panelOpen}
+            covered={layout.maximizedTabsetId === WORKSPACE_PANES.panel}
+          >
+            {typeof children === "function" ? children(chat) : children}
+          </ChatPane>
+        );
+      })}
+    </div>
   );
 }
 
@@ -138,12 +245,15 @@ function WorkspacePanes({
   windowId,
   elements,
   layout,
+  soloPaneId,
   canArrange,
   workspaceRef,
 }: {
   readonly windowId: string;
   readonly elements: WorkspaceElements;
   readonly layout: WorkspaceLayout;
+  /** The one chat on screen of several. */
+  readonly soloPaneId: string | undefined;
   readonly canArrange: boolean;
   readonly workspaceRef:
     | ((handle: WorkspaceImperativeHandle<WorkspaceTabData> | null) => void)
@@ -151,6 +261,7 @@ function WorkspacePanes({
 }) {
   const [initialModel] = useState(() => toWorkspaceModel(layout));
   const [arrangement, setArrangement] = useState(0);
+  const workspaceElement = useRef<HTMLDivElement | null>(null);
   const handleRef = useRef<WorkspaceImperativeHandle<WorkspaceTabData> | null>(null);
   const appliedLayout = useRef(layout);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a Workspace keeps its own model and takes a new one only through its handle
@@ -177,24 +288,51 @@ function WorkspacePanes({
       elements,
     ],
   );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- hides the panes of the other chats on the library's own elements, which a selector could only find by searching every chat's content
+  useLayoutEffect(() => {
+    const panels = workspaceElement.current?.querySelectorAll("[data-panel]") ?? [];
+    for (const panel of panels) {
+      const paneIds = Array.from(
+        panel.querySelectorAll("[data-tabset-id]"),
+        (tabset) => tabset.getAttribute("data-tabset-id") ?? "",
+      ).filter(isChatPaneId);
+      const isSolo = soloPaneId !== undefined && paneIds.includes(soloPaneId);
+      panel.toggleAttribute("data-solo-chat", isSolo);
+      panel.toggleAttribute(
+        "data-hidden-chats",
+        soloPaneId !== undefined && paneIds.length > 0 && !isSolo,
+      );
+    }
+    elements.moved();
+  }, [
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The Workspace has made new panels each time this changes.
+    arrangement,
+    elements,
+    soloPaneId,
+  ]);
   const setHandle = (handle: WorkspaceImperativeHandle<WorkspaceTabData> | null) => {
     handleRef.current = handle;
     workspaceRef?.(handle);
   };
   return (
-    <Workspace
-      className="min-h-0 min-w-0 flex-1"
-      classNames={CLASS_NAMES}
-      defaultModel={initialModel}
-      disabled={!canArrange}
-      onModelChanged={onModelChanged}
-      renderDragPreview={renderTabDragShield}
-      renderSeparator={renderNothing}
-      renderTab={renderNothing}
-      renderTabContent={renderTabPlace}
-      renderTabsetToolbar={renderPaneAnchor}
-      workspaceRef={setHandle}
-    />
+    <WorkspaceIdContext value={windowId}>
+      <WorkspaceElementsContext value={elements}>
+        <Workspace
+          className="min-h-0 min-w-0 flex-1"
+          classNames={CLASS_NAMES}
+          defaultModel={initialModel}
+          disabled={!canArrange}
+          elementRef={workspaceElement}
+          onModelChanged={onModelChanged}
+          renderDragPreview={renderTabDragShield}
+          renderSeparator={renderDivider}
+          renderTab={renderNothing}
+          renderTabContent={renderTabPlace}
+          renderTabsetToolbar={renderPaneAnchor}
+          workspaceRef={setHandle}
+        />
+      </WorkspaceElementsContext>
+    </WorkspaceIdContext>
   );
 }
 
@@ -214,8 +352,8 @@ function ElementPlace({ element }: { readonly element: HTMLElement }) {
  * Puts a pane's content where its tabset shows tabs. It is there whichever tab is selected, so the
  * chat stays where it is when another thread opens, and the panel when another of its tabs does.
  */
-function PaneAnchor({ paneId }: { readonly paneId: WorkspacePaneId }) {
-  const elements = useWorkspaceWindow()?.elements;
+function PaneAnchor({ paneId }: { readonly paneId: string }) {
+  const elements = use(WorkspaceElementsContext);
   return (
     <div
       ref={(anchor) => {
@@ -230,10 +368,10 @@ function PaneAnchor({ paneId }: { readonly paneId: WorkspacePaneId }) {
 
 /** Where a tab draws when it has left the panel's own pane. */
 function TabPlace() {
-  const elements = useWorkspaceWindow()?.elements;
+  const elements = use(WorkspaceElementsContext);
   const tabId = useParentTab()?.id;
   const tabsetId = useParentTabset()?.id;
-  if (tabId === undefined || tabsetId === undefined || isPaneId(tabsetId)) return null;
+  if (tabId === undefined || tabsetId === undefined || isWindowPaneId(tabsetId)) return null;
   return (
     <div
       className="flex min-h-0 min-w-0 flex-1 flex-col"
@@ -265,13 +403,20 @@ export function WorkspacePane({
   window,
   ...props
 }: ComponentProps<"div"> & {
-  readonly paneId: WorkspacePaneId | "titlebar";
+  readonly paneId: WorkspacePaneId | "chat" | "titlebar";
   readonly window: WorkspaceWindowValue | null;
 }) {
   const content = <div {...props} />;
   if (window === null) return content;
-  const { elements } = window;
-  return createPortal(content, paneId === "titlebar" ? elements.titlebar : elements.pane(paneId));
+  const { elements, chat } = window;
+  return createPortal(
+    content,
+    paneId === "chat"
+      ? chat.element
+      : paneId === "titlebar"
+        ? elements.titlebar
+        : elements.pane(paneId),
+  );
 }
 
 /** What a chat draws: in its window's panes, or without a window in a row of its own. */

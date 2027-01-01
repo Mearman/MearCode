@@ -35,6 +35,8 @@ import { titleRegenerationToast } from "../components/threadTitleRegenerationToa
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
+import { isChatShown, openChatBeside, readHasChats } from "../chatPanes";
+import { openCommandPalette } from "../commandPaletteBus";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -188,6 +190,9 @@ export function useThreadActionMenu(input: {
         // With Labs off, an open window still offers its way back.
         canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
         isPoppedOut: wasPoppedOut,
+        // A pop-out is pinned to its thread, and its menu has nothing to split.
+        split:
+          wasPoppedOut || !readHasChats() ? undefined : isChatShown(threadRef) ? "pick" : "open",
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
         branch: thread.branch ?? null,
@@ -270,6 +275,13 @@ export function useThreadActionMenu(input: {
         case "find":
           onFind?.(threadRef);
           return;
+        case "split:right":
+        case "split:bottom": {
+          const edge = action === "split:right" ? "right" : "bottom";
+          if (isChatShown(threadRef)) openCommandPalette({ open: "beside", edge });
+          else openChatBeside(threadRef, edge);
+          return;
+        }
         case "popout":
           if (!wasPoppedOut) {
             popOutThread(threadRef, m);

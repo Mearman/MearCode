@@ -55,6 +55,7 @@ import {
   buildThreadRouteParams,
   resolveThreadRouteTarget,
 } from "../threadRoutes";
+import { CHAT_PANE_COMMANDS } from "../shortcuts/chatPaneCommands";
 import { toastManager } from "./ui/toast";
 import { readIssueListPreferences } from "./issue/issueListPreferences";
 import { readPullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
@@ -67,6 +68,7 @@ declare module "@tanstack/react-router" {
 }
 
 const PREVIEW_FORWARDED_COMMANDS = [
+  ...CHAT_PANE_COMMANDS,
   "workspace.focusNext",
   "workspace.focusPrevious",
   "sidebar.toggle",

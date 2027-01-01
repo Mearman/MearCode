@@ -12,6 +12,7 @@ function ThreadProbe(props: { threadId: string }) {
   useFocusComposerOnThreadOpen(
     scopeThreadRef(EnvironmentId.make("rename"), ThreadId.make(props.threadId)),
     root,
+    root,
     true,
     false,
     () => composerRef.current?.focus(),

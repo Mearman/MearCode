@@ -1161,14 +1161,26 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     overflow: visible !important;
   }
   /* Where nothing is split off, the panel is as wide and the terminal drawer as high as it makes
-     itself. The chat has the rest. */
+     itself. The chats have the rest, and share it as the layout says. */
   [data-split-id="window"] > [data-panel]:has(> div > [data-tabset-id="panel"]),
   [data-split-id="chat-column"] > [data-panel]:has(> div > [data-tabset-id="terminal"]) {
     flex: none !important;
   }
-  [data-split-id="window"] > [data-panel]:has(> div > [data-split-id="chat-column"]),
-  [data-split-id="chat-column"] > [data-panel]:has(> div > [data-tabset-id="chat"]) {
+  [data-split-id="window"] > [data-panel]:has(> div > [data-split-id="chat-column"]) {
     flex-grow: 1 !important;
+  }
+  /* The one chat on screen of several has all their room. */
+  [data-split] > [data-hidden-chats] {
+    display: none !important;
+  }
+  [data-split] > [data-solo-chat] {
+    flex-grow: 1 !important;
+  }
+  /* A line is between two chats. The panel and the drawer have edges of their own. */
+  [data-split-id="window"] > [data-chat-divider],
+  [data-split]:has(> [data-hidden-chats]) > [data-chat-divider],
+  [data-chat-divider]:has(+ [data-panel] > div > [data-tabset-id="terminal"]) {
+    display: none;
   }
   [data-workspace-maximized-pane="panel"]
     [data-split-id="window"]

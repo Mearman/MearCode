@@ -62,6 +62,14 @@ type WhenToken =
 
 export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+b", command: "sidebar.toggle" },
+  // A terminal takes Ctrl+\\ to quit a program.
+  { key: "mod+\\", command: "pane.splitRight", when: "!terminalFocus" },
+  { key: "mod+shift+\\", command: "pane.splitDown", when: "!terminalFocus" },
+  { key: "mod+alt+\\", command: "pane.toggleMaximized", when: "!terminalFocus" },
+  { key: "mod+alt+]", command: "pane.focusNext", when: "!terminalFocus" },
+  { key: "mod+alt+[", command: "pane.focusPrevious", when: "!terminalFocus" },
+  // Browsers close windows with it.
+  { key: "mod+alt+w", command: "pane.close", when: "!terminalFocus && isDesktop" },
   { key: "f6", command: "workspace.focusNext" },
   { key: "shift+f6", command: "workspace.focusPrevious" },
   // Some browsers keep plain F6 for their own toolbars; mod+F6 reaches the page in all of them.

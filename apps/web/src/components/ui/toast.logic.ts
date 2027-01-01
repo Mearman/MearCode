@@ -107,13 +107,14 @@ export function shouldRenderThreadScopedToast(
         threadId?: ThreadId | null;
       }
     | undefined,
-  activeThreadRef: ScopedThreadRef | null,
+  /** The threads whose chats are on screen. */
+  shownThreads: ReadonlyArray<Pick<ScopedThreadRef, "environmentId" | "threadId">>,
 ): boolean {
-  if (data?.threadRef) {
-    return (
-      activeThreadRef !== null &&
-      data.threadRef.environmentId === activeThreadRef.environmentId &&
-      data.threadRef.threadId === activeThreadRef.threadId
+  const threadRef = data?.threadRef;
+  if (threadRef) {
+    return shownThreads.some(
+      (shown) =>
+        shown.environmentId === threadRef.environmentId && shown.threadId === threadRef.threadId,
     );
   }
 
@@ -122,5 +123,5 @@ export function shouldRenderThreadScopedToast(
     return true;
   }
 
-  return activeThreadRef?.threadId === toastThreadId;
+  return shownThreads.some((shown) => shown.threadId === toastThreadId);
 }

@@ -12,6 +12,7 @@ import type { TerminalContextSelection } from "../../lib/terminalContext";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import { useThreadRefs } from "../../state/entities";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { useShownChats } from "../../chatPanes";
 import { useThreadPopoutStore } from "../../threadPopoutStore";
 import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
@@ -44,11 +45,13 @@ interface ChatTerminalDrawersProps {
 /**
  * Keeps terminal drawers mounted for recently open threads, so switching back to one finds its
  * sessions as they were. A terminal has one view: a thread in its own window is mounted there
- * only, so the main window drops its drawer and a pop-out keeps no drawer but its own.
+ * only, so the main window drops its drawer and a pop-out keeps no drawer but its own. The window's
+ * one drawer shows the focused chat's, and every chat on screen keeps its own mounted there.
  */
 export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
   const { activeThreadKey } = props;
   const workspaceWindow = useWorkspaceWindow();
+  const focused = workspaceWindow?.chat.focused !== false;
   const openTerminalThreadKeys = useTerminalUiStateStore(
     useShallow((state) =>
       Object.entries(state.terminalUiStateByThreadKey).flatMap(
@@ -68,12 +71,16 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
   const activeTerminalDrawerPresence = usePanelPresence(
     Boolean(activeThreadKey && props.activeTerminalOpen),
     true,
-    panelAnimationsActive,
+    panelAnimationsActive && focused,
     activeThreadKey,
     panelAnimationDurationMs,
   );
   const [mountedTerminalThreadKeys, setMountedTerminalThreadKeys] = useState<string[]>([]);
   const inMainWindow = useOwnerWindow() === window;
+  // Another pane's chat mounts its own.
+  const chatsElsewhere = useShownChats()
+    .map(scopedThreadKey)
+    .filter((key) => key !== activeThreadKey);
   const poppedOutThreadKeys = useThreadPopoutStore(
     useShallow((state) => state.popouts.map((popout) => popout.key)),
   );
@@ -82,7 +89,9 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
     const existingThreadKeys = new Set<string>([...serverThreadKeys, ...draftThreadKeys]);
     return openTerminalThreadKeys.filter(
       (nextThreadKey) =>
-        existingThreadKeys.has(nextThreadKey) && !poppedOutThreadKeys.includes(nextThreadKey),
+        existingThreadKeys.has(nextThreadKey) &&
+        !poppedOutThreadKeys.includes(nextThreadKey) &&
+        !chatsElsewhere.includes(nextThreadKey),
     );
   })();
   const reconciledMountedTerminalThreadKeys = reconcileMountedTerminalThreadIds({
@@ -111,7 +120,7 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
         key={mountedThreadKey}
         threadRef={mountedThreadRef}
         threadId={mountedThreadRef.threadId}
-        active={mountedThreadKey === activeThreadKey}
+        active={focused && mountedThreadKey === activeThreadKey}
         composerHeight={mountedThreadKey === activeThreadKey ? props.composerHeight : 0}
         launchContext={mountedThreadKey === activeThreadKey ? props.launchContext : null}
         onTerminalOpenChange={props.onTerminalOpenChange}
@@ -129,7 +138,7 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
     <WorkspacePane
       paneId="terminal"
       window={workspaceWindow}
-      className="flex min-w-0 flex-1 flex-col"
+      className={focused ? "flex min-w-0 flex-1 flex-col" : "hidden"}
       inert={props.inert}
     >
       {drawers}

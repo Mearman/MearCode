@@ -7,6 +7,25 @@ export interface WorkspaceWindowValue {
   readonly elements: WorkspaceElements;
   /** The row all panes share. Null until the window mounts. */
   readonly root: HTMLElement | null;
+  /** The chat this is drawn for. */
+  readonly chat: WorkspaceChatValue;
+}
+
+export interface WorkspaceChatValue {
+  readonly paneId: string;
+  /** Where the chat draws. */
+  readonly element: HTMLElement;
+  /** The user is in this chat: the window's link, panel, drawer and keys are its own. */
+  readonly focused: boolean;
+  /** There are other chats in the window. */
+  readonly split: boolean;
+  /** It is the only chat on screen though there are others, and how that came about. */
+  readonly solo: "maximized" | "narrow" | undefined;
+  /** It is at the window's upper left, beside or under what the window draws there. */
+  readonly atLeftCorner: boolean;
+  readonly atRightCorner: boolean;
+  /** The panel is open beside the chats. */
+  readonly besidePanel: boolean;
 }
 
 // Apart from WorkspaceWindow, whose library only a chat needs, so the app's first chunk can read it.
@@ -14,3 +33,9 @@ export const WorkspaceWindowContext = createContext<WorkspaceWindowValue | null>
 
 /** The window this is drawn in, or null on a page that has no panes. */
 export const useWorkspaceWindow = () => use(WorkspaceWindowContext);
+
+/** Whether this is drawn in a chat that is on screen beside the one the user is in. */
+export const useIsUnfocusedChat = () => use(WorkspaceWindowContext)?.chat.focused === false;
+
+/** The window of what the Workspace draws between chats, which belongs to none of them. */
+export const WorkspaceIdContext = createContext<string | null>(null);

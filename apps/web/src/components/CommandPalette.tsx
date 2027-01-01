@@ -307,6 +307,8 @@ import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
 import { useComposerHandleContext } from "../composerHandleContext";
+import { runBesideChat } from "../chatPanes";
+import { chatPaneItems } from "./CommandPaletteChatPaneItems";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { projectHasReadyProvider } from "@t3tools/client-runtime/state/new-thread-project";
 import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
@@ -345,6 +347,7 @@ function openIntentView(
         groups: [{ value: "themes", label: resolve(msg("Change theme")), items: [] }],
       };
     case "search":
+    case "beside":
     case "change-workspace-folder":
     case undefined:
       return null;
@@ -465,6 +468,9 @@ function OpenCommandPaletteDialog(props: {
     return { query: "", linkedThreadSearch: null };
   });
   const linkedThreadSearch = initialSearch.linkedThreadSearch;
+  const [besideEdge] = useState(() =>
+    props.openIntent?.kind === "beside" ? props.openIntent.edge : null,
+  );
   // Rows were captured when the palette opened; drop any hidden since then.
   const hiddenKeys = useHiddenThreadKeys();
   const linkedEnvironmentId = linkedThreadSearch?.linkedThreads?.environmentId ?? null;
@@ -2170,7 +2176,16 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
+  actionItems.push(...chatPaneItems(gt));
+  // Only what ends in a thread can fill a new pane.
+  const offeredActionItems =
+    besideEdge === null
+      ? actionItems
+      : actionItems.filter(({ value }) => value.startsWith("action:new-thread"));
+  const rootGroups = buildRootGroups(
+    { actionItems: offeredActionItems, recentThreadItems },
+    messages,
+  );
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
   const activeGroups =
@@ -2213,12 +2228,12 @@ function OpenCommandPaletteDialog(props: {
         ? {
             allOptions: {
               rootGroups,
-              nestedItems: buildNestedSearchItems(actionItems, deferredQuery),
+              nestedItems: buildNestedSearchItems(offeredActionItems, deferredQuery),
             },
           }
         : {}),
       projectSearchItems: projectSearchItems,
-      settingsSearchItems,
+      settingsSearchItems: besideEdge === null ? settingsSearchItems : [],
       threadSearchItems:
         isLinkedThreadSearch && linkedThreadSearch?.linkedThreads
           ? buildLinkedThreadActionItems(
@@ -3103,8 +3118,12 @@ function OpenCommandPaletteDialog(props: {
       ? gt`Choose a workspace folder`
       : newProjectFlow !== null
         ? gt`Project name`
-        : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
-          getCommandPaletteInputPlaceholder(paletteMode, messages));
+        : besideEdge !== null && currentView === null
+          ? besideEdge === "bottom"
+            ? gt`Open a thread below…`
+            : gt`Open a thread to the right…`
+          : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
+            getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
   const handleSubmenuEscape = useStableCallback((): boolean => {
     if (!isSubmenu) return false;
@@ -3413,7 +3432,8 @@ function OpenCommandPaletteDialog(props: {
       setOpen(false);
     }
 
-    void item.run().catch((error: unknown) => {
+    const running = besideEdge === null ? item.run() : runBesideChat(besideEdge, item.run);
+    void running.catch((error: unknown) => {
       toastManager.add(
         stackedThreadToast({
           type: "error",

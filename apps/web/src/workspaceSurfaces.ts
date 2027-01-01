@@ -1,4 +1,5 @@
 import {
+  isChatPaneId,
   type ShownPage,
   WORKSPACE_PANES,
   type WorkspaceSurface,
@@ -186,7 +187,8 @@ interface PlacedPanelTabs {
 }
 
 const NOTHING_MOVED: ReadonlyArray<RightPanelSurface> = [];
-const HOME_PANES: ReadonlyArray<string> = Object.values(WORKSPACE_PANES);
+const isHomePane = (id: string): boolean =>
+  isChatPaneId(id) || id === WORKSPACE_PANES.panel || id === WORKSPACE_PANES.terminal;
 
 /** Splits a thread's panel tabs into those the panel shows and those its window moved elsewhere. */
 export function usePlacedPanelTabs(
@@ -201,7 +203,7 @@ export function usePlacedPanelTabs(
       const layout = windowId === undefined ? undefined : state.layouts[windowId];
       if (layout === undefined) return [];
       const tabsets = workspaceTabsets(layout);
-      const others = tabsets.filter(({ id }) => !HOME_PANES.includes(id));
+      const others = tabsets.filter(({ id }) => !isHomePane(id));
       const home = tabsets.find(({ id }) => id === WORKSPACE_PANES.panel);
       return home === undefined || others.length === 0 ? [] : [home, ...others];
     }),

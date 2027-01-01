@@ -304,7 +304,8 @@ import {
 import { useDeadlinePassed, useNowAfter, useNowAfterDeadlines } from "../hooks/useDeadline";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
 import { WorkspacePane, WorkspaceParts } from "./workspace/WorkspaceWindow";
-import { useWorkspaceWindow } from "./workspace/workspaceWindowContext";
+import { ChatPaneControls } from "./workspace/ChatPaneControls";
+import { useIsUnfocusedChat, useWorkspaceWindow } from "./workspace/workspaceWindowContext";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
@@ -884,8 +885,12 @@ export default function ChatView(props: ChatViewProps) {
   const popoutCitation = useThreadPopoutStore((state) =>
     popoutCitationKey === null ? undefined : state.citations[popoutCitationKey],
   );
+  // The link is the focused chat's, also while it names a quote in a side chat of another one.
+  const isUnfocusedChat = useIsUnfocusedChat();
   const routeCitation =
-    routeCitationHref === null ? null : assistantCitationFromLocation(routeCitationHref);
+    routeCitationHref === null || isUnfocusedChat
+      ? null
+      : assistantCitationFromLocation(routeCitationHref);
   const locationCitation =
     popoutCitationKey !== null ? (popoutCitation?.citation ?? null) : routeCitation;
   const citationActivation =
@@ -1017,6 +1022,12 @@ export default function ChatView(props: ChatViewProps) {
   const workspaceWindow = useWorkspaceWindow();
   // An embedded chat draws in place, inside one of its parent window's panes.
   const panes = embedded ? null : workspaceWindow;
+  const chatPane = panes?.chat ?? null;
+  // On screen beside the chat the user is in, which has the window's keys, panel, drawer and link.
+  const unfocused = chatPane?.focused === false;
+  // At a split window's upper corners the chats make room for what the window draws there.
+  const atLeftCorner = chatPane?.atLeftCorner !== false;
+  const atRightCorner = chatPane?.atRightCorner !== false;
   const workspaceLayoutElement = panes?.root ?? null;
   const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
@@ -1384,13 +1395,13 @@ export default function ChatView(props: ChatViewProps) {
   );
   const canReuseTerminal = activeThreadKnownSessionsRaw !== null;
   const previewPanelOpen = activeRightPanelSurface?.kind === "preview" && browserAvailable;
-  const rightPanelOpen = rightPanelState.isOpen;
+  const rightPanelOpen = rightPanelState.isOpen && !unfocused;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   const rightPanelPresence = usePanelPresence(
     rightPanelOpen && activeThreadRef !== null,
     rightPanelState,
-    panelAnimationsActive,
+    panelAnimationsActive && !unfocused,
     activeThreadKey,
     panelAnimationDurationMs,
   );
@@ -2324,8 +2335,9 @@ export default function ChatView(props: ChatViewProps) {
   const onInterruptStable = useStableCallback(onInterrupt);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window listener for the desktop snapshot event that focuses the composer
   useEffect(
-    () => (embedded ? undefined : subscribeSnapShotComposerFocus(view, focusComposerStable)),
-    [embedded, view, focusComposerStable],
+    () =>
+      embedded || unfocused ? undefined : subscribeSnapShotComposerFocus(view, focusComposerStable),
+    [embedded, unfocused, view, focusComposerStable],
   );
   const insertArtifactTemplate = (template: CodexArtifactTemplate) => {
     const composer = composerRef.current;
@@ -2687,7 +2699,8 @@ export default function ChatView(props: ChatViewProps) {
   useFocusComposerOnThreadOpen(
     activeThreadRef,
     workspaceLayoutElement,
-    !embedded,
+    chatPane?.element ?? null,
+    !embedded && !unfocused,
     terminalUiState.terminalOpen,
     isCoarsePointer ? ignoreComposerFocus : restoreComposerFocus,
   );
@@ -2696,6 +2709,7 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(() => {
     if (
       embedded ||
+      unfocused ||
       !activeThread?.id ||
       terminalUiState.terminalOpen ||
       isMobileViewport ||
@@ -2744,6 +2758,7 @@ export default function ChatView(props: ChatViewProps) {
     isCoarsePointer,
     isMobileViewport,
     terminalUiState.terminalOpen,
+    unfocused,
     view,
   ]);
 
@@ -3612,7 +3627,7 @@ export default function ChatView(props: ChatViewProps) {
     copyActiveThreadReferenceStable,
   ]);
 
-  usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
+  usePasteToFocusComposer(embedded || unfocused ? null : activeThreadId, composerRef);
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
@@ -4360,11 +4375,18 @@ export default function ChatView(props: ChatViewProps) {
                 ? cn(
                     "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
                     reserveTitleBarControlInset &&
+                      atRightCorner &&
                       !inlineRightPanelOwnsTitleBar &&
                       "wco:pr-(--workspace-native-controls-inset)",
                   )
                 : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center pl-(--workspace-gutter-start) pr-(--workspace-gutter-end)",
-              COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+              atLeftCorner && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+              chatPane?.split && "@container/split-chat-header",
+              // The chat the user is in has a line over its title, and the others step back.
+              chatPane?.split &&
+                (unfocused
+                  ? "[&_[aria-current=page]]:text-muted-foreground"
+                  : "before:absolute before:inset-x-0 before:top-0 before:h-0.5 before:bg-primary"),
             )}
           >
             {isElectron && rightPanelControlsAtRoot ? (
@@ -4373,9 +4395,15 @@ export default function ChatView(props: ChatViewProps) {
                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
               />
             ) : null}
-            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+            {!unfocused && !rightPanelControlsAtRoot && !rightPanelControlsInPanel
+              ? panelLayoutControls
+              : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
-            {activeThreadRef ? <AgentOutputs thread={activeThreadRef} /> : null}
+            {activeThreadRef ? (
+              <div className="contents @max-md/split-chat-header:hidden">
+                <AgentOutputs thread={activeThreadRef} />
+              </div>
+            ) : null}
             <ChatHeader
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
@@ -4394,7 +4422,14 @@ export default function ChatView(props: ChatViewProps) {
               originRef={originThreadRef}
               ancestors={headerAncestors}
               onOpenAncestor={openAncestorStable}
-              rightPanelOpen={inlineRightPanelOwnsTitleBar}
+              controlsRoom={
+                inlineRightPanelOwnsTitleBar
+                  ? "panel"
+                  : atRightCorner && !(unfocused && chatPane?.besidePanel)
+                    ? "window"
+                    : "none"
+              }
+              paneControls={chatPane?.split ? <ChatPaneControls /> : undefined}
               // A pop-out is pinned to its thread, so its project is a label there.
               {...(poppedOut ? {} : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}
               {...(activeDraftLogicalProjectKey
@@ -5184,7 +5219,7 @@ export default function ChatView(props: ChatViewProps) {
         worktreePath={activeThread?.worktreePath ?? null}
         onConfirm={onConfirmRevertStable}
       />
-      {embedded ? null : <LinkPullRequestDialogHost />}
+      {embedded || unfocused ? null : <LinkPullRequestDialogHost />}
       {/* A side chat's files open over its parent. A workflow step's thread has no parent chat. */}
       {!activeThreadRef ||
       (parentPanel && scopedThreadKey(parentPanel.hostRef) !== activeThreadKey) ? null : (
