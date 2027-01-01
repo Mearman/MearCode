@@ -20,6 +20,7 @@ const physical = (p) => (process.platform === "win32" ? screen.dipToScreenPoint(
 function onScreen(win, point) { const b = win.getContentBounds(); return physical({ x: b.x + point.x, y: b.y + point.y }); }
 async function open(origin, name, tabs, x, y) {
   const win = new BrowserWindow({ x, y, width: 420, height: 320, title: name, webPreferences: { webviewTag: true, backgroundThrottling: false } });
+  win.setAlwaysOnTop(true); // The runner's own windows can cover a drop target.
   win.webContents.setWindowOpenHandler(() => ({ action: "allow" }));
   win.webContents.on("console-message", (e) => console.log(`[${name}] ${e.message}`));
   await win.loadURL(`${origin}/index.html?window=${name}&tabs=${tabs.join(",")}`);
@@ -38,16 +39,20 @@ app.whenReady().then(async () => {
   const attempt = async (name, run) => { try { await run(); } catch (e) { record(name, false, String(e)); } };
   const js = (win, code) => win.webContents.executeJavaScript(code);
 
-  await attempt("webview survives a split in one window", async () => {
-    const win = await open(origin, "split", ["web", "stay"], 40, 60);
-    const guest = await until(() => webContents.getAllWebContents().find((c) => c.getType() === "webview" && !c.isLoading()), "guest");
-    await guest.executeJavaScript("window.marker = 42"); const before = guest.id;
-    await js(win, `spike.split("web"); null`); await sleep(1500);
-    const after = webContents.getAllWebContents().filter((c) => c.getType() === "webview");
-    const marker = after.length === 1 ? await after[0].executeJavaScript("window.marker ?? null") : null;
-    record("webview survives a split in one window", after.length === 1 && after[0].id === before && marker === 42, { before, after: after.map((c) => c.id), marker });
-    win.destroy();
-  });
+  // A webview inside the moved element, then one in a fixed layer that the slot only positions, as the app's browser does.
+  for (const [label, page, survives] of [["webview inside a tab is recreated by a split", "split", false], ["webview in a fixed layer survives a split", "layer", true]]) {
+    await attempt(label, async () => {
+      const win = await open(origin, page, ["web", "stay"], 40, 60);
+      const guest = await until(() => webContents.getAllWebContents().find((c) => c.getType() === "webview" && !c.isLoading()), "guest");
+      await guest.executeJavaScript("window.marker = 42"); const before = guest.id;
+      await js(win, `spike.split("web"); null`); await sleep(1500);
+      const after = webContents.getAllWebContents().filter((c) => c.getType() === "webview");
+      const marker = after.length === 1 ? await after[0].executeJavaScript("window.marker ?? null") : null;
+      const split = await js(win, `document.querySelectorAll("[data-tab-panels]").length`);
+      record(label, split === 2 && (after.length === 1 && after[0].id === before && marker === 42) === survives, { before, after: after.map((c) => c.id), marker, split });
+      win.destroy();
+    });
+  }
 
   let main, extras = {};
   await attempt("pop-outs open", async () => {
@@ -55,6 +60,7 @@ app.whenReady().then(async () => {
     main.webContents.on("did-create-window", (w, { frameName }) => { extras[frameName.split(":")[1]] = w; });
     await js(main, `spike.popOut("extra", ["b"], 520, 60); spike.popOut("third", ["c"], 40, 430); null`);
     await until(() => extras.extra && extras.third, "pop-outs");
+    for (const w of Object.values(extras)) w.setAlwaysOnTop(true);
     extras.extra.setPosition(520, 60); extras.third.setPosition(40, 430); await sleep(800);
     await js(main, `spike.touch("a"); null`);
     record("pop-outs open", true);

@@ -9,5 +9,6 @@ print("may post events: \(CGPreflightPostEventAccess())")
 post(.mouseMoved, from); usleep(200_000); post(.leftMouseDown, from); usleep(200_000)
 for i in 1...25 { let t = Double(i) / 25; post(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)); usleep(40_000) }
 for i in 1...3 { post(.leftMouseDragged, CGPoint(x: to.x + Double(i), y: to.y)); usleep(150_000) }
+let shot = Process(); shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); shot.arguments = ["-x", "shot-\(Int(Date().timeIntervalSince1970)).png"]; try? shot.run(); usleep(600_000)
 post(.leftMouseUp, CGPoint(x: to.x + 3, y: to.y)); usleep(100_000)
 print("pointer ended at \(CGEvent(source: nil)!.location)")

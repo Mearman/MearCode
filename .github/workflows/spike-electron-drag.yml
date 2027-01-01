@@ -31,3 +31,10 @@ jobs:
         run: swiftc drag.swift -o drag && npx electron .
       - if: runner.os == 'Windows'
         run: npx electron .
+      - if: always() && runner.os != 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shots-${{ runner.os }}
+          path: spike-electron/*.png
+          if-no-files-found: ignore
+          retention-days: 3

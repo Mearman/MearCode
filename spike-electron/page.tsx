@@ -6,6 +6,11 @@ import { Workspace } from "react-resizable-panels";
 // One realm draws into several windows (the pop-outs), or each full window runs this page alone.
 const params = new URLSearchParams(location.search);
 const name = params.get("window") ?? "main";
+if (name === "layer") {
+  const layer = document.body.appendChild(document.createElement("div"));
+  layer.style.cssText = "position:fixed;left:0;top:200px;z-index:9";
+  layer.innerHTML = `<webview src="${location.origin}/guest.html" style="width:200px;height:80px"></webview>`;
+}
 const startTabs = (params.get("tabs") ?? "").split(",").filter(Boolean);
 const tab = (id: string) => ({ id, title: id, data: { id } });
 const single = (id: string, ids: string[]) => ({
@@ -41,7 +46,7 @@ function Body({ id }: { id: string }) {
   useEffect(() => { log.mounts.push(id); return () => void log.unmounts.push(id); }, [id]);
   return <div data-body={id} data-mount={mountId}>
     <button onClick={() => setClicks((n) => n + 1)}>{clicks}</button><input />
-    {id === "web" && <webview src={`${location.origin}/guest.html`} style={{ width: 200, height: 100 }} />}
+    {id === "web" && name === "split" && <webview src={`${location.origin}/guest.html`} style={{ width: 200, height: 100 }} />}
   </div>;
 }
 function ids(model: any): string[] {
