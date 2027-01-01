@@ -190,6 +190,7 @@ async function openWindow(windowId = mainWorkspaceWindowId(), children: ReactNod
   });
   const resources = stack.move();
   return {
+    container,
     canvas,
     webview,
     async [Symbol.asyncDispose]() {
@@ -311,6 +312,22 @@ it("keeps the panel closed for a tab in another pane, and closes it with its las
   expect(panesOf(threadRef).flatMap(({ surfaces }) => surfaces.map(({ id }) => id))).toEqual([
     TERMINAL.id,
   ]);
+});
+
+it("folds panes into the panel in a small window, and back once they fit without it", async () => {
+  await using app = await openWindow();
+  await move(BROWSER, toEdge("right"));
+  await move(TERMINAL, toEdge("left"));
+  const isOpen = () => useRightPanelStore.getState().byThreadKey["machine:panes"]!.isOpen;
+  const panes = () =>
+    panesOf(threadRef).flatMap(({ paneId, surfaces }) => (surfaces.length > 0 ? [paneId] : []));
+  const beside = panes();
+  expect([beside.length, isOpen()]).toEqual([2, false]);
+  app.container.style.width = "700px";
+  await vi.waitFor(() => expect([panes(), isOpen()]).toEqual([["panel"], true]));
+  // The panes need more than the panel leaves them here.
+  app.container.style.width = "1000px";
+  await vi.waitFor(() => expect([panes(), isOpen()]).toEqual([beside, false]));
 });
 
 it("keeps showing a tab in the drawer when a terminal opens there before the window saved its layout", async () => {

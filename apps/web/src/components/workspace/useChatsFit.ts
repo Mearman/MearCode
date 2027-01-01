@@ -3,13 +3,14 @@ import {
   chatPanesFit,
   WORKSPACE_PANES,
   type WorkspaceLayout,
+  type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
 import { collapseTabPanes } from "@t3tools/client-runtime/workspace-tabs";
 import { useLayoutEffect, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
-import { saveChatsRoom } from "~/threadTabs";
+import { leavesPanelClosed, saveChatsRoom, threadRefOf } from "~/threadTabs";
 
 /**
  * What the window has room for: every pane, or only the chats, with the other panes' tabs in the
@@ -21,6 +22,7 @@ export function useChatsFit(
   windowId: string,
   root: HTMLElement | null,
   layout: WorkspaceLayout,
+  thread: WorkspaceThread,
 ): PanesFit {
   const [fit, setFit] = useState<PanesFit>("all");
   const measure = useStableCallback(() => {
@@ -36,7 +38,10 @@ export function useChatsFit(
     const panelWidth = panel?.getBoundingClientRect().width ?? 0;
     saveChatsRoom(windowId, { ...room, panelWidth, drawerHeight });
     setFit(
-      chatPanesFit(layout, room)
+      chatPanesFit(layout, {
+        ...room,
+        width: width + (leavesPanelClosed(windowId, layout, threadRefOf(thread)) ? panelWidth : 0),
+      })
         ? "all"
         : chatPanesFit(collapseTabPanes(layout), room)
           ? "chats"

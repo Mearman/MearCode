@@ -5,7 +5,14 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vite-plus/test"
 
 import { type RightPanelSurface, useRightPanelStore } from "./rightPanelStore";
 import { useTerminalUiStateStore } from "./terminalUiStateStore";
-import { enterPane, moveTabs, panesOf, reopenInPlace, saveChatsRoom } from "./threadTabs";
+import {
+  enterPane,
+  followRoom,
+  moveTabs,
+  panesOf,
+  reopenInPlace,
+  saveChatsRoom,
+} from "./threadTabs";
 import {
   mainWorkspaceWindowId,
   saveWindowLayout,
@@ -118,6 +125,24 @@ it("splits a pane only where every pane stays usable, with the room that an empt
   panel().closeSurfaces(ref, ["files"]);
   moveTabs(ref, [DIFF], { to: "pane", paneId: "panel" });
   expect(moveTabs(ref, [DIFF], { to: "edge", paneId: "chat", edge: "right" })).toBe(true);
+});
+
+it("shows the tabs of its panes in the panel while the window has no room, and puts them back", () => {
+  const follow = (hasRoom: boolean) =>
+    followRoom(mainWorkspaceWindowId(), ref, { hasRoom, opensPanel: true });
+  const isOpen = () => panel().byThreadKey["machine:tabs"]?.isOpen;
+  panel().open(ref, "diff");
+  moveTabs(ref, [DIFF], { to: "edge", paneId: "chat", edge: "right" });
+  expect(isOpen()).toBe(false);
+  follow(false);
+  expect([shape(), isOpen()]).toEqual([["panel: *diff"], true]);
+  expect(moveTabs(ref, [DIFF], { to: "edge", paneId: "chat", edge: "right" })).toBe(false);
+  panel().close(ref);
+  follow(false);
+  expect(isOpen()).toBe(false);
+  panel().show(ref);
+  follow(true);
+  expect([shape(), isOpen()]).toEqual([["tabs:2: *diff"], false]);
 });
 
 it("keeps a split apart from a later terminal that takes the name of its first one", () => {
