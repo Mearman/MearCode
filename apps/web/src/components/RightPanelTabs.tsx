@@ -207,8 +207,11 @@ export interface RightPanelTabsProps {
 interface TabStripPane {
   readonly threadRef: ScopedThreadRef;
   readonly paneId: string;
-  /** The window draws its own controls over these corners of the pane. */
-  readonly corners?: { readonly left: boolean; readonly right: boolean };
+  /**
+   * For a pane among the chats, whether it is at the window's top, where the title bar is, and at
+   * the corners the window draws its own controls over.
+   */
+  readonly corners?: { readonly left: boolean; readonly right: boolean; readonly top: boolean };
 }
 
 export interface PullRequestTabStatus {
@@ -1367,10 +1370,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const ownsDesktopTitleBar =
-    isElectron &&
-    (props.mode === "inline" ||
-      props.pane?.corners?.left === true ||
-      props.pane?.corners?.right === true);
+    isElectron && (props.mode === "inline" || props.pane?.corners?.top === true);
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
   const tabListRef = useRef<HTMLDivElement>(null);
@@ -1798,7 +1798,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const inDrawer = props.pane?.paneId === WORKSPACE_PANES.terminal;
   const corners = props.pane?.corners;
   // A pane that is not at the top of the window has no title bar to line up with.
-  const isLow = inDrawer || (corners !== undefined && !corners.left && !corners.right);
+  const isLow = inDrawer || corners?.top === false;
   const tabs = (
     <div
       className={cn(

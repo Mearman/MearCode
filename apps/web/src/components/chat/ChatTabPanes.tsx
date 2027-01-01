@@ -60,10 +60,7 @@ export type ChatTabStripProps = Omit<
   | "pane"
 > & { readonly threadRef: ScopedThreadRef };
 
-interface PaneCorners {
-  readonly left: boolean;
-  readonly right: boolean;
-}
+type PaneCorners = NonNullable<NonNullable<RightPanelTabsProps["pane"]>["corners"]>;
 
 /** The tabs of one pane. Closing others and moving among them stays in the pane. */
 export function PaneTabStrip({
@@ -127,6 +124,7 @@ export function ChatTabPanes({
         corners={{
           left: corners.left === pane.paneId,
           right: corners.right === pane.paneId && !besidePanel,
+          top: corners.top.includes(pane.paneId),
         }}
       />
     </WorkspaceTabPane>

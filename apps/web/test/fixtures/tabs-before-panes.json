@@ -1,0 +1,202 @@
+{
+  "t3code:right-panel-state:v2": {
+    "state": {
+      "byThreadKey": {
+        "machine:panes": {
+          "isOpen": true,
+          "activeSurfaceId": "diff",
+          "surfaces": [
+            {
+              "id": "diff",
+              "kind": "diff"
+            },
+            {
+              "id": "file:src/index.ts",
+              "kind": "file",
+              "relativePath": "src/index.ts",
+              "revealLine": 12,
+              "revealRequestId": 1
+            },
+            {
+              "id": "terminal:term-4",
+              "kind": "terminal",
+              "resourceId": "term-4",
+              "terminalIds": ["term-4"],
+              "activeTerminalId": "term-4"
+            }
+          ],
+          "maximized": true
+        },
+        "machine:beta": {
+          "isOpen": false,
+          "activeSurfaceId": "files",
+          "surfaces": [
+            {
+              "id": "files",
+              "kind": "files"
+            }
+          ]
+        }
+      },
+      "threadPanelVisibilityByThreadKey": {},
+      "terminalObservationsByThreadKey": {}
+    },
+    "version": 17
+  },
+  "t3code:workspace-layouts:v1": {
+    "state": {
+      "windows": {
+        "WINDOW": {
+          "layout": {
+            "version": 1,
+            "root": {
+              "type": "split",
+              "id": "window",
+              "orientation": "horizontal",
+              "children": [
+                {
+                  "type": "split",
+                  "id": "chat-column",
+                  "orientation": "vertical",
+                  "children": [
+                    {
+                      "type": "tabset",
+                      "id": "chat",
+                      "tabs": [
+                        {
+                          "id": "chat:machine:panes",
+                          "data": {
+                            "environmentId": "machine",
+                            "threadId": "panes"
+                          }
+                        }
+                      ],
+                      "keepWhenEmpty": true,
+                      "selectedId": "chat:machine:panes"
+                    },
+                    {
+                      "type": "tabset",
+                      "id": "terminal",
+                      "tabs": [
+                        {
+                          "id": "terminal:machine:panes:term-1",
+                          "data": {
+                            "environmentId": "machine",
+                            "threadId": "panes",
+                            "surface": {
+                              "kind": "terminal",
+                              "terminalId": "term-1"
+                            }
+                          }
+                        },
+                        {
+                          "id": "terminal:machine:panes:term-2",
+                          "data": {
+                            "environmentId": "machine",
+                            "threadId": "panes",
+                            "surface": {
+                              "kind": "terminal",
+                              "terminalId": "term-2"
+                            }
+                          }
+                        },
+                        {
+                          "id": "terminal:machine:panes:term-3",
+                          "data": {
+                            "environmentId": "machine",
+                            "threadId": "panes",
+                            "surface": {
+                              "kind": "terminal",
+                              "terminalId": "term-3"
+                            }
+                          }
+                        }
+                      ],
+                      "keepWhenEmpty": true,
+                      "collapsible": true,
+                      "selectedId": "terminal:machine:panes:term-2"
+                    }
+                  ]
+                },
+                {
+                  "type": "tabset",
+                  "id": "panel",
+                  "tabs": [
+                    {
+                      "id": "diff:machine:panes",
+                      "data": {
+                        "environmentId": "machine",
+                        "threadId": "panes",
+                        "surface": {
+                          "kind": "diff"
+                        }
+                      }
+                    },
+                    {
+                      "id": "file:machine:panes:src%2Findex.ts",
+                      "data": {
+                        "environmentId": "machine",
+                        "threadId": "panes",
+                        "surface": {
+                          "kind": "file",
+                          "relativePath": "src/index.ts"
+                        }
+                      }
+                    },
+                    {
+                      "id": "terminal:machine:panes:term-4",
+                      "data": {
+                        "environmentId": "machine",
+                        "threadId": "panes",
+                        "surface": {
+                          "kind": "terminal",
+                          "terminalId": "term-4"
+                        }
+                      }
+                    }
+                  ],
+                  "keepWhenEmpty": true,
+                  "collapsible": true,
+                  "selectedId": "diff:machine:panes"
+                }
+              ]
+            },
+            "maximizedTabsetId": "panel"
+          },
+          "savedAt": 1798792768274
+        }
+      }
+    },
+    "version": 1
+  },
+  "t3code:terminal-state:v1": {
+    "state": {
+      "terminalUiStateByThreadKey": {
+        "machine:panes": {
+          "terminalOpen": true,
+          "terminalHeight": 333,
+          "terminalIds": ["term-1", "term-2", "term-3"],
+          "activeTerminalId": "term-2",
+          "terminalGroups": [
+            {
+              "id": "group-term-1",
+              "terminalIds": ["term-1", "term-2"]
+            },
+            {
+              "id": "group-term-3",
+              "terminalIds": ["term-3"]
+            }
+          ],
+          "activeTerminalGroupId": "group-term-1"
+        }
+      },
+      "serverObservationsByThreadKey": {
+        "machine:panes": {
+          "ids": ["term-1", "term-2", "term-3"],
+          "snapshotId": "m"
+        }
+      }
+    },
+    "version": 4
+  }
+}
