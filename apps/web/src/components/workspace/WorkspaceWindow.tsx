@@ -152,9 +152,12 @@ export function WorkspaceWindow({
   const shownThreads = useStableCallback(() => [focus.thread, ...beside]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves the layout this window shows, which the next one to open with this id starts from. After the paint: a render here would hold up opening a thread
   useEffect(() => {
+    // Tabs can have moved or opened since this was drawn, and then the window draws that next.
+    const { layouts } = useWorkspaceLayoutStore.getState();
+    if ((layouts[windowId] ?? restored) !== last) return;
     saveWindowLayout(windowId, layout);
     for (const thread of shownThreads()) recordTabPlaces(threadRefOf(thread));
-  }, [layout, shownThreads, windowId]);
+  }, [last, layout, restored, shownThreads, windowId]);
 
   const { paneId: focusedPaneId } = focus;
   const linkFollows = workspaceTabId(focus.thread) !== workspaceTabId(threadRef);
@@ -176,7 +179,7 @@ export function WorkspaceWindow({
     goToChat,
   ]);
 
-  const fit = useChatsFit(root, layout);
+  const fit = useChatsFit(windowId, root, layout);
   // The panel lies over the chats in a narrow window, where no pane can be beside them.
   const isSheet = useRightPanelSheetLayout();
   const hasRoomForTabPanes = !isSheet && fit === "all";

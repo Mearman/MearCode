@@ -93,7 +93,7 @@ import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestA
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import { closeChat, goToNextChat, openChatBeside, toggleChatMaximized } from "~/chatPanes";
 import { useTerminalUiStateStore } from "~/terminalUiStateStore";
-import { enterPane, panesOf } from "~/threadTabs";
+import { enterPane } from "~/threadTabs";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
