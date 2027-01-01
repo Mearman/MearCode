@@ -5,6 +5,9 @@
 - Feature screens never branch on width or platform. Keep selection in the [stack](../../apps/mobile/src/Stack.tsx).
   Declare `<Inspector>` and call `showInspector()`. The shell chooses sheet or column.
   iPadOS 18–25 shares JS columns with Android.
+- [`showMobilePage`](../../packages/client-runtime/src/workspaceLayout.ts) decides for both clients
+  whether a page's inspector is a column or a sheet. Give a pane the `surface` it shows, so the
+  window's layout has it as a tab.
 - Android mounts Home twice. For Back, accept focus or `usePaneRole() === "sidebar"`.
   Use [selectWorkspaceDetail](../../apps/mobile/src/features/layout/workspace/workspace-detail-selection.ts)
   to replace selection and `StackActions.push` for a Back path. Sidebar transitions also fire for layout changes.

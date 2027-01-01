@@ -1,5 +1,5 @@
 import {
-  type ShownThread,
+  type ShownPage,
   WORKSPACE_PANES,
   type WorkspaceSurface,
   workspaceTabId,
@@ -108,7 +108,7 @@ export const panelTabId = (
 ): string => workspaceTabId({ environmentId, threadId, surface: workspaceSurface(surface) });
 
 /** What a thread has open beside and below its chat, as the window's layout takes it. */
-export function useShownThread(threadRef: ScopedThreadRef): ShownThread {
+export function useShownPage(threadRef: ScopedThreadRef): ShownPage {
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, threadRef),
   );
@@ -117,8 +117,7 @@ export function useShownThread(threadRef: ScopedThreadRef): ShownThread {
   );
   const selected = panel.surfaces.find(({ id }) => id === panel.activeSurfaceId);
   return {
-    environmentId: threadRef.environmentId,
-    threadId: threadRef.threadId,
+    thread: { environmentId: threadRef.environmentId, threadId: threadRef.threadId },
     panel: {
       surfaces: panel.surfaces.map(workspaceSurface),
       selected: selected && workspaceSurface(selected),

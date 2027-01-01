@@ -156,6 +156,7 @@ export function ThreadFileScreen() {
               {
                 key: "files",
                 title: m(msg({ context: "screen title, workspace files" })`Files`),
+                surface: { kind: "files" },
                 render: () => (
                   <ThreadFilesInspectorPane
                     environmentId={threadRef.environmentId}

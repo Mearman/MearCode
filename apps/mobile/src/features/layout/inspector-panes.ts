@@ -1,8 +1,11 @@
+import type { WorkspaceSurface } from "@t3tools/client-runtime/workspace-layout";
 import { useEffect, useState, type ReactNode } from "react";
 
 export interface InspectorPane {
   readonly key: string;
   readonly render: () => ReactNode;
+  /** What the pane shows, when that is a part of a thread that a tab can show. */
+  readonly surface?: WorkspaceSurface | undefined;
   /** Opening one of these panes soon mounts the others too, so switching between them is instant. */
   readonly prewarm?: boolean;
 }

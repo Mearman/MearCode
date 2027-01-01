@@ -494,6 +494,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
             {
               key: "changes",
               title: m(msg("Changed files")),
+              surface: { kind: "diff" },
               render: () => (
                 <ChangedFilesInspectorPane
                   files={data.files}

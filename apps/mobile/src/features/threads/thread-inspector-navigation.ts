@@ -1,6 +1,9 @@
 import { StackActions, useNavigation, type NavigationState } from "@react-navigation/native";
 import { createContext, use } from "react";
 
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkspaceSurface } from "@t3tools/client-runtime/workspace-layout";
+
 import { resolveMobileSideThreadPresentation } from "@t3tools/client-runtime/side-thread";
 
 import { useWorkspacePaneState } from "../layout/AdaptiveWorkspaceLayout";
@@ -23,6 +26,23 @@ export type ThreadInspectorTarget = {
   /** The environment's localhost page a "localPreview" shows. */
   readonly url?: string;
 };
+
+/** The tab that shows what an inspector target does, or undefined where no tab can. */
+export function threadInspectorSurface(
+  target: ThreadInspectorTarget,
+): WorkspaceSurface | undefined {
+  const threadId = ThreadId.make(target.threadId);
+  if (target.type === "thread") return { kind: "thread", threadId };
+  if (target.type !== "linkedThread" || target.linked === undefined) return undefined;
+  return {
+    kind: "linked-thread",
+    viaEnvironmentId: EnvironmentId.make(target.linked.viaEnvironmentId),
+    environmentId: EnvironmentId.make(target.environmentId),
+    threadId,
+    label: target.linked.label,
+    title: target.linked.title ?? null,
+  };
+}
 
 export const ThreadInspectorNavigationContext = createContext<
   ((target: ThreadInspectorTarget) => void) | null

@@ -1,6 +1,6 @@
 import {
   isSameWorkspaceLayout,
-  showThreadInLayout,
+  showPageInLayout,
   WORKSPACE_PANES,
   type WorkspaceLayout,
   type WorkspaceNode,
@@ -34,7 +34,7 @@ import {
   saveWindowLayout,
   useWorkspaceLayoutStore,
 } from "~/workspaceLayoutStore";
-import { useShownThread } from "~/workspaceSurfaces";
+import { useShownPage } from "~/workspaceSurfaces";
 
 import {
   createWorkspaceElements,
@@ -114,7 +114,7 @@ export function WorkspaceWindow({
   const [root, setRoot] = useState<HTMLElement | null>(null);
   const [restored] = useState(() => readWindowLayout(windowId));
   const last = useWorkspaceLayoutStore((state) => state.layouts[windowId]) ?? restored;
-  const layout = showThreadInLayout(last, useShownThread(threadRef));
+  const layout = showPageInLayout(last, useShownPage(threadRef));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- saves the layout this window shows, which the next one to open with this id starts from
   useLayoutEffect(() => saveWindowLayout(windowId, layout), [layout, windowId]);
 

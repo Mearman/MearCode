@@ -280,7 +280,7 @@ function tabsetsOf(node: WorkspaceNode): ReadonlyArray<WorkspaceTabset> {
   return node.type === "tabset" ? [node] : node.children.flatMap(tabsetsOf);
 }
 
-/** The panes every window has: a thread's chat, its panel and its terminal drawer. */
+/** The panes every window has: a page, which is a thread's chat, its panel and its terminal drawer. */
 export const WORKSPACE_PANES = { chat: "chat", panel: "panel", terminal: "terminal" } as const;
 
 /** What a thread has open in its panel or terminal drawer. */
@@ -294,9 +294,9 @@ export interface ShownPane {
   readonly maximized?: boolean;
 }
 
-export interface ShownThread {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
+export interface ShownPage {
+  /** Undefined on a page that is not a thread's, which has no tabs. */
+  readonly thread: Pick<WorkspaceTabData, "environmentId" | "threadId"> | undefined;
   readonly panel: ShownPane;
   readonly terminal: ShownPane;
 }
@@ -304,17 +304,16 @@ export interface ShownThread {
 /** A pane that is closed and has no tabs. */
 export const CLOSED_PANE: ShownPane = { surfaces: [], selected: undefined, open: false };
 
-const sidePane = (id: string): WorkspaceTabset => ({
+// A pane without tabs stays, so that opening it never moves the chat to another place in the tree.
+const homePane = (id: string): WorkspaceTabset => ({
   type: "tabset",
   id,
   tabs: [],
-  // A pane without tabs stays, so that opening it never moves the chat to another place in the tree.
   keepWhenEmpty: true,
-  collapsible: true,
 });
 
 /** The chat above the terminal drawer, and the panel beside both. */
-const ONE_THREAD_LAYOUT: WorkspaceLayout = {
+const ONE_PAGE_LAYOUT: WorkspaceLayout = {
   version: 1,
   root: {
     type: "split",
@@ -326,11 +325,11 @@ const ONE_THREAD_LAYOUT: WorkspaceLayout = {
         id: "chat-column",
         orientation: "vertical",
         children: [
-          { type: "tabset", id: WORKSPACE_PANES.chat, tabs: [] },
-          sidePane(WORKSPACE_PANES.terminal),
+          homePane(WORKSPACE_PANES.chat),
+          { ...homePane(WORKSPACE_PANES.terminal), collapsible: true },
         ],
       },
-      sidePane(WORKSPACE_PANES.panel),
+      { ...homePane(WORKSPACE_PANES.panel), collapsible: true },
     ],
   },
 };
@@ -343,18 +342,20 @@ export function workspaceTabsets(
 }
 
 /**
- * The layout of a window that shows one thread, with what the thread has open now. `layout` is the
+ * The layout of a window that shows one page, with what the page has open now. `layout` is the
  * window's last layout: a tab that was moved to another pane stays there, and tabs of other threads
  * leave. A closed panel or drawer is a collapsed pane that keeps its tabs. Returns `layout` itself
  * when nothing changed.
  */
-export function showThreadInLayout(
+export function showPageInLayout(
   layout: WorkspaceLayout | undefined,
-  { environmentId, threadId, panel, terminal }: ShownThread,
+  { thread, panel, terminal }: ShownPage,
 ): WorkspaceLayout {
   const open = new Map<string, WorkspaceTab>();
   const tabsFor = (surfaces: ReadonlyArray<WorkspaceSurface | undefined>) =>
     surfaces.flatMap((surface) => {
+      if (thread === undefined) return [];
+      const { environmentId, threadId } = thread;
       const data: WorkspaceTabData = {
         environmentId,
         threadId,
@@ -375,7 +376,7 @@ export function showThreadInLayout(
   const isComplete =
     layout !== undefined &&
     [...panes.keys()].every((id) => tabsetsOf(layout.root).some((tabset) => tabset.id === id));
-  const base = isComplete ? layout : ONE_THREAD_LAYOUT;
+  const base = isComplete ? layout : ONE_PAGE_LAYOUT;
   const movedIds = new Set(
     workspaceTabsets(base).flatMap(({ id, tabs }) =>
       panes.has(id) ? [] : tabs.map((tab) => tab.id),
@@ -389,7 +390,7 @@ export function showThreadInLayout(
       pane?.tabs.filter(({ id }) => !movedIds.has(id)) ??
       tabset.tabs.flatMap(({ id }) => open.get(id) ?? []);
     const selected = pane?.shown?.selected;
-    const selectedId = selected && workspaceTabId({ environmentId, threadId, surface: selected });
+    const selectedId = thread && selected && workspaceTabId({ ...thread, surface: selected });
     return {
       ...tabset,
       tabs,
@@ -412,6 +413,46 @@ export function showThreadInLayout(
           : base.maximizedTabsetId,
   });
   return layout !== undefined && isSameWorkspaceLayout(next, layout) ? layout : next;
+}
+
+/** The window width from which a mobile client has room for a panel beside the page. */
+export const PANEL_COLUMN_MIN_WINDOW_WIDTH = 820;
+
+/** The panel of a page in a mobile client. */
+export interface MobilePanel {
+  /** What it shows, if that can be a tab. */
+  readonly surface: WorkspaceSurface | undefined;
+  /** Whether it is open where it has room beside the page, which holds from page to page. */
+  readonly openBeside: boolean;
+  /** Whether it was opened over this page, where it has no room beside it. */
+  readonly openOver: boolean;
+}
+
+/**
+ * The layout of a mobile window, and where its panel draws: as a column beside the page where there
+ * is room, else as a sheet over it. Undefined while the panel is closed or the page has none.
+ */
+export function showMobilePage({
+  thread,
+  panel,
+  panelHasRoom,
+}: {
+  readonly thread: ShownPage["thread"];
+  readonly panel: MobilePanel | undefined;
+  readonly panelHasRoom: boolean;
+}): { readonly layout: WorkspaceLayout; readonly panelPlace: "column" | "sheet" | undefined } {
+  const layout = showPageInLayout(undefined, {
+    thread,
+    panel: {
+      surfaces: panel?.surface === undefined ? [] : [panel.surface],
+      selected: panel?.surface,
+      open: panel !== undefined && (panelHasRoom ? panel.openBeside : panel.openOver),
+    },
+    terminal: CLOSED_PANE,
+  });
+  const pane = workspaceTabsets(layout).find(({ id }) => id === WORKSPACE_PANES.panel);
+  const isOpen = pane !== undefined && !pane.collapsed;
+  return { layout, panelPlace: isOpen ? (panelHasRoom ? "column" : "sheet") : undefined };
 }
 
 /** An absent field and one set to undefined are the same layout, and are saved as the same JSON. */
