@@ -764,6 +764,10 @@ export default defineConfig({
         rules: { "t3code/no-ambiguous-detail-navigation": "error" },
       },
       {
+        files: ["apps/mobile-nitro/src/**"],
+        rules: { "t3code/no-collapsed-nitro-scroll-view": "error" },
+      },
+      {
         // Raw ResizeObserver state commits miss the paint; observeResize flushes derived layout together.
         files: ["apps/web/src/**"],
         excludeFiles: [
