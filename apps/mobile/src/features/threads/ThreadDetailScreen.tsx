@@ -305,6 +305,8 @@ export interface ThreadDetailScreenProps {
   readonly selectedThread: EnvironmentThreadShell;
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
+  /** The chats of this one's pane as tabs, on a tablet where the pane has several. */
+  readonly chatTabs?: React.ReactNode;
   readonly sideChats?: ReadonlyArray<EnvironmentThreadShell>;
   readonly onCloseSideChats?: (() => void) | undefined;
   readonly onCloseBackground?: (() => void) | undefined;
@@ -2202,6 +2204,7 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       canOperateThread={props.canOperateThread}
                     />
+                    {props.chatTabs}
                     {props.sideChats?.length ? (
                       <ThreadSideChatsRow
                         sideChats={props.sideChats}

@@ -510,6 +510,8 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
         ["review", gt`Review changes`, ["diff", "git", "pull request", "merge request"]],
         ["copyThreadReference", gt`Copy PR link or thread`, ["mr", "reference", "clipboard"]],
         ["splitPane", gt`Open another chat…`, ["split", "pane", "side by side", "beside"]],
+        ["openTab", gt`Open in new tab…`, ["tab", "open", "new", "chat", "thread"]],
+        ["reopenChat", gt`Reopen closed chat`, ["tab", "reopen", "closed", "undo", "chat"]],
         ["nextPane", gt`Go to next chat`, ["split", "pane", "switch", "open chats"]],
         ["closePane", gt`Close this chat`, ["split", "pane", "unsplit"]],
         ["nextPanel", gt`Go to next panel`, ["panel", "tab", "switch", "open panels"]],

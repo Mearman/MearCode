@@ -3,23 +3,31 @@ import { HeaderHeightContext } from "@react-navigation/elements";
 import { useNavigation, useNavigationState, useRoute } from "@react-navigation/native";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
-  closeOpenChat,
+  canReopenOpenChatTab,
+  type ChatTabAction,
+  chatTabActions,
+  closeOpenChatTab,
+  keepOpenChat,
   nextOpenChat,
   openChatBeside,
   openChatsAtom,
+  openOpenChatTab,
+  reopenOpenChatTab,
+  runChatTabAction,
+  showOpenChatTab,
   showOpenChats,
   touchedChatAtom,
 } from "@t3tools/client-runtime/open-chats";
 import {
   type ChatPane,
-  keepChatPane,
   type PaneEdge,
+  workspaceTabId,
   type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react-native";
-import { use, useEffect, useState } from "react";
+import { type ReactNode, use, useEffect, useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -45,10 +53,14 @@ import {
   WorkspaceSettledContentWidthContext,
 } from "./workspace-content-width";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
+import { useAdaptiveWorkspaceLayout } from "./adaptive-workspace-context";
+import { ChatTabsRow } from "./ChatTabsRow";
 import { useSelectWorkspaceDetail } from "./workspace/useSelectWorkspaceDetail";
 
 const PANE_COMMANDS = [
   "splitPane",
+  "openTab",
+  "reopenChat",
   "nextPane",
   "previousPane",
   "closePane",
@@ -78,6 +90,7 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
   const selectDetail = useSelectWorkspaceDetail();
   const width = useWorkspaceContentWidth();
   const settledWidth = useWorkspaceSettledContentWidth();
+  const { usesSplitView } = useAdaptiveWorkspaceLayout().layout;
   const routeKey = useRoute().key;
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const isTopPage = useNavigationState(
@@ -86,7 +99,8 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
   );
   const shown = tabActive && isTopPage;
   const [size, setSize] = useState({ width: 0, height: 0 });
-  const [pickingAt, setPickingAt] = useState<PaneEdge | null>(null);
+  // Where a picked thread opens: at an edge of the route's chat, or as a tab of its pane.
+  const [pickingAt, setPickingAt] = useState<PaneEdge | "tab" | null>(null);
 
   const savedChats = useAtomValue(mobilePreferencesAtom, (preferences) =>
     AsyncResult.isSuccess(preferences) ? preferences.value.openChats : undefined,
@@ -109,7 +123,7 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
     if (nextOpen === undefined || nextOpen === current) return;
     setOpen(nextOpen);
   }, [current, nextOpen, setOpen]);
-  const savedLayout = chats !== null && chats.chats.length > 1 ? nextOpen?.layout : undefined;
+  const savedLayout = chats !== null && chats.hasOthers ? nextOpen?.layout : undefined;
   const isShowing = chats !== null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- as above, in the saved preferences
   useEffect(() => {
@@ -134,22 +148,61 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
         threadId: String(thread.threadId),
       },
     });
-  const closeChat = (paneId: string) => {
+  const closeChat = (thread: WorkspaceThread) => {
     if (chats === null) return;
-    const closed = closeOpenChat(chats.open, paneId);
+    const closed = closeOpenChatTab(chats.open, thread);
     setOpen(closed.open);
     if (closed.next) goTo(closed.next);
   };
-  const pick = (edge: PaneEdge) => {
-    if (chats?.canOpenMore) setPickingAt(edge);
+  const pick = (place: PaneEdge | "tab") => {
+    if (chats !== null && (place === "tab" || chats.canOpenPane)) setPickingAt(place);
   };
+  const reopenChat = () => {
+    if (chats === null) return false;
+    const { open: reopenedOpen, reopened } = reopenOpenChatTab(chats.open);
+    if (reopened === undefined) return false;
+    setOpen(reopenedOpen);
+    goTo(reopened);
+    return true;
+  };
+  const runTabAction = (thread: WorkspaceThread, action: ChatTabAction) => {
+    if (chats === null) return;
+    const ran = runChatTabAction(chats.open, thread, action);
+    setOpen(ran.open);
+    if (ran.next) goTo(ran.next);
+  };
+  const showTab = (thread: WorkspaceThread) => {
+    if (chats !== null) setOpen(showOpenChatTab(chats.open, thread));
+  };
+  // A tablet with its list open beside the chat can lack the room for two chats, and has its tabs.
+  const showsTabs = usesSplitView || (chats?.roomAt.length ?? 0) > 0;
+  /** The chats of a pane as tabs, on a tablet where it has several. */
+  const tabsOf = (
+    pane: ChatPane | undefined,
+    shownThread: WorkspaceThread,
+    onShow: (thread: WorkspaceThread) => void,
+  ) =>
+    chats === null || pane === undefined || !showsTabs || pane.chats.length < 2 ? undefined : (
+      <ChatTabsRow
+        tabs={pane.chats.map(({ data }) => ({
+          thread: { environmentId: data.environmentId, threadId: data.threadId },
+          kept: data.kept === true,
+        }))}
+        shown={shownThread}
+        actionsOf={(thread) => chatTabActions(chats, thread)}
+        onShow={onShow}
+        onAction={runTabAction}
+      />
+    );
   const routePaneId = chats?.open.focus?.paneId;
   const runCommand = (command: HardwareKeyboardCommand) => {
-    if (chats === null || routePaneId === undefined) return false;
+    if (chats === null || routePaneId === undefined || linked === null) return false;
     if (command === "splitPane") pick("right");
-    else if (command === "closePane") closeChat(routePaneId);
+    else if (command === "openTab") pick("tab");
+    else if (command === "reopenChat") return reopenChat();
+    else if (command === "closePane") closeChat(linked);
     else {
-      const next = nextOpenChat(chats.open, command === "nextPane" ? 1 : -1)?.tab?.data;
+      const next = nextOpenChat(chats.open, command === "nextPane" ? 1 : -1);
       if (next === undefined) return false;
       goTo(next);
     }
@@ -158,7 +211,23 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
   useHardwareKeyboardCommand(shown && linked ? PANE_COMMANDS : NO_COMMANDS, runCommand);
 
   const openItems: AppBarMenuItem[] = [];
-  if (chats?.canOpenMore) {
+  if (chats !== null) {
+    openItems.push({
+      id: "open-tab",
+      title: gt`Open in new tab…`,
+      icon: "plus",
+      onPress: () => pick("tab"),
+    });
+  }
+  if (chats !== null && canReopenOpenChatTab(chats.open)) {
+    openItems.push({
+      id: "reopen-chat",
+      title: gt`Reopen closed chat`,
+      icon: "arrow.uturn.backward",
+      onPress: reopenChat,
+    });
+  }
+  if (chats?.canOpenPane) {
     if (chats.roomAt.length === 0) {
       openItems.push({
         id: "open-chat",
@@ -184,44 +253,37 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
       });
     }
   }
-  const isSplit = chats !== null && chats.chats.length > 1;
+  const isSplit = chats !== null && chats.hasOthers;
+  const routeTabId = linked && workspaceTabId(linked);
   const splitMenu: AppBarMenu | undefined =
-    isSplit && routePaneId !== undefined
+    isSplit && linked !== null
       ? {
           title: gt`Open chats`,
           icon: "square.split.2x1",
           items: [
-            {
-              id: "open-chats",
+            // A group for each pane, with the chats it has as tabs.
+            ...chats.chats.map(({ id, chats: tabs }) => ({
+              id: `pane:${id}`,
               inline: true,
-              items: chats.chats.flatMap(({ id, tab }) =>
-                tab === undefined
-                  ? []
-                  : [
-                      {
-                        id: `chat:${id}`,
-                        title: chatTitle(tab.data) ?? gt`Untitled thread`,
-                        selected: id === routePaneId,
-                        onPress: () => goTo(tab.data),
-                      },
-                    ],
-              ),
-            },
+              items: tabs.map((tab) => ({
+                id: `chat:${tab.id}`,
+                title: chatTitle(tab.data) ?? gt`Untitled thread`,
+                selected: tab.id === routeTabId,
+                onPress: () => goTo(tab.data),
+              })),
+            })),
             ...openItems,
             {
               id: "close-chat",
               title: gt`Close this chat`,
               icon: "xmark",
-              onPress: () => closeChat(routePaneId),
+              onPress: () => closeChat(linked),
             },
             {
               id: "close-other-chats",
               title: gt`Close other chats`,
               icon: "xmark.circle",
-              onPress: () => {
-                const { layout } = chats.open;
-                if (layout) setOpen({ ...chats.open, layout: keepChatPane(layout, routePaneId) });
-              },
+              onPress: () => setOpen(keepOpenChat(chats.open, linked)),
             },
           ],
         }
@@ -246,6 +308,15 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
           >
             <ThreadRouteScreen
               route={route}
+              chatTabs={
+                linked === null
+                  ? undefined
+                  : tabsOf(
+                      chats?.chats.find(({ id }) => id === routePaneId),
+                      linked,
+                      goTo,
+                    )
+              }
               splitMenu={splitMenu}
               splitItems={isSplit ? undefined : openItems}
             />
@@ -253,9 +324,9 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
           {beside?.pane.tab ? (
             <ChatBeside
               key={beside.pane.tab.id}
-              pane={beside.pane}
               thread={beside.pane.tab.data}
               edge={beside.edge}
+              chatTabs={tabsOf(beside.pane, beside.pane.tab.data, showTab)}
               onGoTo={goTo}
               onClose={closeChat}
             />
@@ -267,6 +338,11 @@ export function ThreadWorkspaceScreen({ route }: ThreadRouteScreenRouteProps) {
           beside={{
             chats: chats.chats,
             onSelect: (thread) => {
+              if (pickingAt === "tab") {
+                setOpen(openOpenChatTab(chats.open, thread));
+                goTo(thread);
+                return;
+              }
               setOpen(openChatBeside(chats.open, thread, pickingAt));
               if (chats.roomAt.length === 0) goTo(thread);
             },
@@ -288,17 +364,18 @@ function chatTitle({ environmentId, threadId }: WorkspaceThread): string | undef
 }
 
 function ChatBeside({
-  pane,
   thread,
   edge,
+  chatTabs,
   onGoTo,
   onClose,
 }: {
-  readonly pane: ChatPane;
   readonly thread: WorkspaceThread;
   readonly edge: PaneEdge;
+  /** The chats of its pane as tabs, where it has several. */
+  readonly chatTabs: ReactNode;
   readonly onGoTo: (thread: WorkspaceThread) => void;
-  readonly onClose: (paneId: string) => void;
+  readonly onClose: (thread: WorkspaceThread) => void;
 }) {
   const navigation = useNavigation();
   const overlap = useBarOverlap();
@@ -320,9 +397,10 @@ function ChatBeside({
             {(route) => (
               <ThreadRouteScreen
                 route={route}
+                chatTabs={chatTabs}
                 inspectorPresentation={{
                   onOpenMain: () => onGoTo(thread),
-                  onClose: () => onClose(pane.id),
+                  onClose: () => onClose(thread),
                 }}
               />
             )}

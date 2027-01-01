@@ -603,6 +603,8 @@ function OpenCommandPaletteContent({ picker }: { readonly picker: ThreadPicker |
         ["review", m(msg("Review changes")), ["diff", "git", "pull request", "merge request"]],
         ["copyThreadReference", m(msg("Copy PR link or thread")), ["mr", "reference", "clipboard"]],
         ["splitPane", m(msg("Open another chat…")), ["split", "pane", "side by side", "beside"]],
+        ["openTab", m(msg("Open in new tab…")), ["tab", "open", "new", "chat", "thread"]],
+        ["reopenChat", m(msg("Reopen closed chat")), ["tab", "reopen", "closed", "undo", "chat"]],
         ["nextPane", m(msg("Go to next chat")), ["split", "pane", "switch", "open chats"]],
         ["closePane", m(msg("Close this chat")), ["split", "pane", "unsplit"]],
         ["nextPanel", m(msg("Go to next panel")), ["panel", "tab", "switch", "open panels"]],

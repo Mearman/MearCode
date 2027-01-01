@@ -278,6 +278,8 @@ interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly splitMenu?: AppBarMenu;
   /** Opens another, from the thread's own menu while this is the only one. */
   readonly splitItems?: ReadonlyArray<AppBarMenuItem>;
+  /** The chats of this one's pane as tabs, on a tablet where the pane has several. */
+  readonly chatTabs?: ReactNode;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
 }
@@ -1785,6 +1787,7 @@ function ThreadRouteContent(
         canOperateThread={canOperateThread}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
+        chatTabs={props.chatTabs}
         sideChats={activity?.kind === "side-chats" ? sideChats : pendingSideChats}
         onCloseSideChats={activity?.kind === "side-chats" ? hideActivity : undefined}
         onCloseBackground={activity?.kind === "background" ? hideActivity : undefined}

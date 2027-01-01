@@ -1,26 +1,35 @@
 import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
-  closeOpenChat,
+  canReopenOpenChatTab,
+  type ChatTabAction,
+  chatTabActions,
+  closeOpenChatTab,
+  keepOpenChat,
   nextOpenChat,
   openChatBeside,
   openChatsAtom,
+  openOpenChatTab,
+  reopenOpenChatTab,
+  runChatTabAction,
+  showOpenChatTab,
   showOpenChats,
   touchedChatAtom,
 } from "@t3tools/client-runtime/open-chats";
 import {
   type ChatPane,
-  keepChatPane,
   type PaneEdge,
+  workspaceTabId,
   type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
 import { msg } from "gt-i18n";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
-import { useEffect, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { isPresentedRoute } from "../../navigation/routePresentations.ts";
+import { useIsSplitExpanded } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
@@ -37,12 +46,15 @@ import {
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands.ts";
 import { ThreadPaneWidthContext, useThreadScreenBounds } from "./embedWidth.ts";
+import { ChatTabsRow } from "./ChatTabsRow.tsx";
 import { ThreadScreen } from "./ThreadScreen.tsx";
 
 const DIVIDER_WIDTH = 1;
 
 const PANE_COMMANDS = [
   "splitPane",
+  "openTab",
+  "reopenChat",
   "nextPane",
   "previousPane",
   "closePane",
@@ -55,6 +67,11 @@ const DIRECTIONS = {
   bottom: "column",
   top: "column-reverse",
 } as const satisfies Record<PaneEdge, string>;
+
+const threadOfTab = ({ environmentId, threadId }: WorkspaceThread): WorkspaceThread => ({
+  environmentId,
+  threadId,
+});
 
 /** Whether a route is the page on screen, also while a sheet lies over it. */
 function useIsTopPage(routeKey: string): boolean {
@@ -80,6 +97,7 @@ export function ThreadSplitView() {
   const isTopPage = useIsTopPage(route.key);
   const { width, height, safeLeft, safeRight } = useThreadScreenBounds();
   const available = width - safeLeft - safeRight;
+  const splitExpanded = useIsSplitExpanded();
 
   const savedChats = useAtomValue(preferencesAtom, (preferences) => preferences.openChats);
   const [current, setOpen] = useAtom(openChatsAtom);
@@ -92,7 +110,7 @@ export function ThreadSplitView() {
   useEffect(() => {
     if (nextOpen !== undefined && nextOpen !== current) setOpen(nextOpen);
   }, [current, nextOpen, setOpen]);
-  const savedLayout = chats !== null && chats.chats.length > 1 ? (nextOpen?.layout ?? null) : null;
+  const savedLayout = chats !== null && chats.hasOthers ? (nextOpen?.layout ?? null) : null;
   const isShowing = chats !== null;
   useEffect(() => {
     if (isShowing && savedLayout !== savedChats) void savePreferences({ openChats: savedLayout });
@@ -114,19 +132,58 @@ export function ThreadSplitView() {
       title: chatTitle(thread) ?? m(msg("Untitled thread")),
       subtitle: "",
     });
-  const closeChat = (paneId: string) => {
+  const closeChat = (thread: WorkspaceThread) => {
     if (chats === null) return;
-    const closed = closeOpenChat(chats.open, paneId);
+    const closed = closeOpenChatTab(chats.open, thread);
     setOpen(closed.open);
     if (closed.next) goTo(closed.next);
   };
-  const pick = (edge: PaneEdge) => {
-    if (!chats?.canOpenMore) return;
+  const showTab = (thread: WorkspaceThread) => {
+    if (chats !== null) setOpen(showOpenChatTab(chats.open, thread));
+  };
+  const reopenChat = () => {
+    if (chats === null) return false;
+    const { open: reopenedOpen, reopened } = reopenOpenChatTab(chats.open);
+    if (reopened === undefined) return false;
+    setOpen(reopenedOpen);
+    goTo(reopened);
+    return true;
+  };
+  const runTabAction = (thread: WorkspaceThread, action: ChatTabAction) => {
+    if (chats === null) return;
+    const ran = runChatTabAction(chats.open, thread, action);
+    setOpen(ran.open);
+    if (ran.next) goTo(ran.next);
+  };
+  // A tablet with its list open beside the chat can lack the room for two chats, and has its tabs.
+  const showsTabs = splitExpanded || (chats?.roomAt.length ?? 0) > 0;
+  /** The chats of a pane as tabs, on a tablet where it has several. */
+  const tabsOf = (pane: ChatPane | undefined, shownThread: WorkspaceThread, onShow: typeof goTo) =>
+    chats === null || pane === undefined || !showsTabs || pane.chats.length < 2 ? undefined : (
+      <ChatTabsRow
+        tabs={pane.chats.map(({ data }) => ({
+          thread: threadOfTab(data),
+          kept: data.kept === true,
+        }))}
+        shown={shownThread}
+        actionsOf={(thread) => chatTabActions(chats, thread)}
+        onShow={onShow}
+        onAction={runTabAction}
+      />
+    );
+  /** Picks a thread for a new pane at an edge of the route's chat, or a new tab of its pane. */
+  const pick = (place: PaneEdge | "tab") => {
+    if (chats === null || (place !== "tab" && !chats.canOpenPane)) return;
     openCommandPalette({
-      placeholder: m(msg("Open another chat")),
+      placeholder: place === "tab" ? m(msg("Open in new tab")) : m(msg("Open another chat")),
       chats: chats.chats,
       onSelect: (thread) => {
-        setOpen(openChatBeside(chats.open, thread, edge));
+        if (place === "tab") {
+          setOpen(openOpenChatTab(chats.open, thread));
+          goTo(thread);
+          return;
+        }
+        setOpen(openChatBeside(chats.open, thread, place));
         if (chats.roomAt.length === 0) goTo(thread);
       },
     });
@@ -135,9 +192,11 @@ export function ThreadSplitView() {
   useHardwareKeyboardCommand(PANE_COMMANDS, (command) => {
     if (chats === null || routePaneId === undefined) return false;
     if (command === "splitPane") pick("right");
-    else if (command === "closePane") closeChat(routePaneId);
+    else if (command === "openTab") pick("tab");
+    else if (command === "reopenChat") return reopenChat();
+    else if (command === "closePane") closeChat(linked);
     else {
-      const next = nextOpenChat(chats.open, command === "nextPane" ? 1 : -1)?.tab?.data;
+      const next = nextOpenChat(chats.open, command === "nextPane" ? 1 : -1);
       if (next === undefined) return false;
       goTo(next);
     }
@@ -145,7 +204,23 @@ export function ThreadSplitView() {
   });
 
   const openItems: MenuItem[] = [];
-  if (chats?.canOpenMore) {
+  if (chats !== null) {
+    openItems.push({
+      id: "open-tab",
+      title: m(msg("Open in new tab…")),
+      icon: "plus",
+      onPress: () => pick("tab"),
+    });
+  }
+  if (chats !== null && canReopenOpenChatTab(chats.open)) {
+    openItems.push({
+      id: "reopen-chat",
+      title: m(msg("Reopen closed chat")),
+      icon: "arrow.uturn.backward",
+      onPress: reopenChat,
+    });
+  }
+  if (chats?.canOpenPane) {
     if (chats.roomAt.length === 0) {
       openItems.push({
         id: "open-chat",
@@ -171,48 +246,43 @@ export function ThreadSplitView() {
       });
     }
   }
-  const isSplit = chats !== null && chats.chats.length > 1;
-  const splitMenu: HeaderMenu | undefined =
-    isSplit && routePaneId !== undefined
-      ? {
-          id: "open-chats",
-          title: m(msg("Open chats")),
-          icon: "square.split.2x1",
-          items: [
-            ...chats.chats.flatMap(({ id, tab }) =>
-              tab === undefined
-                ? []
-                : [
-                    {
-                      id: `chat:${id}`,
-                      title: chatTitle(tab.data) ?? m(msg("Untitled thread")),
-                      icon: "bubble.left",
-                      selected: id === routePaneId,
-                      onPress: () => {
-                        if (id !== routePaneId) goTo(tab.data);
-                      },
-                    },
-                  ],
-            ),
-            ...openItems,
-            {
-              id: "close-chat",
-              title: m(msg("Close this chat")),
-              icon: "xmark",
-              onPress: () => closeChat(routePaneId),
-            },
-            {
-              id: "close-other-chats",
-              title: m(msg("Close other chats")),
-              icon: "xmark.circle",
+  const isSplit = chats !== null && chats.hasOthers;
+  const routeTabId = workspaceTabId(linked);
+  const splitMenu: HeaderMenu | undefined = isSplit
+    ? {
+        id: "open-chats",
+        title: m(msg("Open chats")),
+        icon: "square.split.2x1",
+        items: [
+          // Every chat, those waiting as tabs of a pane included, with its pane where there are several.
+          ...chats.chats.flatMap(({ chats: tabs }, index) =>
+            tabs.map((tab) => ({
+              id: `chat:${tab.id}`,
+              title: chatTitle(tab.data) ?? m(msg("Untitled thread")),
+              icon: "bubble.left",
+              ...(chats.chats.length > 1 ? { subtitle: m(msg`Pane ${{ index: index + 1 }}`) } : {}),
+              selected: tab.id === routeTabId,
               onPress: () => {
-                const { layout } = chats.open;
-                if (layout) setOpen({ ...chats.open, layout: keepChatPane(layout, routePaneId) });
+                if (tab.id !== routeTabId) goTo(tab.data);
               },
-            },
-          ],
-        }
-      : undefined;
+            })),
+          ),
+          ...openItems,
+          {
+            id: "close-chat",
+            title: m(msg("Close this chat")),
+            icon: "xmark",
+            onPress: () => closeChat(linked),
+          },
+          {
+            id: "close-other-chats",
+            title: m(msg("Close other chats")),
+            icon: "xmark.circle",
+            onPress: () => setOpen(keepOpenChat(chats.open, linked)),
+          },
+        ],
+      }
+    : undefined;
 
   const beside = chats?.beside;
   const isStacked = beside?.edge === "top" || beside?.edge === "bottom";
@@ -235,6 +305,11 @@ export function ThreadSplitView() {
         >
           <ThreadScreen
             key={scopedThreadKey(linked)}
+            chatTabs={tabsOf(
+              chats?.chats.find(({ id }) => id === routePaneId),
+              linked,
+              goTo,
+            )}
             {...(splitMenu ? { splitMenu } : { splitItems: openItems })}
             {...(paneWidth === null ? {} : { headerWidth: available })}
           />
@@ -246,9 +321,9 @@ export function ThreadSplitView() {
             style={{ background: theme.screen }}
           >
             <ChatBeside
-              pane={beside.pane}
-              thread={beside.pane.tab.data}
+              thread={threadOfTab(beside.pane.tab.data)}
               clearsHeader={beside.edge !== "bottom"}
+              chatTabs={tabsOf(beside.pane, beside.pane.tab.data, showTab)}
               onGoTo={goTo}
               onClose={closeChat}
             />
@@ -266,18 +341,19 @@ const chatTitle = ({ environmentId, threadId }: WorkspaceThread): string | undef
   )?.title || undefined;
 
 function ChatBeside({
-  pane,
   thread,
   clearsHeader,
+  chatTabs,
   onGoTo,
   onClose,
 }: {
-  readonly pane: ChatPane;
   readonly thread: WorkspaceThread;
   /** The route's header lies over the top of the screen, and over this chat unless it is the lower one. */
   readonly clearsHeader: boolean;
+  /** The chats of its pane as tabs, where it has several. */
+  readonly chatTabs: ReactNode;
   readonly onGoTo: (thread: WorkspaceThread) => void;
-  readonly onClose: (paneId: string) => void;
+  readonly onClose: (thread: WorkspaceThread) => void;
 }) {
   const m = useMessages();
   const setTouched = useAtomSet(touchedChatAtom);
@@ -298,9 +374,11 @@ function ChatBeside({
         clearsHeader={clearsHeader}
         title={title}
         onGoTo={unavailable ? undefined : () => onGoTo(thread)}
-        onClose={() => onClose(pane.id)}
+        onClose={() => onClose(thread)}
       />
-      {unavailable ? null : <ThreadScreen splitPeer={{ ...threadRef, title, subtitle: "" }} />}
+      {unavailable ? null : (
+        <ThreadScreen splitPeer={{ ...threadRef, title, subtitle: "" }} chatTabs={chatTabs} />
+      )}
     </View>
   );
 }
@@ -342,7 +420,11 @@ function ChatBesideHeader(props: {
           <Icon name="arrow.up.left.and.arrow.down.right" color={theme.icon} size={17} />
         </Pressable>
       ) : null}
-      <Pressable layout={button} accessibilityTitle={m(msg("Close pane"))} onPress={props.onClose}>
+      <Pressable
+        layout={button}
+        accessibilityTitle={m(msg("Close this chat"))}
+        onPress={props.onClose}
+      >
         <Icon name="xmark" color={theme.icon} size={17} />
       </Pressable>
     </View>
