@@ -60,6 +60,10 @@ public final class T3KeyboardCommandsView: ExpoView {
       enabledCommand("toggleSidebar", input: "\\", modifiers: .command, action: #selector(handleToggleSidebar), title: "Toggle Sidebar"),
       enabledCommand("cycleHost", input: "h", modifiers: [.command, .shift], action: #selector(cycleHost), title: "Next Machine"),
       enabledCommand("arrangeThreads", input: "o", modifiers: [.command, .alternate], action: #selector(arrangeThreads), title: "Arrange Threads"),
+      enabledCommand("splitPane", input: "\\", modifiers: [.command, .shift], action: #selector(splitPane), title: "Open Another Chat"),
+      enabledCommand("nextPane", input: "]", modifiers: [.command, .alternate], action: #selector(nextPane), title: "Next Chat"),
+      enabledCommand("previousPane", input: "[", modifiers: [.command, .alternate], action: #selector(previousPane), title: "Previous Chat"),
+      enabledCommand("closePane", input: "w", modifiers: [.command, .alternate], action: #selector(closePane), title: "Close Chat"),
     ].compactMap { $0 }
     if isPad {
       commands += (1...9).compactMap { index in
@@ -167,6 +171,10 @@ public final class T3KeyboardCommandsView: ExpoView {
   @objc private func handleToggleSidebar() { emit("toggleSidebar") }
   @objc private func cycleHost() { emit("cycleHost") }
   @objc private func arrangeThreads() { emit("arrangeThreads") }
+  @objc private func splitPane() { emit("splitPane") }
+  @objc private func nextPane() { emit("nextPane") }
+  @objc private func previousPane() { emit("previousPane") }
+  @objc private func closePane() { emit("closePane") }
 
   private func jumpModifierChanged(_ held: Bool) {
     if held, !enabledCommands.contains("thread.jump.1") { return }

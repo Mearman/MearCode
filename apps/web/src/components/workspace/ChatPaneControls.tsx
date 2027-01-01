@@ -1,6 +1,6 @@
 import { workspaceTabId } from "@t3tools/client-runtime/workspace-layout";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { T, useGT } from "gt-react";
+import { useGT } from "gt-react";
 import {
   ChevronsUpDownIcon,
   EllipsisIcon,
@@ -104,12 +104,8 @@ function ChatPaneMenu({ paneId }: { readonly paneId: string }) {
         <EllipsisIcon />
       </MenuTrigger>
       <MenuPopup align="end" data-chat-pane-controls>
-        <MenuItem onClick={() => splitAt("right")}>
-          <T>Split right…</T>
-        </MenuItem>
-        <MenuItem onClick={() => splitAt("bottom")}>
-          <T>Split down…</T>
-        </MenuItem>
+        <MenuItem onClick={() => splitAt("right")}>{gt`Split right…`}</MenuItem>
+        <MenuItem onClick={() => splitAt("bottom")}>{gt`Split down…`}</MenuItem>
         <MenuSeparator />
         {(open ? readChatMoves(paneId) : []).map((edge) => (
           <MenuItem key={edge} onClick={() => moveChat(edge, paneId)}>
@@ -117,9 +113,7 @@ function ChatPaneMenu({ paneId }: { readonly paneId: string }) {
           </MenuItem>
         ))}
         <MenuSeparator />
-        <MenuItem onClick={() => keepOnlyChat(paneId)}>
-          <T>Close other panes</T>
-        </MenuItem>
+        <MenuItem onClick={() => keepOnlyChat(paneId)}>{gt`Close other panes`}</MenuItem>
       </MenuPopup>
     </Menu>
   );

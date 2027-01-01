@@ -352,6 +352,7 @@ export declare class T3UIKit extends HybridObject {
   /**
    * Configures global hardware keyboard shortcuts (`commandPalette`, `newTask`, `focusSearch`,
    * `back`, `files`, `terminal`, `review`, `copyThreadReference`, `toggleSidebar`, `toggleInspector`, `cycleHost`, `arrangeThreads`,
+   * `splitPane`, `nextPane`, `previousPane`, `closePane`,
    * `paletteNext`, `palettePrevious`, `paletteDismiss`, `thread.jump.1`..`thread.jump.9`).
    */
   setHardwareKeyboardCommands(

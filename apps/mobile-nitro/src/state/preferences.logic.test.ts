@@ -72,6 +72,7 @@ describe("decodePreferences", () => {
       composerEnterBehavior: "newline",
       projectGroupingMode: "repository_path",
       threadListFilters: { environmentId: null, projectKey: "repo:github.com/t3/code" },
+      openChats: { version: 1, root: { type: "tabset", id: "chat", tabs: [] } },
       threadSearchHistory: ["flaky deploy", "sidebar"],
       pullRequestListFilters: {
         environmentId: null,

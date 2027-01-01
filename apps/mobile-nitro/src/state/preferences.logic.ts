@@ -1,3 +1,4 @@
+import { decodeWorkspaceLayout, WorkspaceLayout } from "@t3tools/client-runtime/workspace-layout";
 import {
   DEFAULT_THREAD_SWIPES,
   ThreadSwipePreferences,
@@ -279,6 +280,8 @@ const Preferences = Schema.Struct({
   composerEnterBehavior: ComposerEnterBehavior,
   projectGroupingMode: SidebarProjectGroupingMode,
   threadListFilters: ThreadListFilters,
+  /** The chats open beside each other, as long as there are several. */
+  openChats: Schema.NullOr(WorkspaceLayout),
   /** Recent Chats searches, newest first, as apps/mobile saves them. */
   threadSearchHistory: Schema.Array(Schema.String),
   pullRequestListFilters: PullRequestListPreferences,
@@ -367,6 +370,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   composerEnterBehavior: "send",
   projectGroupingMode: "repository",
   threadListFilters: { environmentId: null, projectKey: null },
+  openChats: null,
   threadSearchHistory: [],
   pullRequestListFilters: { environmentId: null, controls: {} },
   pullRequestMergeMethod: null,
@@ -543,6 +547,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.threadListFilters,
       DEFAULT_PREFERENCES.threadListFilters,
     ),
+    openChats: Option.getOrNull(decodeWorkspaceLayout(record.openChats)),
     threadSearchHistory: readSearchQueryHistory(record.threadSearchHistory),
     pullRequestListFilters: fieldOr(
       PullRequestListPreferences,

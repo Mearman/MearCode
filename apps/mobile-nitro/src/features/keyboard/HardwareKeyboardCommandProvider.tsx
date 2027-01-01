@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { touchedChatAtom } from "@t3tools/client-runtime/open-chats";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import * as Atom from "effect/reactivity/Atom";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
@@ -47,7 +48,9 @@ export function HardwareKeyboardCommandProvider() {
   const m = useMessages();
   const paletteOpen = useAtomValue(commandPaletteOpenAtom);
   const activeRoute = useAtomValue(activeNavigationRouteAtom);
-  const activeThreadRef = activeRoute.threadRef;
+  const touchedChat = useAtomValue(touchedChatAtom);
+  const activeThreadRef =
+    activeRoute.name === "Thread" && touchedChat !== null ? touchedChat : activeRoute.threadRef;
   const activeThread = useAtomValue(
     activeThreadRef ? environmentThreadShells.threadShellAtom(activeThreadRef) : NO_THREAD,
   );

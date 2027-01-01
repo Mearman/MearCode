@@ -87,7 +87,14 @@ import {
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
-import { mainWorkspaceWindowId, readWindowLayout, saveWindowLayout } from "~/workspaceLayoutStore";
+import { closeChat, goToNextChat, openChatBeside, toggleChatMaximized } from "~/chatPanes";
+import { useTerminalUiStateStore } from "~/terminalUiStateStore";
+import {
+  mainWorkspaceWindowId,
+  readWindowLayout,
+  saveWindowLayout,
+  useWorkspaceLayoutStore,
+} from "~/workspaceLayoutStore";
 import {
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
@@ -101,6 +108,7 @@ import {
   pushProviderCheck,
   pushThreadEvent,
   rejectPendingCommand,
+  removeThread,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
@@ -1959,6 +1967,170 @@ it("gives a panel terminal a pane of its own from the window's layout, and anoth
   moves.disconnect();
   expect(paneOf(page.getByTestId("composer-editor").element())).toBe("chat");
   expect(document.querySelector('[data-tabset-id="beside"]')).toBeNull();
+});
+
+/** The composer of each chat on screen, by the thread in its header. */
+const composersByThread = () =>
+  new Map(
+    Array.from(document.querySelectorAll("[data-chat-column]"), (column) => [
+      column.querySelector("h2")?.textContent ?? "",
+      column.querySelector<HTMLElement>('[data-testid="composer-editor"]')!,
+    ]),
+  );
+
+it("opens a thread in a split pane, and types and shortcuts go to the pane the user is in", async () => {
+  const [alpha, beta] = [threadWithHistory("alpha", 1), threadWithHistory("beta", 1)];
+  using _environment = installFakeEnvironment([alpha, beta]);
+  useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {} });
+  await page.viewport(1400, 900);
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${alpha.id}`);
+  const path = () => app.router.state.location.pathname;
+  const composer = (thread: FakeThread) => composersByThread().get(thread.title)!;
+  await expect.element(page.getByText("Answer 0 for alpha.")).toBeVisible();
+  const alphaComposer = composer(alpha);
+  await userEvent.type(alphaComposer, "for alpha");
+
+  await userEvent.keyboard("{ControlOrMeta>}k{/ControlOrMeta}");
+  await userEvent.keyboard("split right");
+  await page.getByText("Split right…").click();
+  await userEvent.keyboard("beta");
+  await page.getByTestId("command-palette").getByText("Thread beta").click();
+  await expect.element(page.getByText("Answer 0 for beta.")).toBeVisible();
+  await vi.waitFor(() => expect(document.activeElement).toBe(composer(beta)));
+  expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`);
+  // The chat that was open made room without mounting again.
+  expect(composer(alpha)).toBe(alphaComposer);
+  await userEvent.keyboard("for beta");
+  expect(composer(beta).textContent).toBe("for beta");
+  expect(alphaComposer.textContent).toBe("for alpha");
+
+  // The panel belongs to the chat the user is in, so going there waits for the press to end: the
+  // panel would otherwise move what is under the pointer.
+  const answer = page.getByText("Answer 0 for alpha.").element();
+  const press = { bubbles: true, isPrimary: true, pointerId: 1 };
+  await act(() => void answer.dispatchEvent(new PointerEvent("pointerdown", press)));
+  expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`);
+  await act(() => void answer.dispatchEvent(new PointerEvent("pointerup", press)));
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`));
+  await page.getByText("Answer 0 for alpha.").click();
+  await userEvent.keyboard("!");
+  await vi.waitFor(() => expect(alphaComposer.textContent).toBe("for alpha!"));
+  expect(composer(beta).textContent).toBe("for beta");
+
+  // Off screen the chat is not mounted, and it comes back with its draft.
+  await act(() => void toggleChatMaximized());
+  await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual([alpha.title]));
+  await act(() => void goToNextChat(1));
+  await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual([beta.title]));
+  await vi.waitFor(() => expect(composer(beta).textContent).toBe("for beta"));
+  await act(() => void toggleChatMaximized());
+  await vi.waitFor(() => expect(composersByThread().size).toBe(2));
+
+  // Going between panes replaces the link, so Back leaves the split the way it was opened.
+  await act(() => app.router.history.back());
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`));
+  expect(composersByThread().size).toBe(2);
+});
+
+it("drops a sidebar thread at a pane's edge, attaches each pane's terminal once, and closes panes", async () => {
+  const names = ["alpha", "beta", "gamma"];
+  const [alpha, beta, gamma] = names.map((name) => threadWithHistory(name, 1)) as [
+    FakeThread,
+    FakeThread,
+    FakeThread,
+  ];
+  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  const terminal = (threadId: ThreadId) => ({
+    threadId,
+    terminalId: "term-1",
+    cwd: "/repo",
+    worktreePath: null,
+    status: "running",
+    pid: 1,
+    exitCode: null,
+    exitSignal: null,
+    hasRunningSubprocess: false,
+    label: "Terminal 1",
+    updatedAt: "2026-03-17T19:12:28.000Z",
+  });
+  const live = (event: object) => Stream.concat(Stream.make(event), Stream.never);
+  using _metadata = answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
+    live({
+      type: "snapshot",
+      terminals: [terminal(alpha.id), terminal(beta.id)],
+      managerId: "manager",
+    }),
+  );
+  const attached: string[] = [];
+  using _attach = answerRpc(WS_METHODS.terminalAttach, ({ threadId }: { threadId: ThreadId }) => {
+    attached.push(threadId);
+    return live({
+      type: "snapshot",
+      snapshot: { ...terminal(threadId), history: "$ ", sequence: 1 },
+    });
+  });
+  useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {} });
+  for (const { id } of [alpha, beta]) {
+    useTerminalUiStateStore.getState().setTerminalOpen(scopeThreadRef(ENVIRONMENT_ID, id), true);
+  }
+  await page.viewport(1400, 900);
+  // Where a thread drops depends on where the panes are.
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${alpha.id}`);
+  const path = () => app.router.state.location.pathname;
+  await expect.element(page.getByText("Answer 0 for alpha.")).toBeVisible();
+
+  const dragTo = async (title: string, x: number, y: number) => {
+    const row = page.getByText(title).first().element();
+    const from = row.getBoundingClientRect();
+    const fire = (type: string, clientX: number, clientY: number) =>
+      (type === "pointerdown" ? row : document).dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          pointerId: 1,
+          button: type === "pointermove" ? -1 : 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          clientX,
+          clientY,
+        }),
+      );
+    await act(() => {
+      fire("pointerdown", from.x + 2, from.y + 2);
+      fire("pointermove", from.x + 30, from.y + 2);
+      fire("pointermove", x, y);
+      fire("pointermove", x + 1, y);
+    });
+    await act(() => void fire("pointerup", x + 1, y));
+  };
+  const pane = document.querySelector('[data-tabset-id="chat"]')!.getBoundingClientRect();
+  await dragTo("Thread beta", pane.right - 20, pane.top + pane.height / 2);
+  await vi.waitFor(() =>
+    expect([...composersByThread().keys()]).toEqual(["Thread alpha", "Thread beta"]),
+  );
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
+
+  for (const step of [1, 1, 1] as const) await act(() => void goToNextChat(step));
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`));
+  await vi.waitFor(() => expect(attached.toSorted()).toEqual(["alpha", "beta"]));
+
+  // The pane a window starts with can go like any other.
+  await act(() => void closeChat());
+  await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual(["Thread beta"]));
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
+  await act(() => openChatBeside(scopeThreadRef(ENVIRONMENT_ID, gamma.id), "bottom"));
+  await vi.waitFor(() => expect(composersByThread().size).toBe(2));
+  await act(() => void goToNextChat(1));
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
+
+  // A thread that is gone takes its pane with it, and the user stays where they are.
+  await act(() => removeThread(gamma.id));
+  await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual(["Thread beta"]));
+  expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`);
 });
 
 it("leaves a deleted thread's link when the environment has no other threads", async () => {

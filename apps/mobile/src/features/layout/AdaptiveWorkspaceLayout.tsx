@@ -18,6 +18,7 @@ import { threadSelectionDeferral } from "./deferred-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
+import { touchedChatAtom } from "@t3tools/client-runtime/open-chats";
 import { showMobilePage } from "@t3tools/client-runtime/workspace-layout";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -546,7 +547,13 @@ function AdaptiveWorkspaceLayoutContent(
   };
   const handleOpenFilesCommand = () => {
     const activeThread = parseActiveThreadPath(pathname);
-    if (!layout.usesSplitView || !fileInspector.supported || activeThread === null) {
+    if (
+      !layout.usesSplitView ||
+      !fileInspector.supported ||
+      activeThread === null ||
+      // The inspector is the route's. The files of the chat beside it open as a page.
+      appAtomRegistry.get(touchedChatAtom) !== null
+    ) {
       return false;
     }
     showInspector();

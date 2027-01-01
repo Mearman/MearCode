@@ -95,11 +95,18 @@ class T3KeyboardCommandsView(
     when (keyCode) {
       KeyEvent.KEYCODE_C -> "copyThreadReference"
       KeyEvent.KEYCODE_H -> "cycleHost"
+      KeyEvent.KEYCODE_BACKSLASH -> "splitPane"
       else -> null
     }
 
   private fun altCommandFor(keyCode: Int): String? =
-    if (keyCode == KeyEvent.KEYCODE_O) "arrangeThreads" else null
+    when (keyCode) {
+      KeyEvent.KEYCODE_O -> "arrangeThreads"
+      KeyEvent.KEYCODE_RIGHT_BRACKET -> "nextPane"
+      KeyEvent.KEYCODE_LEFT_BRACKET -> "previousPane"
+      KeyEvent.KEYCODE_W -> "closePane"
+      else -> null
+    }
 
   private fun plainCommandFor(keyCode: Int): String? =
     if (keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) {

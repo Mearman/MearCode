@@ -263,7 +263,7 @@ function OpeningThreadLoadingScreen() {
   );
 }
 
-type ThreadRouteScreenRouteProps = StaticScreenProps<{
+export type ThreadRouteScreenRouteProps = StaticScreenProps<{
   readonly environmentId?: string;
   readonly threadId?: string;
   readonly draft?: NewTaskDraftRouteParams;
@@ -273,6 +273,10 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly inspectorPresentation?: ThreadInspectorPresentation;
+  /** The chats open with this one. */
+  readonly splitMenu?: AppBarMenu;
+  /** Opens another, from the thread's own menu while this is the only one. */
+  readonly splitItems?: ReadonlyArray<AppBarMenuItem>;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
 }
@@ -517,7 +521,7 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
 
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const gt = useGT();
-  useAndroidWorkspaceBack();
+  useAndroidWorkspaceBack(!props.inspectorPresentation?.onOpenMain);
   const connectionsReady = useConnectionsReady();
   const { selectedThread, selectedThreadListed } = useThreadSelection();
   const params = props.route.params ?? {};
@@ -771,7 +775,8 @@ function ThreadRouteContent(
     selectedThreadProject,
     selectedEnvironmentConnection,
   } = useThreadSelection();
-  useRememberThreadProject(selectedThreadProject);
+  const splitPane = props.inspectorPresentation?.onOpenMain !== undefined;
+  useRememberThreadProject(splitPane ? null : selectedThreadProject);
   const canOperateThread = useEnvironmentScope(
     selectedThread?.environmentId ?? null,
     AuthOrchestrationOperateScope,
@@ -807,7 +812,8 @@ function ThreadRouteContent(
         : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
     // A preview beside its host names its thread, so the two threads' statuses can't be confused.
     subject:
-      props.inspectorPresentation !== undefined && "onMaximize" in props.inspectorPresentation
+      props.inspectorPresentation !== undefined &&
+      ("onMaximize" in props.inspectorPresentation || splitPane)
         ? (selectedThread?.title ?? null)
         : null,
     approvalRequestId: requests.activePendingApproval?.requestId ?? null,
@@ -961,7 +967,6 @@ function ThreadRouteContent(
       }
     : null;
 
-  const usesNativeHeaderGlass = NATIVE_LIQUID_GLASS_SUPPORTED;
   const delegatedFrom = selectedThread?.delegatedFrom ?? null;
   const delegatedFromRef =
     delegatedFrom === null
@@ -1672,6 +1677,7 @@ function ThreadRouteContent(
       onPress: () => toggleActivity("background"),
     });
   }
+  activityItems.push(...(props.splitItems ?? []));
   const activityMenu: AppBarMenu | null = activityItems.length
     ? { title: gt`More actions`, icon: "ellipsis", items: activityItems }
     : null;
@@ -1729,6 +1735,7 @@ function ThreadRouteContent(
               environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
               originLabel={headerOriginLabel}
               gitControls={threadGitControlProps}
+              splitMenu={props.splitMenu}
               activityMenu={activityMenu}
               hasThreadCwd={selectedThreadCwd !== null}
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
@@ -1811,7 +1818,7 @@ function ThreadRouteContent(
         }
         dispatchingMessageId={composer.dispatchingQueuedMessageId}
         layoutVariant={layout.variant}
-        usesAutomaticContentInsets={usesNativeHeaderGlass}
+        usesAutomaticContentInsets={NATIVE_LIQUID_GLASS_SUPPORTED || splitPane}
         onOpenConnectionEditor={handleOpenConnectionEditor}
         onChangeDraftMessage={composer.onChangeDraftMessage}
         onPickDraftMedia={composer.onPickDraftMedia}

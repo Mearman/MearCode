@@ -36,6 +36,21 @@ A project folder heading in the boring sidebar has the same shelves and steps as
 - **Select one at a time**: `Option+click` or `Alt+click` a row, or choose **Select** from its menu. While threads are selected, `Cmd/Ctrl+click` adds and removes rows too.
 - **Select a range**: `Shift+click`.
 
+## View threads side by side
+
+Put several threads on screen at once, each with its own composer.
+
+- **Split**: Press `mod+\` (right) or `mod+shift+\` (down) and pick a thread, or start a new one. You can also choose **Split** from the thread's title menu, or **Open in split pane** from another thread's menu in the sidebar.
+- **Drag** a thread from the sidebar or the command palette to an edge of a pane. Drop it in the middle to open it in place of that thread, or on a composer to add it as context. Dragging a thread that is already open moves its pane.
+- **Go between panes**: Click one, press `mod+alt+]` or `mod+alt+[`, or use `F6`. Shortcuts, the address, the right panel and the terminal drawer belong to the pane you are in, which has a line over its title. Choosing a thread in the sidebar opens it there, unless another pane has it already.
+- **Resize** by dragging the line between two panes. Double-click it to make them equal, or focus it and use the arrow keys.
+- **Maximize** one pane with `mod+alt+\` or its button, and press it again to see them all. Maximized, or in a window too narrow for all panes, the title bar has a switcher.
+- **Move or close**: The `…` menu on a pane moves it or closes the others. Close a pane with its `×`, or `mod+alt+w` on desktop. The thread keeps running.
+
+A window opens with the panes it had. A thread is in one place at a time, so its tab in another thread's panel offers **Go to pane**.
+
+On mobile, choose **Split right**, **Split down** or **Open another chat** from a thread's menu. A tablet shows two chats, and the **Open chats** menu in the title bar switches between them. A phone shows one at a time.
+
 ## Settle, snooze, and archive
 
 Use the thread menu. On web and desktop, `mod+z` undoes a change while the notice is visible.
