@@ -12,7 +12,7 @@ On web and desktop, `F6` and `Shift+F6` cycle workspace or Settings areas. Add `
 
 `mod+f` searches the focused thread, diff, PDF or desktop browser page. Only loaded diff files are searched. `mod+shift+c` copies the open PR URL or thread link. `mod+shift+k` copies the PR number.
 
-`mod+\` and `mod+shift+\` [split the window](./thread-sidebar.md#view-threads-side-by-side), `mod+alt+]` and `mod+alt+[` go between its panes, and `mod+alt+\` maximizes one. The commands that move a pane, such as `pane.moveLeft`, have no default key.
+`mod+\` and `mod+shift+\` [split the window](./thread-sidebar.md#view-threads-side-by-side), `mod+alt+]` and `mod+alt+[` go between its panes, and `mod+alt+\` maximizes one. The commands that move a pane, such as `pane.moveLeft`, have no default key. Neither have those that move a [tab](./thread-sidebar.md#arrange-a-threads-tabs), such as `tab.moveLeft`, `tab.splitRight` and `tab.moveToDrawer`.
 
 In the command palette on web and desktop, `mod+c` copies the highlighted thread link and closes the palette. If you select any search text, `mod+c` copies just that text and leaves the palette open.
 
@@ -64,8 +64,8 @@ The last matching rule in `keybindings.json` wins, even across different command
 
 ## Reserved and platform shortcuts
 
-- `mod+w` (desktop) closes the focused terminal, the selected range of right-panel tabs, or the active tab if there is no range. On web, browsers intercept `mod+w`. Rebind `rightPanel.close` and `terminal.close` to a shortcut such as `alt+w`.
-- `mod+shift+t`: Reopens the last closed panel tab (files, diffs, PRs, browsers, devices) in order. Browser tabs reopen as fresh sessions. Rebind on web if your browser intercepts it.
+- `mod+w` (desktop) closes the part of the window you are in: the focused terminal, the selected range of tabs, or the active tab. In a chat it closes that chat's pane, or the window of a popped-out thread, and does nothing in a main window with one chat. On web, browsers intercept `mod+w`. Rebind `rightPanel.close` and `terminal.close` to a shortcut such as `alt+w`.
+- `mod+shift+t`: Reopens the last closed tab (files, diffs, PRs, browsers, devices, terminals) in order, where it was. Browser tabs reopen as fresh sessions, and terminals as new shells. Rebind on web if your browser intercepts it.
 - Keep `!terminalFocus` when remapping shortcuts that shouldn't intercept terminal input. `sidebar.toggle` ignores `Ctrl+B` inside terminals so `tmux` keeps its prefix (`Cmd+B` still works on macOS).
 
 ## Desktop quit shortcut

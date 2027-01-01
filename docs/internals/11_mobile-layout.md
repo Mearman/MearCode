@@ -8,6 +8,9 @@
 - [`showMobilePage`](../../packages/client-runtime/src/workspaceLayout.ts) decides for both clients
   whether a page's inspector is a column or a sheet. Give a pane the `surface` it shows, so the
   window's layout has it as a tab.
+- [`panelTabs.ts`](../../packages/client-runtime/src/panelTabs.ts) keeps which panels are open, for both
+  clients. They are the window's, so they stay from thread to thread. Open one with `openPanel`, and
+  give `usePanelTabs` a title only for those the thread can show.
 - [`showOpenChats`](../../packages/client-runtime/src/openChats.ts) keeps the chats a window has open in
   the same layout web splits. The route names one. A tablet draws another beside it through
   `ThreadPreviewRoute`, and never moves the route's own view. Thread commands go to the chat touched last.
