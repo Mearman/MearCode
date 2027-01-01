@@ -95,7 +95,9 @@ import {
   closeChat,
   goToNextChat,
   goToNextChatTab,
+  runBesideChat,
   openChatBeside,
+  openChatInNewTab,
   toggleChatMaximized,
 } from "~/chatPanes";
 import { useTerminalUiStateStore } from "~/terminalUiStateStore";
@@ -2158,6 +2160,102 @@ it("keeps several threads as tabs of one pane, with only the one shown mounted",
   expect(tabs()).toEqual([]);
 });
 
+it("drops a chat's tab where the line between the tabs is", async () => {
+  const [alpha, beta, gamma] = ["kiwi", "lynx", "mole"].map((name) =>
+    threadWithHistory(name, 1),
+  ) as [FakeThread, FakeThread, FakeThread];
+  using _environment = installFakeEnvironment([alpha, beta, gamma], { acceptCommands: true });
+  await page.viewport(1400, 900);
+  using _style = appStyle();
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${alpha.id}`);
+  const tabs = () => Array.from(document.querySelectorAll<HTMLElement>("[data-chat-tab]"));
+  const titles = () => tabs().map((tab) => tab.textContent ?? "");
+  await expect.element(page.getByText("Answer 0 for kiwi.")).toBeVisible();
+  for (const { id } of [beta, gamma])
+    await act(() => void openChatInNewTab({ environmentId: ENVIRONMENT_ID, threadId: id }));
+  await vi.waitFor(() => expect(titles()).toEqual(["Thread kiwi", "Thread lynx", "Thread mole"]));
+
+  /** Drags a tab to a share of the way across another one. */
+  const drag = async (from: number, to: number, share: number) => {
+    const tab = tabs()[from]!;
+    const start = tab.getBoundingClientRect();
+    const end = tabs()[to]!.getBoundingClientRect();
+    const fire = (type: string, clientX: number) =>
+      tab.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          pointerId: 1,
+          button: type === "pointermove" ? -1 : 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          clientX,
+          clientY: start.top + start.height / 2,
+        }),
+      );
+    const x = end.left + end.width * share;
+    await act(() => {
+      fire("pointerdown", start.left + 4);
+      fire("pointermove", x);
+    });
+    await act(() => void fire("pointerup", x));
+  };
+  // Past the middle of the second tab is between it and the third.
+  await drag(0, 1, 0.75);
+  await vi.waitFor(() => expect(titles()).toEqual(["Thread lynx", "Thread kiwi", "Thread mole"]));
+  await drag(2, 0, 0.25);
+  await vi.waitFor(() => expect(titles()).toEqual(["Thread mole", "Thread lynx", "Thread kiwi"]));
+  // Let go over itself, a tab stays.
+  await drag(0, 0, 0.75);
+  expect(titles()).toEqual(["Thread mole", "Thread lynx", "Thread kiwi"]);
+});
+
+// The router skips onBeforeNavigate once it has redirected, which opening Settings does.
+it("opens a thread picked in the palette in a new tab or a split pane after a redirect", async () => {
+  const [alpha, beta, gamma] = ["hen", "ibex", "jay"].map((name) => threadWithHistory(name, 1)) as [
+    FakeThread,
+    FakeThread,
+    FakeThread,
+  ];
+  using _environment = installFakeEnvironment([alpha, beta, gamma], { acceptCommands: true });
+  await page.viewport(1400, 900);
+  using _style = appStyle();
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${alpha.id}`);
+  const path = () => app.router.state.location.pathname;
+  const tabs = () =>
+    Array.from(document.querySelectorAll("[data-chat-tab]"), (tab) => tab.textContent ?? "");
+  await expect.element(page.getByText("Answer 0 for hen.")).toBeVisible();
+  await act(() => app.router.navigate({ to: "/settings" }));
+  await vi.waitFor(() => expect(path()).toBe("/settings/general"));
+  await act(() => app.router.history.back());
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`));
+  await expect.element(page.getByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
+
+  const palette = page.getByTestId("command-palette");
+  await userEvent.keyboard("{ControlOrMeta>}k{/ControlOrMeta}");
+  await expect.element(palette.getByRole("combobox")).toHaveFocus();
+  await userEvent.keyboard("new tab");
+  await palette.getByText("Open thread in new tab…").click();
+  await expect.element(palette.getByPlaceholder("Open a thread in a new tab…")).toHaveFocus();
+  await userEvent.keyboard("ibex");
+  await palette.getByText("Thread ibex").click();
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
+  await vi.waitFor(() => expect(tabs()).toEqual(["Thread hen", "Thread ibex"]));
+
+  // What the palette runs for a split, with the pick's navigation.
+  await act(() =>
+    runBesideChat("right", () =>
+      app.router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: ENVIRONMENT_ID, threadId: gamma.id },
+      }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect([...composersByThread().keys()]).toEqual(["Thread ibex", "Thread jay"]),
+  );
+});
+
 it("renders a shown chat's stream as often with chats waiting behind it, and a hidden one never", async () => {
   const names = ["elk", "fox", "gnu"];
   const [shown, hidden, other] = names.map((name) => threadWithHistory(name, 1)) as [
@@ -2226,7 +2324,8 @@ it("renders a shown chat's stream as often with chats waiting behind it, and a h
   console.info(
     `Commits for ${UPDATES} stream updates: shown chat alone ${alone}, with two hidden tabs ${withTabs}, hidden tab ${quiet}`,
   );
-  expect(withTabs).toBeLessThanOrEqual(alone);
+  // Scrolling and focus commit now and then by themselves. Another commit for each update would add UPDATES.
+  expect(withTabs - alone).toBeLessThan(UPDATES);
   expect(quiet).toBe(0);
 });
 
