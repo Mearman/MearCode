@@ -78,6 +78,7 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { textDirection } from "~/textDirection";
+import { useIsUnfocusedChat } from "../workspace/workspaceWindowContext";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
@@ -158,18 +159,21 @@ export function ThreadDetailsPrRow({
   ).changeRequest;
   const term = changeRequestTermKind(terminology);
   const open = reference !== null && (detail?.state ?? pr?.state) === "open";
+  // Each read is a request to the host. The other chats of a split window catch up when gone to.
+  const isUnfocusedChat = useIsUnfocusedChat();
+  const refreshes = open && !isUnfocusedChat;
   const refreshKey = `${environmentId}:${project?.id}:${reference?.host}:${reference?.repository}:${number}`;
   useLiveRefresh(
     () => {
       if (!detailQuery.isPending()) detailQuery.refresh();
     },
-    { enabled: open, key: `workspace-pr:${refreshKey}`, intervalMs: 10 * 60_000 },
+    { enabled: refreshes, key: `workspace-pr:${refreshKey}`, intervalMs: 10 * 60_000 },
   );
   usePullRequestChecksRefresh({
     refresh: () => {
       if (!checksQuery.isPending() && !detailQuery.isPending()) checksQuery.refresh();
     },
-    enabled: open && supportsChecks && !checksSettledEmpty,
+    enabled: refreshes && supportsChecks && !checksSettledEmpty,
     key: `workspace-pr-checks:${refreshKey}`,
     checks: detail?.checks ?? [],
   });

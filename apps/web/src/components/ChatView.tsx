@@ -911,7 +911,7 @@ export default function ChatView(props: ChatViewProps) {
     poppedOut,
   );
   const citationHistory = useCitedHistory(citationRequest);
-  useMessageLinkJump(routeThreadKey);
+  useMessageLinkJump(routeThreadKey, embedded ? null : routeThreadRef);
   const { resolvedTheme } = useTheme();
   const composerRuntimeMode = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.runtimeMode ?? null,
