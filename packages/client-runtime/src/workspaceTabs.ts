@@ -370,16 +370,22 @@ export function placeTabAt(
   return find(next.root) ?? next;
 }
 
-/** Every tab of the panes of their own in the panel, for a window without room for those panes. */
+/** Every tab beside the chats in the panel, for a window that has no room for more than the chats. */
 export function collapseTabPanes(layout: WorkspaceLayout): WorkspaceLayout {
-  const panes = new Set(tabPanes(layout).map(({ id }) => id));
+  const panes = new Set(
+    tabsetsOf(layout.root).flatMap(({ id, tabs }) =>
+      !isHomePaneId(id) && tabs.some((tab) => !isChatTab(tab)) ? [id] : [],
+    ),
+  );
   if (panes.size === 0) return layout;
-  const moved = tabsetsOf(layout.root).flatMap(({ id, tabs }) => (panes.has(id) ? tabs : []));
+  const moved = tabsetsOf(layout.root).flatMap(({ id, tabs }) =>
+    panes.has(id) ? tabs.filter((tab) => !isChatTab(tab)) : [],
+  );
   return tidyLayout({
     ...layout,
     root: mapTabsets(layout.root, (tabset) =>
       panes.has(tabset.id)
-        ? { ...tabset, tabs: [] }
+        ? { ...tabset, tabs: tabset.tabs.filter(isChatTab) }
         : tabset.id === WORKSPACE_PANES.panel
           ? { ...tabset, tabs: [...tabset.tabs, ...moved] }
           : tabset,

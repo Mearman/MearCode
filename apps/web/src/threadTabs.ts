@@ -328,7 +328,8 @@ const tabIdsIn = (
 useRightPanelStore.subscribe((next, last) => {
   if (next.byThreadKey === last.byThreadKey && next.lastActivation === last.lastActivation) return;
   const asked = next.lastActivation === last.lastActivation ? null : next.lastActivation;
-  for (const threadKey of Object.keys(next.byThreadKey).concat(Object.keys(last.byThreadKey))) {
+  const threadKeys = [...Object.keys(next.byThreadKey), ...Object.keys(last.byThreadKey)];
+  for (const threadKey of new Set(threadKeys)) {
     const isAsked = asked?.threadKey === threadKey;
     if (next.byThreadKey[threadKey] === last.byThreadKey[threadKey] && !isAsked) continue;
     const threadRef = parseScopedThreadKey(threadKey);

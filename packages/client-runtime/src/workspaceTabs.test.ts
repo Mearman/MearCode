@@ -313,6 +313,8 @@ describe("room for panes of tabs", () => {
   it("shows their tabs in the panel where there is none", () => {
     expect(draw(collapseTabPanes(moved))).toBe("((a/one+two*)|files+agents*+diff)");
     expect(collapseTabPanes(start)).toBe(start);
+    const inChatPane = placeTabs(moved, [tab("files")], chatPane)!;
+    expect(draw(collapseTabPanes(inChatPane))).toBe("((a/one+two*)|agents*+files+diff)");
   });
 
   it("gives one of them all the room, until the user goes to another chat", () => {

@@ -6,6 +6,7 @@ import {
   maximizedPane,
   resolveChatFocus,
   showPageInLayout,
+  topPanes,
   WORKSPACE_PANES,
   type WorkspaceLayout,
   type WorkspaceNode,
@@ -204,8 +205,8 @@ export function WorkspaceWindow({
   useEffect(() => publishShownChats(windowId, shownChats.split(" ")), [shownChats, windowId]);
   const corners =
     soloPaneId === undefined
-      ? cornerChatPanes(shownLayout)
-      : { left: soloPaneId, right: soloPaneId };
+      ? { ...cornerChatPanes(shownLayout), top: topPanes(shownLayout) }
+      : { left: soloPaneId, right: soloPaneId, top: [soloPaneId] };
   const panelOpen = workspaceTabsets(layout).some(
     ({ id, collapsed }) => id === WORKSPACE_PANES.panel && !collapsed,
   );

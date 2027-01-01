@@ -1189,6 +1189,14 @@ export function cornerChatPanes(layout: WorkspaceLayout): {
   return { left: corner(area, false), right: corner(area, true) };
 }
 
+/** The panes of the chats and their tabs that have no other above them. */
+export const topPanes = (layout: WorkspaceLayout): ReadonlyArray<string> => {
+  const area = chatAreaOf(layout);
+  return area === undefined
+    ? []
+    : tabsetsOf(area).flatMap(({ id }) => (paneAt(layout, id, "top") === undefined ? [id] : []));
+};
+
 /** The narrowest and lowest a chat can be and still show a message above its composer. */
 export const MIN_CHAT_WIDTH = 300;
 export const MIN_CHAT_HEIGHT = 260;

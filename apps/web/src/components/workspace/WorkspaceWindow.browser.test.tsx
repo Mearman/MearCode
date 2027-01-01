@@ -43,6 +43,7 @@ import {
 import { usePaneContents, usePaneTabs } from "~/workspaceSurfaces";
 import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
+import savedByLastBuild from "../../../test/fixtures/tabs-before-panes.json";
 import { act, render } from "../../../test/render";
 import {
   TabsPlace,
@@ -301,4 +302,44 @@ it("keeps the panes of tabs when the chat's pane moves past them", async () => {
   await move(TERMINAL, toEdge("right"));
   const layout = readWindowLayout(mainWorkspaceWindowId())!;
   expect(tabPanes(stepChatPane(layout, "chat", "right")!)).toHaveLength(1);
+});
+
+it("opens the tabs, splits and sizes that a build without panes of tabs saved", async () => {
+  const windowId = mainWorkspaceWindowId();
+  for (const [key, saved] of Object.entries(savedByLastBuild)) {
+    localStorage.setItem(key, JSON.stringify(saved).replace("WINDOW", windowId));
+  }
+  const stores = [useRightPanelStore, useTerminalUiStateStore, useWorkspaceLayoutStore];
+  await Promise.all(stores.map(({ persist }) => persist.rehydrate()));
+  await using _disposed = {
+    [Symbol.asyncDispose]: async () => {
+      for (const { persist } of stores) persist.clearStorage();
+      useRightPanelStore.setState({ byThreadKey: {} });
+      useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
+      useWorkspaceLayoutStore.setState({ layouts: {}, threads: {}, windows: {} });
+    },
+  };
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <WorkspaceWindow windowId={windowId} threadRef={threadRef}>
+        {null}
+      </WorkspaceWindow>
+    </AppAtomRegistryProvider>,
+  );
+  const drawer = useTerminalUiStateStore.getState().terminalUiStateByThreadKey["machine:panes"];
+  expect(drawer).toMatchObject({ terminalOpen: true, terminalHeight: 333 });
+  expect(useRightPanelStore.getState().byThreadKey["machine:panes"]).toMatchObject({
+    isOpen: true,
+    maximized: true,
+  });
+  expect(
+    panesOf(threadRef).map(({ paneId, surfaces, selected }) => [
+      paneId,
+      surfaces.map((tab) => (tab.kind === "terminal" ? tab.terminalIds.join("+") : tab.id)),
+      selected?.id,
+    ]),
+  ).toEqual([
+    ["panel", ["diff", "file:src/index.ts", "term-4"], "diff"],
+    ["terminal", ["term-1+term-2", "term-3"], "terminal:term-1"],
+  ]);
 });
