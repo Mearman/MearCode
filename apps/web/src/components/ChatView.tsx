@@ -497,7 +497,7 @@ import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
-import { closeChat } from "../chatPanes";
+import { closeChatTabOf } from "../chatPanes";
 import { closeThreadPopout } from "../threadPopoutStore";
 import { closeStripSelection, readUserTab } from "../threadTabs";
 import { isTabMoveCommand } from "./workspace/tabMoves";
@@ -3522,7 +3522,7 @@ export default function ChatView(props: ChatViewProps) {
     const tab = readUserTab(activeThreadRef);
     const surface = focusedPage ?? tab?.surface;
     if (surface === undefined) {
-      if (!poppedOut) return closeChat();
+      if (!poppedOut) return closeChatTabOf(activeThreadRef);
       closeThreadPopout(activeThreadRef);
       return true;
     }
@@ -5234,7 +5234,7 @@ export default function ChatView(props: ChatViewProps) {
               }
             />
           ) : null}
-          <ChatTabPanes strip={tabStrip} chatTitle={activeThread.title} />
+          <ChatTabPanes strip={tabStrip} />
           <ChatTabContents
             content={tabContent}
             panel={renderedRightPanelState}

@@ -35,7 +35,7 @@ import { titleRegenerationToast } from "../components/threadTitleRegenerationToa
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
-import { openChatBeside, readHasChats } from "../chatPanes";
+import { openChatBeside, openChatInNewTab, readHasChats } from "../chatPanes";
 import { isChatShown } from "../workspaceLayoutStore";
 import { openCommandPalette } from "../commandPaletteBus";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
@@ -194,6 +194,7 @@ export function useThreadActionMenu(input: {
         // A pop-out is pinned to its thread, and its menu has nothing to split.
         split:
           wasPoppedOut || !readHasChats() ? undefined : isChatShown(threadRef) ? "pick" : "open",
+        canOpenTab: !wasPoppedOut && readHasChats() && !isChatShown(threadRef),
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
         branch: thread.branch ?? null,
@@ -275,6 +276,9 @@ export function useThreadActionMenu(input: {
           return;
         case "find":
           onFind?.(threadRef);
+          return;
+        case "open-tab":
+          openChatInNewTab(threadRef);
           return;
         case "split:right":
         case "split:bottom": {

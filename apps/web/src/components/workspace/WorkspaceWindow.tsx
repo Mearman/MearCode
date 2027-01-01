@@ -116,6 +116,8 @@ export interface WindowChat {
   readonly focused: boolean;
   /** There are other chats in the window. */
   readonly split: boolean;
+  /** Other chats wait as tabs in its pane. */
+  readonly sharesPane: boolean;
 }
 
 /**
@@ -239,7 +241,14 @@ export function WorkspaceWindow({
           {slots.map(({ key, paneId, tab }) => {
             const focused = paneId === focusedPaneId;
             const behindTab = tab !== undefined && shownTabIn(shownLayout, paneId) !== tab.id;
-            const chat = { threadRef: tab?.data ?? focus.thread, paneId, focused, split };
+            const sharesPane = (chats.find(({ id }) => id === paneId)?.chats.length ?? 0) > 1;
+            const chat = {
+              threadRef: tab?.data ?? focus.thread,
+              paneId,
+              focused,
+              split,
+              sharesPane,
+            };
             return (
               <ChatPane
                 key={key}

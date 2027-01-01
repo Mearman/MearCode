@@ -65,6 +65,7 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
   "project-settings",
   "copy-thread",
   "split",
+  "open-tab",
 ]);
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {

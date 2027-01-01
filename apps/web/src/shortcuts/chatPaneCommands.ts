@@ -5,6 +5,8 @@ import type { AnyRouter } from "@tanstack/react-router";
 import {
   closeChat,
   goToNextChat,
+  goToNextChatTab,
+  keepChatTabOf,
   moveChat,
   provideChatRouter,
   readHasChats,
@@ -30,7 +32,22 @@ const COMMANDS = {
   "pane.moveRight": () => moveChat("right"),
   "pane.moveUp": () => moveChat("top"),
   "pane.moveDown": () => moveChat("bottom"),
+  "pane.openTab": () => {
+    openCommandPalette({ open: "beside", edge: "tab" });
+    return true;
+  },
+  "pane.nextTab": () => goToNextChatTab(1),
+  "pane.previousTab": () => goToNextChatTab(-1),
+  "tab.keepOpen": () => keepChatTabOf(),
 } satisfies Partial<Record<KeybindingCommand, () => boolean>>;
+
+/** Commands that go on while their keys are held. */
+const REPEATS: ReadonlySet<string> = new Set([
+  "pane.focusNext",
+  "pane.focusPrevious",
+  "pane.nextTab",
+  "pane.previousTab",
+]);
 
 /** The commands a focused desktop browser page hands on, since it gets their keys itself. */
 export const CHAT_PANE_COMMANDS = Object.keys(COMMANDS) as ReadonlyArray<keyof typeof COMMANDS>;
@@ -45,7 +62,7 @@ export function installChatPaneCommands(router: AnyRouter): () => void {
   const handlers: CommandHandlers = {};
   for (const command of CHAT_PANE_COMMANDS) {
     handlers[command] = (event) => {
-      if (event.repeat && command !== "pane.focusNext" && command !== "pane.focusPrevious") return;
+      if (event.repeat && !REPEATS.has(command)) return;
       if (!COMMANDS[command]()) return false;
       event.preventDefault();
       event.stopPropagation();

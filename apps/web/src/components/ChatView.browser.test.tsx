@@ -91,7 +91,13 @@ import {
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
-import { closeChat, goToNextChat, openChatBeside, toggleChatMaximized } from "~/chatPanes";
+import {
+  closeChat,
+  goToNextChat,
+  goToNextChatTab,
+  openChatBeside,
+  toggleChatMaximized,
+} from "~/chatPanes";
 import { useTerminalUiStateStore } from "~/terminalUiStateStore";
 import { enterPane } from "~/threadTabs";
 import {
@@ -2063,6 +2069,165 @@ it("opens a thread in a split pane, and types and shortcuts go to the pane the u
   await userEvent.keyboard(closeKey);
   expect([...composersByThread().keys()]).toEqual([beta.title]);
   expect(composer(beta).textContent).toBe("for beta");
+});
+
+it("keeps several threads as tabs of one pane, with only the one shown mounted", async () => {
+  // Names of their own, since the drafts of threads of other tests are kept.
+  const names = ["ant", "bee", "cat"];
+  const [alpha, beta, gamma] = names.map((name) => threadWithHistory(name, 1)) as [
+    FakeThread,
+    FakeThread,
+    FakeThread,
+  ];
+  using _environment = installFakeEnvironment([alpha, beta, gamma], { acceptCommands: true });
+  await page.viewport(1400, 900);
+  using _style = appStyle();
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${alpha.id}`);
+  const path = () => app.router.state.location.pathname;
+  const tabs = () =>
+    Array.from(document.querySelectorAll("[data-chat-tab]"), (tab) => tab.textContent ?? "");
+  await expect.element(page.getByText("Answer 0 for ant.")).toBeVisible();
+  await userEvent.type(composersByThread().get("Thread ant")!, "for ant");
+  // One chat alone in its pane has no strip, as before.
+  expect(tabs()).toEqual([]);
+
+  // A middle click on a sidebar thread opens it as a tab beside the chat.
+  const row = (title: string) => page.getByText(title).first().element();
+  await act(() => {
+    const target = row("Thread bee");
+    for (const type of ["mousedown", "mouseup", "auxclick"])
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 1 }));
+  });
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
+  await vi.waitFor(() => expect(tabs()).toEqual(["Thread ant", "Thread bee"]));
+  // The pane shows one chat, and the one behind it is not mounted.
+  expect([...composersByThread().keys()]).toEqual(["Thread bee"]);
+
+  // Its tab shows it again, with the draft it had.
+  await page.getByRole("tab", { name: /^Thread ant/ }).click();
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`));
+  await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual(["Thread ant"]));
+  await vi.waitFor(() =>
+    expect(composersByThread().get("Thread ant")!.textContent).toBe("for ant"),
+  );
+
+  // A plain click opens a thread in the place of the preview, not of the tab that was kept.
+  await page.getByText("Thread cat").first().click();
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${gamma.id}`));
+  await vi.waitFor(() => expect(tabs()).toEqual(["Thread cat", "Thread bee"]));
+
+  // The keyboard goes round the tabs, and the close key closes the one the user is in.
+  await act(() => void goToNextChatTab(1));
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
+  await userEvent.click(composersByThread().get("Thread bee")!);
+  await userEvent.keyboard("{ControlOrMeta>}w{/ControlOrMeta}");
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${gamma.id}`));
+  await vi.waitFor(() => expect(tabs()).toEqual([]));
+
+  // And it opens again where it was.
+  await userEvent.keyboard("{ControlOrMeta>}{Shift>}t{/Shift}{/ControlOrMeta}");
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
+  await vi.waitFor(() => expect(tabs()).toEqual(["Thread cat", "Thread bee"]));
+
+  // A tab dragged to a pane's edge leaves for a pane of its own.
+  const tab = page.getByRole("tab", { name: /^Thread bee/ }).element();
+  const from = tab.getBoundingClientRect();
+  const pane = document.querySelector('[data-tabset-id="chat"]')!.getBoundingClientRect();
+  const fire = (type: string, clientX: number, clientY: number) =>
+    tab.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        isPrimary: true,
+        pointerId: 1,
+        button: type === "pointermove" ? -1 : 0,
+        buttons: type === "pointerup" ? 0 : 1,
+        clientX,
+        clientY,
+      }),
+    );
+  await act(() => {
+    fire("pointerdown", from.x + 4, from.y + 4);
+    fire("pointermove", from.x + 30, from.y + 30);
+    fire("pointermove", pane.right - 20, pane.top + pane.height / 2);
+  });
+  await act(() => void fire("pointerup", pane.right - 20, pane.top + pane.height / 2));
+  await vi.waitFor(() =>
+    expect([...composersByThread().keys()]).toEqual(["Thread cat", "Thread bee"]),
+  );
+  expect(tabs()).toEqual([]);
+});
+
+it("renders a shown chat's stream as often with chats waiting behind it, and a hidden one never", async () => {
+  const names = ["elk", "fox", "gnu"];
+  const [shown, hidden, other] = names.map((name) => threadWithHistory(name, 1)) as [
+    FakeThread,
+    FakeThread,
+    FakeThread,
+  ];
+  using _environment = installFakeEnvironment([shown, hidden, other], { acceptCommands: true });
+  await page.viewport(1400, 900);
+  using _style = appStyle();
+  let commits = 0;
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${shown.id}`, undefined, () => {
+    commits += 1;
+  });
+  const path = () => app.router.state.location.pathname;
+  const tabs = () =>
+    Array.from(document.querySelectorAll("[data-chat-tab]"), (tab) => tab.textContent ?? "");
+  await expect.element(page.getByText("Answer 0 for elk.")).toBeVisible();
+  const UPDATES = 20;
+  /** Streams text into a thread's answer, one update at a time, and counts the app's commits. */
+  const stream = async (thread: FakeThread, round: string) => {
+    const answer = thread.items.find((item) => item.type === "assistant_message")!;
+    const before = commits;
+    for (let index = 0; index < UPDATES; index++) {
+      await act(() =>
+        pushThreadEvent({
+          id: EventId.make(`${thread.id}-${round}-${index}`),
+          type: "turn-item.updated",
+          threadId: thread.id,
+          runId: answer.runId,
+          occurredAt: answer.updatedAt,
+          payload: { ...answer, text: `${round} ${index} for ${thread.id}.` },
+        } as never),
+      );
+    }
+    return commits - before;
+  };
+  const middleClick = async (title: string) => {
+    const target = page.getByText(title).first().element();
+    await act(() => {
+      for (const type of ["mousedown", "mouseup", "auxclick"])
+        target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 1 }));
+    });
+  };
+
+  // Alone in its pane, as every chat was before tabs.
+  const alone = await stream(shown, "alone");
+  await expect.element(page.getByText(`alone ${UPDATES - 1} for elk.`)).toBeVisible();
+
+  // With two chats waiting behind it as tabs.
+  await middleClick("Thread fox");
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${hidden.id}`));
+  await middleClick("Thread gnu");
+  await vi.waitFor(() => expect(tabs()).toEqual(["Thread elk", "Thread fox", "Thread gnu"]));
+  await page.getByRole("tab", { name: /^Thread elk/ }).click();
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${shown.id}`));
+  await vi.waitFor(() => expect([...composersByThread().keys()]).toEqual(["Thread elk"]));
+  const withTabs = await stream(shown, "tabs");
+  await expect.element(page.getByText(`tabs ${UPDATES - 1} for elk.`)).toBeVisible();
+
+  // A hidden chat's thread streams without a render, where it is still subscribed at all.
+  const quiet = await stream(hidden, "hidden").catch((error: unknown) => {
+    expect(String(error)).toContain("No subscription");
+    return 0;
+  });
+  console.info(
+    `Commits for ${UPDATES} stream updates: shown chat alone ${alone}, with two hidden tabs ${withTabs}, hidden tab ${quiet}`,
+  );
+  expect(withTabs).toBeLessThanOrEqual(alone);
+  expect(quiet).toBe(0);
 });
 
 it("drops a sidebar thread at a pane's edge, attaches each pane's terminal once, and closes panes", async () => {

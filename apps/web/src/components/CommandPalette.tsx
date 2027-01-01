@@ -3121,7 +3121,9 @@ function OpenCommandPaletteDialog(props: {
         : besideEdge !== null && currentView === null
           ? besideEdge === "bottom"
             ? gt`Open a thread below…`
-            : gt`Open a thread to the right…`
+            : besideEdge === "tab"
+              ? gt`Open a thread in a new tab…`
+              : gt`Open a thread to the right…`
           : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
             getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";

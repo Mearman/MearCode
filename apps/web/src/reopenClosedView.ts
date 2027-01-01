@@ -17,6 +17,7 @@ import {
   useRightPanelStore,
 } from "./rightPanelStore";
 import { reopenInPlace } from "./threadTabs";
+import { reopenChatTab } from "./chatPanes";
 
 export interface ReopenOwnerState {
   environmentKnown: boolean;
@@ -26,6 +27,8 @@ export interface ReopenOwnerState {
   sideChatExists: boolean;
   shellLive: boolean;
   panel: ThreadRightPanelState;
+  /** The main window has the thread's chat as a tab. */
+  chatOpen: boolean;
 }
 
 export function planNextReopen(
@@ -45,12 +48,14 @@ export function planNextReopen(
       break;
     }
     const alreadyOpen =
-      entry.kind === "panel-tab"
-        ? owner.panel.isOpen && owner.panel.surfaces.some((s) => s.id === entry.surface.id)
-        : entry.kind === "browser" &&
-          owner.panel.surfaces.some(
-            (s) => s.kind === "preview" && s.resourceId === entry.snapshot.tabId,
-          );
+      entry.kind === "chat"
+        ? owner.chatOpen
+        : entry.kind === "panel-tab"
+          ? owner.panel.isOpen && owner.panel.surfaces.some((s) => s.id === entry.surface.id)
+          : entry.kind === "browser" &&
+            owner.panel.surfaces.some(
+              (s) => s.kind === "preview" && s.resourceId === entry.snapshot.tabId,
+            );
     if (alreadyOpen) {
       drop.push(entry);
       continue;
@@ -107,6 +112,8 @@ export async function reopenClosedView(
 ): Promise<boolean> {
   const panels = useRightPanelStore.getState();
   const ref = view.threadRef;
+
+  if (view.kind === "chat") return reopenChatTab(view.threadRef, view);
 
   if (view.kind === "terminal") {
     return (

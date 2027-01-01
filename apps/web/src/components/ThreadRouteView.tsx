@@ -32,7 +32,9 @@ import { SidebarInset } from "./ui/sidebar";
 import { ChatPaneControls } from "./workspace/ChatPaneControls";
 import { type WindowChat, WorkspacePane, WorkspaceWindow } from "./workspace/WorkspaceWindow";
 import { useWorkspaceWindow } from "./workspace/workspaceWindowContext";
-import { chatRoute, closeChat, goToChat, readUnstartedDraftId } from "../chatPanes";
+import type { WorkspaceThread } from "@t3tools/client-runtime/workspace-layout";
+import { threadRefOf } from "../threadTabs";
+import { chatRoute, closeChatTabOf, goToChat, readUnstartedDraftId } from "../chatPanes";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -189,8 +191,9 @@ function ThreadPane({
 }) {
   const navigate = useNavigate();
   const linked = pane?.focused !== false;
-  const closesPane = pane?.split === true;
-  const paneId = pane?.paneId;
+  // A chat that shares its window or its pane closes its tab; one alone leaves for the home page.
+  const closesPane = pane?.split === true || pane?.sharesPane === true;
+  const paneThread = pane?.threadRef;
   // Matches still name the thread being left while a navigation away from it loads.
   const navigating = useRouterState({ select: (state) => state.isLoading });
   const draftId = target.kind === "draft" ? target.draftId : null;
@@ -331,7 +334,7 @@ function ThreadPane({
       clearPendingFileDropsForThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
       if (linked && navigating) return;
-      if (closesPane) closeChat(paneId);
+      if (closesPane && paneThread !== undefined) closeChatTabOf(threadRefOf(paneThread));
       else if (!background) void navigate({ to: "/", replace: true });
     }
   }, [
@@ -341,7 +344,7 @@ function ThreadPane({
     linked,
     navigate,
     navigating,
-    paneId,
+    paneThread,
     renderState,
     target,
   ]);
@@ -439,7 +442,7 @@ function ThreadPane({
   }
 
   if (leaves) {
-    if (closesPane) redirect = <ClosePane paneId={paneId} />;
+    if (closesPane) redirect = <CloseChatTab thread={paneThread} />;
     else redirect = background ? null : <Navigate to="/" replace />;
   } else if (background || !linked) {
     // Only the chat the user is in sends the window to its thread's own link.
@@ -455,9 +458,9 @@ function ThreadPane({
   );
 }
 
-function ClosePane({ paneId }: { readonly paneId: string | undefined }) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the pane of a thread that may not be shown, as Navigate leaves its page
-  useEffect(() => void closeChat(paneId), [paneId]);
+function CloseChatTab({ thread }: { readonly thread: WorkspaceThread | undefined }) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the tab of a thread that may not be shown, as Navigate leaves its page
+  useEffect(() => void (thread && closeChatTabOf(threadRefOf(thread))), [thread]);
   return null;
 }
 

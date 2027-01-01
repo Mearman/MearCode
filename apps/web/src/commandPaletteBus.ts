@@ -1,4 +1,4 @@
-import type { PaneEdge } from "@t3tools/client-runtime/workspace-layout";
+import type { ChatPlace } from "./chatPanes";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestLinkedThreadsResult } from "@t3tools/contracts/pullRequest";
 
@@ -18,7 +18,7 @@ export interface CommandPaletteLinkedThreads {
 export interface CommandPaletteOpenDetail {
   readonly open?: "add-project" | "new-thread-in" | "beside";
   /** With beside: where the picked thread opens, seen from the chat the user is in. */
-  readonly edge?: PaneEdge;
+  readonly edge?: ChatPlace;
   /** With add-project: the draft the new project is picked for. */
   readonly draftId?: DraftId | null;
   readonly query?: string;

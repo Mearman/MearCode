@@ -1,6 +1,7 @@
 import {
   chatPaneOf,
   isHomePaneId,
+  paneWithChat,
   type PaneEdge,
   WORKSPACE_PANES,
 } from "@t3tools/client-runtime/workspace-layout";
@@ -9,6 +10,7 @@ import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
 import type { useGT } from "gt-react";
 
+import { canMoveChatTab, type ChatTabMove, moveChatTab, readChatTabPlace } from "~/chatPanes";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import {
   canMoveTabs,
@@ -61,12 +63,27 @@ export const isTabMoveCommand = (command: string): command is TabMoveCommand =>
   command in TAB_MOVE_COMMANDS;
 
 /** The tab a command moves: the one the user is in, or the one they were in before they typed. */
-export const readTabToMove = (threadRef: ScopedThreadRef): RightPanelSurface | undefined =>
+const readTabToMove = (threadRef: ScopedThreadRef): RightPanelSurface | undefined =>
   readUserTab(threadRef)?.surface ?? readLastTab(threadRef);
 
-export function runTabMoveCommand(threadRef: ScopedThreadRef, command: TabMoveCommand): boolean {
-  const surface = readTabToMove(threadRef);
+/** Whether a tab move command would change anything now, for the palette to offer it. */
+export function canRunTabMoveCommand(threadRef: ScopedThreadRef, command: TabMoveCommand): boolean {
   const action = TAB_MOVE_COMMANDS[command];
+  if (readUserTab(threadRef) === undefined && readSharesPane(threadRef)) {
+    const move = chatTabMoveOf(threadRef, action);
+    return move !== undefined && canMoveChatTab(threadRef, move);
+  }
+  const surface = readTabToMove(threadRef);
+  return canRunTabMove(threadRef, surface === undefined ? [] : [surface], action);
+}
+
+export function runTabMoveCommand(threadRef: ScopedThreadRef, command: TabMoveCommand): boolean {
+  const action = TAB_MOVE_COMMANDS[command];
+  // In a chat that shares its pane with other chats, the chat's own tab is the one in use.
+  if (readUserTab(threadRef) === undefined && readSharesPane(threadRef)) {
+    return runChatTabMove(threadRef, action);
+  }
+  const surface = readTabToMove(threadRef);
   return (
     (surface !== undefined || action === "reset") &&
     runTabMove(threadRef, surface === undefined ? [] : [surface], action)
@@ -116,7 +133,7 @@ function moveOf(
   }
 }
 
-export function canRunTabMove(
+function canRunTabMove(
   threadRef: ScopedThreadRef,
   surfaces: ReadonlyArray<RightPanelSurface>,
   action: TabMoveAction,
@@ -164,3 +181,59 @@ export function tabMoveMenu(
       : [],
   );
 }
+
+/** The moves a chat's own tab takes: among the chats of its pane, to the panes beside it, or out. */
+const CHAT_TAB_MOVES = [
+  "move-earlier",
+  "move-later",
+  "move-left",
+  "move-right",
+  "move-up",
+  "move-down",
+  "split-right",
+  "split-down",
+] as const satisfies ReadonlyArray<TabMoveAction>;
+
+function chatTabMoveOf(threadRef: ScopedThreadRef, action: TabMoveAction): ChatTabMove | undefined {
+  const step = STEPS[action];
+  if (step !== undefined) return { to: "step", edge: step };
+  const paneId = readChatTabPlace(threadRef)?.paneId;
+  switch (action) {
+    case "move-earlier":
+      return { to: "place", step: -1 };
+    case "move-later":
+      return { to: "place", step: 1 };
+    case "split-right":
+    case "split-down":
+      return paneId === undefined
+        ? undefined
+        : { to: "edge", paneId, edge: action === "split-right" ? "right" : "bottom" };
+    default:
+      return undefined;
+  }
+}
+
+export function runChatTabMove(threadRef: ScopedThreadRef, action: TabMoveAction): boolean {
+  const move = chatTabMoveOf(threadRef, action);
+  return move !== undefined && moveChatTab(threadRef, move);
+}
+
+/** The moves of a chat's tab that would change something, for its menu. */
+export function chatTabMoveMenu(
+  threadRef: ScopedThreadRef,
+  gt: ReturnType<typeof useGT>,
+): ReadonlyArray<ContextMenuItem<TabMoveAction>> {
+  const labels = moveLabels(gt);
+  return CHAT_TAB_MOVES.flatMap((id) => {
+    const move = chatTabMoveOf(threadRef, id);
+    return move !== undefined && canMoveChatTab(threadRef, move)
+      ? [{ id, label: labels[id], separatorBefore: id === "split-right" }]
+      : [];
+  });
+}
+
+/** Whether a thread's chat shares its pane in the main window with other chats. */
+const readSharesPane = (threadRef: ScopedThreadRef): boolean => {
+  const layout = readShownLayout(tabWindowOf(threadRef));
+  return layout !== undefined && (paneWithChat(layout, threadRef)?.chats.length ?? 0) > 1;
+};

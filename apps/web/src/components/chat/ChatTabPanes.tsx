@@ -1,4 +1,5 @@
 import {
+  chatPaneOf,
   isChatPaneId,
   isHomePaneId,
   WORKSPACE_PANES,
@@ -6,7 +7,7 @@ import {
 import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT } from "gt-react";
-import { Maximize2Icon, MessageSquareIcon, Minimize2Icon, XIcon } from "lucide-react";
+import { Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
 import { type ComponentProps, use } from "react";
 
 import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
@@ -17,12 +18,7 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { useEnvironmentScope } from "../../state/session";
-import {
-  moveTabs,
-  registerStripSelection,
-  showChatInPane,
-  toggleTabPaneMaximized,
-} from "../../threadTabs";
+import { moveTabs, registerStripSelection, toggleTabPaneMaximized } from "../../threadTabs";
 import { type PaneTabs, usePaneContents, usePaneTabs } from "../../workspaceSurfaces";
 import { cn } from "~/lib/utils";
 import { tabAreaName, workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -31,7 +27,12 @@ import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TabsPlace, WorkspaceTab, WorkspaceTabPane } from "../workspace/WorkspaceWindow";
-import { PaneCornersContext, useWorkspaceWindow } from "../workspace/workspaceWindowContext";
+import { ChatTabs } from "../workspace/ChatTabs";
+import {
+  PaneCornersContext,
+  ShownLayoutContext,
+  useWorkspaceWindow,
+} from "../workspace/workspaceWindowContext";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { ThreadRightPanelSurfaceContent } from "./ThreadWorkspaceReaders";
 
@@ -110,15 +111,19 @@ export function PaneTabStrip({
   );
 }
 
-/** The panes of tabs among the chats, and the tabs beside a chat in the chat's own pane. */
-export function ChatTabPanes({
-  strip,
-  chatTitle,
-}: {
-  readonly strip: ChatTabStripProps;
-  readonly chatTitle: string;
-}) {
-  const panes = usePaneTabs(strip.threadRef).filter(({ paneId }) => !isHomePaneId(paneId));
+/**
+ * The panes of tabs among the chats, and the tabs of the chat's own pane: the chats that share it,
+ * and the chat's other tabs there.
+ */
+export function ChatTabPanes({ strip }: { readonly strip: ChatTabStripProps }) {
+  const layout = use(ShownLayoutContext);
+  const own = layout && chatPaneOf(layout, strip.threadRef);
+  const placed = usePaneTabs(strip.threadRef).filter(({ paneId }) => !isHomePaneId(paneId));
+  // A pane with several chats has a strip for them, whether or not this one has other tabs there.
+  const panes =
+    own !== undefined && own.chats.length > 1 && !placed.some(({ paneId }) => paneId === own.id)
+      ? [{ paneId: own.id, surfaces: [], selected: null }, ...placed]
+      : placed;
   const corners = use(PaneCornersContext);
   const besidePanel = useWorkspaceWindow()?.chat.besidePanel === true;
   return panes.map((pane) => (
@@ -126,7 +131,6 @@ export function ChatTabPanes({
       <ChatTabPane
         strip={strip}
         pane={pane}
-        chatTitle={chatTitle}
         corners={{
           left: corners.left === pane.paneId,
           right: corners.right === pane.paneId && !besidePanel,
@@ -140,12 +144,10 @@ export function ChatTabPanes({
 function ChatTabPane({
   strip,
   pane,
-  chatTitle,
   corners,
 }: {
   readonly strip: ChatTabStripProps;
   readonly pane: PaneTabs;
-  readonly chatTitle: string;
   readonly corners: PaneCorners;
 }) {
   const gt = useGT();
@@ -162,26 +164,7 @@ function ChatTabPane({
       corners={corners}
       mode="embedded"
       open
-      leadingTab={
-        isChats ? (
-          <button
-            type="button"
-            aria-pressed={showsChat}
-            className={cn(
-              "flex h-6 max-w-36 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs [-webkit-app-region:no-drag]",
-              showsChat
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-            )}
-            onClick={() => showChatInPane(threadRef)}
-          >
-            <MessageSquareIcon className="size-3 shrink-0" />
-            <span className="truncate" dir="auto">
-              {chatTitle}
-            </span>
-          </button>
-        ) : null
-      }
+      leadingTab={isChats ? <ChatTabs paneId={pane.paneId} showsChat={showsChat} /> : null}
       layoutControls={
         isChats ? null : (
           <SharedTooltipTrigger

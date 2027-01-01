@@ -155,6 +155,7 @@ describe("planNextReopen", () => {
     sideChatExists: true,
     shellLive: true,
     panel: { isOpen: false, activeSurfaceId: null, surfaces: [] },
+    chatOpen: false,
   };
   const openDiff: ThreadRightPanelState = {
     isOpen: true,
@@ -172,5 +173,15 @@ describe("planNextReopen", () => {
     );
     expect(plan.drop.map((e) => e.id)).toEqual(dropped);
     expect(plan.restore?.id ?? null).toBe(restored);
+  });
+
+  it("restores a closed chat tab, and drops one whose chat is open again", () => {
+    const chat: ClosedViewEntry = { id: "c", kind: "chat", threadRef, paneId: "chat", index: 1 };
+    expect(planNextReopen([chat], () => known).restore?.id).toBe("c");
+    const open = planNextReopen([chat, ...entries], (e) =>
+      e === chat ? { ...known, chatOpen: true } : known,
+    );
+    expect(open.drop.map((e) => e.id)).toEqual(["c"]);
+    expect(open.restore?.id).toBe("a");
   });
 });
