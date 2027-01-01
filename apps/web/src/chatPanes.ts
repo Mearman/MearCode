@@ -16,6 +16,8 @@ import {
   type WorkspaceLayout,
   workspaceTabId,
   type WorkspaceThread,
+  isHomePaneId,
+  workspaceTabsets,
 } from "@t3tools/client-runtime/workspace-layout";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -25,6 +27,7 @@ import { useComposerDraftStore } from "./composerDraftStore";
 import { getClientSettings } from "./hooks/useSettings";
 import { requestWorkspaceFocus } from "./lib/workspaceFocus";
 import { closeThreadPopout, isThreadPoppedOut } from "./threadPopoutStore";
+import { readUserTab, threadRefOf } from "./threadTabs";
 import {
   buildDraftThreadRouteParams,
   buildThreadRouteParams,
@@ -32,6 +35,7 @@ import {
 } from "./threadRoutes";
 import {
   mainWorkspaceWindowId,
+  readShownLayout,
   readWindowLayout,
   saveChatFocus,
   saveWindowLayout,
@@ -245,17 +249,36 @@ const readSplitChats = (): Chats | undefined => {
   return chats?.onScreen === true && chatPanes(chats.layout).length > 1 ? chats : undefined;
 };
 
-/** Gives the chat in a pane all the room, or gives every chat its room back. */
+/** Gives a pane all the room, by default the one the user is in, or gives every pane its room back. */
 export function toggleChatMaximized(paneId?: string): boolean {
-  const chats = readSplitChats();
+  const chats = readMaximizable();
   if (chats === undefined) return false;
   const maximized = maximizedPane(chats.layout) !== undefined;
-  saveWindowLayout(
-    chats.windowId,
-    maximizeChatPane(chats.layout, maximized ? undefined : (paneId ?? chats.focusedPaneId)),
-  );
+  const target = paneId ?? readUserTabPane(chats) ?? chats.focusedPaneId;
+  saveWindowLayout(chats.windowId, maximizeChatPane(chats.layout, maximized ? undefined : target));
   if (paneId !== undefined && !maximized) goToChatPane(paneId);
   return true;
+}
+
+/** The window's chats, if they share their room with other chats or with panes of tabs. */
+const readMaximizable = (): Chats | undefined => {
+  const chats = readChats();
+  const shown = chats?.onScreen === true ? readShownLayout(chats.windowId) : undefined;
+  const panes = shown && workspaceTabsets(shown).filter(({ id }) => !isHomePaneId(id));
+  return panes !== undefined && panes.length > 1 ? chats : undefined;
+};
+
+/** The pane of tabs the user is in, if it is one that can have all the room. */
+function readUserTabPane({ windowId, layout, focusedPaneId }: Chats): string | undefined {
+  const chat = chatPanes(layout).find(({ id }) => id === focusedPaneId)?.tab?.data;
+  const paneId = chat && readUserTab(threadRefOf(chat))?.paneId;
+  const shown = readShownLayout(windowId);
+  return paneId !== undefined &&
+    !isHomePaneId(paneId) &&
+    shown !== undefined &&
+    workspaceTabsets(shown).some(({ id }) => id === paneId)
+    ? paneId
+    : undefined;
 }
 
 export function goToNextChat(step: 1 | -1): boolean {
@@ -285,17 +308,19 @@ export function readChatMoves(paneId?: string): ReadonlyArray<PaneEdge> {
   );
 }
 
+/** Whether a pane of the main window can take the room of others. */
+export const readCanMaximize = (): boolean => readMaximizable() !== undefined;
+
 export const readIsChatMaximized = (): boolean => {
-  const chats = readSplitChats();
+  const chats = readMaximizable();
   return chats !== undefined && maximizedPane(chats.layout) !== undefined;
 };
 
 /** Moves the line between two panes, and says how the two share their room then. */
 export function resizeChats(windowId: string, splitId: string, firstIndex: number, share: number) {
   const layout = readWindowLayout(windowId);
-  if (layout === undefined || useWorkspaceLayoutStore.getState().withoutTabPanes[windowId]) {
-    return;
-  }
+  // The panes a small window shows are not all of its layout's, whose sizes stay for a larger one.
+  if (layout === undefined || (readShownLayout(windowId) ?? layout) !== layout) return;
   saveWindowLayout(windowId, moveDivider(layout, splitId, firstIndex, share));
 }
 

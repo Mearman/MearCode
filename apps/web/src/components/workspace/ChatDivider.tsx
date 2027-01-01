@@ -1,4 +1,10 @@
-import { MIN_CHAT_HEIGHT, MIN_CHAT_WIDTH } from "@t3tools/client-runtime/workspace-layout";
+import {
+  isChatPaneId,
+  MIN_CHAT_HEIGHT,
+  MIN_CHAT_WIDTH,
+  MIN_TAB_PANE_HEIGHT,
+  MIN_TAB_PANE_WIDTH,
+} from "@t3tools/client-runtime/workspace-layout";
 import { useGT } from "gt-react";
 import { type KeyboardEvent, type PointerEvent, use, useRef, useState } from "react";
 
@@ -9,6 +15,11 @@ import { cn } from "~/lib/utils";
 import { WorkspaceIdContext } from "./workspaceWindowContext";
 
 const KEYBOARD_STEP = 0.05;
+
+interface Neighbours {
+  readonly before: HTMLElement;
+  readonly after: HTMLElement;
+}
 
 /** The two panes a divider is between, as the library draws them. */
 function neighboursOf(divider: HTMLElement) {
@@ -24,7 +35,7 @@ function neighboursOf(divider: HTMLElement) {
 }
 
 /**
- * The line between two chats. The library's own separator counts in shares of a split that the drawer
+ * The line between two panes. The library's own separator counts in shares of a split that the drawer
  * is part of, whose height is not a share. So this one measures the two panes, sizes them in place
  * while they are dragged, which renders nothing, and saves their shares at the end.
  */
@@ -38,9 +49,20 @@ export function ChatDivider({ orientation }: { readonly orientation: "horizontal
     const { width, height } = element.getBoundingClientRect();
     return isRow ? width : height;
   };
-  const minimum = isRow ? MIN_CHAT_WIDTH : MIN_CHAT_HEIGHT;
-  const clamp = (size: number, total: number) =>
-    Math.min(Math.max(size, Math.min(minimum, total / 2)), total - Math.min(minimum, total / 2));
+  const minimumOf = (element: HTMLElement) => {
+    const hasChat = Array.from(element.querySelectorAll<HTMLElement>("[data-tabset-id]")).some(
+      ({ dataset }) => isChatPaneId(dataset["tabsetId"] ?? ""),
+    );
+    if (isRow) return hasChat ? MIN_CHAT_WIDTH : MIN_TAB_PANE_WIDTH;
+    return hasChat ? MIN_CHAT_HEIGHT : MIN_TAB_PANE_HEIGHT;
+  };
+  const clamp = (size: number, total: number, { before, after }: Neighbours) => {
+    const [first, second] = [minimumOf(before), minimumOf(after)];
+    // Panes without room for both share what there is.
+    return first + second > total
+      ? (total * first) / (first + second)
+      : Math.min(Math.max(size, first), total - second);
+  };
   const save = (share: number) => {
     const between = divider.current && neighboursOf(divider.current);
     if (between && windowId !== null) {
@@ -60,7 +82,7 @@ export function ChatDivider({ orientation }: { readonly orientation: "horizontal
     const start = isRow ? event.clientX : event.clientY;
     let share = first / total;
     const move = (moved: globalThis.PointerEvent) => {
-      const size = clamp(first + (isRow ? moved.clientX : moved.clientY) - start, total);
+      const size = clamp(first + (isRow ? moved.clientX : moved.clientY) - start, total, between);
       share = size / total;
       before.style.flexGrow = String(grow * share);
       after.style.flexGrow = String(grow * (1 - share));
@@ -87,7 +109,7 @@ export function ChatDivider({ orientation }: { readonly orientation: "horizontal
     event.preventDefault();
     const first = sizeOf(between.before);
     const total = first + sizeOf(between.after);
-    save(clamp(first + step * KEYBOARD_STEP * total, total) / total);
+    save(clamp(first + step * KEYBOARD_STEP * total, total, between) / total);
   };
   return (
     <div

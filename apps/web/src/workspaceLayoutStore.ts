@@ -177,13 +177,14 @@ export function saveClosedPlace(
   });
 }
 
-/** Says whether a window has room for panes of tabs. */
-export function saveRoomForTabPanes(windowId: string, hasRoom: boolean): void {
-  useWorkspaceLayoutStore.setState((state) =>
-    (state.withoutTabPanes[windowId] ?? false) === !hasRoom
-      ? state
-      : { withoutTabPanes: { ...state.withoutTabPanes, [windowId]: !hasRoom } },
-  );
+/** Records whether a window has room for panes of tabs, and says whether that is new. */
+export function saveRoomForTabPanes(windowId: string, hasRoom: boolean): boolean {
+  const { withoutTabPanes } = useWorkspaceLayoutStore.getState();
+  if ((withoutTabPanes[windowId] ?? false) === !hasRoom) return false;
+  useWorkspaceLayoutStore.setState({
+    withoutTabPanes: { ...withoutTabPanes, [windowId]: !hasRoom },
+  });
+  return true;
 }
 
 /** A window's panes as they are on screen, which a small window has fewer of than its layout. */

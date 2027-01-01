@@ -38,12 +38,11 @@ import {
 import { useRightPanelSheetLayout } from "~/hooks/useRightPanelSheetLayout";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { recordTabPlaces, threadRefOf } from "~/threadTabs";
+import { followRoom, recordTabPlaces, threadRefOf } from "~/threadTabs";
 import {
   publishShownChats,
   readWindowLayout,
   saveChatFocus,
-  saveRoomForTabPanes,
   saveWindowLayout,
   useWorkspaceLayoutStore,
 } from "~/workspaceLayoutStore";
@@ -179,12 +178,16 @@ export function WorkspaceWindow({
 
   const fit = useChatsFit(root, layout);
   // The panel lies over the chats in a narrow window, where no pane can be beside them.
-  const hasRoomForTabPanes = !useRightPanelSheetLayout() && fit === "all";
+  const isSheet = useRightPanelSheetLayout();
+  const hasRoomForTabPanes = !isSheet && fit === "all";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells where tabs are on screen to what opens and moves them
   useEffect(() => {
-    saveRoomForTabPanes(windowId, hasRoomForTabPanes);
-    for (const thread of shownThreads()) recordTabPlaces(threadRefOf(thread));
-  }, [hasRoomForTabPanes, shownThreads, windowId]);
+    const [focused, ...others] = shownThreads().map(threadRefOf);
+    if (focused === undefined) return;
+    // A sheet would cover the chat.
+    followRoom(windowId, focused, { hasRoom: hasRoomForTabPanes, opensPanel: !isSheet });
+    for (const thread of [focused, ...others]) recordTabPlaces(thread);
+  }, [hasRoomForTabPanes, isSheet, shownThreads, windowId]);
   const shownLayout = hasRoomForTabPanes ? layout : collapseTabPanes(layout);
   const chats = chatPanes(shownLayout);
   const slots = useChatSlots(chats);

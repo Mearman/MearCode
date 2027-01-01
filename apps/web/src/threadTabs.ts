@@ -53,6 +53,7 @@ import {
   readShownLayout,
   saveArrangement,
   saveClosedPlace,
+  saveRoomForTabPanes,
   saveWindowLayout,
   useWorkspaceLayoutStore,
 } from "./workspaceLayoutStore";
@@ -83,6 +84,10 @@ function layoutWith(threadRef: ScopedThreadRef): WorkspaceLayout | undefined {
   const layout = isDrawn ? layouts[tabWindowOf(threadRef)] : undefined;
   return layout !== undefined && chatPaneOf(layout, threadRef) !== undefined ? layout : undefined;
 }
+
+/** Whether the window that shows a chat has room for panes of tabs beside it. */
+const hasRoomForPanes = (threadRef: ScopedThreadRef): boolean =>
+  useWorkspaceLayoutStore.getState().withoutTabPanes[tabWindowOf(threadRef)] !== true;
 
 /** The pane of tabs the user is in, by window. A chat is none, so what it opens goes to the panel. */
 const userPanes = new Map<string, { readonly threadKey: string; readonly paneId: string }>();
@@ -146,6 +151,26 @@ export function recordTabPlaces(threadRef: ScopedThreadRef): void {
   saveArrangement(threadRef, threadArrangement(layout, readShownPage(threadRef)));
 }
 
+/**
+ * Records whether a window has room for panes of tabs. The panel shows their tabs while it has not,
+ * so it opens for those that were on screen, and closes when it has none of its own.
+ */
+export function followRoom(
+  windowId: string,
+  threadRef: ScopedThreadRef,
+  { hasRoom, opensPanel }: { readonly hasRoom: boolean; readonly opensPanel: boolean },
+): void {
+  const inPanelOf = () =>
+    panesOf(threadRef).find(({ paneId }) => paneId === WORKSPACE_PANES.panel)?.surfaces.length ?? 0;
+  const before = inPanelOf();
+  if (!saveRoomForTabPanes(windowId, hasRoom)) return;
+  const after = inPanelOf();
+  const panels = useRightPanelStore.getState();
+  const { isOpen } = readPanel(threadRef);
+  if (!hasRoom && opensPanel && !isOpen && after > before) panels.show(threadRef);
+  if (hasRoom && isOpen && before > 0 && after === 0) panels.close(threadRef);
+}
+
 /** The panes that have tabs of a chat, as they are on screen. */
 export const panesOf = (threadRef: ScopedThreadRef): ReadonlyArray<PaneTabs> =>
   readPaneTabs(layoutWith(threadRef) && readShownLayout(tabWindowOf(threadRef)), threadRef);
@@ -204,8 +229,7 @@ function targetOf(
 ): Target | undefined {
   const layout = layoutWith(threadRef);
   if (layout === undefined) return undefined;
-  const windowId = tabWindowOf(threadRef);
-  if (useWorkspaceLayoutStore.getState().withoutTabPanes[windowId] === true) return undefined;
+  if (!hasRoomForPanes(threadRef)) return undefined;
   const place =
     reopening || ONE_OF_A_KIND.has(surface.kind)
       ? readClosedPlaces(threadRef)[panelTabId(threadRef, surface)]
@@ -489,6 +513,20 @@ export type TabMove =
   | { readonly to: "place"; readonly step: 1 | -1 };
 
 function movedLayout(
+  layout: WorkspaceLayout,
+  threadRef: ScopedThreadRef,
+  surfaces: ReadonlyArray<RightPanelSurface>,
+  move: TabMove,
+): WorkspaceLayout | undefined {
+  const [first] = surfaces;
+  const moved = applyMove(layout, threadRef, surfaces, move);
+  if (moved === undefined || first === undefined || hasRoomForPanes(threadRef)) return moved;
+  // A small window would not show a move to any other pane.
+  const paneId = paneOfTab(moved, panelTabId(threadRef, first));
+  return paneId !== undefined && isHomePaneId(paneId) ? moved : undefined;
+}
+
+function applyMove(
   layout: WorkspaceLayout,
   threadRef: ScopedThreadRef,
   surfaces: ReadonlyArray<RightPanelSurface>,

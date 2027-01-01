@@ -13,6 +13,7 @@ import {
   closeChat,
   goToNextChat,
   moveChat,
+  readCanMaximize,
   readChatMoves,
   readFocusedChat,
   readHasChats,
@@ -58,9 +59,26 @@ export function chatPaneItems(
       run: async () => openCommandPalette({ open: "beside", edge: "bottom" }),
     },
   ];
-  const tabs = tabItems(gt);
-  if (!readIsSplit()) return [...splits, ...tabs];
   const maximized = readIsChatMaximized();
+  const maximize: ReadonlyArray<CommandPaletteActionItem> = readCanMaximize()
+    ? [
+        {
+          kind: "action",
+          value: "action:pane-maximize",
+          title: maximized ? gt`Show all panes` : gt`Maximize pane`,
+          searchTerms: [...searchTerms, "maximize", "restore", "zoom", "full"],
+          icon: maximized ? (
+            <Minimize2Icon className={ITEM_ICON_CLASS} />
+          ) : (
+            <Maximize2Icon className={ITEM_ICON_CLASS} />
+          ),
+          shortcutCommand: "pane.toggleMaximized",
+          run: async () => void toggleChatMaximized(),
+        },
+      ]
+    : [];
+  const panes = [...splits, ...tabItems(gt), ...maximize];
+  if (!readIsSplit()) return panes;
   const moves = {
     left: { title: gt`Move pane left`, command: "pane.moveLeft" },
     right: { title: gt`Move pane right`, command: "pane.moveRight" },
@@ -68,21 +86,7 @@ export function chatPaneItems(
     bottom: { title: gt`Move pane down`, command: "pane.moveDown" },
   } as const;
   return [
-    ...splits,
-    ...tabs,
-    {
-      kind: "action",
-      value: "action:pane-maximize",
-      title: maximized ? gt`Show all panes` : gt`Maximize pane`,
-      searchTerms: [...searchTerms, "maximize", "restore", "zoom", "full"],
-      icon: maximized ? (
-        <Minimize2Icon className={ITEM_ICON_CLASS} />
-      ) : (
-        <Maximize2Icon className={ITEM_ICON_CLASS} />
-      ),
-      shortcutCommand: "pane.toggleMaximized",
-      run: async () => void toggleChatMaximized(),
-    },
+    ...panes,
     {
       kind: "action",
       value: "action:pane-close",

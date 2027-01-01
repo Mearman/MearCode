@@ -340,6 +340,6 @@ it("opens the tabs, splits and sizes that a build without panes of tabs saved", 
     ]),
   ).toEqual([
     ["panel", ["diff", "file:src/index.ts", "term-4"], "diff"],
-    ["terminal", ["term-1+term-2", "term-3"], "terminal:term-1"],
+    ["terminal", ["term-1+term-2", "term-3"], "terminal:group-term-1"],
   ]);
 });
