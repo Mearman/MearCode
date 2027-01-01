@@ -1,3 +1,4 @@
+import { PANEL_COLUMN_MIN_WINDOW_WIDTH } from "@t3tools/client-runtime/workspace-layout";
 import { describe, expect, it, vi } from "@effect/vitest";
 
 import {
@@ -6,7 +7,6 @@ import {
   closeInspectorVisibility,
   EMPTY_INSPECTOR_VISIBILITY_STATE,
   EMPTY_MOUNTED_INSPECTOR_STATE,
-  FILE_INSPECTOR_MIN_VIEWPORT_WIDTH,
   getTabSplitController,
   getTabSplitLayout,
   openInspectorVisibility,
@@ -289,7 +289,7 @@ describe("supportsInspectorColumn", () => {
     expect(
       supportsInspectorColumn({
         isCollapsed: false,
-        containerWidth: FILE_INSPECTOR_MIN_VIEWPORT_WIDTH,
+        containerWidth: PANEL_COLUMN_MIN_WINDOW_WIDTH,
         fallback: false,
       }),
     ).toBe(true);

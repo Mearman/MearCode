@@ -1,3 +1,4 @@
+import type { WorkspaceSurface } from "@t3tools/client-runtime/workspace-layout";
 import { createContext, type ReactNode, useContext, useLayoutEffect } from "react";
 import { type SplitView, SplitViewContext, useRoute } from "nitro-ui-navigation";
 
@@ -9,7 +10,6 @@ export {
   closeInspectorVisibility,
   EMPTY_INSPECTOR_VISIBILITY_STATE,
   EMPTY_MOUNTED_INSPECTOR_STATE,
-  FILE_INSPECTOR_MIN_VIEWPORT_WIDTH,
   getTabSplitController,
   getTabSplitLayout,
   openInspectorVisibility,
@@ -22,6 +22,7 @@ export {
   shouldHideComposeTabBar,
   subscribeTabSplitLayout,
   supportsInspectorColumn,
+  threadOfRoute,
   unregisterTabSplitController,
   type InspectorVisibilityState,
   type MountedInspectorState,
@@ -36,6 +37,8 @@ export interface InspectorPaneSpec {
   /** Whether the inspector column's native navigation bar shows for this pane. Defaults to `true`. */
   readonly headerShown?: boolean;
   readonly render: () => ReactNode;
+  /** What the pane shows, when that is a part of a thread that a tab can show. */
+  readonly surface?: WorkspaceSurface | undefined;
 }
 
 export interface SplitInspectorConfig {

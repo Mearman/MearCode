@@ -874,7 +874,10 @@ export function ReviewSheet(props: ReviewSheetProps) {
       {showChangedFilesPane ? (
         <Inspector
           revealKey={`${environmentId}:${threadId}`}
-          content={{ active: "changes", panes: [{ key: "changes", render: renderInspector }] }}
+          content={{
+            active: "changes",
+            panes: [{ key: "changes", surface: { kind: "diff" }, render: renderInspector }],
+          }}
         />
       ) : null}
       <ReviewHeader
