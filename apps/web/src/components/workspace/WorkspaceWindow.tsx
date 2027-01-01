@@ -7,15 +7,7 @@ import {
   type WorkspaceTabData,
 } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import {
-  type ComponentProps,
-  createContext,
-  type ReactNode,
-  use,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ComponentProps, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   normalizeWorkspaceModel,
@@ -37,22 +29,15 @@ import {
 import { useShownPage } from "~/workspaceSurfaces";
 
 import {
+  useWorkspaceWindow,
+  WorkspaceWindowContext,
+  type WorkspaceWindowValue,
+} from "./workspaceWindowContext";
+import {
   createWorkspaceElements,
   type WorkspaceElements,
   type WorkspacePaneId,
 } from "./workspaceElements";
-
-interface WorkspaceWindowValue {
-  readonly windowId: string;
-  readonly elements: WorkspaceElements;
-  /** The row all panes share. Null until the window mounts. */
-  readonly root: HTMLElement | null;
-}
-
-const WorkspaceWindowContext = createContext<WorkspaceWindowValue | null>(null);
-
-/** The window this is drawn in, or null on a page that has no panes. */
-export const useWorkspaceWindow = () => use(WorkspaceWindowContext);
 
 const isPaneId = (id: string): id is WorkspacePaneId =>
   Object.values<string>(WORKSPACE_PANES).includes(id);

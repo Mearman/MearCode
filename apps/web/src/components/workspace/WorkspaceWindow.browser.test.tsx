@@ -37,13 +37,8 @@ import { panelTabId, usePlacedPanelTabs } from "~/workspaceSurfaces";
 import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { render } from "../../../test/render";
-import {
-  PanelTabsPlace,
-  useWorkspaceWindow,
-  WorkspacePane,
-  WorkspaceTab,
-  WorkspaceWindow,
-} from "./WorkspaceWindow";
+import { PanelTabsPlace, WorkspacePane, WorkspaceTab, WorkspaceWindow } from "./WorkspaceWindow";
+import { useWorkspaceWindow } from "./workspaceWindowContext";
 
 const threadRef = scopeThreadRef(EnvironmentId.make("machine"), ThreadId.make("panes"));
 const TERMINAL = panelTabId(threadRef, {

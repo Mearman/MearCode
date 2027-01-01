@@ -35,7 +35,8 @@ import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
-import { PanelTabsPlace, useWorkspaceWindow, WorkspaceTab } from "../workspace/WorkspaceWindow";
+import { PanelTabsPlace, WorkspaceTab } from "../workspace/WorkspaceWindow";
+import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
 import { isOfficeDocumentSurface, keptDocumentSurfaceIds } from "./rightPanelKeptDocuments.logic";
 import {
   IssueDetailPanel,

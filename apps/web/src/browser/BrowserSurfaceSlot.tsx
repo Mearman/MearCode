@@ -3,7 +3,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { Button } from "../components/ui/button";
-import { useWorkspaceWindow } from "../components/workspace/WorkspaceWindow";
+import { useWorkspaceWindow } from "../components/workspace/workspaceWindowContext";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { useOwnerWindow } from "../lib/ownerWindow";
 import { useReturnToMainWindow } from "../threadPopoutActions";

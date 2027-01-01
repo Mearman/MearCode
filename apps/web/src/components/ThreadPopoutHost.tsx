@@ -50,8 +50,6 @@ import { dispatchPreviewAction, type PreviewAction } from "./preview/previewActi
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { PortalContainerContext } from "./ui/portal-container";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
-import { WorkspaceWindow } from "./workspace/WorkspaceWindow";
-import { popoutWorkspaceWindowId } from "../workspaceLayoutStore";
 
 provideThreadPopoutChat(() => import("./threadPopoutChat"));
 
@@ -213,16 +211,11 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
                   />
                 ) : (
                   <>
-                    <WorkspaceWindow
-                      windowId={popoutWorkspaceWindowId(popout.key)}
-                      threadRef={threadRef}
-                    >
-                      <ChatView
-                        environmentId={threadRef.environmentId}
-                        threadId={threadRef.threadId}
-                        routeKind="server"
-                      />
-                    </WorkspaceWindow>
+                    <ChatView
+                      environmentId={threadRef.environmentId}
+                      threadId={threadRef.threadId}
+                      routeKind="server"
+                    />
                     <ReopenClosedViewShortcut popoutThreadRef={threadRef} />
                   </>
                 )}

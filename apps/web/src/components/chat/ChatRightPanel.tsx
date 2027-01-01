@@ -5,7 +5,8 @@ import { useThreadPreviewState } from "../../previewStateStore";
 import { usePlacedPanelTabs } from "../../workspaceSurfaces";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
-import { useWorkspaceWindow, WorkspacePane } from "../workspace/WorkspaceWindow";
+import { WorkspacePane } from "../workspace/WorkspaceWindow";
+import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
 
 type ChatRightPanelProps = Omit<
   RightPanelTabsProps,

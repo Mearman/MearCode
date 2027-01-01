@@ -21,7 +21,8 @@ import {
   PersistentThreadTerminalDrawer,
   type PersistentTerminalLaunchContext,
 } from "../PersistentThreadTerminals";
-import { useWorkspaceWindow, WorkspacePane } from "../workspace/WorkspaceWindow";
+import { WorkspacePane } from "../workspace/WorkspaceWindow";
+import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
 
 interface ChatTerminalDrawersProps {
   readonly activeThreadKey: string | null;

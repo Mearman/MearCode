@@ -303,7 +303,8 @@ import {
 } from "../hooks/useSettings";
 import { useDeadlinePassed, useNowAfter, useNowAfterDeadlines } from "../hooks/useDeadline";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
-import { useWorkspaceWindow, WorkspacePane, WorkspaceParts } from "./workspace/WorkspaceWindow";
+import { WorkspacePane, WorkspaceParts } from "./workspace/WorkspaceWindow";
+import { useWorkspaceWindow } from "./workspace/workspaceWindowContext";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
