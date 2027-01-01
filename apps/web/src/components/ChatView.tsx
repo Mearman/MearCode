@@ -1416,7 +1416,10 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelPresent = rightPanelPresence.present;
   const rightPanelControlsInPanel =
     shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;
-  const rightPanelControlsAtRoot = rightPanelPresent && !shouldUsePlanSidebarSheet;
+  // The header has them while the panel is closed, but not where a tab is in the chat's place.
+  const isHiddenChat = chatPane?.hidden === true && !unfocused;
+  const rightPanelControlsAtRoot =
+    (rightPanelPresent || isHiddenChat) && !shouldUsePlanSidebarSheet;
   // What the panel draws, which outlives `rightPanelState` while the panel animates closed.
   const renderedRightPanelState = rightPanelPresence.value;
   const renderedRightPanelSurface =
