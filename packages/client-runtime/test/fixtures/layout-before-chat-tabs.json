@@ -1,0 +1,133 @@
+{
+  "layout": {
+    "version": 1,
+    "root": {
+      "type": "split",
+      "id": "window",
+      "orientation": "horizontal",
+      "children": [
+        {
+          "type": "split",
+          "id": "chat-column",
+          "orientation": "vertical",
+          "children": [
+            {
+              "type": "split",
+              "id": "split:2",
+              "orientation": "horizontal",
+              "size": 50,
+              "children": [
+                {
+                  "type": "split",
+                  "id": "split:3",
+                  "orientation": "vertical",
+                  "size": 50,
+                  "children": [
+                    {
+                      "type": "tabset",
+                      "id": "chat",
+                      "tabs": [
+                        {
+                          "id": "chat:environment:a",
+                          "data": {
+                            "environmentId": "environment",
+                            "threadId": "a"
+                          }
+                        },
+                        {
+                          "id": "terminal:environment:a:one",
+                          "data": {
+                            "environmentId": "environment",
+                            "threadId": "a",
+                            "surface": {
+                              "kind": "terminal",
+                              "terminalId": "one"
+                            }
+                          }
+                        }
+                      ],
+                      "keepWhenEmpty": true,
+                      "selectedId": "terminal:environment:a:one",
+                      "size": 50
+                    },
+                    {
+                      "type": "tabset",
+                      "id": "tabs:2",
+                      "tabs": [
+                        {
+                          "id": "diff:environment:a",
+                          "data": {
+                            "environmentId": "environment",
+                            "threadId": "a",
+                            "surface": {
+                              "kind": "diff"
+                            }
+                          }
+                        }
+                      ],
+                      "selectedId": "diff:environment:a",
+                      "size": 50
+                    }
+                  ]
+                },
+                {
+                  "type": "tabset",
+                  "id": "chat:2",
+                  "tabs": [
+                    {
+                      "id": "chat:environment:b",
+                      "data": {
+                        "environmentId": "environment",
+                        "threadId": "b"
+                      }
+                    }
+                  ],
+                  "selectedId": "chat:environment:b",
+                  "size": 50
+                }
+              ]
+            },
+            {
+              "type": "tabset",
+              "id": "terminal",
+              "tabs": [],
+              "keepWhenEmpty": true,
+              "collapsible": true,
+              "size": 50
+            }
+          ]
+        },
+        {
+          "type": "tabset",
+          "id": "panel",
+          "tabs": [
+            {
+              "id": "files:environment:a",
+              "data": {
+                "environmentId": "environment",
+                "threadId": "a",
+                "surface": {
+                  "kind": "files"
+                }
+              }
+            },
+            {
+              "id": "diff:environment:b",
+              "data": {
+                "environmentId": "environment",
+                "threadId": "b",
+                "surface": {
+                  "kind": "diff"
+                }
+              }
+            }
+          ],
+          "keepWhenEmpty": true,
+          "collapsible": true,
+          "selectedId": "files:environment:a",
+          "recentTabIds": ["files:environment:a", "diff:environment:b"]
+        }
+      ]
+    }
+  }
+}

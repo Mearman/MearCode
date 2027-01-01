@@ -17,6 +17,7 @@ import {
   threadTabs,
   tidyLayout,
   withChatArea,
+  withSelected,
   WORKSPACE_PANES,
   type WorkspaceLayout,
   type WorkspaceNode,
@@ -79,25 +80,13 @@ export function selectTab(layout: WorkspaceLayout, tabId: string): WorkspaceLayo
   if (pane === undefined || pane.selectedId === tabId) return undefined;
   const select = <Tabset extends Pick<WorkspaceTabset, "id" | "selectedId" | "recentTabIds">>(
     tabset: Tabset,
-  ): Tabset => (tabset.id === pane.id ? selected(tabset, tabId) : tabset);
+  ): Tabset => (tabset.id === pane.id ? withSelected(tabset, tabId) : tabset);
   return tidyLayout({
     ...layout,
     root: mapTabsets(layout.root, select),
     floating: layout.floating?.map(select),
   });
 }
-
-/** The panel and the drawer remember what they showed for the other chats. */
-const selected = <Tabset extends Pick<WorkspaceTabset, "id" | "selectedId" | "recentTabIds">>(
-  tabset: Tabset,
-  tabId: string,
-): Tabset => ({
-  ...tabset,
-  selectedId: tabId,
-  recentTabIds: isHomePaneId(tabset.id)
-    ? [tabId, tabset.selectedId ?? "", ...(tabset.recentTabIds ?? [])]
-    : undefined,
-});
 
 /** The tabs of one chat among some ids, in the order the ids have. */
 function ownTabs(
@@ -133,7 +122,7 @@ function takeOut(
     .filter(({ id }) => !ids.has(id));
   const left = own.filter(({ id }) => !ids.has(id));
   const next = left[Math.min(index.length, left.length - 1)];
-  return next === undefined ? { ...tabset, tabs } : selected({ ...tabset, tabs }, next.id);
+  return next === undefined ? { ...tabset, tabs } : withSelected({ ...tabset, tabs }, next.id);
 }
 
 /**
@@ -168,7 +157,7 @@ export function placeTabs(
           : rest.length;
     const placed = { ...tabset, tabs: [...rest.slice(0, at), ...tabs, ...rest.slice(at)] };
     const shown = shownTabId(layoutPane(layout, paneId) ?? tabset, thread);
-    return isReorder && shown !== undefined ? placed : selected(placed, tabs[0]!.id);
+    return isReorder && shown !== undefined ? placed : withSelected(placed, tabs[0]!.id);
   };
   const next = tidyLayout({ ...layout, root: mapTabsets(layout.root, place) });
   return sameTabs(next, layout) ? undefined : next;

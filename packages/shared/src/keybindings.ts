@@ -68,6 +68,9 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+alt+\\", command: "pane.toggleMaximized", when: "!terminalFocus" },
   { key: "mod+alt+]", command: "pane.focusNext", when: "!terminalFocus" },
   { key: "mod+alt+[", command: "pane.focusPrevious", when: "!terminalFocus" },
+  // Browsers go between their own tabs with these keys, so only the desktop app has them.
+  { key: "ctrl+pagedown", command: "pane.nextTab", when: "!terminalFocus && isDesktop" },
+  { key: "ctrl+pageup", command: "pane.previousTab", when: "!terminalFocus && isDesktop" },
   // Browsers close windows with it.
   { key: "mod+alt+w", command: "pane.close", when: "!terminalFocus && isDesktop" },
   { key: "f6", command: "workspace.focusNext" },
