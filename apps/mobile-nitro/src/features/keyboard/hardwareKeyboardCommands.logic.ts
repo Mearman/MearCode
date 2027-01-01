@@ -27,6 +27,9 @@ export type HardwareKeyboardCommand =
   | "nextPane"
   | "previousPane"
   | "closePane"
+  | "nextPanel"
+  | "closePanel"
+  | "reopenPanel"
   // Native key capture reports the jump modifier held alone, and let go.
   | "threadJumpHold"
   | "threadJumpRelease";

@@ -21,6 +21,7 @@ import {
 } from "../../threadTabs";
 import { type PaneTabs, usePaneContents, usePaneTabs } from "../../workspaceSurfaces";
 import { cn } from "~/lib/utils";
+import { tabAreaName, workspaceAreaProps } from "~/lib/workspaceFocus";
 import { drawerPlace } from "../PersistentThreadTerminals";
 import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
 import { Button } from "../ui/button";
@@ -197,6 +198,10 @@ function ChatTabPane({
       }
       renderFrame={({ tabs, content }) => (
         <div
+          {...(showsChat
+            ? {}
+            : workspaceAreaProps(tabAreaName(pane.paneId), 4, gt`Workspace panel`))}
+          data-workspace-focus-key={`panel:${threadRef.environmentId}:${pane.selected?.id}`}
           className={cn(
             "flex min-w-0 flex-col bg-background",
             showsChat ? "shrink-0" : "min-h-0 flex-1",

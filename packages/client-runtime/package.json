@@ -6,6 +6,7 @@
     "./workspace-layout": "./src/workspaceLayout.ts",
     "./workspace-tabs": "./src/workspaceTabs.ts",
     "./open-chats": "./src/openChats.ts",
+    "./panel-tabs": "./src/panelTabs.ts",
     "./state/agent-outputs": "./src/state/agentOutputs.ts",
     "./thread-message-jump": "./src/threadMessageJump.ts",
     "./send-point": "./src/sendPoint.ts",

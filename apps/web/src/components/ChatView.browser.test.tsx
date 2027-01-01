@@ -1514,6 +1514,9 @@ it("keeps existing side chat tabs with their own pop-out through close, reopen a
       );
     });
   };
+  // The key closes the part of the window the user is in, which is the side chat.
+  const down = new (parentWindow as typeof window).PointerEvent("pointerdown", { bubbles: true });
+  await act(() => pane()!.dispatchEvent(down));
   await press(parentWindow, "w");
   await vi.waitFor(() => expect(pane()).toBeNull());
   await press(otherWindow, "t", true);

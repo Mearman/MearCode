@@ -148,6 +148,9 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   splitPane: "square.split.2x1",
   nextPane: "arrow.right",
   closePane: "xmark",
+  nextPanel: "arrow.right",
+  closePanel: "xmark",
+  reopenPanel: "arrow.uturn.backward",
   shareWithGuest: "person.badge.plus",
   moveWorkspace: "folder",
   toggleSidebar: "sidebar.left",
@@ -602,6 +605,9 @@ function OpenCommandPaletteContent({ picker }: { readonly picker: ThreadPicker |
         ["splitPane", m(msg("Open another chat…")), ["split", "pane", "side by side", "beside"]],
         ["nextPane", m(msg("Go to next chat")), ["split", "pane", "switch", "open chats"]],
         ["closePane", m(msg("Close this chat")), ["split", "pane", "unsplit"]],
+        ["nextPanel", m(msg("Go to next panel")), ["panel", "tab", "switch", "open panels"]],
+        ["closePanel", m(msg("Close panel")), ["panel", "tab", "close"]],
+        ["reopenPanel", m(msg("Reopen closed panel")), ["panel", "tab", "restore", "undo"]],
       ] as const;
       actions.push(
         ...threadActions.map(([command, title, searchTerms]) => ({
