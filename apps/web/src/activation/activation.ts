@@ -17,8 +17,8 @@ type Options = Omit<ActivationContext, "platform">;
 
 interface ActivationEvent extends ActivationModifiers {
   /** Present on pointer events only, as `key` is on keyboard ones. */
-  readonly button?: number;
-  readonly key?: string;
+  readonly button?: number | undefined;
+  readonly key?: string | undefined;
 }
 
 /** What a click, auxiliary click or key press asks for on this device. */

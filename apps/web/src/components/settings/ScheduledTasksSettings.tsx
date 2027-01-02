@@ -26,7 +26,7 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   type EnvironmentId,
@@ -1502,6 +1502,7 @@ function ScheduledTaskEditorDialog({
   readonly onClose: () => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
   return (
     <Dialog
       open
@@ -1530,6 +1531,7 @@ function ScheduledTaskEditorDialog({
           saving={saving}
           onSavingChange={setSaving}
           onClose={onClose}
+          saveButtonRef={saveButtonRef}
         />
       </DialogPopup>
     </Dialog>
@@ -1710,6 +1712,7 @@ function ScheduledTaskEditorForm({
   saving,
   onSavingChange: setSaving,
   onClose,
+  saveButtonRef,
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
@@ -1717,6 +1720,7 @@ function ScheduledTaskEditorForm({
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
   readonly onClose: () => void;
+  readonly saveButtonRef: RefObject<HTMLButtonElement | null>;
 }) {
   const messages = useMessages();
   const locale = useLocale();
@@ -1852,7 +1856,6 @@ function ScheduledTaskEditorForm({
     );
   };
 
-  const saveButtonRef = useRef<HTMLButtonElement>(null);
   const submit = async () => {
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||

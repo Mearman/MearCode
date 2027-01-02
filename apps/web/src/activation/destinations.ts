@@ -82,7 +82,7 @@ const readPanel = (threadRef: ScopedThreadRef) =>
   selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
 
 /** Runs `open`, which adds a panel tab, and leaves every pane on the tab it was showing. */
-export function openSurfaceInBackground(threadRef: ScopedThreadRef, open: () => void): void {
+function openSurfaceInBackground(threadRef: ScopedThreadRef, open: () => void): void {
   const before = readPanel(threadRef);
   const shown = panesOf(threadRef).flatMap(({ selected }) => (selected ? [selected] : []));
   openPanelInPlace(() => {
@@ -111,7 +111,7 @@ export function splitShownSurface(threadRef: ScopedThreadRef): void {
 }
 
 /** Runs `open` and moves the tab it shows into a split. */
-export function openSurfaceInSplit(threadRef: ScopedThreadRef, open: () => void): void {
+function openSurfaceInSplit(threadRef: ScopedThreadRef, open: () => void): void {
   open();
   splitShownSurface(threadRef);
 }
