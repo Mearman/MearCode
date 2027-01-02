@@ -18,6 +18,7 @@ import {
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
 import {
   latestProviderTurnForAttempt,
+  parseGoalCommand,
   repositoryRewindCheckpoint,
   OrchestrationV2CheckpointScopeJson,
   OrchestrationV2DispatchCommandError,
@@ -682,6 +683,27 @@ describe("repositoryRewindCheckpoint", () => {
   });
 });
 
+describe("parseGoalCommand", () => {
+  it.each([
+    ["/goal", { type: "show" }],
+    ["/goal edit", { type: "show" }],
+    ["/goal status", { type: "show" }],
+    ["/goal STATUS", { type: "show" }],
+    ["/goal clear", { type: "clear" }],
+    ["/goal pause", { type: "pause" }],
+    ["/goal resume", { type: "resume" }],
+  ] as const)("reads %s as a control, never an objective", (text, expected) => {
+    expect(parseGoalCommand({ text })).toEqual(expected);
+  });
+
+  it("sets a goal from any other text", () => {
+    expect(parseGoalCommand({ text: "/goal status page redesign" })).toEqual({
+      type: "set",
+      objective: "status page redesign",
+    });
+  });
+});
+
 describe("withMessageSenderNote", () => {
   const thread = {
     createdBy: "agent",
@@ -717,6 +739,8 @@ describe("withMessageSenderNote", () => {
       "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi",
     ],
     [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
+    [{ createdBy: "agent", creationSource: "mcp" }, "/review the diff", "/review the diff"],
+    [{ createdBy: "agent", creationSource: "mcp" }, "$deploy staging", "$deploy staging"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
   });
