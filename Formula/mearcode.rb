@@ -22,14 +22,14 @@ class Mearcode < Formula
 
   on_linux do
     on_arm do
-      version "0.44.6"
-      url "https://github.com/Mearman/MearCode/releases/download/v0.44.6/t3-0.44.6-linux-arm64.tar.gz"
-      sha256 "7ab89248b9cc25b5979c72d2e893360d48c4af53e8f346b3f985dfffdf0ece55"
+      version "0.44.7"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.44.7/t3-0.44.7-linux-arm64.tar.gz"
+      sha256 "1ce7c8b7af0be1da6729819d78e6d3a7b3731359c19fcd944b18f5d05ac4d8ed"
     end
     on_intel do
-      version "0.44.6"
-      url "https://github.com/Mearman/MearCode/releases/download/v0.44.6/t3-0.44.6-linux-x64.tar.gz"
-      sha256 "6e9d330cce317c2c5ccf7cd2ab11d88cd8492aa8e9196f2687f6c99a7a9d2f4c"
+      version "0.44.7"
+      url "https://github.com/Mearman/MearCode/releases/download/v0.44.7/t3-0.44.7-linux-x64.tar.gz"
+      sha256 "65bd8b1d74d765403edd7a56edfeb57fa7cdff524eb407183940f0eaafcfcd7e"
     end
   end
 
