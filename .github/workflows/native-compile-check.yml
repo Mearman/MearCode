@@ -1,0 +1,52 @@
+# Temporary: compiles the native code of both mobile clients for a branch under review. Shares and publishes nothing.
+name: Native compile check
+
+on:
+  push:
+    branches: [ci/native-compile-check]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android expo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      T3_NATIVE_CLIENT_CACHE: "off"
+      T3_NATIVE_CLIENT_VERBOSE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/drop-checkout-credentials
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/mobile... --filter=@t3tools/scripts...
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: node scripts/mobile-native-client.ts ensure android --prepare --app expo --abi x86_64
+
+  ios:
+    name: iOS ${{ matrix.app }}
+    runs-on: xcode-27
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [expo, nitro]
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      T3_NATIVE_CLIENT_CACHE: "off"
+      T3_NATIVE_CLIENT_VERBOSE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: ./.github/actions/drop-checkout-credentials
+      - if: matrix.app == 'nitro'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/${{ matrix.app == 'nitro' && 'mobile-nitro' || 'mobile' }}... --filter=@t3tools/scripts...
+      - run: node scripts/mobile-native-client.ts ensure ios --prepare --app ${{ matrix.app }}
