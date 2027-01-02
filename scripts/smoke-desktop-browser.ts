@@ -601,6 +601,9 @@ try {
     STEP_TIMEOUT_MS,
   );
   main = window;
+  window.on("console", (message) => {
+    if (message.text().startsWith("TRACE")) console.log("PASS trace", message.text().slice(0, 1500).replaceAll("\n", " | "));
+  });
   const thread = window.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
   await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
   await window.evaluate(async () => {

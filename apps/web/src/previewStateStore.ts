@@ -149,6 +149,7 @@ const latestSnapshot = (
     .at(-1) ?? null;
 
 const removeSession = (current: ThreadPreviewState, tabId: string): ThreadPreviewState => {
+  console.warn("TRACE removeSession", new Error().stack);
   if (!current.sessions[tabId]) return current;
   const { [tabId]: _closed, ...sessions } = current.sessions;
   const { [tabId]: _desktop, ...desktopByTabId } = current.desktopByTabId;

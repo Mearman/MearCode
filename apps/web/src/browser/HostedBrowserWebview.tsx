@@ -81,6 +81,7 @@ function useTabStage(tabId: string): Stage | null {
       setStage(opened);
     });
     return () => {
+      console.warn("TRACE stage closes", new Error().stack);
       closed = true;
       useBrowserSurfaceStore.getState().setStage(tabId, null);
       setStage(null);
@@ -282,6 +283,7 @@ export function HostedBrowserWebview(props: {
       })();
     };
     const recoverGuest = () => {
+      console.warn("TRACE recoverGuest", new Error().stack);
       if (disposed || recoveryTimeout !== null) return;
       const recovery = planWebviewCrashRecovery(crashRecoveryRef.current, Date.now());
       if (!recovery) return;
