@@ -4,7 +4,6 @@ import {
   chatPaneOf,
   chatPanes,
   chatPanesFit,
-  paneWithChat,
   splitChatPane,
 } from "@t3tools/client-runtime/workspace-layout";
 import { openChatTabBehind } from "@t3tools/client-runtime/open-chats";
