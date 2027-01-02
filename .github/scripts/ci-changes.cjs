@@ -99,6 +99,15 @@ const DESKTOP_LAUNCH = [
   /^scripts\/(smoke-desktop-app\.ts|fixtures\/desktop-launch\/)/,
 ];
 
+// A browser tab is a native view that the main process places over the web app, which no test of
+// either side alone can see. Build runs scripts/smoke-desktop-browser.ts for what draws or moves it.
+const DESKTOP_BROWSER = [
+  /^apps\/desktop\/src\/(preview|window)\//,
+  /^apps\/web\/src\/(browser|components\/preview)\//,
+  /^apps\/web\/src\/(threadPopoutStore\.ts|lib\/stageWindow\.ts|components\/(ThreadPopoutHost|ui\/(toast|window-overlay))\.tsx)$/,
+  /^scripts\/(smoke-desktop-browser\.ts|fixtures\/desktop-launch\/)/,
+];
+
 // The vendored terminal library, and what builds it or checks it.
 const GHOSTTY =
   /^native\/libghostty-vt\/|^packages\/terminal-ghostty\/src\/vendor\/|^apps\/mobile\/modules\/t3-terminal\/(Vendor|scripts|android\/src\/main\/jniLibs)\/|^apps\/web\/scripts\/(build-libghostty-wasm\.sh|ghostty-write-pty\.zig)$|^\.github\/scripts\/ghostty-binaries\.sh$/;
@@ -249,17 +258,25 @@ function decide(files, packages, full) {
     (pkg) => pkg.hasTest && !OWN_TEST_JOB.has(pkg.name) && affected.has(pkg.name),
   );
   const has = (name) => affected.has(name);
-  const desktopLaunch =
+  const touches = (patterns) =>
     everything ||
     files.some(
-      (file) => !/\.test\.tsx?$/.test(file) && DESKTOP_LAUNCH.some((pattern) => pattern.test(file)),
+      (file) => !/\.test\.tsx?$/.test(file) && patterns.some((pattern) => pattern.test(file)),
     );
+  const desktopLaunch = touches(DESKTOP_LAUNCH);
+  const desktopBrowser = touches(DESKTOP_BROWSER);
 
   return {
     affected: [...affected].sort(),
     outputs: {
-      build: has("@t3tools/desktop") || has("t3") || has("@t3tools/web") || desktopLaunch,
+      build:
+        has("@t3tools/desktop") ||
+        has("t3") ||
+        has("@t3tools/web") ||
+        desktopLaunch ||
+        desktopBrowser,
       desktop_launch: desktopLaunch,
+      desktop_browser: desktopBrowser,
       test: tested.length > 0,
       // Empty means every package the Test job covers.
       test_packages: everything ? "" : tested.map((pkg) => pkg.name).join(" "),

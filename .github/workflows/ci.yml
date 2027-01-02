@@ -28,6 +28,7 @@ jobs:
     outputs:
       build: ${{ steps.detect.outputs.build }}
       desktop_launch: ${{ steps.detect.outputs.desktop_launch }}
+      desktop_browser: ${{ steps.detect.outputs.desktop_browser }}
       test: ${{ steps.detect.outputs.test }}
       test_packages: ${{ steps.detect.outputs.test_packages }}
       test_web: ${{ steps.detect.outputs.test_web }}
@@ -272,7 +273,8 @@ jobs:
         if: needs.changes.outputs.build != 'false'
 
       # Runs in the background while Vite+ installs; the step before the build waits for it.
-      # Xvfb is for the desktop launch check below.
+      # Xvfb is for the desktop launch checks below. A window has the keyboard only with a window
+      # manager, which the browser check needs.
       - name: Start installing browser secret helper build libraries
         if: needs.changes.outputs.build != 'false'
         run: |
@@ -290,7 +292,7 @@ jobs:
             # A mirror host mid-sync can serve an index that does not match its InRelease
             # ("Mirror sync in progress?"). A later try usually reaches a synced host.
             { update || { sleep 10 && update; } || { sleep 10 && update; }; } &&
-              sudo apt-get install -y libsecret-1-dev pkg-config xvfb
+              sudo apt-get install -y libsecret-1-dev pkg-config xvfb openbox
             echo "$?" > "$RUNNER_TEMP/apt-status"
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
@@ -365,6 +367,7 @@ jobs:
         timeout-minutes: 5
         env:
           RUN_DESKTOP_LAUNCH: ${{ needs.changes.outputs.desktop_launch }}
+          RUN_DESKTOP_BROWSER: ${{ needs.changes.outputs.desktop_browser }}
           RUN_WEB_BOOT: ${{ needs.changes.outputs.test_web }}
         run: |
           log_dir=$(mktemp -d)
@@ -400,6 +403,19 @@ jobs:
                 --app apps/desktop --artifacts-dir "$RUNNER_TEMP/desktop-launch-check"
             ) > "$log_dir/desktop-launch" 2>&1 &
             started desktop-launch "Open the seeded thread in the built desktop app"
+          fi
+
+          if [ "$RUN_DESKTOP_BROWSER" != "false" ]; then
+            (
+              electron=$(node -p "require('./apps/desktop/node_modules/electron')")
+              export electron
+              # shellcheck disable=SC2016 -- expanded by the shell that xvfb-run starts
+              timeout -k 10 4m xvfb-run -a -s "-screen 0 1440x1000x24" bash -c '
+                openbox & sleep 1
+                node scripts/smoke-desktop-browser.ts --executable "$electron" \
+                  --app apps/desktop --artifacts-dir "$RUNNER_TEMP/desktop-browser-check"'
+            ) > "$log_dir/desktop-browser" 2>&1 &
+            started desktop-browser "Use a browser tab in two windows of the built desktop app"
           fi
 
           # Browser tests run source modules; this boots the production chunk graph. The desktop
@@ -452,7 +468,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-launch-check
-          path: ${{ runner.temp }}/desktop-launch-check
+          path: |
+            ${{ runner.temp }}/desktop-launch-check
+            ${{ runner.temp }}/desktop-browser-check
           if-no-files-found: ignore
 
   # Everything except `t3` (apps/server) and the web app, which has its own job
@@ -1294,7 +1312,7 @@ jobs:
           # not needed. Gates are keyed by job name, except merged Build and the
           # macOS lint.
           echo "$RESULTS" | jq -e '.changes.outputs as $gates
-            | {build: ["build", "desktop_launch"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
+            | {build: ["build", "desktop_launch", "desktop_browser"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
             | all(to_entries[];
                 .value.result == "success"
                 or (.value.result == "skipped"
