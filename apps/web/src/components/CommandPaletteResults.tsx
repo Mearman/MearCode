@@ -385,7 +385,7 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
         props.onExecuteItem(props.item, activationIntentOf(event));
       }}
       onAuxClick={(event) => {
-        if (event.button !== 1 || !props.item.threadRef) return;
+        if (event.button !== 1 || !(props.item.threadRef ?? props.item.destination)) return;
         event.preventDefault();
         props.onExecuteItem(props.item, activationIntentOf(event));
       }}

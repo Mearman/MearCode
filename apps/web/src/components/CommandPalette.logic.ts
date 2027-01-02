@@ -1,3 +1,4 @@
+import type { Destination } from "@t3tools/client-runtime/activation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import {
@@ -244,6 +245,8 @@ export interface CommandPaletteItem {
   /** Thread rows rank by this, with use history, instead of by `searchTerms`. */
   readonly threadSearch?: ThreadSearchSubject;
   readonly threadRef?: ScopedThreadRef;
+  /** What a held modifier asks of a row that shows something other than a thread. */
+  readonly destination?: Destination;
   /** Shown in place of the description when the match is not in the title. */
   readonly matchHint?: SearchMatchHint;
   readonly icon: ReactNode;

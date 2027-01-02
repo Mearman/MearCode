@@ -3422,7 +3422,8 @@ function OpenCommandPaletteDialog(props: {
       const highlightedItem = settleHighlightedItem(highlightedItemValue);
       const intent = activationIntentOf(event);
       // Left to the chords on the same keys where the row has no tab or split to open.
-      if (modified && (!highlightedItem?.threadRef || openIntentOf(intent) === undefined)) return;
+      const opensElsewhere = highlightedItem?.threadRef ?? highlightedItem?.destination;
+      if (modified && (!opensElsewhere || openIntentOf(intent) === undefined)) return;
       if (highlightedItem || rowsAreStale) {
         (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
         event.preventDefault();
@@ -3440,10 +3441,15 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    if (item.threadRef && (intent === "background" || intent === "beside")) {
-      setOpen(false);
-      threadDestination(item.threadRef, { open: () => {} })(intent);
-      return;
+    if (intent === "background" || intent === "beside") {
+      const destination =
+        item.destination ??
+        (item.threadRef && threadDestination(item.threadRef, { open: () => {} }));
+      if (destination) {
+        setOpen(false);
+        destination(intent);
+        return;
+      }
     }
 
     if (item.kind === "submenu") {

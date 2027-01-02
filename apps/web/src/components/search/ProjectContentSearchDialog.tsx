@@ -1,3 +1,10 @@
+import {
+  isModifiedActivation,
+  type OpenIntent,
+  openIntentOf,
+} from "@t3tools/client-runtime/activation";
+import { activationHandlers, activationIntentOf } from "~/activation/activation";
+import { surfaceDestination } from "~/activation/destinations";
 import { Spinner } from "~/components/ui/spinner";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ProjectContentMatch } from "@t3tools/contracts/project";
@@ -166,7 +173,7 @@ const ContentSearchMatchRow = memo(function ContentSearchMatchRow(props: {
   readonly canOpenMatches: boolean;
   readonly selection: SearchSelection;
   readonly resultId: string;
-  readonly onOpenMatch: (match: ProjectContentMatch) => void;
+  readonly onOpenMatch: (match: ProjectContentMatch, intent: OpenIntent) => void;
 }) {
   const isSelected = useStore(props.selection, ({ index }) => index === props.resultIndex);
   const shouldScroll = useStore(
@@ -193,7 +200,7 @@ const ContentSearchMatchRow = memo(function ContentSearchMatchRow(props: {
       onMouseEnter={() => {
         props.selection.setState({ index: props.resultIndex, scrollIntoView: false });
       }}
-      onClick={() => props.onOpenMatch(props.match)}
+      {...activationHandlers((intent) => props.onOpenMatch(props.match, intent))}
     >
       <span
         className="shrink-0 text-right tabular-nums text-muted-foreground/70"
@@ -213,7 +220,7 @@ function ContentSearchResultList(props: {
   readonly results: ReturnType<typeof createSearchResults>;
   readonly resultsId: string;
   readonly canOpenMatches: boolean;
-  readonly onOpenMatch: (match: ProjectContentMatch) => void;
+  readonly onOpenMatch: (match: ProjectContentMatch, intent: OpenIntent) => void;
 }) {
   const { results, resultsId } = props;
   const { selection } = results;
@@ -359,14 +366,16 @@ function OpenContentSearchDialog(props: {
   }
   const { selection } = results;
 
-  const openMatch = (match: ProjectContentMatch) => {
+  const openMatch = (match: ProjectContentMatch, intent: OpenIntent) => {
     if (!canOpenMatches || !readEnvironmentScope(target.environmentId, AuthFilesystemReadScope)) {
       return;
     }
     props.onOpenChange(false);
-    useRightPanelStore
-      .getState()
-      .openFile(target.threadRef, projectPanelPath(match.path), match.lineNumber);
+    surfaceDestination(target.threadRef, () =>
+      useRightPanelStore
+        .getState()
+        .openFile(target.threadRef, projectPanelPath(match.path), match.lineNumber),
+    )(intent);
   };
   const selectWithKeyboard = (index: number) => {
     selection.setState({ index, scrollIntoView: true });
@@ -423,10 +432,12 @@ function OpenContentSearchDialog(props: {
         placeholder: gt`Search in ${{ project: target.projectName }}`,
         onKeyDown: (event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+          const modified = isModifiedActivation(event);
+          if (modified) {
             event.preventBaseUIHandler();
-            return;
+            if (event.key !== "Enter") return;
           }
+          const intent = openIntentOf(activationIntentOf(event));
           const { index } = selection.getState();
           if (event.key === "ArrowDown" && matches.length > 0) {
             event.preventDefault();
@@ -441,8 +452,10 @@ function OpenContentSearchDialog(props: {
             }
             const match = matches[index];
             if (match) {
+              if (intent === undefined) return;
               event.preventDefault();
-              openMatch(match);
+              event.stopPropagation();
+              openMatch(match, intent);
             }
           }
         },
