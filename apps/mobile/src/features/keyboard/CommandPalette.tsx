@@ -4,8 +4,6 @@ import { uuidv4 } from "../../lib/uuid";
 import { useNavigation } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
-  openChatsAtom,
-  openChatWithIntent,
   threadsToOpenBeside,
 } from "@t3tools/client-runtime/open-chats";
 import type { ChatPane } from "@t3tools/client-runtime/workspace-layout";
@@ -97,9 +95,10 @@ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
 import { threadOpens } from "../../state/threadOpens";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
 
 const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
@@ -787,8 +786,8 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
     dismissFallback.current = setTimeout(handleDismissed, 400);
   }
 
-  /** A chord on a thread opens it behind or beside the chat; anything else runs as usual. */
-  function runResultAs(item: CommandPaletteResult, intent: "background" | "beside") {
+  /** A chord or held modifier on a thread opens it behind or beside the chat; anything else runs as usual. */
+  function runResultAs(item: CommandPaletteResult, intent: OpenIntent) {
     const thread =
       item.kind === "thread" && !beside
         ? threads.find(
@@ -796,13 +795,9 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
           )
         : undefined;
     if (!thread) return runResult(item);
-    const opened = openChatWithIntent(
-      appAtomRegistry.get(openChatsAtom),
-      { environmentId: thread.environmentId, threadId: thread.id },
-      intent,
-    );
-    appAtomRegistry.set(openChatsAtom, opened.open);
-    if (opened.show) runResult(item);
+    threadDestination({ environmentId: thread.environmentId, threadId: thread.id }, () =>
+      runResult(item),
+    )(intent);
   }
 
   function onCommand(command: HardwareKeyboardCommand) {
@@ -894,7 +889,8 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
                     submitBehavior="submit"
                     onSubmitEditing={() => {
                       const item = results[selectedIndex];
-                      if (item) close(() => runResult(item));
+                      const intent = pressIntent();
+                      if (item) close(() => runResultAs(item, intent));
                     }}
                   />
                 </View>
@@ -947,7 +943,10 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
                       selected={item.key === selectedKey}
                       searchMatch={item.fromMessages ? contentMatchByKey.get(item.key) : undefined}
                       searchQuery={search.query}
-                      onSelect={() => close(() => runResult(item))}
+                      onSelect={() => {
+                        const intent = pressIntent();
+                        close(() => runResultAs(item, intent));
+                      }}
                     />
                   </>
                 )}

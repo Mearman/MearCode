@@ -57,6 +57,7 @@ import { pushSettingsPage } from "./settings-navigation";
 import { useAddedServerSignIn } from "./SettingsToolsRouteScreen";
 import { runToolWrite, toolCommands, useTools } from "./tools";
 import { UnreadToolsSection } from "./UnreadToolsSection";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 /** One MCP server: how each environment runs it, and what can be done with it there. */
 export function SettingsToolsServerRouteScreen({
@@ -205,13 +206,11 @@ function ServerSections(props: {
         return;
       case "open-thread":
         if (session?.signIn) {
-          openDetail({
-            name: "Thread",
-            params: {
-              environmentId: String(environmentId),
-              threadId: String(session.signIn.threadId),
-            },
-          });
+          const ref = {
+            environmentId: String(environmentId),
+            threadId: String(session.signIn.threadId),
+          };
+          threadDestination(ref, () => openDetail({ name: "Thread", params: ref }))(pressIntent());
         }
         return;
       case "recheck":

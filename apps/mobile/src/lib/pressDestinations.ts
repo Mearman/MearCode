@@ -1,6 +1,6 @@
 import { type OpenIntent, resolvePressIntent } from "@t3tools/client-runtime/activation";
 import { chatDestination, type OpenChats, openChatsAtom } from "@t3tools/client-runtime/open-chats";
-import type { WorkspaceThread } from "@t3tools/client-runtime/workspace-layout";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Platform } from "react-native";
 
 import { pressModifiers } from "../native/pressModifiers";
@@ -19,5 +19,15 @@ const openChats = {
 };
 
 /** A thread: `show` is what a plain tap on this item already does. */
-export const threadDestination = (thread: WorkspaceThread, show: () => void) =>
-  chatDestination(openChats, thread, show);
+export const threadDestination = (
+  thread: { readonly environmentId: string; readonly threadId: string },
+  show: () => void,
+) =>
+  chatDestination(
+    openChats,
+    {
+      environmentId: EnvironmentId.make(thread.environmentId),
+      threadId: ThreadId.make(thread.threadId),
+    },
+    show,
+  );

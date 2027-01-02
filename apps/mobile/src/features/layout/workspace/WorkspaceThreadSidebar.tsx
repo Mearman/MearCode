@@ -18,6 +18,7 @@ import { ThreadNavigationSidebar } from "../../threads/ThreadNavigationSidebar";
 import { useOpenThreadPullRequests } from "../../threads/use-open-thread-pull-requests";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { readNewThreadProject } from "../../../state/new-thread-project";
+import { pressIntent, threadDestination } from "../../../lib/pressDestinations";
 
 type Route = { readonly name: string; readonly params?: object };
 
@@ -99,12 +100,10 @@ export function WorkspaceThreadSidebar() {
         })
       }
       onOpenPendingTask={openPendingTask}
-      onSelectThread={(thread) =>
-        selectThreadRoute({
-          environmentId: String(thread.environmentId),
-          threadId: String(thread.id),
-        })
-      }
+      onSelectThread={(thread) => {
+        const ref = { environmentId: String(thread.environmentId), threadId: String(thread.id) };
+        threadDestination(ref, () => selectThreadRoute(ref))(pressIntent());
+      }}
       onOpenThread={selectThreadRoute}
       onOpenThreadPullRequests={openThreadPullRequests}
       onSearchQueryChange={setPrimarySidebarSearchQuery}

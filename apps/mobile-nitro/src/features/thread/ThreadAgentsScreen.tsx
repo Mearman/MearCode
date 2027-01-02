@@ -75,6 +75,7 @@ import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useThreadInspectorPreviewOpener } from "./threadInspectorContext.ts";
 import { ThreadWorkflowGroup } from "./ThreadWorkflowGroup.tsx";
 import { useSubagentStop } from "./useSubagentStop.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 type Subagent = OrchestrationV2Subagent;
 
@@ -543,32 +544,34 @@ export function ThreadAgentsScreen(props?: { readonly inspector?: ThreadAgentsIn
       navigation.push("LinkedThread", linkedParams);
       return;
     }
-    if (openInspectorPreview !== null) {
-      openInspectorPreview({
-        type: "thread",
+    threadDestination(target, () => {
+      if (openInspectorPreview !== null) {
+        openInspectorPreview({
+          type: "thread",
+          environmentId: target.environmentId,
+          threadId: target.threadId,
+          title,
+          fromAgents: true,
+        });
+        return;
+      }
+      const threadParams = {
         environmentId: target.environmentId,
         threadId: target.threadId,
         title,
-        fromAgents: true,
-      });
-      return;
-    }
-    const threadParams = {
-      environmentId: target.environmentId,
-      threadId: target.threadId,
-      title,
-      subtitle: "",
-    };
-    if (inspector !== undefined && inspectorPane?.presentedInSheet) {
-      inspectorPane.closeAndRun(() => navigation.push("Thread", threadParams));
-      return;
-    }
-    if (inspector === undefined) {
-      // Replace the ThreadAgents formSheet so the child thread opens on the main stack, not inside the sheet.
-      navigation.replace("Thread", threadParams);
-      return;
-    }
-    navigation.push("Thread", threadParams);
+        subtitle: "",
+      };
+      if (inspector !== undefined && inspectorPane?.presentedInSheet) {
+        inspectorPane.closeAndRun(() => navigation.push("Thread", threadParams));
+        return;
+      }
+      if (inspector === undefined) {
+        // Replace the ThreadAgents formSheet so the child thread opens on the main stack, not inside the sheet.
+        navigation.replace("Thread", threadParams);
+        return;
+      }
+      navigation.push("Thread", threadParams);
+    })(pressIntent());
   };
 
   const tree: AgentTreeContext = {
@@ -760,21 +763,17 @@ export function ThreadInlineWorkflowCards(props: { readonly threadRef: ScopedThr
           subagent={subagent}
           group={group}
           onOpen={(childThreadId: ThreadId, title: string) => {
-            if (openInspectorPreview !== null) {
-              openInspectorPreview({
-                type: "thread",
-                environmentId: props.threadRef.environmentId,
-                threadId: childThreadId,
-                title,
-              });
-              return;
-            }
-            navigation.push("Thread", {
+            const child = {
               environmentId: props.threadRef.environmentId,
               threadId: childThreadId,
-              title,
-              subtitle: "",
-            });
+            };
+            threadDestination(child, () => {
+              if (openInspectorPreview !== null) {
+                openInspectorPreview({ type: "thread", ...child, title });
+                return;
+              }
+              navigation.push("Thread", { ...child, title, subtitle: "" });
+            })(pressIntent());
           }}
         />
       ))}

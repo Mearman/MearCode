@@ -11,6 +11,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { waitForThreadShell, watchShownPage } from "./threadForkNavigation";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 export function useForkFromRun(environmentId: EnvironmentId, sourceTitle: string) {
   const gt = useGT();
@@ -22,6 +23,8 @@ export function useForkFromRun(environmentId: EnvironmentId, sourceTitle: string
     const targetThreadId = ThreadId.make(uuidv4());
     const stillOnSourcePage = watchShownPage();
     setBusy(true);
+    // The modifiers belong to this touch, which is long past once the fork is ready.
+    const intent = pressIntent();
     void Haptics.selectionAsync();
     void forkFromRun({
       environmentId,
@@ -53,10 +56,8 @@ export function useForkFromRun(environmentId: EnvironmentId, sourceTitle: string
           return;
         }
         if (!stillOnSourcePage()) return;
-        selectDetail({
-          name: "Thread",
-          params: { environmentId, threadId: targetThreadId },
-        });
+        const ref = { environmentId, threadId: targetThreadId };
+        threadDestination(ref, () => selectDetail({ name: "Thread", params: ref }))(intent);
       })
       .finally(() => setBusy(false));
   };

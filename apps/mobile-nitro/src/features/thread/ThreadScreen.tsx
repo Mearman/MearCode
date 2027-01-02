@@ -261,6 +261,7 @@ import {
   worktreeSetupHandedOff,
 } from "./WorktreeSetupCard.tsx";
 import { resolveWorktreeSetupAnchorIndex } from "./worktreeSetupState.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 // UIKit reuses a cell only for items of its type. One type per entry kind hands a scrolled-in
 // message a cell that already holds a message tree, so React updates it instead of rebuilding
@@ -1658,7 +1659,9 @@ export function ThreadScreen(props: {
                         navigation.goBack();
                         return;
                       }
-                      navigation.push("Thread", { ...parent, title: "", subtitle: "" });
+                      threadDestination(parent, () =>
+                        navigation.push("Thread", { ...parent, title: "", subtitle: "" }),
+                      )(pressIntent());
                     }
               }
             />

@@ -63,6 +63,7 @@ import { useLinkedThreadReach } from "../../state/linkedThread";
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 const CARD_RADIUS = LIST_SECTION_RADIUS;
 
@@ -367,35 +368,38 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
       });
       return;
     }
-    if (
-      closeInspectorSheet === null &&
-      openInspector(target, {
-        type: "thread",
-        environmentId: child.environmentId,
-        threadId: child.threadId,
-        fromAgents: true,
-      })
-    ) {
-      return;
-    }
-    if (closeInspectorSheet !== null) {
-      closeInspectorSheet(() =>
-        navigation.dispatch(
-          StackActions.push("Thread", {
-            environmentId: child.environmentId,
-            threadId: child.threadId,
-          }),
-        ),
+    const ref = { environmentId: child.environmentId, threadId: child.threadId };
+    threadDestination(ref, () => {
+      if (
+        closeInspectorSheet === null &&
+        openInspector(target, {
+          type: "thread",
+          environmentId: child.environmentId,
+          threadId: child.threadId,
+          fromAgents: true,
+        })
+      ) {
+        return;
+      }
+      if (closeInspectorSheet !== null) {
+        closeInspectorSheet(() =>
+          navigation.dispatch(
+            StackActions.push("Thread", {
+              environmentId: child.environmentId,
+              threadId: child.threadId,
+            }),
+          ),
+        );
+        return;
+      }
+      // Replace a standalone leaf sheet so the child enters the stack cleanly; push if an inspector fell back mid-resize.
+      navigation.dispatch(
+        (isInspector ? StackActions.push : StackActions.replace)("Thread", {
+          environmentId: child.environmentId,
+          threadId: child.threadId,
+        }),
       );
-      return;
-    }
-    // Replace a standalone leaf sheet so the child enters the stack cleanly; push if an inspector fell back mid-resize.
-    navigation.dispatch(
-      (isInspector ? StackActions.push : StackActions.replace)("Thread", {
-        environmentId: child.environmentId,
-        threadId: child.threadId,
-      }),
-    );
+    })(pressIntent());
   };
 
   const [selectedPhaseByWorkflow, setSelectedPhaseByWorkflow] = useState<

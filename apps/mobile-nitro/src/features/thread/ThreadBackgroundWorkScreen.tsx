@@ -75,6 +75,7 @@ import { DiffStats } from "../pull-requests/PullRequestUI.tsx";
 import { PullRequestWatchFilter } from "./PullRequestWatchFilter.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useLinkedThreadReach } from "./ThreadAgentsScreen.tsx";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 const REVIEW_LABELS = {
   "changes-requested": msg("Changes requested"),
@@ -600,12 +601,14 @@ export function ThreadBackgroundWorkScreen() {
       });
       return;
     }
-    navigation.replace("Thread", {
-      environmentId: target.environmentId,
-      threadId: target.threadId,
-      title,
-      subtitle: "",
-    });
+    threadDestination(target, () =>
+      navigation.replace("Thread", {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        title,
+        subtitle: "",
+      }),
+    )(pressIntent());
   };
   const openPullRequest = useCallback(
     (link: ThreadPullRequestLink) => {

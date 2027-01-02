@@ -193,6 +193,7 @@ import {
   forgetWorkspaceThread,
   workspaceThreadReopening,
 } from "../layout/workspace/workspace-selection-store";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 const selectHasDeferredTurnWork = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) =>
   rows.some((row) => row.item.deferredWork?.deferredTurn === true);
@@ -911,6 +912,7 @@ function ThreadRouteContent(
       return;
     }
     mergeBackBusyRef.current = true;
+    const intent = pressIntent();
     const result = await mergeBack({
       environmentId: selectedThread.environmentId,
       input: {
@@ -922,10 +924,11 @@ function ThreadRouteContent(
     });
     mergeBackBusyRef.current = false;
     if (result._tag !== "Success") return;
-    selectDetail({
-      name: "Thread",
-      params: { environmentId: selectedThread.environmentId, threadId: mergeBackTargetThreadId },
-    });
+    const ref = {
+      environmentId: selectedThread.environmentId,
+      threadId: mergeBackTargetThreadId,
+    };
+    threadDestination(ref, () => selectDetail({ name: "Thread", params: ref }))(intent);
   };
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);

@@ -56,6 +56,7 @@ import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspace
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 export function HomeRouteScreen() {
   const gt = useGT();
@@ -111,8 +112,10 @@ export function HomeRouteScreen() {
       runWhenHomeCovered(() => workspace.cancelSearch("threads"));
     selectDetail({ name: "Thread", params });
   };
-  const handleSelectThread = (thread: EnvironmentThreadShell) =>
-    selectThreadRoute({ environmentId: String(thread.environmentId), threadId: String(thread.id) });
+  const handleSelectThread = (thread: EnvironmentThreadShell) => {
+    const ref = { environmentId: String(thread.environmentId), threadId: String(thread.id) };
+    threadDestination(ref, () => selectThreadRoute(ref))(pressIntent());
+  };
   const handleNewThreadOnBranch = (thread: EnvironmentThreadShell) => {
     selectThreadRoute({
       draft: {

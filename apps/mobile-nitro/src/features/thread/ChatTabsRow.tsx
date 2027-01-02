@@ -11,6 +11,7 @@ import { environmentThreadShells } from "../../state/threads.ts";
 import { ContextMenu, type MenuEntry } from "../../ui/ContextMenu.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { pressIntent } from "../../lib/pressDestinations.ts";
 
 const actionId = (action: ChatTabAction): string =>
   action.kind === "move"
@@ -119,7 +120,15 @@ function ChatTab(props: {
           .filter((part) => part !== null)
           .join(", ")}
         onPress={() => {
-          if (!props.shown) props.onShow(thread);
+          // Mod with Shift moves the tab into a split of its own.
+          const split =
+            pressIntent() === "beside"
+              ? props
+                  .actionsOf(thread)
+                  .find((action) => action.kind === "split" && action.edge === "right")
+              : undefined;
+          if (split) props.onAction(thread, split);
+          else if (!props.shown) props.onShow(thread);
         }}
         layout={{
           maxWidth: 200,

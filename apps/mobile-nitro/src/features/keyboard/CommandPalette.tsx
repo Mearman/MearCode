@@ -1,6 +1,4 @@
 import {
-  openChatsAtom,
-  openChatWithIntent,
   threadsToOpenBeside,
 } from "@t3tools/client-runtime/open-chats";
 import type { ChatPane } from "@t3tools/client-runtime/workspace-layout";
@@ -103,6 +101,8 @@ import {
   nextPaletteIndex,
 } from "./commandPaletteItems.ts";
 import { type HardwareKeyboardCommand, threadJumpIndex } from "./hardwareKeyboardCommands.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
 
 export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
@@ -821,26 +821,25 @@ function OpenCommandPaletteContent({ picker }: { readonly picker: ThreadPicker |
     item.run();
   };
 
-  /** A chord on a thread opens it behind or beside the chat; anything else runs as usual. */
-  const runResultAs = (item: CommandPaletteResult, intent: "background" | "beside") => {
+  /** A chord or held modifier on a thread opens it behind or beside the chat; anything else runs as usual. */
+  const runResultAs = (item: CommandPaletteResult, intent: OpenIntent) => {
     const thread =
       item.kind === "thread" && !picker
         ? threads.find((candidate) => scopedKey(candidate.environmentId, candidate.id) === item.key)
         : undefined;
     if (!thread) return runResult(item);
-    const opened = openChatWithIntent(
-      appAtomRegistry.get(openChatsAtom),
-      { environmentId: thread.environmentId, threadId: thread.id },
-      intent,
-    );
-    appAtomRegistry.set(openChatsAtom, opened.open);
-    if (opened.show) runResult(item);
+    threadDestination({ environmentId: thread.environmentId, threadId: thread.id }, () =>
+      runResult(item),
+    )(intent);
   };
 
   const handlersRef = useRef<PaletteHandlers>({ select: () => {} });
   useLayoutEffect(() => {
     handlersRef.current = {
-      select: (item) => closeWithAction(() => runResult(item)),
+      select: (item) => {
+        const intent = pressIntent();
+        closeWithAction(() => runResultAs(item, intent));
+      },
     };
     paletteKeyDispatcher = (command) => {
       if (command === "commandPalette" || command === "paletteDismiss") {

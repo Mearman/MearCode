@@ -58,6 +58,18 @@ const inEventHandler = (node: ESTree.Node): boolean => {
   return false;
 };
 
+/** Inside the openers a destination is declared with, which run only as the resolver asked. */
+const inDestination = (node: ESTree.Node): boolean => {
+  for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (parent.type !== "CallExpression" || !parent.arguments.some((value) => value === child)) {
+      continue;
+    }
+    const name = calleeName(parent);
+    if (name !== undefined && /destination$/iu.test(name)) return true;
+  }
+  return false;
+};
+
 export default defineRule({
   meta: {
     type: "problem",
@@ -72,6 +84,10 @@ export default defineRule({
         node,
         message: `${what}. Ask \`${RESOLVER}\` where to open and give a destination the intent (apps/web/src/activation).`,
       });
+    // The mobile clients have no tab or split for a pull request, so its screen has one way to open.
+    const screens = /[\\/]apps[\\/]mobile(?:-nitro)?[\\/]/u.test(context.filename)
+      ? new Set(["Thread"])
+      : OPENED_SCREENS;
     return {
       MemberExpression(node) {
         const property = Option.getOrUndefined(getPropertyName(node.property));
@@ -92,7 +108,7 @@ export default defineRule({
           callee.value.type === "MemberExpression" &&
           callee.value.object.type === "Identifier" &&
           callee.value.object.name === "window";
-        if (OPENERS.has(name) || isWindowOpen) {
+        if ((OPENERS.has(name) || isWindowOpen) && !inDestination(node)) {
           report(node, `\`${isWindowOpen ? "window.open" : name}\` opens without an intent`);
           return;
         }
@@ -100,10 +116,10 @@ export default defineRule({
           const [first] = node.arguments;
           const route = routeOfOptions(first);
           const screen = literalString(first);
-          if (
+          const opens =
             (route !== undefined && OPENED_ROUTE.test(route)) ||
-            (screen !== undefined && OPENED_SCREENS.has(screen))
-          ) {
+            (screen !== undefined && screens.has(screen));
+          if (opens && !inDestination(node)) {
             report(node, `\`${name}\` opens ${route ?? screen} without an intent`);
           }
           return;

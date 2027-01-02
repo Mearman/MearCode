@@ -9,13 +9,14 @@ import {
   type ThreadInspectorTarget,
   useOpenThreadInspector,
 } from "./thread-inspector-navigation";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 export function useOpenLinkedThread() {
   const navigation = useNavigation();
   const route = useRoute<Route<string, { environmentId?: string; threadId?: string }>>();
   const openInspector = useOpenThreadInspector();
   const openInInspector = use(ThreadInspectorNavigationContext);
-  return (target: { readonly environmentId: string; readonly threadId: string }) => {
+  const show = (target: { readonly environmentId: string; readonly threadId: string }) => {
     if (openInInspector) {
       openInInspector({ type: "thread", ...target });
       return;
@@ -36,6 +37,8 @@ export function useOpenLinkedThread() {
     if (step === "pop") navigation.dispatch(StackActions.pop());
     else if (step === "push") navigation.dispatch(StackActions.push("Thread", target));
   };
+  return (target: { readonly environmentId: string; readonly threadId: string }) =>
+    threadDestination(target, () => show(target))(pressIntent());
 }
 
 /**
