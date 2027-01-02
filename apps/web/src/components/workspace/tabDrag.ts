@@ -40,11 +40,11 @@ const listeners = new Set<() => void>();
 
 function setDrag(next: TabDrag | null) {
   if (drag === next) return;
-  // A page in a frame would take the pointer, and the drop with it.
-  (next ?? drag)?.document.documentElement.toggleAttribute(
-    "data-workspace-tab-drag",
-    next !== null,
-  );
+  // A page in a frame would take the pointer, and the drop with it. The browser pages of every
+  // window read the mark of this page's own document.
+  for (const marked of new Set([document, (next ?? drag)?.document])) {
+    marked?.documentElement.toggleAttribute("data-workspace-tab-drag", next !== null);
+  }
   drag = next;
   for (const listener of listeners) listener();
 }
