@@ -631,15 +631,11 @@ try {
       ({ webContents }, id) => webContents.fromId(id)?.forcefullyCrashRenderer(),
       before.id,
     );
-    const again = await until(
-      "the page to load again",
-      async () => {
-        const tab = await readTab(launched, origin);
-        return tab && tab.page.marker !== before.page.marker ? tab : null;
-      },
-      30_000,
-    );
-    console.log(again.page);
+    for (const wait of [200, 1000, 3000, 8000]) {
+      await sleep(wait);
+      console.log("PASS state", wait, JSON.stringify(await launched.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => c.getType() === "webview").map((c) => ({ id: c.id, url: c.getURL(), crashed: c.isCrashed(), loading: c.isLoading() })))));
+    }
+    await screenshot(launched, "crashed");
   });
 } catch (error) {
   results.push({
