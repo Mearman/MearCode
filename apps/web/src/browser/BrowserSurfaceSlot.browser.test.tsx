@@ -1,6 +1,9 @@
 import "~/index.css";
 
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { expect, it, vi } from "vite-plus/test";
 
 vi.hoisted(() => {
@@ -19,6 +22,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover"
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../components/ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { RightPanelSheet } from "../components/RightPanelSheet";
+import { endTabDrag, moveTabDrag } from "../components/workspace/tabDrag";
 import { act, render } from "../../test/render";
 import { stageBridge, stageFrame } from "../../test/stageBridge";
 import { BrowserSurfaceSlot } from "./BrowserSurfaceSlot";
@@ -167,4 +171,38 @@ it("stays for a popup beside the page", async () => {
   await vi.waitFor(() => expect(document.querySelector('[data-slot="menu-popup"]')).not.toBeNull());
   await vi.waitFor(() => expect(presentation()?.visible).toBe(true));
   expect(covered).not.toContain(true);
+});
+
+// A page that stays would take the pointer, and the tab could not be dropped where the page is.
+it("steps aside in every window while a tab is dragged in any", async () => {
+  const popout = document.createElement("iframe");
+  popout.style.cssText = "position: fixed; border: 0; width: 200px; height: 200px";
+  document.body.append(popout);
+  using _popout = { [Symbol.dispose]: () => popout.remove() };
+  const popoutDocument = popout.contentDocument!;
+  const root = popoutDocument.createElement("div");
+  root.dataset["appRoot"] = "";
+  popoutDocument.body.append(root);
+  // A pop-out has the app's styles.
+  for (const sheet of document.head.querySelectorAll("style, link[rel=stylesheet]")) {
+    popoutDocument.head.append(sheet.cloneNode(true));
+  }
+  const thread = scopeThreadRef(EnvironmentId.make("environment"), ThreadId.make("thread"));
+  const isCovered = () =>
+    [TAB, "popped-out"].map((tab) => useBrowserSurfaceStore.getState().byTabId[tab]?.covered);
+  await using _screen = await render(
+    <>
+      <BrowserSurfaceSlot tabId={TAB} visible className="fixed right-0 bottom-0 h-20 w-40" />
+      {createPortal(<BrowserSurfaceSlot tabId="popped-out" visible className="h-20 w-40" />, root)}
+    </>,
+  );
+  for (const from of [document, popoutDocument]) {
+    await vi.waitFor(() => expect(isCovered()).toEqual([false, false]));
+    await act(async () =>
+      moveTabDrag(from, { x: 5, y: 5 }, { title: "Tab", count: 1 }, thread, []),
+    );
+    await vi.waitFor(() => expect(isCovered()).toEqual([true, true]));
+    await act(async () => endTabDrag());
+  }
+  await vi.waitFor(() => expect(isCovered()).toEqual([false, false]));
 });

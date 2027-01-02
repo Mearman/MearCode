@@ -115,7 +115,7 @@ function watchWindow(view: Window): WindowCovers {
   };
   const mounts = new MutationObserver(observeFloats);
   for (const parent of floatParents(doc)) mounts.observe(parent, { childList: true });
-  // A drag's marker is on the document the drag started in, whichever window it is over.
+  // This page's document has a drag's mark, whichever window the drag started in.
   const drags = new MutationObserver(notify);
   drags.observe(document.documentElement, { attributes: true, attributeFilter: [TAB_DRAG] });
   // A popup that slides or fades moves without a mutation.
