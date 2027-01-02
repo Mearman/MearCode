@@ -188,12 +188,14 @@ def start_backend() -> None:
     for turn in range(60):
         try:
             cli("thread", "list")
-            break
         except RuntimeError as error:
-            if turn == 59:
-                raise
-            note(f"waiting for the server record: {str(error)[-200:]}")
-            time.sleep(10)
+            # Any other complaint, such as an unknown project, means the server was found.
+            if "No running" in str(error):
+                if turn == 59:
+                    raise
+                time.sleep(10)
+                continue
+        break
     cli("project", "add", str(demo))
     for name, model in THREADS.items():
         note(f"seeding {name}")
