@@ -1250,12 +1250,14 @@ export function ThreadScreen(props: {
                             ? { onBackToAgents: () => openInspectorMode("agents") }
                             : {}),
                           onMaximize: () => {
-                            navigation.push("Thread", {
-                              environmentId: previewTarget.environmentId,
-                              threadId: previewTarget.threadId,
-                              title: previewTarget.title,
-                              subtitle: "",
-                            });
+                            threadDestination(previewTarget, () =>
+                              navigation.push("Thread", {
+                                environmentId: previewTarget.environmentId,
+                                threadId: previewTarget.threadId,
+                                title: previewTarget.title,
+                                subtitle: "",
+                              }),
+                            )(pressIntent());
                           },
                         }}
                       />

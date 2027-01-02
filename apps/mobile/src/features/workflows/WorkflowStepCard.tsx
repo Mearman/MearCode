@@ -36,7 +36,6 @@ import { cn } from "../../lib/cn";
 import { useEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useOpenLinkedThreadRead } from "../threads/useOpenLinkedThread";
-import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 export function reportFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
@@ -110,7 +109,7 @@ export function useWorkflowThreadOpener(
     if (open === "linked" && label !== undefined) {
       return () => openLinkedRead(ref, { viaEnvironmentId: environmentId, label }, null, options);
     }
-    return () => threadDestination(ref, () => openDirect(ref))(pressIntent());
+    return () => openDirect(ref);
   };
 }
 

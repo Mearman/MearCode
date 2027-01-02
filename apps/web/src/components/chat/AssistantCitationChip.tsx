@@ -39,9 +39,9 @@ import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCom
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { textDirection } from "~/textDirection";
-import { isModifiedActivation } from "@t3tools/client-runtime/activation";
+import { defineDestination, isModifiedActivation } from "@t3tools/client-runtime/activation";
 import { activationHandlers } from "../../activation/activation";
-import { openThreadInSplit, threadDestination } from "../../activation/destinations";
+import { openThreadInBackgroundTab, openThreadInSplit } from "../../activation/destinations";
 
 function useCitationSourceLinkProps(citation: AssistantCitation) {
   const navigate = useNavigate();
@@ -51,8 +51,9 @@ function useCitationSourceLinkProps(citation: AssistantCitation) {
   // The side chat's quote shows on its parent, where the side chat is a tab.
   const shownRef = scopeThreadRef(citation.environmentId, parentThreadId ?? citation.threadId);
   const handlers = activationHandlers(
-    threadDestination(shownRef, {
+    defineDestination({
       open: () => {},
+      background: () => openThreadInBackgroundTab(shownRef),
       beside: () => {
         openThreadInSplit(shownRef);
         void openAssistantCitation(navigate, citation, parentThreadId);

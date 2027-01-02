@@ -16,29 +16,28 @@ export function useOpenLinkedThread() {
   const route = useRoute<Route<string, { environmentId?: string; threadId?: string }>>();
   const openInspector = useOpenThreadInspector();
   const openInInspector = use(ThreadInspectorNavigationContext);
-  const show = (target: { readonly environmentId: string; readonly threadId: string }) => {
-    if (openInInspector) {
-      openInInspector({ type: "thread", ...target });
-      return;
-    }
-    const state = navigation.getState();
-    const step = state ? linkedThreadStep(state, target) : "push";
-    if (
-      step === "push" &&
-      route.name === "Thread" &&
-      route.params?.environmentId &&
-      route.params.threadId &&
-      openInspector(
-        { environmentId: route.params.environmentId, threadId: route.params.threadId },
-        { type: "thread", ...target },
-      )
-    )
-      return;
-    if (step === "pop") navigation.dispatch(StackActions.pop());
-    else if (step === "push") navigation.dispatch(StackActions.push("Thread", target));
-  };
   return (target: { readonly environmentId: string; readonly threadId: string }) =>
-    threadDestination(target, () => show(target))(pressIntent());
+    threadDestination(target, () => {
+      if (openInInspector) {
+        openInInspector({ type: "thread", ...target });
+        return;
+      }
+      const state = navigation.getState();
+      const step = state ? linkedThreadStep(state, target) : "push";
+      if (
+        step === "push" &&
+        route.name === "Thread" &&
+        route.params?.environmentId &&
+        route.params.threadId &&
+        openInspector(
+          { environmentId: route.params.environmentId, threadId: route.params.threadId },
+          { type: "thread", ...target },
+        )
+      )
+        return;
+      if (step === "pop") navigation.dispatch(StackActions.pop());
+      else if (step === "push") navigation.dispatch(StackActions.push("Thread", target));
+    })(pressIntent());
 }
 
 /**

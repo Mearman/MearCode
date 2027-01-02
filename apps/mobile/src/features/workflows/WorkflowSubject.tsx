@@ -10,6 +10,7 @@ import { StackActions, useNavigation } from "@react-navigation/native";
 
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useWorkflowThreadOpener } from "./WorkflowStepCard";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 /** What a subject is called in one line: its label, then its title when that says more. */
 export function workflowSubjectLine(subject: WorkflowRunSubject): string {
@@ -21,7 +22,9 @@ export function workflowSubjectLine(subject: WorkflowRunSubject): string {
 export function useWorkflowSubjectOpener(environmentId: EnvironmentId) {
   const navigation = useNavigation();
   const threadOpener = useWorkflowThreadOpener(environmentId, (thread) =>
-    navigation.dispatch(StackActions.push("Thread", thread)),
+    threadDestination(thread, () => navigation.dispatch(StackActions.push("Thread", thread)))(
+      pressIntent(),
+    ),
   );
   return (subject: WorkflowRunSubject): (() => void) | null => {
     const issue = workflowReferenceIssue(subject);

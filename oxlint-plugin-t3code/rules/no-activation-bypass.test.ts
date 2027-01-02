@@ -45,6 +45,7 @@ describe("t3code/no-activation-bypass on mobile", () => {
     `
       threadDestination(ref, () => navigation.push("Thread", params))(pressIntent());
       navigation.push("PullRequest", params);
+      navigation.push("Thread", { draft: { requestId } });
     `,
   );
 

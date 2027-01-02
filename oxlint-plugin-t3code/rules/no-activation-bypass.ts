@@ -41,6 +41,20 @@ const calleeName = (node: ESTree.CallExpression): string | undefined => {
   return Option.getOrUndefined(getPropertyName(callee.value.property));
 };
 
+/** A push of an unsent draft, which the mobile clients have no tab or split for. */
+const opensDraft = (params: unknown): boolean => {
+  const expression = unwrapExpression(params);
+  return (
+    Option.isSome(expression) &&
+    expression.value.type === "ObjectExpression" &&
+    expression.value.properties.some(
+      (property) =>
+        property.type === "Property" &&
+        Option.getOrUndefined(getPropertyName(property.key)) === "draft",
+    )
+  );
+};
+
 const inEventHandler = (node: ESTree.Node): boolean => {
   for (let parent = node.parent; parent; parent = parent.parent) {
     if (parent.type !== "JSXAttribute") continue;
@@ -111,7 +125,12 @@ export default defineRule({
         }
         if (NAVIGATORS.has(name)) {
           const screen = literalString(node.arguments[0]);
-          if (isMobile && screen === "Thread" && !inDestination(node)) {
+          if (
+            isMobile &&
+            screen === "Thread" &&
+            !opensDraft(node.arguments[1]) &&
+            !inDestination(node)
+          ) {
             report(node, `\`${name}\` opens a thread without an intent`);
           }
           return;

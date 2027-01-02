@@ -23,6 +23,7 @@ import {
   useWorkflowThreadOpener,
   workflowRunFeedOf,
 } from "./WorkflowStepCard";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 export type WorkflowStepParams = {
   readonly environmentId: string;
@@ -61,7 +62,10 @@ export function WorkflowStepSheet({ route }: StaticScreenProps<WorkflowStepParam
   // A thread or a run replaces the leaf sheet so workspace back navigation still works.
   const threadOpener = useWorkflowThreadOpener(
     environmentId,
-    (thread) => navigation.dispatch(StackActions.replace("Thread", thread)),
+    (thread) =>
+      threadDestination(thread, () => navigation.dispatch(StackActions.replace("Thread", thread)))(
+        pressIntent(),
+      ),
     { replace: true },
   );
   const openRun = (runId: string) =>

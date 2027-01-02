@@ -32,6 +32,9 @@ interface NavigationRouter {
   }>;
 }
 
+/** Gives a page a browser tab of its own. */
+export const openBrowserTab = (href: string): void => void window.open(href, "_blank");
+
 const heldIntent = (event: MouseEvent) => {
   const intent = openIntentOf(activationIntentOf(event));
   return intent === "background" || intent === "beside" ? intent : undefined;

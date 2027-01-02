@@ -45,6 +45,7 @@ import {
 import { WORKFLOW_TONE_CLASS, WorkflowChip } from "./WorkflowsScreen";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
 import { WorkflowTimeline } from "./WorkflowTimeline";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 export type WorkflowRunParams = {
   readonly environmentId: string;
@@ -237,7 +238,9 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
     );
   const openSubject = run.subject === undefined ? null : subjectOpener(run.subject);
   const threadOpener = useWorkflowThreadOpener(environmentId, (thread) =>
-    navigation.dispatch(StackActions.push("Thread", thread)),
+    threadDestination(thread, () => navigation.dispatch(StackActions.push("Thread", thread)))(
+      pressIntent(),
+    ),
   );
   const openStep = (step: string) =>
     navigation.dispatch(

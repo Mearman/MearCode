@@ -75,7 +75,7 @@ import {
   openDraftDestination,
   threadDestination,
 } from "./activation/destinations";
-import { installModifiedNavigation } from "./activation/modifiedNavigation";
+import { installModifiedNavigation, openBrowserTab } from "./activation/modifiedNavigation";
 import { getRouter, type AppRouter } from "./router";
 import { isThreadPoppedOut, useThreadPopoutStore } from "./threadPopoutStore";
 import { appAtomRegistry } from "./rpc/atomRegistry";
@@ -323,7 +323,7 @@ export function startAppServices(): AppRouter {
     document,
     location: () => new URL(window.location.href),
     browser: !isElectron,
-    openTab: (href) => void window.open(href, "_blank"),
+    openTab: openBrowserTab,
     threadDestination: (target, open) =>
       target.kind === "server"
         ? threadDestination(target.threadRef, { open })

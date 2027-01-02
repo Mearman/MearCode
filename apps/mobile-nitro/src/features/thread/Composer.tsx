@@ -1526,11 +1526,14 @@ export const Composer = memo(function Composer(props: {
       }
       reviewComments.commit();
       settle(null);
-      navigation.push("Thread", {
-        ...started.ref,
-        title: m(msg("Side chat")),
-        subtitle: "",
-      });
+      // A side chat the send started takes the screen: a modified send means something else.
+      threadDestination(started.ref, () =>
+        navigation.push("Thread", {
+          ...started.ref,
+          title: m(msg("Side chat")),
+          subtitle: "",
+        }),
+      )("open");
       return;
     }
     if (approvals.length > 0) {
