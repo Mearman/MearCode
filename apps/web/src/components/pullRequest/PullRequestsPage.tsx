@@ -1,4 +1,6 @@
 import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pull-requests";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { surfaceDestination } from "~/activation/destinations";
 import {
   type EnvironmentPullRequestEntry,
   type MergedPullRequestList,
@@ -1264,9 +1266,12 @@ export function PullRequestsPage() {
   const prefetchEntry = usePullRequestIntentPrefetch((entry) =>
     listedPullRequestsBySurface.has(pullRequestListEntryId(entry)),
   );
-  const selectEntry = (entry: PullRequestRowTarget) => {
+  const selectEntry = (entry: PullRequestRowTarget, intent: OpenIntent) => {
     if (rightPanelRef === null) return;
-    useRightPanelStore.getState().openPullRequest(rightPanelRef, entry);
+    const open = () => useRightPanelStore.getState().openPullRequest(rightPanelRef, entry);
+    surfaceDestination(rightPanelRef, open)(intent);
+    // The link follows what is shown, and a background tab is not.
+    if (intent === "background") return;
     updateSearch({
       repository: entry.repository,
       number: entry.number,

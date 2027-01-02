@@ -1,6 +1,7 @@
 import { type Destination, defineDestination } from "@t3tools/client-runtime/activation";
 import {
   CHAT_COLUMN,
+  chatPaneOf,
   chatPanes,
   chatPanesFit,
   paneWithChat,
@@ -13,7 +14,13 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { openChatBeside, openChatInNewTab } from "../chatPanes";
 import { activationHandlers } from "./activation";
+import {
+  openPanelInPlace,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { closeThreadPopout, isThreadPoppedOut } from "../threadPopoutStore";
+import { moveTabs, panesOf, showTab, tabWindowOf } from "../threadTabs";
 import {
   mainWorkspaceWindowId,
   readWindowLayout,
@@ -71,5 +78,47 @@ export function threadDestination(
     ...openers,
     background: () => openThreadInBackgroundTab(threadRef),
     beside: () => openThreadInSplit(threadRef),
+  });
+}
+
+const readPanel = (threadRef: ScopedThreadRef) =>
+  selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
+
+/** Runs `open`, which adds a panel tab, and leaves every pane on the tab it was showing. */
+export function openSurfaceInBackground(threadRef: ScopedThreadRef, open: () => void): void {
+  const before = readPanel(threadRef);
+  const shown = panesOf(threadRef).flatMap(({ selected }) => (selected ? [selected] : []));
+  openPanelInPlace(() => {
+    open();
+    // With no tabs there is nothing to stay on, and closing the panel would hide the new one.
+    if (before.surfaces.length === 0) return;
+    for (const surface of shown) showTab(threadRef, surface);
+    const panels = useRightPanelStore.getState();
+    if (before.activeSurfaceId !== null) {
+      panels.activateSurface(threadRef, before.activeSurfaceId);
+    }
+    if (!before.isOpen) panels.close(threadRef);
+  });
+}
+
+/** Runs `open` and moves the tab it shows into a split beside the chat, where there is room. */
+export function openSurfaceInSplit(threadRef: ScopedThreadRef, open: () => void): void {
+  open();
+  const { activeSurfaceId, surfaces } = readPanel(threadRef);
+  const surface = surfaces.find(({ id }) => id === activeSurfaceId);
+  const layout = readWindowLayout(tabWindowOf(threadRef));
+  const pane = layout && chatPaneOf(layout, threadRef);
+  // Without room, or on a page with no chat, the tab stays focused where it opened.
+  if (surface && pane) {
+    moveTabs(threadRef, [surface], { to: "edge", paneId: pane.id, edge: "right" });
+  }
+}
+
+/** A panel tab of `threadRef`'s, such as a file, a pull request or a browser page. */
+export function surfaceDestination(threadRef: ScopedThreadRef, open: () => void): Destination {
+  return defineDestination({
+    open,
+    background: () => openSurfaceInBackground(threadRef, open),
+    beside: () => openSurfaceInSplit(threadRef, open),
   });
 }

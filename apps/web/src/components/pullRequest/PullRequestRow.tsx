@@ -1,4 +1,6 @@
 import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { activationHandlers } from "~/activation/activation";
 import { type EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -198,7 +200,7 @@ function PullRequestRowImpl({
   /** Visibility key for deferred line-count reads. */
   statsKey?: string;
   statsRef?: RefCallback<HTMLDivElement>;
-  onSelect: (entry: PullRequestRowTarget) => void;
+  onSelect: (entry: PullRequestRowTarget, intent: OpenIntent) => void;
   /** The row the pointer or focus rests on, or null when it leaves. */
   onIntent?: (entry: PullRequestRowTarget | null) => void;
   hostActions: ReadonlySet<PullRequestAction>;
@@ -225,7 +227,7 @@ function PullRequestRowImpl({
       <button
         type="button"
         aria-current={selected ? "true" : undefined}
-        onClick={() => onSelect(entry)}
+        {...activationHandlers((intent) => onSelect(entry, intent))}
         onPointerEnter={() => onIntent?.(entry)}
         onPointerLeave={(event) => {
           if (event.currentTarget !== document.activeElement) onIntent?.(null);
@@ -280,7 +282,10 @@ function PullRequestRowImpl({
                   }}
                   membership={entry.stack}
                   onSelect={(target) =>
-                    onSelect({ ...target, host: entry.host, environmentId: entry.environmentId })
+                    onSelect(
+                      { ...target, host: entry.host, environmentId: entry.environmentId },
+                      "open",
+                    )
                   }
                 />
               ) : null}
