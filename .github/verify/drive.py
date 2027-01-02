@@ -185,16 +185,19 @@ def start_backend() -> None:
     sh("git", "-C", str(demo), "add", "README.md")
     sh("git", "-C", str(demo), "-c", "user.name=Demo", "-c", "user.email=demo@example.com", "commit", "-qm", "chore: demo")
     # The CLI finds the server by its runtime record, which appears a while after the port answers.
-    for turn in range(40):
+    for turn in range(60):
         try:
-            cli("project", "add", str(demo))
+            cli("thread", "list")
             break
-        except RuntimeError:
-            if turn == 39:
+        except RuntimeError as error:
+            if turn == 59:
                 raise
-            time.sleep(6)
+            note(f"waiting for the server record: {str(error)[-200:]}")
+            time.sleep(10)
+    cli("project", "add", str(demo))
     for name, model in THREADS.items():
-        attempt(f"seed-{name}", lambda: cli("thread", "start", str(demo), f"{name} thread", "--title", f"{name} thread", "--provider", "devReplay", "--model", model, "--local"))
+        note(f"seeding {name}")
+        cli("thread", "start", str(demo), f"{name} thread", "--title", f"{name} thread", "--provider", "devReplay", "--model", model, "--local")
         time.sleep(4)
 
 
@@ -259,8 +262,18 @@ def launch(metro: str) -> None:
         openurl("t3code-dev://expo-development-client/?url=" + urllib.parse.quote(metro, safe="") + "&disableAutoLaunch=1&disableFab=1")
     else:
         sh("xcrun", "simctl", "launch", "--terminate-running-process", udid, BUNDLE, "-NitroUIDevServerURL", metro, timeout=120)
-        time.sleep(6)
+        time.sleep(20)
         dismiss()
+        # The first bundle can outlast the app's request timeout; asking again finds it built.
+        for _ in range(8):
+            if not find(r"^Dev Server(s| Error)$"):
+                break
+            row_for_server = find(r"^mobile-nitro")
+            if row_for_server:
+                tap_node(row_for_server[0])
+            time.sleep(45)
+        if find(r"^Dev Server(s| Error)$"):
+            raise RuntimeError("the app never loaded from its dev server")
     time.sleep(20)
     dismiss()
 
@@ -295,10 +308,13 @@ def boot(pattern: str, metro: str) -> None:
     apps = sorted((Path.home() / ".cache/t3code/native-clients/artifacts/ios").rglob("*.app"), key=lambda p: p.stat().st_mtime)
     app = [p for p in apps if p.name == ("T3CodeDev.app" if APP == "expo" else "ReactNitro.app")][-1]
     sh("xcrun", "simctl", "install", udid, str(app), timeout=600)
-    attempt("launch", lambda: launch(metro))
-    shot("launched")
-    attempt("pair", pair)
-    shot("home")
+    # Every scenario needs a loaded, paired app, so a failure here ends this device.
+    try:
+        launch(metro)
+        shot("launched")
+        pair()
+    finally:
+        shot("home")
 
 
 # --- scenarios -----------------------------------------------------------
