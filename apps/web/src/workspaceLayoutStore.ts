@@ -310,7 +310,7 @@ const WINDOW_ID_KEY = "t3code:workspace-window-id";
  */
 function nameThisWindow(): string {
   // The desktop app has one main window, and its sessionStorage does not outlive the app.
-  if (isElectron) return "main";
+  if (isElectron || typeof window === "undefined") return "main";
   const take = (): string | null => {
     try {
       const name = sessionStorage.getItem(WINDOW_ID_KEY);

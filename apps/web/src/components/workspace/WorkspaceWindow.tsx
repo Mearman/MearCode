@@ -400,7 +400,8 @@ const isSameWindow = (last: DrawnWindow, next: DrawnWindow): boolean =>
   last.router === next.router &&
   last.elements === next.elements &&
   last.root === next.root &&
-  last.layout === next.layout &&
+  // Until a window saves its layout, each render makes another that says the same.
+  (last.layout === next.layout || isSameWorkspaceLayout(last.layout, next.layout)) &&
   last.solo?.paneId === next.solo?.paneId &&
   last.solo?.by === next.solo?.by;
 

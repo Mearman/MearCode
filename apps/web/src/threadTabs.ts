@@ -97,6 +97,7 @@ export const tabWindowOf = (threadRef: ScopedThreadRef): string =>
   findThreadPopout(threadRef)?.key ?? mainWorkspaceWindowId();
 
 const readLayouts = () => useWorkspaceLayoutStore.getState().layouts;
+const isAnyDrawn = (): boolean => Object.keys(readLayouts()).length > 0;
 
 /** The windows that have tabs of a thread while its chat is not on screen there. */
 const guestWindowsOf = (threadRef: ScopedThreadRef): ReadonlyArray<string> =>
@@ -356,6 +357,7 @@ function targetOf(
   byUser: boolean,
 ): Target | undefined {
   const layouts = readLayouts();
+  if (!isAnyDrawn()) return undefined;
   const home = tabWindowOf(threadRef);
   const place =
     reopening || ONE_OF_A_KIND.has(surface.kind)
@@ -412,7 +414,7 @@ function followTabs(
 ): void {
   const added = after.filter(({ id }) => !before.some((surface) => surface.id === id));
   const removed = before.filter(({ id }) => !after.some((surface) => surface.id === id));
-  if (added.length + removed.length === 0 && asked === undefined) return;
+  if ((added.length + removed.length === 0 && asked === undefined) || !isAnyDrawn()) return;
   const home = tabWindowOf(threadRef);
   const guestWindows = guestWindowsOf(threadRef);
   const lastHome = layoutWith(threadRef);
