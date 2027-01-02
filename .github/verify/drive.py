@@ -274,18 +274,19 @@ def launch(metro: str) -> None:
         sh("xcrun", "simctl", "launch", "--terminate-running-process", udid, BUNDLE, "-NitroUIDevServerURL", metro, timeout=120)
         time.sleep(20)
         dismiss()
-        # The first bundle can outlast the app's request timeout; asking again finds it built.
-        for _ in range(8):
-            if not find(r"^Dev Server(s| Error)$"):
-                break
-            row_for_server = find(r"^mobile-nitro")
-            if row_for_server:
-                tap_node(row_for_server[0])
-            time.sleep(45)
-        if find(r"^Dev Server(s| Error)$"):
-            raise RuntimeError("the app never loaded from its dev server")
     time.sleep(20)
     dismiss()
+    # The first bundle can outlast the app's request timeout; asking again finds it built.
+    failed = r"problem loading the project|^Dev Server(s| Error)$"
+    for _ in range(10):
+        if not find(failed):
+            return
+        again = find(r"^Reload$") or find(r"^mobile-nitro")
+        if again:
+            tap_node(again[0])
+        time.sleep(60)
+        dismiss()
+    raise RuntimeError("the app never loaded from its dev server")
 
 
 def pair() -> None:
