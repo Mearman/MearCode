@@ -693,6 +693,10 @@ try {
       return tab?.page.url === "?first" && tab.page.marker === before.page.marker;
     });
   });
+  await sleep(6000);
+  await check("the tab stays open after the other window closed", async () => {
+    await expectOverSlot(launched, origin, window);
+  });
   await check("a tab whose page crashes can be used again", async () => {
     await launched.evaluate(
       ({ webContents }, id) => webContents.fromId(id)?.forcefullyCrashRenderer(),
