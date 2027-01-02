@@ -2,7 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type * as Context from "effect/Context";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -100,6 +100,8 @@ async function openTwoChats() {
   await act(() => openChatInNewTab(two));
   await expect.element(page.getByText(`Answer 39 for ${two.threadId}.`)).toBeVisible();
   const resources = stack.move();
+  // Also after a timeout, which does not end the test that would dispose of them.
+  onTestFinished(() => resources.disposeAsync());
   return { one, two, three, [Symbol.asyncDispose]: () => resources.disposeAsync() };
 }
 
@@ -110,7 +112,7 @@ async function openWindowWith(moved: MovedTabs): Promise<string> {
   return popouts().at(-1)!.key;
 }
 
-it("drags a chat from the main window to another, to a third and back, with all it holds", async () => {
+it("closes a window with its last tab, and shows the chats a window has left", async () => {
   await using app = await openTwoChats();
   const { one, two, three } = app;
   await act(() => openChatInNewTab(three));
@@ -119,8 +121,16 @@ it("drags a chat from the main window to another, to a third and back, with all 
   await act(() => expect(moveTo(chat(two), other)).toBe(true));
   await vi.waitFor(() => expect(popouts().map(({ key }) => key)).toEqual([other]));
   expect(third).not.toBe(other);
-  const last = await openWindowWith(chat(one));
+  await openWindowWith(chat(one));
   await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 39 for ${two.threadId}.`));
+});
+
+it("drags a chat from the main window to another, to a third and back, with all it holds", async () => {
+  await using app = await openTwoChats();
+  const { one, two, three } = app;
+  await act(() => openChatInNewTab(three));
+  const other = await openWindowWith(chat(two));
+  const last = await openWindowWith(chat(one));
 
   const editor = await vi.waitFor(() => {
     const found = editorOf(MAIN);
@@ -223,48 +233,56 @@ const surfacesOf = (beside: ThreadId) =>
     },
   }) satisfies Record<Exclude<RightPanelSurface["kind"], "terminal">, RightPanelSurface>;
 
-it("moves each kind of tab to a window without the chat, where it stays mounted", async () => {
-  await using app = await openTwoChats();
-  const { one, two, three } = app;
-  const panel = useRightPanelStore.getState();
-  await act(() => panel.open(one, "diff"));
-  const other = await openWindowWith(chat(one));
-  const ofOne = panelOf(one).surfaces;
-  const third = await openWindowWith({ kind: "tabs", threadRef: one, surfaces: ofOne });
-  for (const surface of Object.values(surfacesOf(three.threadId))) {
-    await act(() => {
-      useRightPanelStore.setState((state) => ({
-        byThreadKey: {
-          ...state.byThreadKey,
-          [`${two.environmentId}:${two.threadId}`]: {
-            isOpen: true,
-            surfaces: [surface],
-            activeSurfaceId: surface.id,
+it.each([
+  ["preview", "device", "diff", "files"],
+  ["file", "pull-request", "pull-requests", "subagents"],
+  ["issue", "thread", "linked-thread", "workflow-run"],
+] satisfies ReadonlyArray<ReadonlyArray<keyof ReturnType<typeof surfacesOf>>>)(
+  "moves tabs of the kinds %s, %s, %s and %s to windows without the chat, where they stay mounted",
+  async (...kinds) => {
+    await using app = await openTwoChats();
+    const { one, two, three } = app;
+    const panel = useRightPanelStore.getState();
+    await act(() => panel.open(one, "diff"));
+    const other = await openWindowWith(chat(one));
+    const ofOne = panelOf(one).surfaces;
+    const third = await openWindowWith({ kind: "tabs", threadRef: one, surfaces: ofOne });
+    for (const kind of kinds) {
+      const surface = surfacesOf(three.threadId)[kind];
+      await act(() => {
+        useRightPanelStore.setState((state) => ({
+          byThreadKey: {
+            ...state.byThreadKey,
+            [`${two.environmentId}:${two.threadId}`]: {
+              isOpen: true,
+              surfaces: [surface],
+              activeSurfaceId: surface.id,
+            },
           },
-        },
-      }));
-      panel.activateSurface(two, surface.id);
-    });
-    const tabs: MovedTabs = { kind: "tabs", threadRef: two, surfaces: [surface] };
-    const contentOf = (windowId: string) =>
-      vi.waitFor(() => {
-        const pane = panesOf(two).find(({ surfaces }) => surfaces.length > 0)!;
-        expect(pane.windowId).toBe(windowId);
-        const place = viewOf(windowId).document.querySelector(
-          `[data-tab-pane="${pane.paneId}"] [data-tabs-place] [data-workspace-content="tab"]`,
-        );
-        expect(place, `${surface.kind} in ${windowId}`).not.toBeNull();
-        return place;
+        }));
+        panel.activateSurface(two, surface.id);
       });
-    const content = await contentOf(MAIN);
-    await act(() => expect(moveTo(tabs, other)).toBe(true));
-    expect(await contentOf(other)).toBe(content);
-    await act(() => expect(moveTo(tabs, third)).toBe(true));
-    expect(await contentOf(third)).toBe(content);
-    await act(() => expect(moveTo(tabs, MAIN)).toBe(true));
-    expect(await contentOf(MAIN)).toBe(content);
-  }
-});
+      const tabs: MovedTabs = { kind: "tabs", threadRef: two, surfaces: [surface] };
+      const contentOf = (windowId: string) =>
+        vi.waitFor(() => {
+          const pane = panesOf(two).find(({ surfaces }) => surfaces.length > 0)!;
+          expect(pane.windowId).toBe(windowId);
+          const place = viewOf(windowId).document.querySelector(
+            `[data-tab-pane="${pane.paneId}"] [data-tabs-place] [data-workspace-content="tab"]`,
+          );
+          expect(place, `${surface.kind} in ${windowId}`).not.toBeNull();
+          return place;
+        });
+      const content = await contentOf(MAIN);
+      await act(() => expect(moveTo(tabs, other)).toBe(true));
+      expect(await contentOf(other)).toBe(content);
+      await act(() => expect(moveTo(tabs, third)).toBe(true));
+      expect(await contentOf(third)).toBe(content);
+      await act(() => expect(moveTo(tabs, MAIN)).toBe(true));
+      expect(await contentOf(MAIN)).toBe(content);
+    }
+  },
+);
 
 it("keeps a tab in its window when its chat opens another thread, and returns it when that closes", async () => {
   await using app = await openTwoChats();
