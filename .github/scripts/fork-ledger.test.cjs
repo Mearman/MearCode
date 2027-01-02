@@ -118,7 +118,11 @@ test("passes when the ledger claims every path that differs from upstream", () =
 
 test("fails when a file differs from upstream and no entry claims it", () => {
   fixture((cwd) => {
-    commit(cwd, { "src/fork.ts": "b\n", "src/extra.ts": "c\n", [LEDGER]: ledger({ refs: PR_REF }) });
+    commit(cwd, {
+      "src/fork.ts": "b\n",
+      "src/extra.ts": "c\n",
+      [LEDGER]: ledger({ refs: PR_REF }),
+    });
     const result = check(["--upstream", "upstream"]);
     assert.equal(result.code, 1);
     assert.match(result.printed, /src\/extra\.ts/);
@@ -127,7 +131,11 @@ test("fails when a file differs from upstream and no entry claims it", () => {
 
 test("fails when a change to an upstream file is not claimed", () => {
   fixture((cwd) => {
-    commit(cwd, { "src/fork.ts": "b\n", "src/upstream.ts": "changed\n", [LEDGER]: ledger({ refs: PR_REF }) });
+    commit(cwd, {
+      "src/fork.ts": "b\n",
+      "src/upstream.ts": "changed\n",
+      [LEDGER]: ledger({ refs: PR_REF }),
+    });
     const result = check(["--upstream", "upstream"]);
     assert.equal(result.code, 1);
     assert.match(result.printed, /src\/upstream\.ts/);
@@ -272,7 +280,9 @@ test("a pull request that adds only tests needs no ledger change", () => {
 test("a missing base is an error, not a pass", () => {
   withPullRequest((cwd) => {
     commit(cwd, { "src/new.ts": "c\n" });
-    assert.throws(() => check(["--upstream", "upstream", "--base", "0".repeat(40)], { PR_BODY: "" }));
+    assert.throws(() =>
+      check(["--upstream", "upstream", "--base", "0".repeat(40)], { PR_BODY: "" }),
+    );
   });
 });
 

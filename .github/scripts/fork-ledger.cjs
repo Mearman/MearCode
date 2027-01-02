@@ -120,7 +120,10 @@ function findUndeclaredAdditions({ ledgerText, addedPaths, ledgerChanged, body }
 
 const git = (...args) =>
   execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-const list = (...args) => git(...args).split("\0").filter(Boolean);
+const list = (...args) =>
+  git(...args)
+    .split("\0")
+    .filter(Boolean);
 
 function main(argv, env) {
   const option = (name) => {
@@ -131,7 +134,10 @@ function main(argv, env) {
   if (upstream === undefined) {
     throw new Error("Pass --upstream <ref>: the branch that copies pingdotgg/t3code's main.");
   }
-  const ledgerText = readFileSync(path.join(git("rev-parse", "--show-toplevel").trim(), LEDGER), "utf8");
+  const ledgerText = readFileSync(
+    path.join(git("rev-parse", "--show-toplevel").trim(), LEDGER),
+    "utf8",
+  );
   // From the merge base to the working tree, so a change is checked before it is committed. In CI
   // the working tree is HEAD, and untracked files are not seen until they are added.
   let mergeBase;
@@ -157,7 +163,14 @@ function main(argv, env) {
   if (base !== undefined) {
     const changed = list("diff", "--name-only", "--no-renames", "-z", `${base}..HEAD`);
     // A file an upstream sync brings in is upstream's, so only files that still differ count.
-    const added = list("diff", "--name-only", "--diff-filter=A", "--no-renames", "-z", `${base}..HEAD`);
+    const added = list(
+      "diff",
+      "--name-only",
+      "--diff-filter=A",
+      "--no-renames",
+      "-z",
+      `${base}..HEAD`,
+    );
     problems.push(
       ...findUndeclaredAdditions({
         ledgerText,
