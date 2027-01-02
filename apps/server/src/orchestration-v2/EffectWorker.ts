@@ -598,6 +598,9 @@ export const layerExecutor: Layer.Layer<
                 ...(effect.request.answers === undefined
                   ? {}
                   : { answers: effect.request.answers }),
+                ...(effect.request.answerNote === undefined
+                  ? {}
+                  : { answerNote: effect.request.answerNote }),
               })
               .pipe(
                 Effect.tapCause((cause) =>

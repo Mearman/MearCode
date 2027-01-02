@@ -1,4 +1,5 @@
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import type { CitedMessageAuthor } from "@t3tools/contracts/assistantCitations";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2LinkedSender,
@@ -194,6 +195,27 @@ export const callerThread = (
   scope: Pick<McpInvocationScope, "thread" | "client">,
 ): OrchestrationV2ThreadReference | undefined =>
   scope.thread === undefined ? scope.client?.senderThread : { threadId: scope.thread.threadId };
+
+/**
+ * The agent calling, as the author of what it writes. A thread here is named with this
+ * environment, so the record still points at it after the thread it is stored in moves.
+ */
+export const callerAuthor = (
+  scope: Pick<McpInvocationScope, "environmentId" | "thread" | "client">,
+): CitedMessageAuthor => {
+  const thread = callerThread(scope);
+  if (thread !== undefined) {
+    return {
+      type: "agent",
+      threadId: thread.threadId,
+      environmentId: thread.environmentId ?? scope.environmentId,
+    };
+  }
+  return {
+    type: "agent",
+    ...(scope.client === undefined ? {} : { client: scope.client.label }),
+  };
+};
 
 /**
  * T3 Code renders `t3-thread://` links as thread chips. Other MCP clients cannot open them, so

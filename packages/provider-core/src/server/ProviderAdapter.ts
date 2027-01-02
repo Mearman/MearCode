@@ -805,6 +805,11 @@ export interface ProviderAdapterRuntimeRequestResponseInput {
   readonly decision?: ProviderApprovalDecision;
   readonly feedback?: string;
   readonly answers?: ProviderUserInputAnswers;
+  /**
+   * Who answered, when it was not the user. Put it where the agent reads free text beside the
+   * answer, never into a value the agent's tool matches or validates.
+   */
+  readonly answerNote?: string;
 }
 
 export interface ProviderAdapterThreadSnapshot {

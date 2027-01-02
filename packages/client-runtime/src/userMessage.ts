@@ -153,7 +153,8 @@ export function resolveUserMessagePresentation(message: {
   readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
 }): {
   readonly text: string;
-  readonly attribution: "automation" | "agent" | "t3code" | "guest" | null;
+  /** "unknown" is an answer to a question stored without who gave it. */
+  readonly attribution: "automation" | "agent" | "t3code" | "guest" | "unknown" | null;
   readonly scheduledTaskId: ScheduledTaskId | undefined;
   /** Set when `attribution` is "guest". */
   readonly guestName?: string;
@@ -180,6 +181,15 @@ export function resolveUserMessagePresentation(message: {
         ? undefined
         : message.scheduledTaskId,
     };
+  }
+  // A person's answer keeps the client it came from. Servers stored every other answer to a
+  // question that did not hold its turn as the user's, whoever gave it.
+  if (
+    message.id?.startsWith("async-answer:") === true &&
+    message.createdBy !== "agent" &&
+    message.creationSource === "server"
+  ) {
+    return { text: message.text, attribution: "unknown", scheduledTaskId: undefined };
   }
   const legacyPrefix = LEGACY_AUTOMATION_PREFIX.exec(message.text);
   const legacyTaskId = legacyPrefix
@@ -264,6 +274,8 @@ export function citedMessageAuthor(
       return guestName === undefined ? undefined : { type: "guest", name: guestName };
     case "automation":
       return { type: "automation", ...(scheduledTaskId !== undefined && { scheduledTaskId }) };
+    case "unknown":
+      return undefined;
     case "t3code":
       return { type: "app" };
     case "agent": {

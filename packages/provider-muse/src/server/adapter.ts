@@ -2530,6 +2530,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                       selected.length > (question.selection.maxSelections ?? Infinity)))
                 )
                   return yield* protocolError("Muse question selection count is invalid");
+                const noted = [freeText, args.answerNote].filter(Boolean).join("\n");
+                // The answer itself counts for more than who gave it where both do not fit.
+                const text = noted.length > 500 ? freeText : noted;
                 answers.push({
                   questionId: question.id,
                   ...(selected.length
@@ -2537,7 +2540,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                       ? { selectedLabel: selected[0]! }
                       : { selectedLabels: selected }
                     : {}),
-                  ...(freeText ? (selected.length ? { note: freeText } : { freeText }) : {}),
+                  ...(text ? (selected.length ? { note: text } : { freeText: text }) : {}),
                 });
               }
               if (args.answers) entry.response = { answers: args.answers };

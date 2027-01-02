@@ -3,10 +3,17 @@ import type { UserInputAttachments } from "@t3tools/contracts/providerPolicy";
 import { Image } from "expo-image";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import type { getQuestionAnswerHistory } from "@t3tools/client-runtime/work-log/user-input";
+import { threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
+import {
+  type getQuestionAnswerHistory,
+  type questionAnswerer,
+  questionAnswererLabel,
+} from "@t3tools/client-runtime/work-log/user-input";
+import { useMessages } from "gt-react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
+import { useQuietThreadShell } from "../../state/entities";
 
 function AnswerFile(props: {
   environmentId: EnvironmentId;
@@ -40,7 +47,14 @@ function AnswerFile(props: {
 export function QuestionAnswerHistory(props: {
   environmentId: EnvironmentId;
   entries: ReturnType<typeof getQuestionAnswerHistory>["entries"];
+  answerer: ReturnType<typeof questionAnswerer>;
 }) {
+  const shell = useQuietThreadShell(
+    props.answerer?.kind === "thread"
+      ? threadReferenceRef(props.answerer.reference, props.environmentId)
+      : null,
+  );
+  const answeredBy = questionAnswererLabel(props.answerer, shell?.title, useMessages());
   return (
     <View className="ms-8 gap-2 pt-1.5">
       {props.entries.map(({ id, question, text, attachments }) => (
@@ -56,6 +70,9 @@ export function QuestionAnswerHistory(props: {
           ))}
         </View>
       ))}
+      {answeredBy === null ? null : (
+        <Text className="text-xs text-foreground-muted">{answeredBy}</Text>
+      )}
     </View>
   );
 }

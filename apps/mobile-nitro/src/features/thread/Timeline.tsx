@@ -46,8 +46,11 @@ import {
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   getQuestionAnswerHistory,
+  questionAnswerer,
+  questionAnswererLabel,
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
+import { threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import {
   resolveWorkEntryToolPresentation,
   type ToolGroupSummaryKind,
@@ -1003,6 +1006,15 @@ const UserMessage = memo(function UserMessage(props: {
           >
             {m(msg("Sent by T3 Code"))}
           </Text>
+        ) : presentation.attribution === "unknown" ? (
+          <Text
+            fontSize={11}
+            fontWeight="medium"
+            color={theme.muted}
+            layout={USER_ATTRIBUTION_LAYOUT}
+          >
+            {m(msg("Unknown sender"))}
+          </Text>
         ) : presentation.attribution === "guest" ? (
           <GuestMessageName name={presentation.guestName ?? m(msg("Guest"))} />
         ) : presentation.attribution === "agent" ? (
@@ -1528,6 +1540,16 @@ function WorkRowDetail(props: {
   const { threadRef, workspaceRoot } = useActions();
   const theme = useTheme();
   const answer = row.workEntry.questionAnswer;
+  const answerer = questionAnswerer(row.projectedItem.item);
+  const answererTitle = useAtomValue(
+    answerer?.kind === "thread"
+      ? environmentThreadShells.quietThreadShellAtom(
+          threadReferenceRef(answerer.reference, threadRef.environmentId),
+        )
+      : noThread,
+    selectThreadTitle,
+  );
+  const answeredBy = questionAnswererLabel(answerer, answererTitle, m);
   if (answer) {
     const questions = userInputRequestQuestions(row.projectedItem.item);
     const { entries } = getQuestionAnswerHistory(answer, questions, m);
@@ -1552,6 +1574,11 @@ function WorkRowDetail(props: {
             ))}
           </View>
         ))}
+        {answeredBy === null ? null : (
+          <Text fontSize={12} color={theme.muted}>
+            {answeredBy}
+          </Text>
+        )}
       </View>
     );
   }

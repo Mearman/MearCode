@@ -124,7 +124,9 @@ function QueuedRunSender(props: {
           }
         : attribution === "t3code"
           ? { icon: null, label: gt`Sent by T3 Code` }
-          : null;
+          : attribution === "unknown"
+            ? { icon: null, label: gt`Unknown sender` }
+            : null;
   if (sender === null) return null;
   return (
     <View className="flex-row items-center gap-1">

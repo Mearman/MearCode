@@ -5938,13 +5938,18 @@ export function claudeMcpElicitationAcceptance(
   return { action: "accept", content };
 }
 
+interface ClaudeUserInputReply {
+  readonly answers: ProviderUserInputAnswers;
+  readonly note?: string | undefined;
+}
+
 const awaitClaudeUserInputAnswers = Effect.fn("awaitClaudeUserInputAnswers")(function* (
-  answers: Deferred.Deferred<ProviderUserInputAnswers>,
+  answers: Deferred.Deferred<ClaudeUserInputReply>,
   signal: AbortSignal,
 ) {
   return yield* Effect.raceFirst(
     Deferred.await(answers),
-    awaitAbort(signal).pipe(Effect.as<ProviderUserInputAnswers>({})),
+    awaitAbort(signal).pipe(Effect.as<ClaudeUserInputReply>({ answers: {} })),
   );
 });
 
@@ -6982,7 +6987,7 @@ type PendingClaudeRuntimeRequest =
     }
   | {
       readonly type: "user_input";
-      readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
+      readonly answers: Deferred.Deferred<ClaudeUserInputReply, never>;
     };
 
 function claudeUserInputQuestions(input: unknown): ReadonlyArray<OrchestrationV2UserInputQuestion> {
@@ -16798,7 +16803,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               requestKind: "user_input",
               questions,
             });
-            const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
+            const answers = yield* Deferred.make<ClaudeUserInputReply, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
@@ -16827,10 +16832,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ],
               { concurrency: 1 },
             );
-            const resolvedAnswers = yield* awaitClaudeUserInputAnswers(
-              answers,
-              callbackOptions.signal,
-            ).pipe(
+            const reply = yield* awaitClaudeUserInputAnswers(answers, callbackOptions.signal).pipe(
               Effect.ensuring(
                 Ref.update(pendingRuntimeRequests, (current) => {
                   const updated = new Map(current);
@@ -16849,7 +16851,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   behavior: "allow",
                   updatedInput: {
                     questions: toolInput.questions,
-                    answers: claudeSdkUserInputAnswers(resolvedAnswers),
+                    answers: claudeSdkUserInputAnswers(reply.answers),
+                    // Claude prints a question's notes after its answer in the tool result.
+                    ...(reply.note === undefined
+                      ? {}
+                      : {
+                          annotations: Object.fromEntries(
+                            Object.keys(reply.answers).map((question) => [
+                              question,
+                              { notes: reply.note },
+                            ]),
+                          ),
+                        }),
                   },
                   toolUseID: callbackOptions.toolUseID,
                 } satisfies PermissionResult);
@@ -20626,7 +20639,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 });
               }
               if (pending.type === "user_input") {
-                yield* Deferred.succeed(pending.answers, requestInput.answers ?? {});
+                yield* Deferred.succeed(pending.answers, {
+                  answers: requestInput.answers ?? {},
+                  note: requestInput.answerNote,
+                });
                 return;
               }
               if (requestInput.decision === undefined) {

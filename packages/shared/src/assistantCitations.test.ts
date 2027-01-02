@@ -158,6 +158,7 @@ describe("assistant citation references", () => {
       'the agent in T3 thread "sender/1" on linked environment "env-2", not the user',
     ],
     [{ type: "agent" }, "another agent, not the user"],
+    [{ type: "agent", client: "Codex" }, 'another agent, connected as "Codex", not the user'],
     [
       { type: "guest", name: 'Ann "A" & co' },
       '"Ann \\"A\\" & co", a guest in this conversation, not the user',

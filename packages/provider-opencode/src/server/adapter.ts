@@ -6034,6 +6034,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 const answers = OpenCodeRuntime.toOpenCodeQuestionAnswers(
                   pending.question,
                   requestInput.answers,
+                ).map((answer) =>
+                  requestInput.answerNote === undefined || answer.length === 0
+                    ? answer
+                    : [...answer, requestInput.answerNote],
                 );
                 yield* sdkCall(
                   "question.reply",

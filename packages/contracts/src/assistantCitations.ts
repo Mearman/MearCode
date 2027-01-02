@@ -29,6 +29,8 @@ export const CitedMessageAuthor = Schema.Union([
     threadId: Schema.optional(BoundedThreadId),
     /** Set when that thread is on a linked environment. */
     environmentId: Schema.optional(BoundedEnvironmentId),
+    /** What an agent outside any thread connected as. */
+    client: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("guest"),

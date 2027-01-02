@@ -126,6 +126,9 @@ describe("citedMessageAuthor", () => {
     ],
     [{ createdBy: "agent", creationSource: "mcp" }, { type: "agent" }],
     [{ createdBy: "agent", creationSource: "server" }, { type: "app" }],
+    // Servers once stored any answer but a person's own this way, so nobody can say whose it was.
+    [{ id: "async-answer:request", createdBy: "user", creationSource: "server" }, undefined],
+    [{ id: "async-answer:request", createdBy: "user", creationSource: "web" }, { type: "user" }],
     [
       { createdBy: "user", scheduledTaskId: ScheduledTaskId.make("task-1") },
       { type: "automation", scheduledTaskId: "task-1" },
