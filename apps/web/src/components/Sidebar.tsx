@@ -4037,6 +4037,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const intent = asked === "open" ? undefined : asked;
     // Shift alone picks the current project. With the platform modifier it asks for a split.
     const currentProjectShift = (event?.shiftKey ?? false) && intent !== "beside";
+    const startThread = (ref: ScopedProjectRef) =>
+      handleNewThread(readNewThreadProjectRef(ref), ...(intent ? [{ intent }] : []));
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: currentProjectShift,
       scopedProjectGroups:
@@ -4049,7 +4051,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
     if (scopedProjectRef) {
       if (isMobile) setOpenMobile(false);
-      void handleNewThread(readNewThreadProjectRef(scopedProjectRef), { intent });
+      void startThread(scopedProjectRef);
       return;
     }
     if (currentProjectShift || canReuseCurrentProject) {
@@ -4059,7 +4061,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         activeDraftThread: newThreadContext.activeDraftThread,
         activeThread: newThreadContext.activeThread ?? undefined,
         defaultProjectRef: newThreadContext.defaultProjectRef,
-        handleNewThread: (ref) => handleNewThread(readNewThreadProjectRef(ref), { intent }),
+        handleNewThread: startThread,
       }).then((started) => {
         if (!started) openCommandPalette({ open: "new-thread-in", intent });
       });
