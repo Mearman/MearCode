@@ -110,7 +110,13 @@ import {
 } from "~/browser/previewRuntime";
 import { ServerBrowserSurface, type ServerBrowserHandle } from "~/browser/ServerBrowserSurface";
 import { cn } from "~/lib/utils";
+import {
+  focusBesideBrowserPage,
+  focusBrowserPage,
+  isBrowserStageFocused,
+} from "~/browser/browserSurfaceFocus";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
+import { onWindowMenuAction } from "~/browser/windowMenuAction";
 import { usePreviewSession } from "./usePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
@@ -189,22 +195,17 @@ function ServerTabFileNotShown(props: {
   );
 }
 
-function focusPreviewWebview(runtimeTabId: string) {
-  document
-    .querySelector<HTMLElement>(`[data-preview-viewport="${CSS.escape(runtimeTabId)}"] webview`)
-    ?.focus();
-}
-
-function focusPreviewPage(runtimeTabId: string) {
-  const active = document.activeElement;
+function focusPreviewPage(runtimeTabId: string, view: Window) {
+  const active = view.document.activeElement;
   if (
+    !isBrowserStageFocused(runtimeTabId) &&
     active &&
-    active !== document.body &&
-    !active.closest("[data-preview-panel-mode], [data-browser-surface-overlay]")
+    active !== view.document.body &&
+    !active.closest("[data-preview-panel-mode]")
   ) {
     return;
   }
-  focusPreviewWebview(runtimeTabId);
+  focusBrowserPage(runtimeTabId);
 }
 
 export function PreviewView({
@@ -340,6 +341,7 @@ export function PreviewView({
       )}
     </>
   );
+  const view = useOwnerWindow();
   const panelRect = useBrowserSurfaceStore((state) =>
     runtimeTabId ? (state.byTabId[runtimeTabId]?.rect ?? null) : null,
   );
@@ -357,7 +359,7 @@ export function PreviewView({
       rememberPreviewUrl(threadRef, resolvedUrl);
       // A clicked card unmounts and focus recovery lands in the address field, so there a
       // focused field does not mean the user is typing.
-      if (!keepEditableFocus || !isEditableFocused()) focusPreviewPage(runtimeTabId);
+      if (!keepEditableFocus || !isEditableFocused()) focusPreviewPage(runtimeTabId, view);
       return activeProfileId;
     }
     const openPanel = startPanelOpen();
@@ -481,7 +483,7 @@ export function PreviewView({
   // Otherwise focus falls to the body and the next find shortcut misses the preview.
   const closeFind = () => {
     setFind(null);
-    if (runtimeTabId) focusPreviewPage(runtimeTabId);
+    if (runtimeTabId) focusPreviewPage(runtimeTabId, view);
   };
 
   const handleZoomIn = () => {
@@ -853,8 +855,7 @@ export function PreviewView({
       return;
     }
     // Capture app focus before main moves it into guest webContents.
-    const previouslyFocused =
-      typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+    const previouslyFocused = view.document.activeElement as HTMLElement | null;
     const pickRequest = { cancelled: false };
     let submitted = false;
     pickActiveRef.current = pickRequest;
@@ -880,9 +881,7 @@ export function PreviewView({
         previouslyFocused.isConnected &&
         typeof previouslyFocused.focus === "function"
       ) {
-        try {
-          previouslyFocused.focus({ preventScroll: true });
-        } catch {}
+        focusBesideBrowserPage(runtimeTabId, previouslyFocused);
       }
     };
     const bridge = previewBridge;
@@ -895,7 +894,7 @@ export function PreviewView({
       if (pickRequest.cancelled) return;
       // Main's WebContents.focus() cannot move the embedder's DOM focus into a guest, so key
       // presses would stay in the app; only focusing the <webview> element hands them to the page.
-      focusPreviewWebview(runtimeTabId);
+      focusBrowserPage(runtimeTabId);
       const result = await bridge.pickElement(runtimeTabId, voice);
       if (!result || pickRequest.cancelled) return;
       // The accepted pick must survive further clicks, tab changes, and unmount; stop cancellation here.
@@ -970,7 +969,6 @@ export function PreviewView({
   }, [runtimeTabId]);
 
   // Subscribe only while visible and in use; ChatView always owns URL-aware toggle-panel handling.
-  const view = useOwnerWindow();
   const onPreviewAction = useEffectEvent(
     (action: Parameters<Parameters<typeof subscribePreviewAction>[0]>[0]) => {
       switch (action) {
@@ -1009,19 +1007,17 @@ export function PreviewView({
     if (!visible || !takesShortcuts) return;
     const unsubscribeAction = subscribePreviewAction((action) => onPreviewAction(action), view);
     // A focused page swallows its own keydowns, so the desktop forwards these
-    // shortcuts from the guest as menu actions instead. The guest is in the main window.
-    const unsubscribeMenu = (view === window ? window.desktopBridge : undefined)?.onMenuAction(
-      (action) => {
-        if (action === "preview.focusUrl") onPreviewAction("focus-url");
-        if (action === "preview.zoomIn") onPreviewAction("zoom-in");
-        if (action === "preview.zoomOut") onPreviewAction("zoom-out");
-        if (action === "preview.resetZoom") onPreviewAction("reset-zoom");
-        if (action === "preview.find") onPreviewAction("find");
-      },
-    );
+    // shortcuts from the guest as menu actions instead.
+    const unsubscribeMenu = onWindowMenuAction(view, (action) => {
+      if (action === "preview.focusUrl") onPreviewAction("focus-url");
+      if (action === "preview.zoomIn") onPreviewAction("zoom-in");
+      if (action === "preview.zoomOut") onPreviewAction("zoom-out");
+      if (action === "preview.resetZoom") onPreviewAction("reset-zoom");
+      if (action === "preview.find") onPreviewAction("find");
+    });
     return () => {
       unsubscribeAction();
-      unsubscribeMenu?.();
+      unsubscribeMenu();
     };
   }, [takesShortcuts, visible, view]);
 
@@ -1051,6 +1047,7 @@ export function PreviewView({
           onClose={closeFind}
         />
       ) : null}
+      {snapshot && desktopOverlay ? <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} /> : null}
     </>
   );
 
@@ -1225,9 +1222,6 @@ export function PreviewView({
             openDisabled={serverInputDisabled}
             onOpenUrl={(next) => void handleOpenServerUrl(next)}
           />
-        ) : null}
-        {snapshot && desktopOverlay ? (
-          <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
         ) : null}
         {desktopSlotShown ? null : pageOverlays}
         {navStatus._tag === "LoadFailed" && navStatus.download ? (

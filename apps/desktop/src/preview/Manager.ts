@@ -639,6 +639,14 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const displayMediaHandlerSessions = new WeakSet<Session>();
   let frameCaptureWindowOpen = true;
   let currentMainWindow: BrowserWindow | undefined;
+  /** The page that draws the app, which hears what a guest's keys and capture ask for. */
+  const appContents = () =>
+    currentMainWindow?.isDestroyed() === false ? currentMainWindow.webContents : undefined;
+  /** The window that shows a guest now. Its stage can move to another. */
+  const guestWindow = (wc: Electron.WebContents) => {
+    const host = wc.hostWebContents;
+    return (host && !host.isDestroyed() && BrowserWindow.fromWebContents(host)) || undefined;
+  };
   /** Guests this window's toolbar, shortcut or mouse buttons are leaving, until the navigation starts or the page blocks it. */
   const leavingGuests = new Set<number>();
   let mainWindowCleanupFiber: Fiber.Fiber<void, never> | undefined;
@@ -1346,7 +1354,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               detail: m(msg("Changes you made may not be saved.")),
             },
             // A box owned by the host window took no mouse input on Windows.
-            hostPlatform === "win32" ? undefined : currentMainWindow,
+            hostPlatform === "win32" ? undefined : guestWindow(wc),
           )
           .pipe(
             Effect.map((response) => response === 0),
@@ -1680,12 +1688,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       (keys.key.toLowerCase() === "i\u0307" ? matchForwardedShortcut(keys, true) : undefined);
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
       syncMenuShortcuts(wc, input);
-      const host = wc.hostWebContents;
+      const app = appContents();
       const forwarded =
         input.type === "keyDown" &&
         !input.isComposing &&
-        host &&
-        !host.isDestroyed() &&
+        app &&
         holdsKeyboardFocus(wc) &&
         findForwardedShortcut({
           key: input.key,
@@ -1703,16 +1710,16 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         !input.meta &&
         !input.shift &&
         !input.alt &&
-        currentMainWindow &&
-        host === currentMainWindow.webContents &&
-        holdsKeyboardFocus(wc) &&
-        (input.isAutoRepeat || !forwarded || currentMainWindow.isFullScreen())
+        holdsKeyboardFocus(wc)
       ) {
-        event.preventDefault();
-        if (!input.isAutoRepeat) currentMainWindow.setFullScreen(!currentMainWindow.isFullScreen());
-        return;
+        const window = guestWindow(wc);
+        if (window && (input.isAutoRepeat || !forwarded || window.isFullScreen())) {
+          event.preventDefault();
+          if (!input.isAutoRepeat) window.setFullScreen(!window.isFullScreen());
+          return;
+        }
       }
-      if (forwarded && host) {
+      if (forwarded && app) {
         // The page keeps these keys. Only the main-frame preload can report one it
         // left unhandled, so a focused iframe (e.g. Google Docs' input) keeps its own find or zoom.
         if (PAGE_FIRST_FORWARDED_COMMANDS.has(forwarded.command)) return;
@@ -1728,9 +1735,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             forwarded.command === "thread.copyReference"
           ) {
             // DOM focus in the renderer cannot by itself release the guest's native keyboard focus.
-            host.focus();
+            guestWindow(wc)?.webContents.focus();
           }
-          host.send(MENU_ACTION_CHANNEL, forwarded.command);
+          app.send(MENU_ACTION_CHANNEL, forwarded.command, tabId);
         }
         return;
       }
@@ -1751,13 +1758,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       }
     };
     const pageUnhandledShortcut = (_event: unknown, rawKeys?: unknown): void => {
-      const host = wc.hostWebContents;
-      if (!host || host.isDestroyed() || !holdsKeyboardFocus(wc)) return;
+      const app = appContents();
+      if (!app || !holdsKeyboardFocus(wc)) return;
       const keys = decodePageShortcutKeys(rawKeys);
       if (Option.isNone(keys)) return;
       const forwarded = findForwardedShortcut(keys.value);
       if (!forwarded || !PAGE_FIRST_FORWARDED_COMMANDS.has(forwarded.command)) return;
-      host.send(MENU_ACTION_CHANNEL, forwarded.command);
+      app.send(MENU_ACTION_CHANNEL, forwarded.command, tabId);
     };
     yield* Scope.addFinalizer(
       scope,
@@ -2031,13 +2038,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       return yield* new PreviewTabNotFoundError({ tabId });
     }
     const wc = webContents.fromId(webContentsId);
-    const mainWindow = yield* Ref.get(mainWindowRef);
-    if (
-      !wc ||
-      wc.isDestroyed() ||
-      wc.getType() !== "webview" ||
-      (Option.isSome(mainWindow) && wc.hostWebContents !== mainWindow.value.webContents)
-    ) {
+    // Only a stage can attach one.
+    if (!wc || wc.isDestroyed() || wc.getType() !== "webview") {
       return yield* new PreviewWebContentsNotFoundError({ tabId, webContentsId });
     }
     yield* rendererHistory.register(wc, { surface: "preview", tabId });
@@ -3618,8 +3620,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           }),
         );
         const wc = yield* requireWebContents(tabId);
-        const requestWebContents = wc.hostWebContents;
-        if (requestWebContents === null) {
+        const requestWebContents = appContents();
+        if (requestWebContents === undefined) {
           return yield* new PreviewMainWindowClosedError({ tabId });
         }
         const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);

@@ -963,6 +963,60 @@ export interface DesktopPreviewTabDefaults {
   readonly serverTab?: { readonly threadId: string; readonly tabId: string } | undefined;
 }
 
+const StageSizeSchema = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1));
+
+/** Where a stage goes. Lengths are CSS pixels of the window that shows it. */
+export const DesktopStagePlacementSchema = Schema.Struct({
+  width: StageSizeSchema,
+  height: StageSizeSchema,
+  /**
+   * Whether a parked stage only makes way for something over it. The page around it has the
+   * keyboard meanwhile, and gives it back with the place if the stage had it or asks for it.
+   */
+  aside: Schema.Boolean,
+  /** Null parks the stage out of sight, where it keeps its size and keeps drawing. */
+  shown: Schema.NullOr(
+    Schema.Struct({
+      /** The name of the thread pop-out that shows it, or null for the main window. */
+      popout: Schema.NullOr(Schema.String),
+      x: Schema.Finite,
+      y: Schema.Finite,
+      /** The highest of a window's stages is on top. */
+      order: Schema.Finite,
+    }),
+  ),
+});
+export type DesktopStagePlacement = typeof DesktopStagePlacementSchema.Type;
+
+export const DesktopPlaceStageInputSchema = Schema.Struct({
+  name: Schema.String,
+  placement: DesktopStagePlacementSchema,
+});
+
+export const DesktopEnterStageInputSchema = Schema.Struct({
+  name: Schema.String,
+  /** Presses Tab there, or Shift+Tab, so that Chromium picks the stop inside it. */
+  tab: Schema.optional(Schema.Literals(["forward", "backward"])),
+});
+
+/**
+ * A stage is a native view with an empty document that the app's page draws into, as it draws into
+ * a thread pop-out. It sits above the page of its window, and main can move it to another window
+ * with its document, which keeps alive what Electron ends when an element changes document: the
+ * page of a `<webview>`.
+ */
+export interface DesktopStageBridge {
+  /** Lets the next `window.open("about:blank", name)` become a stage. It starts parked. */
+  allow: (name: string) => Promise<void>;
+  place: (name: string, placement: DesktopStagePlacement) => Promise<void>;
+  /** Gives a stage the keyboard, if its window has it. DOM focus alone stays inside one document. */
+  enter: (name: string, tab?: "forward" | "backward") => Promise<void>;
+  /** Gives the keyboard to the page of a stage's window. */
+  leave: (name: string) => Promise<void>;
+  /** A JPEG of what the stage shows, or null when it cannot be read. */
+  capture: (name: string) => Promise<Uint8Array | null>;
+}
+
 export const DesktopPreviewRegisterWebviewInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   webContentsId: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -1202,6 +1256,7 @@ export interface DesktopBridge {
    */
   allowThreadPopout: (name: string) => Promise<void>;
   revealThreadPopout: (name: string) => Promise<boolean>;
+  stages: DesktopStageBridge;
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:
    * the packaged app ships only the `en-US` Chromium locale pak, so
@@ -1302,7 +1357,8 @@ export interface DesktopBridge {
    * `threadPopoutName`. Does nothing when another window has the keyboard by then.
    */
   pasteAsText: (threadPopoutName?: string) => Promise<void>;
-  onMenuAction: (listener: (action: string) => void) => () => void;
+  /** `previewTabId` names the browser tab whose page had the keyboard, if one did. */
+  onMenuAction: (listener: (action: string, previewTabId?: string) => void) => () => void;
   onSnapShotEvent: (listener: (event: DesktopSnapShotEvent) => void) => () => void;
   onQuitShortcut: (listener: (event: QuitShortcutHintEvent) => void) => () => void;
   getWindowFullscreenState: () => boolean;

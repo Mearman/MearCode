@@ -113,6 +113,11 @@ const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>
     dispatchSnapShotEvent: () => Effect.void,
     allowThreadPopout: () => Effect.void,
     revealThreadPopout: () => Effect.succeed(false),
+    allowStage: () => Effect.die("unexpected allowStage"),
+    placeStage: () => Effect.die("unexpected placeStage"),
+    enterStage: () => Effect.die("unexpected enterStage"),
+    leaveStage: () => Effect.die("unexpected leaveStage"),
+    captureStage: () => Effect.die("unexpected captureStage"),
     threadPopout: () => Effect.succeedNone,
     workingThreadPopout: Effect.succeedNone,
     zoomMain: (direction) =>

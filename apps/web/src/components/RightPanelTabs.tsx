@@ -66,6 +66,7 @@ import {
   useState,
 } from "react";
 
+import { onWindowMenuAction } from "~/browser/windowMenuAction";
 import { isElectron } from "~/env";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
@@ -1571,12 +1572,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   useEffect(() => {
     if (props.open === false || !canAddSurface) return;
     view.document.addEventListener("keydown", onNewSurfaceKeyDown, true);
-    // The browser page that forwards the action is in the main window.
-    const unsubscribe =
-      view === window ? window.desktopBridge?.onMenuAction(onMenuAction) : undefined;
+    const unsubscribe = onWindowMenuAction(view, onMenuAction);
     return () => {
       view.document.removeEventListener("keydown", onNewSurfaceKeyDown, true);
-      unsubscribe?.();
+      unsubscribe();
     };
   }, [props.open, canAddSurface, view]);
 
