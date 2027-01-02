@@ -1,4 +1,5 @@
 name: MearCode Android APK
+# MEARCODE_ANDROID_KEYSTORE and MEARCODE_ANDROID_KEYSTORE_PASSWORD hold MearCode's own signing key. See docs/operations/03_release.md#android-signing.
 run-name: Android APK for ${{ inputs.dry_run_ref == '' && 'v' || 'a dry run of ' }}${{ inputs.version }}
 
 on:
@@ -33,6 +34,17 @@ jobs:
     outputs:
       ref: ${{ steps.target.outputs.ref }}
     steps:
+      # The build action signs with the public debug key when it is given no keystore.
+      - name: Require the signing key
+        env:
+          HAS_KEYSTORE: ${{ secrets.MEARCODE_ANDROID_KEYSTORE != '' }}
+          HAS_PASSWORD: ${{ secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD != '' }}
+        run: |
+          if [[ "$HAS_KEYSTORE" != true || "$HAS_PASSWORD" != true ]]; then
+            echo "::error::Set the secrets in docs/operations/03_release.md#android-signing, then re-run this job."
+            exit 1
+          fi
+
       - id: target
         name: Resolve the release commit and Android version
         env:
@@ -78,10 +90,6 @@ jobs:
       - name: Drop checkout credentials
         uses: ./.github/actions/drop-checkout-credentials
 
-      - name: Read the public signing key
-        id: key
-        run: printf 'base64=%s\n' "$(base64 -w0 assets/mearcode/mearcode-android.p12)" >> "$GITHUB_OUTPUT"
-
       - name: Build Android release APK
         id: apk
         uses: ./.github/actions/build-nitro-android
@@ -89,16 +97,18 @@ jobs:
           mearcode: "true"
           version-code: ${{ steps.target.outputs.version-code }}
           version-name: ${{ inputs.version }}
-          keystore-base64: ${{ steps.key.outputs.base64 }}
-          # Public on purpose: see docs/operations/03_release.md#android-signing.
-          keystore-password: android
+          keystore-base64: ${{ secrets.MEARCODE_ANDROID_KEYSTORE }}
+          keystore-password: ${{ secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD }}
           key-alias: mearcode
-          key-password: android
+          # A PKCS#12 keystore has one password for the store and its key.
+          key-password: ${{ secrets.MEARCODE_ANDROID_KEYSTORE_PASSWORD }}
 
       - name: Check the APK identity and stage the file
         env:
           APK: ${{ steps.apk.outputs.apk }}
           ASSET: ${{ steps.target.outputs.asset }}
+          # Pinned, so a keystore secret that holds another key fails here. Android refuses an update signed with a different key.
+          CERTIFICATE_SHA256: c7ce3846209e0f40725462539b39bfd73bea900421a87b515acd2bb409822ce0
           VERSION: ${{ inputs.version }}
           VERSION_CODE: ${{ steps.target.outputs.version-code }}
         run: |
@@ -108,8 +118,7 @@ jobs:
           grep -F "package: name='uk.mearman.mearcode' versionCode='$VERSION_CODE' versionName='$VERSION'" <<< "$badging"
           grep -Fx "application-label:'MearCode'" <<< "$badging"
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
-          expected="$(keytool -exportcert -keystore assets/mearcode/mearcode-android.p12 -storepass android -alias mearcode | sha256sum | cut -d' ' -f1)"
-          "$apksigner" verify --print-certs "$APK" | grep -F "certificate SHA-256 digest: $expected"
+          "$apksigner" verify --print-certs "$APK" | grep -F "certificate SHA-256 digest: $CERTIFICATE_SHA256"
           mkdir -p "$RUNNER_TEMP/android-assets"
           cp "$APK" "$RUNNER_TEMP/android-assets/$ASSET"
 
@@ -162,16 +171,3 @@ jobs:
         run: |
           node scripts/mearcode-release-assets.ts attach --platform android \
             --version "$VERSION" --ref "$REF" --directory "$RUNNER_TEMP/android-assets"
-
-      - name: Say in the release notes that the signing key is public
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          note="**Android APK:** the signing key is public, so its signature does not prove where an APK came from. Install it only from this repository's releases."
-          body="$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body)"
-          if ! grep -qF "$note" <<< "$body"; then
-            printf '%s\n\n%s\n' "$body" "$note" > "$RUNNER_TEMP/notes.md"
-            gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
-          fi
