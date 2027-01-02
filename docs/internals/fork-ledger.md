@@ -13,6 +13,8 @@ How to keep it:
 
 `Paths` are globs: `**` crosses directories, `*` does not. `Refs` lists the commit that introduced the entry and the pull requests that changed most of its files; `git log <upstream>..main` limited to an entry's paths gives the whole history. The [connectivity design](connectivity/README.md) states the intended behaviour of the connection features below.
 
+Features of the earlier fork that were not rebuilt on upstream, such as session sync with Claude Code and the mesh channel, are not in the tree and so not here. The `backup/main-before-rebuild-20261222` branch keeps them as reference.
+
 ## Identity and distribution
 
 ### MearCode's own name, icons and identity
