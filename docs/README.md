@@ -13,6 +13,7 @@
 - [Connection runtime](internals/09_connection-runtime.md) · [Web](internals/10_web-ui.md) · [Mobile](internals/11_mobile-layout.md) · [Translation](internals/14_i18n.md) · [Client parity](internals/18_client-parity.md)
 - [Testing](internals/15_testing.md) · [Performance](internals/16_performance-regressions.md)
 - [Connectivity: slow, unstable and offline machines](./internals/connectivity/README.md)
+- [Requests and items: what was asked, decided and delivered](./internals/exchange-items.md)
 
 ### Runbooks
 
