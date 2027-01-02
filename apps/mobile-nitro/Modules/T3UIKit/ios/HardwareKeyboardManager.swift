@@ -56,6 +56,8 @@ public final class T3HardwareKeyboardManager {
     add("paletteNext", UIKeyCommand.inputDownArrow, [], "Next Result")
     add("palettePrevious", UIKeyCommand.inputUpArrow, [], "Previous Result")
     add("paletteSubmit", "\r", [], "Select Result")
+    add("paletteSubmitBackground", "\r", .command, "Open in Background Tab")
+    add("paletteSubmitBeside", "\r", [.command, .shift], "Open in Split")
     add("paletteDismiss", UIKeyCommand.inputEscape, [], "Close Command Palette")
     add("back", "[", .command, "Back")
     add("files", "f", [.command, .shift], "Open Files")
@@ -86,7 +88,8 @@ public final class T3HardwareKeyboardManager {
       let id = command.propertyList as? String, enabledCommands.contains(id)
     else { return false }
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
-      || id == "paletteSubmit" || id == "paletteDismiss",
+      || id == "paletteSubmit" || id == "paletteDismiss"
+      || id == "paletteSubmitBackground" || id == "paletteSubmitBeside",
       let input = activeFirstResponder() as? UITextInput,
       input.markedTextRange != nil
     {

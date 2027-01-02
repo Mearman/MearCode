@@ -6,10 +6,8 @@ import {
   chatPanesFit,
   paneWithChat,
   splitChatPane,
-  openChatTab,
-  tabsetsOf,
 } from "@t3tools/client-runtime/workspace-layout";
-import { selectTab } from "@t3tools/client-runtime/workspace-tabs";
+import { openChatTabBehind } from "@t3tools/client-runtime/open-chats";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
@@ -38,7 +36,7 @@ function readFocusedPane() {
   const panes = chatPanes(layout);
   const focusedId = useWorkspaceLayoutStore.getState().focus[windowId]?.paneId;
   const pane = panes.find(({ id }) => id === focusedId) ?? panes[0];
-  return pane?.tab === undefined ? undefined : { windowId, layout, pane, tab: pane.tab };
+  return pane?.tab === undefined ? undefined : { windowId, layout, pane };
 }
 
 /** Adds the thread as a chat tab of the pane the user is in, and leaves them on what they were. */
@@ -47,13 +45,9 @@ export function openThreadInBackgroundTab(threadRef: ScopedThreadRef): void {
   const focused = readFocusedPane();
   // With no chats there is nothing to stay on.
   if (focused === undefined) return openChatInNewTab(threadRef);
-  const { windowId, layout, pane, tab } = focused;
-  if (paneWithChat(layout, threadRef) !== undefined) return;
-  // After the other tabs, so that several opened this way stay in the order they were asked for.
-  const next = openChatTab(layout, pane.id, threadRef, pane.chats.length);
-  if (next === undefined) return;
-  const shownId = tabsetsOf(layout.root).find(({ id }) => id === pane.id)?.selectedId ?? tab.id;
-  saveWindowLayout(windowId, selectTab(next, shownId) ?? next);
+  const { windowId, layout, pane } = focused;
+  const next = openChatTabBehind(layout, pane.id, threadRef);
+  if (next !== undefined) saveWindowLayout(windowId, next);
 }
 
 /** Opens the thread in a split beside the pane the user is in, or a focused tab with no room. */

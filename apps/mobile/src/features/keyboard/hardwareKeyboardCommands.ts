@@ -9,6 +9,8 @@ export type HardwareKeyboardCommand =
   | "commandPalette"
   | "paletteNext"
   | "palettePrevious"
+  | "paletteSubmitBackground"
+  | "paletteSubmitBeside"
   | "paletteDismiss"
   | "newTask"
   | "focusSearch"

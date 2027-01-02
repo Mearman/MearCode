@@ -27,7 +27,7 @@ public final class T3KeyboardCommandsView: ExpoView {
   public override var inputView: UIView? { shortcutInputView }
 
   public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-    if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss),
+    if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss) || action == #selector(paletteSubmitBackground) || action == #selector(paletteSubmitBeside),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {
       return false
@@ -46,6 +46,8 @@ public final class T3KeyboardCommandsView: ExpoView {
       enabledCommand("paletteNext", input: UIKeyCommand.inputDownArrow, modifiers: [], action: #selector(paletteNext), title: "Next Result"),
       enabledCommand("palettePrevious", input: UIKeyCommand.inputUpArrow, modifiers: [], action: #selector(palettePrevious), title: "Previous Result"),
       enabledCommand("paletteDismiss", input: UIKeyCommand.inputEscape, modifiers: [], action: #selector(paletteDismiss), title: "Close Command Palette"),
+      enabledCommand("paletteSubmitBackground", input: "\r", modifiers: .command, action: #selector(paletteSubmitBackground), title: "Open in Background Tab"),
+      enabledCommand("paletteSubmitBeside", input: "\r", modifiers: [.command, .shift], action: #selector(paletteSubmitBeside), title: "Open in Split"),
       enabledCommand("back", input: "[", modifiers: .command, action: #selector(goBack), title: "Back"),
       enabledCommand("files", input: "f", modifiers: [.command, .shift], action: #selector(openFiles), title: "Open Files"),
       enabledCommand("terminal", input: "t", modifiers: [.command, .shift], action: #selector(openTerminal), title: "Open Terminal"),
@@ -161,6 +163,8 @@ public final class T3KeyboardCommandsView: ExpoView {
   @objc private func paletteNext() { emit("paletteNext") }
   @objc private func palettePrevious() { emit("palettePrevious") }
   @objc private func paletteDismiss() { emit("paletteDismiss") }
+  @objc private func paletteSubmitBackground() { emit("paletteSubmitBackground") }
+  @objc private func paletteSubmitBeside() { emit("paletteSubmitBeside") }
   @objc private func jumpToThread(_ sender: UIKeyCommand) {
     guard let input = sender.input else { return }
     emit("thread.jump.\(input)")

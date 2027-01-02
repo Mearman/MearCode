@@ -1712,6 +1712,9 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       }
       val primaryMod = (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed
       if (!primaryMod) return null
+      if (event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+        return if (event.isShiftPressed) "paletteSubmitBeside" else "paletteSubmitBackground"
+      }
       if (event.isShiftPressed) {
         return when (event.keyCode) {
           KeyEvent.KEYCODE_F -> "files"

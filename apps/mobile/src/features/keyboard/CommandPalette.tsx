@@ -3,7 +3,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
 import { useNavigation } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { threadsToOpenBeside } from "@t3tools/client-runtime/open-chats";
+import {
+  openChatsAtom,
+  openChatWithIntent,
+  threadsToOpenBeside,
+} from "@t3tools/client-runtime/open-chats";
 import type { ChatPane } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -93,6 +97,7 @@ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { openSettings } from "../settings/settings-navigation";
 import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
 import { threadOpens } from "../../state/threadOpens";
 
@@ -101,6 +106,8 @@ const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "paletteDismiss",
   "paletteNext",
   "palettePrevious",
+  "paletteSubmitBackground",
+  "paletteSubmitBeside",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ];
 const ROW_MIN_HEIGHT = 50;
@@ -780,6 +787,25 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
     dismissFallback.current = setTimeout(handleDismissed, 400);
   }
 
+  /** A chord on a thread opens it behind or beside the chat; anything else runs as usual. */
+  function runResultAs(item: CommandPaletteResult, intent: "background" | "beside") {
+    const thread =
+      item.kind === "thread" && !beside
+        ? threads.find(
+            (candidate) => scopedThreadKey(candidate.environmentId, candidate.id) === item.key,
+          )
+        : undefined;
+    if (!thread) return runResult(item);
+    const opened = openChatWithIntent(
+      appAtomRegistry.get(openChatsAtom),
+      { environmentId: thread.environmentId, threadId: thread.id },
+      intent,
+      width,
+    );
+    appAtomRegistry.set(openChatsAtom, opened.open);
+    if (opened.show) runResult(item);
+  }
+
   function onCommand(command: HardwareKeyboardCommand) {
     if (command === "commandPalette" || command === "paletteDismiss") {
       close();
@@ -788,6 +814,11 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
         results[nextPaletteIndex(selectedIndex, command === "paletteNext" ? 1 : -1, results.length)]
           ?.key ?? null,
       );
+    } else if (command === "paletteSubmitBackground" || command === "paletteSubmitBeside") {
+      const item = results[selectedIndex];
+      if (item) {
+        close(() => runResultAs(item, command === "paletteSubmitBeside" ? "beside" : "background"));
+      }
     } else {
       const item = results[threadJumpIndex(command)];
       if (item) close(() => runResult(item));

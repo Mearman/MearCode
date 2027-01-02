@@ -24,6 +24,7 @@ import {
   showPageInLayout,
   splitChatPane,
   stepChatTabInPane,
+  tabsetsOf,
   type WorkspaceLayout,
   workspaceTabId,
   type WorkspaceThread,
@@ -82,6 +83,8 @@ export interface ShownChats {
   readonly canOpenPane: boolean;
 }
 
+const fitsChatsAcross = (width: number): boolean => width >= 2 * MIN_MOBILE_CHAT_WIDTH;
+
 /** The chats of a window whose route names `linked`, drawn in this many points. */
 export function showOpenChats(
   open: OpenChats,
@@ -97,7 +100,7 @@ export function showOpenChats(
     paneId,
   );
   const chats = chatPanes(layout);
-  const fitsAcross = width >= 2 * MIN_MOBILE_CHAT_WIDTH;
+  const fitsAcross = fitsChatsAcross(width);
   const fitsDown = width >= MIN_MOBILE_CHAT_WIDTH && height >= 2 * MIN_CHAT_HEIGHT;
   const roomAt = [
     ...(fitsAcross ? (["right"] as const) : []),
@@ -159,6 +162,43 @@ export function openOpenChatTab(open: OpenChats, thread: WorkspaceThread): OpenC
   const next =
     open.layout && paneId !== undefined ? openChatTab(open.layout, paneId, thread) : undefined;
   return next === undefined ? open : { ...open, layout: next };
+}
+
+/**
+ * Adds a chat after the tabs of a pane and leaves the pane on the tab it showed. Undefined when the
+ * thread is already open, or the pane has no chat to stay on.
+ */
+export function openChatTabBehind(
+  layout: WorkspaceLayout,
+  paneId: string,
+  thread: WorkspaceThread,
+): WorkspaceLayout | undefined {
+  const pane = chatPanes(layout).find(({ id }) => id === paneId);
+  if (pane?.tab === undefined || paneWithChat(layout, thread) !== undefined) return undefined;
+  const next = openChatTab(layout, pane.id, thread, pane.chats.length);
+  if (next === undefined) return undefined;
+  const shownId = tabsetsOf(layout.root).find(({ id }) => id === pane.id)?.selectedId;
+  return selectTab(next, shownId ?? pane.tab.id) ?? next;
+}
+
+/**
+ * Opens a thread behind or beside the chat the route names. `show` is true when the route must go to
+ * the thread as well: there are no chats to keep, or the window is too narrow to draw two.
+ */
+export function openChatWithIntent(
+  open: OpenChats,
+  thread: WorkspaceThread,
+  intent: "background" | "beside",
+  width: number,
+): { readonly open: OpenChats; readonly show: boolean } {
+  const paneId = open.focus?.paneId;
+  if (open.layout === undefined || paneId === undefined) return { open, show: true };
+  if (intent === "beside") {
+    const next = openChatBeside(open, thread, "right");
+    return { open: next, show: next === open || !fitsChatsAcross(width) };
+  }
+  const layout = openChatTabBehind(open.layout, paneId, thread);
+  return { open: layout === undefined ? open : { ...open, layout }, show: false };
 }
 
 /**

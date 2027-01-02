@@ -1,4 +1,9 @@
-import { threadsToOpenBeside } from "@t3tools/client-runtime/open-chats";
+import {
+  openChatsAtom,
+  openChatWithIntent,
+  threadsToOpenBeside,
+} from "@t3tools/client-runtime/open-chats";
+import { Dimensions } from "react-native";
 import type { ChatPane } from "@t3tools/client-runtime/workspace-layout";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
@@ -106,6 +111,8 @@ export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> =
   "paletteNext",
   "palettePrevious",
   "paletteSubmit",
+  "paletteSubmitBackground",
+  "paletteSubmitBeside",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ];
 
@@ -815,6 +822,23 @@ function OpenCommandPaletteContent({ picker }: { readonly picker: ThreadPicker |
     item.run();
   };
 
+  /** A chord on a thread opens it behind or beside the chat; anything else runs as usual. */
+  const runResultAs = (item: CommandPaletteResult, intent: "background" | "beside") => {
+    const thread =
+      item.kind === "thread" && !picker
+        ? threads.find((candidate) => scopedKey(candidate.environmentId, candidate.id) === item.key)
+        : undefined;
+    if (!thread) return runResult(item);
+    const opened = openChatWithIntent(
+      appAtomRegistry.get(openChatsAtom),
+      { environmentId: thread.environmentId, threadId: thread.id },
+      intent,
+      Dimensions.get("window").width,
+    );
+    appAtomRegistry.set(openChatsAtom, opened.open);
+    if (opened.show) runResult(item);
+  };
+
   const handlersRef = useRef<PaletteHandlers>({ select: () => {} });
   useLayoutEffect(() => {
     handlersRef.current = {
@@ -828,6 +852,12 @@ function OpenCommandPaletteContent({ picker }: { readonly picker: ThreadPicker |
       if (command === "paletteSubmit") {
         const chosen = results[selectedIndex];
         if (chosen) closeWithAction(() => runResult(chosen));
+        return;
+      }
+      if (command === "paletteSubmitBackground" || command === "paletteSubmitBeside") {
+        const chosen = results[selectedIndex];
+        const intent = command === "paletteSubmitBeside" ? "beside" : "background";
+        if (chosen) closeWithAction(() => runResultAs(chosen, intent));
         return;
       }
       if (command === "paletteNext" || command === "palettePrevious") {
