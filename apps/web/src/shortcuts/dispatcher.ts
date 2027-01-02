@@ -1,8 +1,10 @@
 import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 
+import { onWindowMenuAction } from "../browser/windowMenuAction";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
 import { eventDocument } from "../lib/ownerWindow";
+import { visibleWindow } from "../lib/stageWindow";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
@@ -110,7 +112,7 @@ function runScope(scope: CommandScope, event: KeyboardEvent): boolean {
  * consume it. Capture scopes have already run (and declined) by the time a widget sees it.
  */
 export function hasCommandForKeyDown(event: KeyboardEvent): boolean {
-  const view = event.view ?? window;
+  const view = visibleWindow(event.view ?? window);
   return globalScopes.some(
     (scope) =>
       (scope.options.view ?? window) === view &&
@@ -143,13 +145,18 @@ function dispatchKeyDown(event: KeyboardEvent, view: Window): void {
 }
 
 const keydownWindows = new WeakSet<Window>();
-function ensureKeydownListener(view: Window | undefined) {
+/** Also for a stage, whose keys run the scopes of the window that shows it. */
+export function ensureKeydownListener(view: Window | undefined) {
   if (typeof window === "undefined") return;
   const target = view ?? window;
   if (keydownWindows.has(target)) return;
   keydownWindows.add(target);
-  target.addEventListener("keydown", (event) => dispatchCaptureKeyDown(event, target), true);
-  target.addEventListener("keydown", (event) => dispatchKeyDown(event, target));
+  target.addEventListener(
+    "keydown",
+    (event) => dispatchCaptureKeyDown(event, visibleWindow(target)),
+    true,
+  );
+  target.addEventListener("keydown", (event) => dispatchKeyDown(event, visibleWindow(target)));
 }
 
 function pushScope(list: CommandScope[], scope: CommandScope): () => void {
@@ -195,10 +202,9 @@ export function dispatchMenuAction(action: string): void {
 
 function ensureMenuActionListener() {
   if (menuActionInstalled || typeof window === "undefined") return;
-  const bridge = window.desktopBridge;
-  if (typeof bridge?.onMenuAction !== "function") return;
+  if (typeof window.desktopBridge?.onMenuAction !== "function") return;
   menuActionInstalled = true;
-  bridge.onMenuAction(dispatchMenuAction);
+  onWindowMenuAction(window, dispatchMenuAction);
 }
 
 /** Desktop menu actions; the newest handler for an action wins. */

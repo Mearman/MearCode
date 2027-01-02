@@ -9,8 +9,10 @@ import { T } from "gt-react";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { onWindowMenuAction } from "../browser/windowMenuAction";
 import { ComposerHandleContext } from "../composerHandleContext";
 import { OwnerWindowContext } from "../lib/ownerWindow";
+import { keyboardDocument } from "../lib/stageWindow";
 import { isBrowserSurfaceFocused } from "../lib/previewFocus";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { usePanelAnimationSettings } from "../panelAnimations";
@@ -114,6 +116,12 @@ function startPopoutWindow(view: Window): () => void {
     moveWorkspaceFocus(direction, undefined, view.document);
   };
   const stops = [
+    // From a browser page, which swallows its own keys.
+    onWindowMenuAction(view, (action) => {
+      if (action === "workspace.focusNext") moveWorkspaceFocus(1, "panel", view.document);
+      if (action === "workspace.focusPrevious") moveWorkspaceFocus(-1, "panel", view.document);
+      if (action === "preview.toggle") dispatchPreviewAction("toggle-panel", view);
+    }),
     startWorkspaceFocusIn(view.document),
     registerCommands(commands, { view }),
     registerCommands(
@@ -126,7 +134,7 @@ function startPopoutWindow(view: Window): () => void {
       },
       {
         view,
-        when: () => isBrowserSurfaceFocused(view.document),
+        when: () => isBrowserSurfaceFocused(keyboardDocument(view)),
         context: () => ({ previewOpen: true, rightPanelOpen: true }),
       },
     ),
@@ -193,6 +201,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
         <OwnerWindowContext value={popout.window}>
           <PortalContainerContext value={popout.popups}>
             <ConfirmDialogHost />
+            <QuitHoldOverlay />
             <SharedTooltipProvider>
               <ComposerHandleContext value={composerRef}>
                 {linked ? (
@@ -224,7 +233,6 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
           </PortalContainerContext>
         </OwnerWindowContext>
       </RouterContextProvider>
-      <QuitHoldOverlay />
     </div>,
     popout.chat,
   );

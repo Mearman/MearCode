@@ -1,8 +1,10 @@
 import { EDITORS, EditorId, REMOTE_CAPABLE_EDITOR_IDS } from "@t3tools/contracts/editor";
 import {
   DesktopAppBrandingSchema,
+  DesktopEnterStageInputSchema,
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
+  DesktopPlaceStageInputSchema,
   DesktopThemeSchema,
   PickedThemeFileSchema,
   PickFolderOptionsSchema,
@@ -293,6 +295,51 @@ const targetRunningDistro = Effect.fn("desktop.ipc.window.targetRunningDistro")(
   const config = yield* instance.value.currentConfig;
   if (Option.isNone(config) || Option.isSome(config.value.preflightFailure)) return undefined;
   return config.value.runningDistro;
+});
+
+export const allowStage = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.ALLOW_STAGE_CHANNEL,
+  payload: Schema.String,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.allowStage")(function* (name) {
+    yield* (yield* DesktopWindow.DesktopWindow).allowStage(name);
+  }),
+});
+
+export const placeStage = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PLACE_STAGE_CHANNEL,
+  payload: DesktopPlaceStageInputSchema,
+  result: Schema.Void,
+  handler: Effect.fnUntraced(function* ({ name, placement }) {
+    yield* (yield* DesktopWindow.DesktopWindow).placeStage(name, placement);
+  }),
+});
+
+export const enterStage = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.ENTER_STAGE_CHANNEL,
+  payload: DesktopEnterStageInputSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.enterStage")(function* ({ name, tab }) {
+    yield* (yield* DesktopWindow.DesktopWindow).enterStage(name, tab);
+  }),
+});
+
+export const leaveStage = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.LEAVE_STAGE_CHANNEL,
+  payload: Schema.String,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.leaveStage")(function* (name) {
+    yield* (yield* DesktopWindow.DesktopWindow).leaveStage(name);
+  }),
+});
+
+export const captureStage = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.CAPTURE_STAGE_CHANNEL,
+  payload: Schema.String,
+  result: Schema.NullOr(Schema.Uint8Array),
+  handler: Effect.fn("desktop.ipc.window.captureStage")(function* (name) {
+    return yield* (yield* DesktopWindow.DesktopWindow).captureStage(name);
+  }),
 });
 
 export const pickFolder = DesktopIpc.makeIpcMethod({
@@ -660,8 +707,8 @@ const htmlFullscreenState = (window: Electron.BrowserWindow) => {
   return state;
 };
 
-// The main window keeps HTML fullscreen inside itself so preview guests stay in their webview,
-// so the app's own fullscreen elements, such as chat videos, take the screen here.
+// The main window keeps HTML fullscreen inside itself, so the app's own fullscreen elements, such as
+// chat videos, take the screen here.
 export const syncHtmlFullscreen = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SYNC_HTML_FULLSCREEN_CHANNEL,
   payload: Schema.Boolean,

@@ -61,11 +61,9 @@ if (clientPlatform === "darwin") {
 }
 
 const syncHtmlFullscreen = () => {
-  const element = document.fullscreenElement;
-  // A preview guest's fullscreen surfaces here as its <webview>, which stays inside the window.
   void ipcRenderer.invoke(
     IpcChannels.SYNC_HTML_FULLSCREEN_CHANNEL,
-    element !== null && element.tagName !== "WEBVIEW",
+    document.fullscreenElement !== null,
   );
 };
 // A reload or renderer crash never reports the old document's exit, so each document reports its start.
@@ -168,6 +166,14 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   revealWindow: () => ipcRenderer.invoke(IpcChannels.REVEAL_WINDOW_CHANNEL),
   allowThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.ALLOW_THREAD_POPOUT_CHANNEL, name),
   revealThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.REVEAL_THREAD_POPOUT_CHANNEL, name),
+  stages: {
+    allow: (name) => ipcRenderer.invoke(IpcChannels.ALLOW_STAGE_CHANNEL, name),
+    place: (name, placement) =>
+      ipcRenderer.invoke(IpcChannels.PLACE_STAGE_CHANNEL, { name, placement }),
+    enter: (name, tab) => ipcRenderer.invoke(IpcChannels.ENTER_STAGE_CHANNEL, { name, tab }),
+    leave: (name) => ipcRenderer.invoke(IpcChannels.LEAVE_STAGE_CHANNEL, name),
+    capture: (name) => ipcRenderer.invoke(IpcChannels.CAPTURE_STAGE_CHANNEL, name),
+  },
   getPrimaryPasteEnabled: () => primaryPasteEnabled,
   getSystemLocale: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_SYSTEM_LOCALE_CHANNEL);
@@ -322,9 +328,14 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   pasteAsText: (threadPopoutName) =>
     ipcRenderer.invoke(IpcChannels.PASTE_AS_TEXT_CHANNEL, threadPopoutName),
   onMenuAction: (listener) => {
-    const wrappedListener = (_event: Electron.IpcRendererEvent, action: unknown) => {
+    const wrappedListener = (
+      _event: Electron.IpcRendererEvent,
+      action: unknown,
+      previewTabId: unknown,
+    ) => {
       if (typeof action !== "string") return;
-      listener(action);
+      if (typeof previewTabId === "string") listener(action, previewTabId);
+      else listener(action);
     };
 
     ipcRenderer.on(IpcChannels.MENU_ACTION_CHANNEL, wrappedListener);
