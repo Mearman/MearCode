@@ -782,21 +782,25 @@ internal class SelectionAwareEditText(
     return spans.isNotEmpty()
   }
 
-  // Mirrors the iOS key commands with Ctrl for Command. Returns `alternate`, or null to type Return.
+  // Mirrors the iOS key commands with Ctrl or Meta for Command. Returns `alternate`, or null to type Return.
   // No composing-text guard: some IMEs keep a composing region over the last word while hardware typing.
   private fun returnSubmission(keyCode: Int, event: KeyEvent): Boolean? {
     val isReturn = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
     if (!isReturn || !canSubmit() || !isFromPhysicalKeyboard(event)) return null
+    val mod = event.hasModifiers(KeyEvent.META_CTRL_ON) || event.hasModifiers(KeyEvent.META_META_ON)
+    val modShift =
+      event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) ||
+        event.hasModifiers(KeyEvent.META_META_ON or KeyEvent.META_SHIFT_ON)
     return if (returnSends) {
       when {
         event.hasNoModifiers() -> false
-        event.hasModifiers(KeyEvent.META_CTRL_ON) -> true
+        mod -> true
         else -> null
       }
     } else {
       when {
-        event.hasModifiers(KeyEvent.META_CTRL_ON) -> false
-        event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON) -> true
+        mod -> false
+        modShift -> true
         else -> null
       }
     }
