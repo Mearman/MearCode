@@ -305,3 +305,33 @@ it("ends the drag of a tab that leaves its window, whose own strip never hears o
   await commands.dragBetweenWindows(pointAt(tabs()[0]!), pointAt(paneIn(other)));
   await vi.waitFor(() => expect(tabs()).toHaveLength(0));
 });
+
+it("moves a tab when the drag ends before its drop arrives, as on Windows", async () => {
+  await using app = await openTwoChats();
+  const { one, two } = app;
+  const other = await openWindowWith(chat(one));
+  const view = viewOf(other) as Window & typeof globalThis;
+  const source = handleOf(two, MAIN);
+  const start = source.getBoundingClientRect();
+  const target = paneIn(other);
+  const rect = target.getBoundingClientRect();
+  const dataTransfer = new DataTransfer();
+  // One that no drag made ignores its setter.
+  Object.defineProperty(dataTransfer, "dropEffect", { value: "none", writable: true });
+  const at = (x: number, y: number) => ({
+    clientX: x,
+    clientY: y,
+    dataTransfer,
+    bubbles: true,
+    cancelable: true,
+  });
+  const over = at(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  await act(() => void source.dispatchEvent(new DragEvent("dragstart", at(start.left + 5, 5))));
+  await act(() => void target.dispatchEvent(new view.DragEvent("dragover", over)));
+  await act(() => void source.dispatchEvent(new DragEvent("dragend", at(0, 0))));
+  await vi.waitFor(() => expect(windowOfMoved(chat(two))).toBe(other));
+  const { layouts } = useWorkspaceLayoutStore.getState();
+  await act(() => void target.dispatchEvent(new view.DragEvent("drop", over)));
+  expect(useWorkspaceLayoutStore.getState().layouts).toBe(layouts);
+  expect(popouts().map(({ key }) => key)).toEqual([other]);
+});
