@@ -214,10 +214,10 @@ The desktop app can store saved connections and tokens without the operating sys
 
 ### Turn orchestration is stricter about holds, stops and refusals
 
-The orchestrator records why a queue is held and what became of each command, refuses a late message written before a mode change or a Stop, keeps holds across rewinds and steers, releases them on every path that gives a turn up, and gives every refusal a reason. Background work holds only a message that restarts its session, and a lost background command leaves the roster of the task that awaited it. Antigravity, Claude and Codex adapters report their task and background-work state accordingly.
+The orchestrator records why a queue is held and what became of each command, refuses a late message written before a mode change or a Stop, keeps holds across rewinds and steers, releases them on every path that gives a turn up, and gives every refusal a reason. Background work holds only a message that restarts its session, and a lost background command leaves the roster of the task that awaited it. `/goal status` shows the goal instead of setting one. Antigravity, Claude and Codex adapters report their task and background-work state accordingly.
 
 - Paths: `apps/server/src/orchestration-v2/**`, `packages/provider-core/src/server/**`, `packages/provider-testing/src/**`
-- Refs: introduced in `8019c1b3cc`; main pull requests [#345](https://github.com/Mearman/MearCode/pull/345), [#382](https://github.com/Mearman/MearCode/pull/382), [#398](https://github.com/Mearman/MearCode/pull/398), [#439](https://github.com/Mearman/MearCode/pull/439), [#443](https://github.com/Mearman/MearCode/pull/443), [#488](https://github.com/Mearman/MearCode/pull/488)
+- Refs: introduced in `8019c1b3cc`; main pull requests [#345](https://github.com/Mearman/MearCode/pull/345), [#382](https://github.com/Mearman/MearCode/pull/382), [#398](https://github.com/Mearman/MearCode/pull/398), [#439](https://github.com/Mearman/MearCode/pull/439), [#443](https://github.com/Mearman/MearCode/pull/443), [#488](https://github.com/Mearman/MearCode/pull/488), [#631](https://github.com/Mearman/MearCode/pull/631)
 
 ### Settings survive an invalid entry
 
@@ -263,10 +263,10 @@ Claude Mythos and gateway model discovery, program badges and route variants on 
 
 ### Provider adapters fixed for reconnects and stops
 
-OpenCode, Cursor, Pi, Copilot, Muse, ACP and the other adapters settle a turn only on the server's own answer after a reconnect, confirm a stop before completing, keep how a subagent ended across retries and name the work a restarted server took.
+OpenCode, Cursor, Pi, Copilot, Muse, ACP and the other adapters settle a turn only on the server's own answer after a reconnect, confirm a stop before completing, keep how a subagent ended across retries and name the work a restarted server took. An Antigravity goal stays shown when its turn is interrupted without a restart, and ACP agents, which have no switch for a skill, are told which skills the user turned off.
 
 - Paths: `packages/provider-acp/**`, `packages/provider-acp-registry/**`, `packages/provider-copilot/**`, `packages/provider-cursor/**`, `packages/provider-fx/**`, `packages/provider-kiro/**`, `packages/provider-muse/**`, `packages/provider-opencode/**`, `packages/provider-pi/**`
-- Refs: introduced in `732d408778`; main pull requests [#345](https://github.com/Mearman/MearCode/pull/345), [#382](https://github.com/Mearman/MearCode/pull/382), [#439](https://github.com/Mearman/MearCode/pull/439), [#488](https://github.com/Mearman/MearCode/pull/488), [#577](https://github.com/Mearman/MearCode/pull/577)
+- Refs: introduced in `732d408778`; main pull requests [#345](https://github.com/Mearman/MearCode/pull/345), [#382](https://github.com/Mearman/MearCode/pull/382), [#439](https://github.com/Mearman/MearCode/pull/439), [#488](https://github.com/Mearman/MearCode/pull/488), [#577](https://github.com/Mearman/MearCode/pull/577), [#633](https://github.com/Mearman/MearCode/pull/633), [#634](https://github.com/Mearman/MearCode/pull/634)
 
 ### The server stays responsive while it starts and works
 
