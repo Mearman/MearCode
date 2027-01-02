@@ -134,7 +134,15 @@ function main(argv, env) {
   const ledgerText = readFileSync(path.join(git("rev-parse", "--show-toplevel").trim(), LEDGER), "utf8");
   // From the merge base to the working tree, so a change is checked before it is committed. In CI
   // the working tree is HEAD, and untracked files are not seen until they are added.
-  const mergeBase = git("merge-base", upstream, "HEAD").trim();
+  let mergeBase;
+  try {
+    mergeBase = git("merge-base", upstream, "HEAD").trim();
+  } catch (error) {
+    throw new Error(
+      `Cannot compare with ${upstream}. Fetch the upstream branch first (git fetch origin upstream) and pass origin/upstream.`,
+      { cause: error },
+    );
+  }
   const diffPaths = list("diff", "--name-only", "--no-renames", "-z", mergeBase);
   const isAncestorCommit = (commit) => {
     try {
@@ -167,6 +175,13 @@ function main(argv, env) {
   return 0;
 }
 
-if (require.main === module) process.exitCode = main(process.argv.slice(2), process.env);
+if (require.main === module) {
+  try {
+    process.exitCode = main(process.argv.slice(2), process.env);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}
 
 module.exports = { findProblems, findUndeclaredAdditions, globToRegExp, parseLedger, main };
