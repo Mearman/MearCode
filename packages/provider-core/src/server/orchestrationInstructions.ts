@@ -115,13 +115,21 @@ export interface T3AcpInstructionState {
   readonly hasDeviceTools: boolean;
   readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
+  /** Skills the user turned off for this thread. An ACP agent has no switch for them, so it is told. */
+  readonly disabledSkills?: ReadonlyArray<string> | undefined;
 }
+
+const t3AcpDisabledSkillsInstructions = (disabledSkills: ReadonlyArray<string>) =>
+  `## T3 Code disabled skills\n\nThe user turned these skills off for this thread: ${disabledSkills.map((name) => JSON.stringify(name)).join(", ")}. Do not run them, follow them or mention them as available, even when a prompt, a command or another skill names them.`;
 
 export function t3AcpInstructions(state: T3AcpInstructionState): string {
   return [
     state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
       : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
+    ...(state.disabledSkills === undefined || state.disabledSkills.length === 0
+      ? []
+      : [t3AcpDisabledSkillsInstructions(state.disabledSkills)]),
     ...(state.hasT3Mcp
       ? [
           ...(state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
@@ -161,7 +169,9 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
-    input.previousState.toolExposure === input.state.toolExposure
+    input.previousState.toolExposure === input.state.toolExposure &&
+    (input.previousState.disabledSkills ?? []).join("\n") ===
+      (input.state.disabledSkills ?? []).join("\n")
   ) {
     return input.prompt;
   }
