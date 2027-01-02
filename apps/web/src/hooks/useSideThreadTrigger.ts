@@ -63,8 +63,13 @@ export function useSideThreadTrigger() {
   const view = useOwnerWindow();
   return (open: (intent: SideThreadOpenIntent) => void, options?: { readonly panel?: boolean }) => {
     if (!canOpen) return {};
+    // Named one by one so the type keeps each handler optional where there are none.
+    const { onClick, onMouseDown, onAuxClick, onKeyDown } = sideThreadHandlers(open);
     return {
-      ...sideThreadHandlers(open),
+      onClick,
+      onMouseDown,
+      onAuxClick,
+      onKeyDown,
       onContextMenu: (event: MouseEvent) => {
         const api = readLocalApi();
         if (!api) return;

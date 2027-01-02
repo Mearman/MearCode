@@ -10,7 +10,7 @@ import {
 
 import { isMacPlatform } from "../lib/utils";
 
-export const activationPlatform = (): ActivationPlatform =>
+const activationPlatform = (): ActivationPlatform =>
   isMacPlatform(navigator.platform) ? "mac" : "other";
 
 type Options = Omit<ActivationContext, "platform">;

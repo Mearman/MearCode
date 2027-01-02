@@ -32,7 +32,9 @@ A project folder heading in the boring sidebar has the same shelves and steps as
 
 ## Open threads in new windows and select several
 
-- **New window** (web/desktop): `Cmd+click` (macOS) or `Ctrl+click` (Windows/Linux) a thread link or sidebar row, or press the same modifier with `Enter` on it. The desktop app opens a thread window, even with pop-out windows turned off; a browser opens a new tab.
+- **Background tab** (web/desktop): `Cmd+click` (macOS) or `Ctrl+click` (Windows/Linux) a thread link, chip or sidebar row, press the same modifier with `Enter`, or middle-click. You stay where you are.
+- **Split** (web/desktop): add `Shift` (`Cmd+Shift` or `Ctrl+Shift`) to open the thread beside the one you are in, or as a focused tab when there is no room.
+- **New window** (web/desktop): in the desktop app choose **Pop out into window** from the thread menu or `Shift+click` a thread link. In a browser, `Shift+click` a thread link.
 - **Select one at a time**: `Option+click` or `Alt+click` a row, or choose **Select** from its menu. While threads are selected, `Cmd/Ctrl+click` adds and removes rows too.
 - **Select a range**: `Shift+click`.
 
@@ -56,7 +58,7 @@ On mobile, choose **Split right**, **Split down** or **Open another chat** from 
 A pane can hold several threads as tabs, as an editor holds files. It shows one of them, and the others wait in its strip of tabs beside the shown thread's diff, files and terminals.
 
 - **Choosing a thread** in the sidebar opens it in the pane you are in, in place of a thread opened the same way. That one is a preview, shown in italics in the strip. A thread you keep stays, and the next one opens in a tab beside it, so tabs pile up only when you ask for them.
-- **Open in a new tab**: Middle-click a thread in the sidebar, choose **Open in new tab** from its menu, drop it in the middle of a pane, or choose **Open thread in new tab…** in the command palette. These keep the tab open.
+- **Open in a new tab**: Choose **Open in new tab** from its menu (which takes you there), middle-click it (which does not), drop it in the middle of a pane, or choose **Open thread in new tab…** in the command palette. These keep the tab open.
 - **Keep** a preview with a double-click on its tab, **Keep open** in its menu, or **Keep tab open** in the palette.
 - **Go between tabs**: Click one, or press `Ctrl+PageDown` and `Ctrl+PageUp` in the desktop app. The palette has **Show next chat tab** and **Show previous chat tab** everywhere.
 - **Move** a tab by dragging it along the strip, into another pane's strip or middle, or to a pane's edge for a pane of its own. **Move tab** in its menu (right-click, or `Shift+F10`) and the `tab.*` commands do the same while you are in that thread.
@@ -116,7 +118,7 @@ On web or desktop send `/side <question>` or `/btw <question>`, or select reply 
 
 ![The right panel, highlighted, open beside a thread. Its + button opens a new tab: Browser, Terminal, Files, Diff, Pull request, Linked items, Device, or Side chat](./images/right-panel.webp)
 
-Side chats and [subagents](./subagents.md) open beside the thread. Cmd/Ctrl-click to open in the main view. Change the default in **Settings → Chat**. For a separate desktop window enable **Settings → Labs → Thread pop-out windows** and choose **Pop out into window** from the thread menu.
+Side chats and [subagents](./subagents.md) open beside the thread. `Cmd/Ctrl`-click or middle-click one to open it as a background tab, or add `Shift` for a split. Change the default in **Settings → Chat**. For a separate desktop window enable **Settings → Labs → Thread pop-out windows** and choose **Pop out into window** from the thread menu.
 
 - A link to a side chat opens it in its parent’s panel when the parent is popped out, or as its own page otherwise. Choosing a thread above the one you are in from the title bar or **Lineage** opens its own view. The title bar shows the chain of parents, and right-clicking a name there opens that thread's menu.
 - Opening an already popped-out thread brings its window forward, including when it is minimised, and keeps the main window where it is. Turn off **Settings → Chat → Opening threads → Focus popped-out threads** to see the placeholder in the main window when selecting the thread there. If the window cannot come forward, use **Bring back here** on the placeholder.
