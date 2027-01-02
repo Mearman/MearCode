@@ -1,3 +1,4 @@
+import { isModPressed } from "./activation.ts";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import type { SideThreadOpenTarget } from "@t3tools/contracts/settings";
 
@@ -84,7 +85,7 @@ export function sideThreadOpenIntentOf(
   mac: boolean,
 ): Extract<SideThreadOpenIntent, "primary" | "alternate"> {
   if (event.button === 1) return "alternate";
-  return (mac ? event.metaKey : event.ctrlKey) ? "alternate" : "primary";
+  return isModPressed(event, mac ? "mac" : "other") ? "alternate" : "primary";
 }
 
 /** Where a side thread opens on mobile: the inspector pane where the layout has one. */

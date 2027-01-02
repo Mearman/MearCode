@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./activation": "./src/activation.ts",
     "./workspace-layout": "./src/workspaceLayout.ts",
     "./workspace-tabs": "./src/workspaceTabs.ts",
     "./open-chats": "./src/openChats.ts",
