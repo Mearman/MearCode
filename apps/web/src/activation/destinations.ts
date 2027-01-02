@@ -1,7 +1,4 @@
-import {
-  type Destination,
-  defineDestination,
-} from "@t3tools/client-runtime/activation";
+import { type Destination, defineDestination } from "@t3tools/client-runtime/activation";
 import {
   CHAT_COLUMN,
   chatPanes,
@@ -52,9 +49,7 @@ export function openThreadInBackgroundTab(threadRef: ScopedThreadRef): void {
 export function openThreadInSplit(threadRef: ScopedThreadRef): void {
   const focused = readFocusedPane();
   const next = focused && splitChatPane(focused.layout, focused.pane.id, "right", threadRef);
-  const room = document
-    .querySelector(`[data-split-id="${CHAT_COLUMN}"]`)
-    ?.getBoundingClientRect();
+  const room = document.querySelector(`[data-split-id="${CHAT_COLUMN}"]`)?.getBoundingClientRect();
   if (next && room && room.width > 0 && !chatPanesFit(next.layout, room)) {
     openChatInNewTab(threadRef);
     return;

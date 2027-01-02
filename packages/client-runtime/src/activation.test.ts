@@ -13,9 +13,7 @@ const FLAGS = [false, true];
 
 const modifierSets = FLAGS.flatMap((metaKey) =>
   FLAGS.flatMap((ctrlKey) =>
-    FLAGS.flatMap((shiftKey) =>
-      FLAGS.map((altKey) => ({ metaKey, ctrlKey, shiftKey, altKey })),
-    ),
+    FLAGS.flatMap((shiftKey) => FLAGS.map((altKey) => ({ metaKey, ctrlKey, shiftKey, altKey }))),
   ),
 );
 

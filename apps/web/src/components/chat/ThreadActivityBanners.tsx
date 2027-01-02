@@ -6,9 +6,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import {
-  type SideThreadOpenIntent,
-} from "@t3tools/client-runtime/side-thread";
+import { type SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
   compactBackgroundWorkLabels,
   presentPendingBackgroundWork,
@@ -89,9 +87,7 @@ export function childInputNowItem(
         <span className="whitespace-nowrap">
           <InlineButton
             tone="muted"
-            {...sideThreadHandlers((intent) =>
-              onOpenThread(child.id, child.environmentId, intent),
-            )}
+            {...sideThreadHandlers((intent) => onOpenThread(child.id, child.environmentId, intent))}
           >
             {child.title}
           </InlineButton>

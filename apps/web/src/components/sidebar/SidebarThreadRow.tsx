@@ -1261,8 +1261,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     if (modified) {
       event.stopPropagation();
       onThreadClick(event, threadRef);
-    }
-    else onThreadActivate(threadRef);
+    } else onThreadActivate(threadRef);
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
     if (

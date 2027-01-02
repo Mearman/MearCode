@@ -1,10 +1,7 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  resolveSideThreadOpenTarget,
-  sideThreadKindOf,
-} from "./sideThread.ts";
+import { resolveSideThreadOpenTarget, sideThreadKindOf } from "./sideThread.ts";
 
 const parentThreadId = ThreadId.make("parent");
 const lineage = (
