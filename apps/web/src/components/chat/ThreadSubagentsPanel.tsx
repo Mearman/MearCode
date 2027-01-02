@@ -1,3 +1,6 @@
+import type { Destination } from "@t3tools/client-runtime/activation";
+import { activationHandlers } from "~/activation/activation";
+import { threadDestination } from "~/activation/destinations";
 import { useAtomValue } from "@effect/atom-react";
 import { textDirection } from "~/textDirection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -173,8 +176,11 @@ function RowActionButton(props: {
   readonly tooltip?: ReactNode;
   readonly disabled?: boolean;
   readonly onClick: () => void;
+  /** Set on a button that opens something, which a held modifier opens elsewhere. */
+  readonly destination?: Destination;
   readonly children: ReactNode;
 }) {
+  const handlers = props.destination && activationHandlers(props.destination);
   return (
     <SharedTooltipTrigger
       render={
@@ -186,8 +192,11 @@ function RowActionButton(props: {
           disabled={props.disabled}
           onClick={(event) => {
             event.stopPropagation();
-            props.onClick();
+            if (handlers) handlers.onClick(event);
+            else props.onClick();
           }}
+          onMouseDown={handlers?.onMouseDown}
+          onAuxClick={handlers?.onAuxClick}
           className="relative"
         >
           {props.children}
@@ -806,6 +815,10 @@ function SubagentRowItem(props: {
                 <RowActionButton
                   label={gt`Open in main view`}
                   onClick={() => ctx.openInMain(childThreadId)}
+                  destination={threadDestination(
+                    scopeThreadRef(ctx.threadRef.environmentId, childThreadId),
+                    { open: () => ctx.openInMain(childThreadId) },
+                  )}
                 >
                   <ArrowUpRightIcon aria-hidden className="size-3.5" />
                 </RowActionButton>

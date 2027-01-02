@@ -1,3 +1,4 @@
+import { threadLinkHandlers } from "~/activation/destinations";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import type { ResponseContextRecord } from "@t3tools/contracts/composerContext";
@@ -45,10 +46,13 @@ function useCitationSourceLinkProps(citation: AssistantCitation) {
   const parentThreadId = useSideChatParentId(
     scopeThreadRef(citation.environmentId, citation.threadId),
   );
+  const handlers = threadLinkHandlers(scopeThreadRef(citation.environmentId, citation.threadId));
   return {
     ...assistantCitationRoute(citation, parentThreadId),
+    ...handlers,
     "data-markdown-copy": serializeAssistantCitation(citation),
     onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
+      handlers.onClick(event);
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
         return;
       }

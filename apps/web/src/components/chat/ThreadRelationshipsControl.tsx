@@ -1,3 +1,5 @@
+import { threadDestination } from "~/activation/destinations";
+import { activationHandlers } from "~/activation/activation";
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
@@ -864,6 +866,13 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     });
   };
 
+  const threadRowHandlers = (threadId: ThreadId) =>
+    activationHandlers(
+      threadDestination(scopeThreadRef(props.environmentId, threadId), {
+        open: () => openThread(threadId),
+      }),
+    );
+
   // A subagent or side chat of this thread opens beside it or in its place, as the click asks.
   const openSideThreadRow = (threadId: ThreadId, intent: SideThreadOpenIntent) => {
     openSideThread({
@@ -1029,7 +1038,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     const openProps =
       isSideChat || (isSubagent && !isParent)
         ? trigger((intent) => openSideThreadRow(threadId, intent))
-        : { onClick: () => openThread(threadId) };
+        : threadRowHandlers(threadId);
     const RelationshipPopup = agent ? ThreadHoverCardPopup : TooltipPopup;
     const relationshipTooltip = agent ? (
       <LineageSubagentTooltip
@@ -1148,7 +1157,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                     variant="ghost"
                     part="primary"
                     aria-label={`${threadTitle} ${threadRelationshipStatusLabel(rowStatus, m)}`}
-                    onClick={() => openThread(threadId)}
+                    {...threadRowHandlers(threadId)}
                   />
                 }
               >
