@@ -310,6 +310,7 @@ import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
 import { useActiveCopyReferenceReader } from "../hooks/useActiveCopyReferenceTarget";
+import { onWindowMenuAction } from "../browser/windowMenuAction";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { getTerminalFocusOwner } from "../lib/terminalFocus";
 import { draftModelSelectionApplies, threadHasStarted } from "../lib/chatThreadActions";
@@ -3620,12 +3621,11 @@ export default function ChatView(props: ChatViewProps) {
     },
   });
 
-  // A focused desktop browser page forwards these chords as menu actions. The page is in the
-  // main window, so they are the main chat's.
+  // A focused desktop browser page forwards these chords as menu actions, for the chat in its window.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to desktop bridge menu actions that toggle or close the right panel
   useEffect(() => {
-    if (embedded || backgroundThread || poppedOut) return;
-    return window.desktopBridge?.onMenuAction((action) => {
+    if (embedded || backgroundThread) return;
+    return onWindowMenuAction(view, (action) => {
       if (action === "terminal.toggle") toggleTerminalVisibilityStable();
       else if (action === "rightPanel.toggle") toggleRightPanelStable();
       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
@@ -3638,7 +3638,7 @@ export default function ChatView(props: ChatViewProps) {
   }, [
     embedded,
     backgroundThread,
-    poppedOut,
+    view,
     toggleTerminalVisibilityStable,
     toggleRightPanelStable,
     toggleRightPanelMaximizedStable,

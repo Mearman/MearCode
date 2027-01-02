@@ -22,6 +22,7 @@ import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../keybind
 import { isEditableFocused } from "../lib/editableFocus";
 import { isElementOfAnyWindow, useOwnerWindow } from "../lib/ownerWindow";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
+import { onWindowMenuAction } from "../browser/windowMenuAction";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
@@ -441,17 +442,14 @@ export function ReopenClosedViewShortcut({
       if (!event.repeat) enqueueReopen();
     };
     view.addEventListener("keydown", onKeyDown, true);
-    const unsubscribe =
-      popoutKey === undefined
-        ? window.desktopBridge?.onMenuAction((action) => {
-            if (action === "view.reopenClosed" && !isCommandPaletteOpen()) enqueueReopen();
-          })
-        : undefined;
+    const unsubscribe = onWindowMenuAction(view, (action) => {
+      if (action === "view.reopenClosed" && !isCommandPaletteOpen()) enqueueReopen();
+    });
     return () => {
       view.removeEventListener("keydown", onKeyDown, true);
-      unsubscribe?.();
+      unsubscribe();
     };
-  }, [keybindings, popoutKey, previewOpen, rightPanelOpen, terminalOpen, view]);
+  }, [keybindings, previewOpen, rightPanelOpen, terminalOpen, view]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers forwarded shortcut chords with the desktop preview bridge and clears them on cleanup
   useEffect(() => {

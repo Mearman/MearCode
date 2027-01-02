@@ -71,6 +71,7 @@ import {
   recordThreadVisit,
   setRecentThreadSwitcherOpen,
 } from "./recentThreadVisitsStore";
+import { WindowOverlay } from "../ui/window-overlay";
 
 const SHOW_DELAY_MS = 200;
 const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
@@ -320,63 +321,65 @@ function RecentThreadList(props: {
   );
 
   return (
-    <div
-      className="fixed inset-0 z-[130] [-webkit-app-region:no-drag]"
-      onPointerDown={(event) => {
-        event.preventDefault();
-        props.dispatch({ type: "cancel" });
-      }}
-    >
-      {/* Pressing on the list keeps focus where it was. */}
-      <CommandOverlayPopup
+    <WindowOverlay>
+      <div
+        className="fixed inset-0 z-[130] [-webkit-app-region:no-drag]"
         onPointerDown={(event) => {
           event.preventDefault();
-          event.stopPropagation();
+          props.dispatch({ type: "cancel" });
         }}
       >
-        <div className="flex min-h-0 flex-col p-2">
-          <CommandListHeading id={headingId}>
-            <T>Recent threads</T>
-          </CommandListHeading>
-          <div
-            role="listbox"
-            aria-labelledby={headingId}
-            className="min-h-0 overflow-y-auto overscroll-contain"
-          >
-            {open.order.map((key, index) => (
-              <RecentThreadRow
-                key={key}
-                threadKey={key}
-                index={index}
-                view={props.view}
-                projectLookups={projectLookups}
-                environmentLabelById={environmentLabelById}
-                environmentMachineById={environmentMachineById}
-                providerEntriesByEnvironment={providerEntriesByEnvironment}
-                liveRegion={props.liveRegion}
-                dispatch={props.dispatch}
-              />
-            ))}
+        {/* Pressing on the list keeps focus where it was. */}
+        <CommandOverlayPopup
+          onPointerDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          <div className="flex min-h-0 flex-col p-2">
+            <CommandListHeading id={headingId}>
+              <T>Recent threads</T>
+            </CommandListHeading>
+            <div
+              role="listbox"
+              aria-labelledby={headingId}
+              className="min-h-0 overflow-y-auto overscroll-contain"
+            >
+              {open.order.map((key, index) => (
+                <RecentThreadRow
+                  key={key}
+                  threadKey={key}
+                  index={index}
+                  view={props.view}
+                  projectLookups={projectLookups}
+                  environmentLabelById={environmentLabelById}
+                  environmentMachineById={environmentMachineById}
+                  providerEntriesByEnvironment={providerEntriesByEnvironment}
+                  liveRegion={props.liveRegion}
+                  dispatch={props.dispatch}
+                />
+              ))}
+            </div>
           </div>
-        </div>
-        <CommandFooter>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-            <KbdGroup>
-              <Kbd>{isMacPlatform(navigator.platform) ? "⌃" : "Ctrl"}</Kbd>
-              <span>
-                <T>Release to open</T>
-              </span>
-            </KbdGroup>
-            <KbdGroup>
-              <Kbd>Esc</Kbd>
-              <span>
-                <T>Cancel</T>
-              </span>
-            </KbdGroup>
-          </div>
-        </CommandFooter>
-      </CommandOverlayPopup>
-    </div>
+          <CommandFooter>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+              <KbdGroup>
+                <Kbd>{isMacPlatform(navigator.platform) ? "⌃" : "Ctrl"}</Kbd>
+                <span>
+                  <T>Release to open</T>
+                </span>
+              </KbdGroup>
+              <KbdGroup>
+                <Kbd>Esc</Kbd>
+                <span>
+                  <T>Cancel</T>
+                </span>
+              </KbdGroup>
+            </div>
+          </CommandFooter>
+        </CommandOverlayPopup>
+      </div>
+    </WindowOverlay>
   );
 }
 

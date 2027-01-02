@@ -13,6 +13,8 @@ import { _electron, type ElectronApplication, type Page } from "playwright-core"
 const FIXTURE_DB = NodePath.join(import.meta.dirname, "fixtures/desktop-launch/statev2.sqlite");
 const THREAD_TITLE = "Release launch check";
 const STEP_TIMEOUT_MS = 60_000;
+/** For what a person waits on with a hand on the mouse: a page that returns from behind a menu. */
+const PROMPT_TIMEOUT_MS = 1_500;
 const PAGE = `<!doctype html>
 <title>Movable page</title>
 <style>body { margin: 0; height: 3000px; background: #f00; font: 16px sans-serif }</style>
@@ -182,14 +184,19 @@ async function expectKeyboard(
   origin: string,
   windowId: number,
   holder: string,
+  timeoutMs?: number,
 ) {
   let last: unknown;
   try {
-    return await until(`the keyboard to be in the ${holder}`, async () => {
-      const keyboard = await readKeyboard(app, origin, windowId);
-      last = keyboard;
-      return keyboard.holder === holder ? keyboard : null;
-    });
+    return await until(
+      `the keyboard to be in the ${holder}`,
+      async () => {
+        const keyboard = await readKeyboard(app, origin, windowId);
+        last = keyboard;
+        return keyboard.holder === holder ? keyboard : null;
+      },
+      timeoutMs,
+    );
   } catch (error) {
     throw new Error(`No keyboard in the ${holder}: ${NodeUtil.inspect(last)}`, { cause: error });
   }
@@ -222,7 +229,12 @@ const press = (
   );
 
 /** The view lies over the slot that the window's page keeps for it. */
-async function expectOverSlot(app: ElectronApplication, origin: string, view: Page) {
+async function expectOverSlot(
+  app: ElectronApplication,
+  origin: string,
+  view: Page,
+  timeoutMs?: number,
+) {
   const read = async () => {
     const box = await view.locator("[data-browser-surface-slot]").first().boundingBox();
     const zoom = await app.evaluate(
@@ -239,16 +251,20 @@ async function expectOverSlot(app: ElectronApplication, origin: string, view: Pa
     };
   };
   try {
-    await until("the page to lie over its slot", async () => {
-      const { bounds, slot } = await read();
-      if (!bounds || !slot || slot.width < 50) return false;
-      return (
-        Math.abs(bounds.x - slot.x) <= 2 &&
-        Math.abs(bounds.y - slot.y) <= 2 &&
-        Math.abs(bounds.width - slot.width) <= 2 &&
-        Math.abs(bounds.height - slot.height) <= 2
-      );
-    });
+    await until(
+      "the page to lie over its slot",
+      async () => {
+        const { bounds, slot } = await read();
+        if (!bounds || !slot || slot.width < 50) return false;
+        return (
+          Math.abs(bounds.x - slot.x) <= 2 &&
+          Math.abs(bounds.y - slot.y) <= 2 &&
+          Math.abs(bounds.width - slot.width) <= 2 &&
+          Math.abs(bounds.height - slot.height) <= 2
+        );
+      },
+      timeoutMs,
+    );
   } catch (error) {
     const floating = await view.evaluate(() =>
       [...document.body.querySelectorAll('[data-slot$="-popup"], [data-slot$="-backdrop"]')].map(
@@ -309,13 +325,14 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     await view.locator("[data-browser-surface-slot] img").waitFor();
     await screenshot(app, `${where}-menu`);
     await view.keyboard.press("Escape");
-    await expectOverSlot(app, origin, view);
+    await expectOverSlot(app, origin, view, PROMPT_TIMEOUT_MS);
   });
 
   await check(`${where}: find counts matches and keeps its bar over the page`, async () => {
     const windowId = await bringForward(app, origin);
     await button("Preview menu").click();
     await view.getByRole("menuitem", { name: "Find on page" }).click();
+    await expectKeyboard(app, origin, windowId, "controls", PROMPT_TIMEOUT_MS);
     const stage = await until("the find bar", async () => {
       for (const page of app.windows()) {
         if ((await page.getByRole("searchbox", { name: "Find in page" }).count()) > 0) return page;
@@ -324,7 +341,6 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     });
     const field = stage.getByRole("searchbox", { name: "Find in page" });
     await expectOverSlot(app, origin, view);
-    await expectKeyboard(app, origin, windowId, "controls");
     await field.fill("needle");
     await stage.getByText("1/2").waitFor({ timeout: 10_000 });
     await screenshot(app, `${where}-find`);
@@ -420,7 +436,27 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
   });
 
   await check(`${where}: a screenshot is saved, and its toast shows over the page`, async () => {
-    await button("Capture screenshot").click();
+    // The page had the keyboard when the other window came forward, and has it again after.
+    const windowId = await bringForward(app, origin);
+    await app.evaluate(
+      async ({ webContents, BrowserWindow }, { pageOrigin, id }) => {
+        webContents
+          .getAllWebContents()
+          .find(
+            (contents) =>
+              contents.getType() === "webview" && contents.getURL().startsWith(pageOrigin),
+          )
+          ?.hostWebContents?.focus();
+        const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+        await settle();
+        for (const other of BrowserWindow.getAllWindows()) if (other.id !== id) other.focus();
+        await settle();
+        BrowserWindow.fromId(id)?.focus();
+        await settle();
+      },
+      { pageOrigin: origin, id: windowId },
+    );
+    await button("Capture screenshot").dispatchEvent("click");
     const toast = await until("the toast", async () => {
       for (const page of app.windows()) {
         const found = page.locator('[data-slot="toast-close"]');
@@ -433,8 +469,35 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     await sleep(700);
     await screenshot(app, `${where}-toast`);
     if (toast.page === view) throw new Error("The toast is drawn under the page.");
+    const toastWindow = await app.evaluate(async ({ webContents, BrowserWindow }) => {
+      for (const contents of webContents.getAllWebContents()) {
+        if (contents.getType() === "webview") continue;
+        const shown = (await contents.executeJavaScript(
+          `document.querySelector('[data-slot="toast-close"]') !== null`,
+        )) as boolean;
+        if (shown) return BrowserWindow.fromWebContents(contents)?.id;
+      }
+      return undefined;
+    });
+    expectEqual(toastWindow, windowId, "the window with the toast");
     await toast.close.dispatchEvent("click");
     await toast.close.waitFor({ state: "detached" });
+  });
+
+  await check(`${where}: a page's own full screen stays in its slot`, async () => {
+    await inPage(
+      app,
+      origin,
+      `document.body.requestFullscreen().then(() => document.fullscreenElement !== null)`,
+    );
+    await sleep(700);
+    const full = await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().some((window) => window.isFullScreen()),
+    );
+    const inside = await inPage(app, origin, "document.fullscreenElement !== null");
+    expectEqual({ full, inside }, { full: false, inside: true }, "what is full screen");
+    await expectOverSlot(app, origin, view);
+    await inPage(app, origin, "document.exitFullscreen().then(() => null)");
   });
 
   await check(`${where}: a recording is made of the page`, async () => {
@@ -443,11 +506,32 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     await sleep(1_500);
     await button("Stop recording").click();
     await button("Capture screenshot").waitFor({ timeout: 30_000 });
-    const recordings = NodeFS.readdirSync(t3Home, { recursive: true, encoding: "utf8" })
+    const [newest] = NodeFS.readdirSync(t3Home, { recursive: true, encoding: "utf8" })
       .filter((name) => /\.(?:webm|mp4)$/u.test(name))
-      .map((name) => NodeFS.statSync(NodePath.join(t3Home, name)).size);
-    if (!recordings.some((size) => size > 10_000)) {
-      throw new Error(`No recording was saved: ${NodeUtil.inspect(recordings)}`);
+      .map((name) => NodePath.join(t3Home, name))
+      .toSorted((left, right) => NodeFS.statSync(right).mtimeMs - NodeFS.statSync(left).mtimeMs);
+    if (newest === undefined) throw new Error("No recording was saved.");
+    const type = newest.endsWith(".mp4") ? "video/mp4" : "video/webm";
+    const source = `data:${type};base64,${NodeFS.readFileSync(newest).toString("base64")}`;
+    // The corner of the test page changes colour all the time, so the recording of it has to.
+    const colours = await inPage(
+      app,
+      origin,
+      `(async () => {
+        const video = Object.assign(document.createElement("video"), { muted: true, src: ${JSON.stringify(source)} });
+        await video.play();
+        const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+        const seen = new Set();
+        for (let sample = 0; sample < 10; sample++) {
+          await new Promise((resolve) => setTimeout(resolve, 80));
+          canvas.drawImage(video, video.videoWidth - 40, video.videoHeight - 20, 1, 1, 0, 0, 1, 1);
+          seen.add(canvas.getImageData(0, 0, 1, 1).data.join());
+        }
+        return seen.size;
+      })()`,
+    );
+    if (typeof colours !== "number" || colours < 3) {
+      throw new Error(`The recording shows ${String(colours)} different frames.`);
     }
   });
 
@@ -540,6 +624,34 @@ try {
     `document.getElementById("name").value = "typed"; scrollTo(0, 400); history.pushState({}, "", "?second"); null`,
   );
   const before = await until("the page's state", () => readTab(launched, origin));
+  await useTab(launched, origin, window, "main");
+
+  await check("the floating player shows the page over the chat, with its controls", async () => {
+    await window.getByRole("button", { name: "Float preview over chat" }).click();
+    await window.locator("[data-preview-mini-player]").waitFor();
+    await expectOverSlot(launched, origin, window);
+    await sleep(500);
+    await screenshot(launched, "player");
+    const controls = await until("the player's controls in the page's view", async () => {
+      for (const page of launched.windows()) {
+        if (page === window) continue;
+        const close = page.getByRole("button", { name: "Close floating preview" });
+        if ((await close.count()) > 0) return page;
+      }
+      return null;
+    });
+    await controls
+      .getByRole("button", { name: "Open preview in right panel" })
+      .dispatchEvent("click");
+    await window.locator("[data-preview-mini-player]").waitFor({ state: "detached" });
+    await expectOverSlot(launched, origin, window);
+  });
+
+  await window
+    .getByRole("button", { name: "Capture screenshot" })
+    .first()
+    .click({ modifiers: ["Shift"] });
+  await window.getByRole("button", { name: "Stop recording" }).first().waitFor({ timeout: 20_000 });
   const known = new Set(launched.windows());
   await check("the thread moves to a window of its own with its page alive", async () => {
     await inPage(launched, origin, "scrollTo(0, 400)");
@@ -635,14 +747,31 @@ try {
     }, origin);
     expectEqual(made, "public-key", "the passkey");
   });
+  await check("a page whose process ends loads again in its slot", async () => {
+    await launched.evaluate(
+      ({ webContents }, id) => webContents.fromId(id)?.forcefullyCrashRenderer(),
+      before.id,
+    );
+    const again = await until(
+      "the page to load again",
+      async () => {
+        const tab = await readTab(launched, origin);
+        return tab && tab.page.marker !== before.page.marker ? tab : null;
+      },
+      30_000,
+    );
+    expectEqual(again.page.url, "?first", "the address of the page");
+    await expectOverSlot(launched, origin, window);
+  });
   await check("the page ends with the app page that drew its view", async () => {
+    const last = await until("the page", () => readTab(launched, origin));
     await window.reload();
     await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
     await until("the old page to end", () =>
       launched.evaluate(
         ({ webContents }, id) =>
           !webContents.getAllWebContents().some((contents) => contents.id === id),
-        before.id,
+        last.id,
       ),
     );
   });

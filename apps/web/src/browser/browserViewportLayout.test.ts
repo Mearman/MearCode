@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   resizeBrowserViewportFromRail,
-  resolveHiddenBrowserViewportFitScale,
+  resolveHiddenBrowserViewportSize,
   resolveResponsiveBrowserViewportSize,
 } from "./browserViewportLayout";
 
@@ -38,15 +38,17 @@ describe("resolveBrowserViewportLayout", () => {
     ).toEqual({ width: 460, height: 409 });
   });
 
-  it.each([
-    { hidden: { width: 1440, height: 900 }, window: { width: 1840, height: 1016 }, scale: 1 },
-    { hidden: { width: 3440, height: 1440 }, window: { width: 1720, height: 1016 }, scale: 0.5 },
-  ])(
-    "fits a $hidden.width x $hidden.height hidden guest in a $window.width x $window.height window",
-    ({ hidden, window, scale }) => {
-      expect(resolveHiddenBrowserViewportFitScale(hidden, window)).toBe(scale);
-    },
-  );
+  it("draws a hidden page at its own size, up to the largest one a page can have", () => {
+    const hiddenSize = (zoomFactor: number) =>
+      resolveHiddenBrowserViewportSize({
+        setting: { _tag: "freeform", width: 3440, height: 1440 },
+        zoomFactor,
+        content: null,
+        lastRect: null,
+      });
+    expect(hiddenSize(1)).toEqual({ width: 3440, height: 1440 });
+    expect(hiddenSize(3)).toEqual({ width: 3840, height: 3840 });
+  });
 
   it.each([
     ["dimension", { width: 1920, height: 1080 }, { width: 3840, height: 2086 }],

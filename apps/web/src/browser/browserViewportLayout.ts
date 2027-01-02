@@ -80,28 +80,18 @@ export function resolveHiddenBrowserViewportSize(input: {
     readonly scale: number;
   } | null;
   readonly lastRect: { readonly width: number; readonly height: number } | null;
-  readonly windowSize: { readonly width: number; readonly height: number };
 }): { readonly width: number; readonly height: number } {
-  const { content, lastRect, setting, windowSize, zoomFactor } = input;
+  const { content, lastRect, setting, zoomFactor } = input;
   if (setting._tag !== "fill") {
-    // Chromium paints a guest only near the window, so a capture of a larger one loses its far edge.
+    // Zoom can make a page far larger than any device; the layout scales what does not fit.
     return {
-      width: Math.min(windowSize.width, setting.width * zoomFactor),
-      height: Math.min(windowSize.height, setting.height * zoomFactor),
+      width: Math.min(PREVIEW_VIEWPORT_MAX_DIMENSION, setting.width * zoomFactor),
+      height: Math.min(PREVIEW_VIEWPORT_MAX_DIMENSION, setting.height * zoomFactor),
     };
   }
   if (content)
     return { width: content.width / content.scale, height: content.height / content.scale };
   return { width: lastRect?.width ?? 1280, height: lastRect?.height ?? 800 };
-}
-
-export function resolveHiddenBrowserViewportFitScale(
-  hiddenSize: { readonly width: number; readonly height: number },
-  windowSize: { readonly width: number; readonly height: number },
-): number {
-  // A minimized window can report a zero viewport; scale(0) would stop the guest compositing.
-  if (windowSize.width <= 0 || windowSize.height <= 0) return 1;
-  return Math.min(1, windowSize.width / hiddenSize.width, windowSize.height / hiddenSize.height);
 }
 
 export function resolveBrowserDeviceViewportArea(container: {

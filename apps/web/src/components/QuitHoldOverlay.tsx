@@ -2,6 +2,7 @@ import { useGT } from "gt-react";
 import { useSyncExternalStore } from "react";
 
 import { isMacPlatform } from "../lib/utils";
+import { WindowOverlay } from "./ui/window-overlay";
 
 const HOLD_HINT_LINGER_MS = 1200;
 
@@ -60,13 +61,15 @@ export function QuitHoldOverlay() {
       ? gt`Hold ${{ shortcut }} or press twice to quit`
       : gt`Press ${{ shortcut }} again to quit`;
   return (
-    <div
-      role="status"
-      className="pointer-events-none fixed inset-x-0 top-[22%] z-[150] flex justify-center"
-    >
-      <div className="rounded-full bg-foreground/95 px-8 py-4 text-2xl font-bold text-background shadow-xl">
-        {message}
+    <WindowOverlay>
+      <div
+        role="status"
+        className="pointer-events-none fixed inset-x-0 top-[22%] z-[150] flex justify-center"
+      >
+        <div className="rounded-full bg-foreground/95 px-8 py-4 text-2xl font-bold text-background shadow-xl">
+          {message}
+        </div>
       </div>
-    </div>
+    </WindowOverlay>
   );
 }

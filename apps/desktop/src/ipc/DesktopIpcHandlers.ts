@@ -71,6 +71,11 @@ import {
   revealWindow,
   allowThreadPopout,
   revealThreadPopout,
+  allowStage,
+  placeStage,
+  enterStage,
+  leaveStage,
+  captureStage,
   pickFolder,
   toLocalBackendPath,
   pickProjectFavicon,
@@ -203,6 +208,11 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(revealWindow);
   yield* ipc.handle(allowThreadPopout);
   yield* ipc.handle(revealThreadPopout);
+  yield* ipc.handle(allowStage);
+  yield* ipc.handle(placeStage);
+  yield* ipc.handle(enterStage);
+  yield* ipc.handle(leaveStage);
+  yield* ipc.handle(captureStage);
   yield* ipc.handle(syncHtmlFullscreen);
   yield* ipc.handle(probeRemoteEditors);
   yield* ipc.handle(getUpdateState);
