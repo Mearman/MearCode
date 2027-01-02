@@ -60,6 +60,7 @@ import {
 } from "./themeInspector";
 import { mSource, T, useGT, useMessages, plural, part } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 function getThemeEditorColorFamily(role: ThemeColorRole): ThemeEditorColorFamily | null {
   return THEME_EDITOR_COLOR_FAMILY_BY_ROLE.get(role) ?? null;
@@ -848,7 +849,7 @@ export function ThemeEditorPanel({
             onChange={(event) => setRoleQuery(event.currentTarget.value)}
             onKeyDown={(event) => {
               if (event.key !== "Escape" || !roleQuery) return;
-              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              if (isModifiedActivation(event)) return;
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
               event.stopPropagation();

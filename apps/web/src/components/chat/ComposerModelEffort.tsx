@@ -37,6 +37,7 @@ import {
   useTraitsSelection,
 } from "./TraitsPicker";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
 type BooleanDescriptor = Extract<ProviderOptionDescriptor, { type: "boolean" }>;
@@ -741,7 +742,7 @@ function PermissionsMenu(props: {
           }
         }}
         onKeyDown={(event) => {
-          const modified = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+          const modified = isModifiedActivation(event);
           if (event.key !== "Tab" || modified) return;
           // Tab past the last footer item hits the popover's guard and focuses its trigger.
           event.preventDefault();

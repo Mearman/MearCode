@@ -35,6 +35,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../state/server
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { reviewEnvironment } from "../state/review";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export function usePullRequestPreviewTarget(
   environmentId: EnvironmentId | null,
@@ -83,7 +84,7 @@ function shouldOpenPullRequestExternally(
     Partial<Pick<MouseEvent<HTMLElement>, "button" | "shiftKey" | "altKey">>,
 ): boolean {
   if (asksForSplit(event)) return false;
-  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1;
+  return isModifiedActivation(event) || event.button === 1;
 }
 
 export function useOpenChangeRequestLink(
@@ -279,7 +280,7 @@ export function useOpenChangeRequestLink(
             return;
           }
           return openLink(targetUrl, {
-            event: { metaKey: event.metaKey, ctrlKey: event.ctrlKey, button: event.button },
+            event,
             threadRef: resolvedThreadRef,
           });
         })

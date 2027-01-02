@@ -24,6 +24,7 @@ import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { ThemeSearchSection } from "./ThemeSearchSection";
 import { type M, useMessages, msg, T, useGT } from "gt-react";
+import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 
 /** Highlighting rebuilds markup per keystroke; fall back to plain text for oversized pastes. */
 const MAX_HIGHLIGHTED_JSON_LENGTH = 20_000;
@@ -474,7 +475,14 @@ function ThemeImportBody({
           </Button>
         );
         const editorSection = () => (
-          <div className="space-y-2">
+          <div
+            className="space-y-2"
+            onKeyDown={(event) => {
+              if (!isCommentSubmitShortcut(event) || !json.trim() || isReading) return;
+              event.preventDefault();
+              if (!event.repeat) handleSubmit();
+            }}
+          >
             <div className="flex items-baseline justify-between gap-3">
               <label className="text-sm font-medium" htmlFor="theme-json-editor">
                 <T>Theme JSON</T>

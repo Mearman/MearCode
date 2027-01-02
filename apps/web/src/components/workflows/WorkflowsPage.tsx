@@ -41,6 +41,7 @@ import {
   toggleWorkflowPaneTab,
   type WorkflowPaneState,
 } from "./workflowPane.logic";
+import { heldNavigationIntent, navigateWithIntent } from "../../activation/modifiedNavigation";
 
 const COPY_PATH = "copy-path";
 const COPY_FILE = "copy-file";
@@ -121,13 +122,16 @@ export function WorkflowsPage() {
   const runDetailFrom = useRef<number | null>(null);
   const openRunDetail = (runId: string) => {
     runDetailFrom.current = router.state.location.state.__TSR_index;
+    const intent = heldNavigationIntent();
     // The entry under it names this run first: a pick in the list does not reach the address,
     // and Back would otherwise land on whatever run the address named before.
     void navigate({
       to: "/workflows",
       search: { ...env, ...scopeView, run: runId },
       replace: true,
-    }).then(() => go({ ...env, ...scopeView, run: runId, detail: "run" }));
+    }).then(() =>
+      navigateWithIntent(intent, () => go({ ...env, ...scopeView, run: runId, detail: "run" })),
+    );
   };
   const closeRunDetail = () => {
     const from = runDetailFrom.current;

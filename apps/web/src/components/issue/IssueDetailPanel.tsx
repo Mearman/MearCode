@@ -92,6 +92,7 @@ import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { IssueGlyph, issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 function IssueReactionBar({
   reactions,
@@ -446,8 +447,7 @@ function IssueEventText({
         onFocus={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
         onClick={(click) => {
           click.preventDefault();
-          const modified = click.metaKey || click.ctrlKey || click.shiftKey || click.altKey;
-          if (!modified && onOpen(source)) return;
+          if (!isModifiedActivation(click) && onOpen(source)) return;
           void openLink(source.url, { event: click }).catch(console.error);
         }}
       >

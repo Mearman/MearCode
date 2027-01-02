@@ -26,7 +26,7 @@ import {
   saveWindowLayout,
   useWorkspaceLayoutStore,
 } from "../workspaceLayoutStore";
-import { answerOnce } from "./modifiedNavigation";
+import { answerOnce, heldNavigationIntent } from "./modifiedNavigation";
 
 /** The main window's chats and the pane the user is in, or undefined before it has any. */
 function readFocusedPane() {
@@ -129,6 +129,33 @@ export function surfaceDestination(threadRef: ScopedThreadRef, open: () => void)
     background: () => openSurfaceInBackground(threadRef, open),
     beside: () => openSurfaceInSplit(threadRef, open),
   });
+}
+
+/**
+ * Makes a panel open that happens during a click holding a modifier, and that no handler answered,
+ * go where the modifier asks: every button and row that adds a file, page, terminal or browser tab.
+ */
+export function answerModifiedPanelOpens(): void {
+  const asHeld =
+    <Args extends [ScopedThreadRef, ...unknown[]]>(open: (...args: Args) => void) =>
+    (...args: Args): void => {
+      const intent = heldNavigationIntent();
+      if (intent === undefined) return open(...args);
+      surfaceDestination(args[0], () => open(...args))(intent);
+    };
+  useRightPanelStore.setState((panels) => ({
+    open: asHeld(panels.open),
+    openAttachment: asHeld(panels.openAttachment),
+    openBrowser: asHeld(panels.openBrowser),
+    openDevice: asHeld(panels.openDevice),
+    openFile: asHeld(panels.openFile),
+    openIssue: asHeld(panels.openIssue),
+    openLinkedThread: asHeld(panels.openLinkedThread),
+    openPullRequest: asHeld(panels.openPullRequest),
+    openTerminal: asHeld(panels.openTerminal),
+    openThread: asHeld(panels.openThread),
+    openWorkflowRun: asHeld(panels.openWorkflowRun),
+  }));
 }
 
 /** An unsent draft, which `open` shows. A tab or a split holds it as it does a thread. */

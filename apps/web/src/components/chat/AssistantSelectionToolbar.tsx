@@ -36,6 +36,7 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { AssistantSelectionMenu } from "./AssistantSelectionMenu";
 import { usePortalContainer } from "../ui/portal-container";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export function AssistantSelectionToolbar({
   viewport,
@@ -102,10 +103,7 @@ export function AssistantSelectionToolbar({
       backgroundThread ||
       toolbar.contains(event.target as Node) ||
       event.key !== "Tab" ||
-      event.shiftKey ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey
+      isModifiedActivation(event)
     ) {
       return;
     }

@@ -188,6 +188,7 @@ import {
   setProjectFileQueryData,
   useProjectFileQuery,
 } from "./projectFilesQueryState";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const NO_FILE_REVISION_ATOM = Atom.make(null);
 
@@ -2017,7 +2018,7 @@ function FilePreviewPanelContent({
     metaKey: boolean;
     shiftKey: boolean;
   }) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (isModifiedActivation(event)) return;
     const row = event.nativeEvent
       .composedPath()
       .find(

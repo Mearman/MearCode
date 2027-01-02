@@ -7,6 +7,7 @@ import { ensureClientSettingsHydrated, getClientSettings } from "~/hooks/useSett
 import { readEnvironmentScope } from "~/state/session";
 import { isPreviewAvailableFor } from "./previewRuntime";
 import { isWebUrl } from "@t3tools/shared/url";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export { isWebUrl };
 
@@ -27,14 +28,7 @@ export function resolveLinkTarget(input: ResolveLinkTargetInput): BrowserLinkTar
   const canShow = input.canOpenInApp && isWebUrl(input.url);
   // A split is in the app whatever a plain click of the link does.
   if (asksForSplit(input.event)) return canShow ? "app" : "system";
-  if (
-    input.event.metaKey ||
-    input.event.ctrlKey ||
-    input.event.shiftKey ||
-    input.event.altKey ||
-    input.event.button === 1
-  )
-    return "system";
+  if (isModifiedActivation(input.event) || input.event.button === 1) return "system";
   if (input.preference !== "app") return "system";
   return canShow ? "app" : "system";
 }

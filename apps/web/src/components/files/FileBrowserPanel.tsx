@@ -65,6 +65,7 @@ import { isMacPlatform } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { type PreviewAction, subscribePreviewAction } from "../preview/previewActionBus";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { claimClick } from "../../activation/modifiedNavigation";
 
 interface FileBrowserPanelProps {
   environmentId: EnvironmentId;
@@ -854,13 +855,12 @@ export default function FileBrowserPanel({
             if (event.key === "Enter" && isModifiedActivation(event)) openElsewhere(event);
           }}
           onClickCapture={(event) => {
+            // A modified click selects rows; whatever the selection shows is not asked elsewhere.
+            if (isModifiedActivation(event)) claimClick(event.nativeEvent);
             if (
               event.defaultPrevented ||
               event.button !== 0 ||
-              event.ctrlKey ||
-              event.metaKey ||
-              event.shiftKey ||
-              event.altKey ||
+              isModifiedActivation(event) ||
               dragMention.isDragInProgress()
             ) {
               return;

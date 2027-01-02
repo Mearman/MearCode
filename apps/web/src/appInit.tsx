@@ -70,7 +70,11 @@ import {
 } from "./lib/windowControlsOverlay";
 import { isLocalEnvironmentDisabled } from "./localEnvironment";
 import { startProviderAuthDelivery } from "./providerAuthDelivery";
-import { openDraftDestination, threadDestination } from "./activation/destinations";
+import {
+  answerModifiedPanelOpens,
+  openDraftDestination,
+  threadDestination,
+} from "./activation/destinations";
 import { installModifiedNavigation } from "./activation/modifiedNavigation";
 import { getRouter, type AppRouter } from "./router";
 import { isThreadPoppedOut, useThreadPopoutStore } from "./threadPopoutStore";
@@ -314,6 +318,7 @@ export function startAppServices(): AppRouter {
   const router = getRouter(
     skipEmbeddedPages(isElectron ? createHashHistory() : createBrowserHistory()),
   );
+  answerModifiedPanelOpens();
   installModifiedNavigation(router, {
     document,
     location: () => new URL(window.location.href),

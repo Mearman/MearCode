@@ -19,6 +19,7 @@ import {
   ComboboxStatus,
 } from "./ui/combobox";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export function BranchPicker({
   items,
@@ -120,7 +121,7 @@ export function BranchPicker({
           onKeyDown={(event) => {
             if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229)
               return;
-            if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+            if (isModifiedActivation(event)) return;
             const highlightedValue = highlightedValueRef.current;
             if (highlightedValue === null || !filteredItems.includes(highlightedValue)) return;
             (

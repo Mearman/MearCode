@@ -27,6 +27,7 @@ import {
   type DiffFileTreeEntry,
 } from "./diffFileTree.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export type { DiffFileTreeEntry } from "./diffFileTree.logic";
 
@@ -315,10 +316,7 @@ export function DiffFileTree({
           if (
             event.defaultPrevented ||
             event.button !== 0 ||
-            event.ctrlKey ||
-            event.metaKey ||
-            event.shiftKey ||
-            event.altKey
+            isModifiedActivation(event)
           ) {
             return;
           }

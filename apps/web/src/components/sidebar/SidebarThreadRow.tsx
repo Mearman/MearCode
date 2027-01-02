@@ -1267,10 +1267,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     if (
       !readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) ||
       isRenaming ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
+      isModifiedActivation(event)
     ) {
       return;
     }

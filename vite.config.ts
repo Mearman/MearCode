@@ -5,7 +5,6 @@ import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 import packageConfig from "./vite.package.config.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
-import legacyActivationAllowlist from "./oxlint-plugin-t3code/legacy-activation-allowlist.json" with { type: "json" };
 
 // Directories whose tests belong to a package's own test config. desktop also
 // owns the kde-snap-shot tests through its `include`.
@@ -574,7 +573,8 @@ export default defineConfig({
         rules: { "t3code/no-mock-soup-in-tests": "error" },
       },
       {
-        // Where something opens is the activation resolver's call. The legacy list only shrinks.
+        // Where something opens is the activation resolver's call. Files with modifier reads or
+        // openers of their own are listed in oxlint-plugin-t3code/activation-exemptions.json.
         files: ["apps/web/src/**", "apps/mobile/src/**", "apps/mobile-nitro/src/**"],
         excludeFiles: [
           // The destinations themselves.
@@ -586,7 +586,6 @@ export default defineConfig({
           "apps/web/src/components/settings/CaptureShortcutConfig.tsx",
           "**/*.{test,spec,story,testkit}.{ts,tsx}",
           "**/{test,testkit}/**",
-          ...legacyActivationAllowlist,
         ],
         rules: { "t3code/no-activation-bypass": "error" },
       },

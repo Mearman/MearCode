@@ -24,6 +24,7 @@ import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { ZoomableImageNaturalSize } from "./ZoomableImage";
 import { isPressMove } from "~/lib/pressPointer";
 import { textDirection } from "~/textDirection";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const TOOL_SHORTCUTS = { d: "draw", e: "erase", a: "arrow", t: "text" } as const;
 type AnnotationTool = (typeof TOOL_SHORTCUTS)[keyof typeof TOOL_SHORTCUTS];
@@ -401,7 +402,7 @@ export function ImageAnnotationOverlay({
       undo();
       return;
     }
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (isModifiedActivation(event)) return;
     // Enter on a focused button presses that button instead.
     if (event.key === "Enter" && targetTag !== "BUTTON") {
       event.preventDefault();

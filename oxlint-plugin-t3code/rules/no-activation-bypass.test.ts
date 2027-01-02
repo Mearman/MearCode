@@ -4,11 +4,12 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import legacyAllowlist from "../legacy-activation-allowlist.json" with { type: "json" };
+import exemptions from "../activation-exemptions.json" with { type: "json" };
 import { createOxlintRuleHarness } from "../test/utils.ts";
 
-const TRIGGERS =
-  /\.(?:metaKey|ctrlKey)\b|\b(?:openChatBeside|openChatInNewTab|openExternal|openLinkedThreadRead|openSideThread|openThreadInNewWindow|popOutThread)\(|window\.open\(|\b(?:navigate|push)\(\s*"Thread"|destination\(/iu;
+const MODIFIER_READ = /\.(?:metaKey|ctrlKey)\b/u;
+const OPENER_CALL =
+  /\b(?:openChatBeside|openChatInNewTab|openExternal|openThreadInNewWindow|popOutThread)\(|window\.open\(/u;
 
 const rule = createOxlintRuleHarness("t3code/no-activation-bypass", {
   filename: "apps/web/src/components/Row.tsx",
@@ -54,19 +55,31 @@ describe("t3code/no-activation-bypass on mobile", () => {
   );
 });
 
-describe("the legacy activation allowlist", () => {
-  it.effect("names only files that still have something to migrate", () =>
+const exemptRule = createOxlintRuleHarness("t3code/no-activation-bypass", {
+  filename: `apps/web/src/components/Sidebar.tsx`,
+});
+
+describe("t3code/no-activation-bypass in a listed file", () => {
+  // Sidebar's menu actions call openers; its modifier reads are still held to the resolver.
+  exemptRule.valid("excuses what the file is listed for", `openChatInNewTab(ref);`);
+  exemptRule.invalid("and nothing else", `const mod = event.metaKey;`);
+});
+
+describe("the activation exemptions", () => {
+  it.effect("name only files that still need them", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* path.fromFileUrl(new URL("../../", import.meta.url));
-      const stale = yield* Effect.filter(legacyAllowlist, (file) =>
-        fs.readFileString(path.join(root, file)).pipe(
-          Effect.map((source) => !TRIGGERS.test(source)),
-          Effect.orElseSucceed(() => true),
-        ),
-      );
-      assert.deepStrictEqual(stale, []);
+      const staleIn = (files: ReadonlyArray<string>, trigger: RegExp) =>
+        Effect.filter(files, (file) =>
+          fs.readFileString(path.join(root, file)).pipe(
+            Effect.map((source) => !trigger.test(source)),
+            Effect.orElseSucceed(() => true),
+          ),
+        );
+      assert.deepStrictEqual(yield* staleIn(exemptions.ownModifiers, MODIFIER_READ), []);
+      assert.deepStrictEqual(yield* staleIn(exemptions.ownOpeners, OPENER_CALL), []);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

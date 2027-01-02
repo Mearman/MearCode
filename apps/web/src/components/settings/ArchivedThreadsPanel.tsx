@@ -43,6 +43,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { observeIntersection } from "~/lib/observeIntersection";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { textDirection } from "~/textDirection";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const ARCHIVE_ACTIONS = [
   {
@@ -443,7 +444,7 @@ export function ArchivedThreadsPanel() {
             <InputGroup
               onKeyDown={(event) => {
                 if (event.key !== "Escape" || event.defaultPrevented) return;
-                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                if (isModifiedActivation(event)) return;
                 const composing = event.nativeEvent.isComposing || event.keyCode === 229;
                 if (composing) {
                   event.stopPropagation();

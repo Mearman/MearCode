@@ -12,6 +12,7 @@ import {
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 function describeUnavailableInstance(
   entry: ProviderInstanceEntry,
@@ -186,7 +187,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
       aria-label={m(msg("Providers"))}
       orientation="vertical"
       onKeyDown={(event) => {
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (isModifiedActivation(event)) return;
         if (event.key === "ArrowRight") {
           event.preventDefault();
           props.onFocusSearch();

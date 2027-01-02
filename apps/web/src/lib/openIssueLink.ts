@@ -12,6 +12,7 @@ import { ISSUES_PANEL_REF, PULL_REQUESTS_PANEL_REF, useRightPanelStore } from ".
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects } from "../state/entities";
 import { environmentServerConfigsAtom } from "../state/server";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 /**
  * Opens an issue link beside the thread, and says whether it did. Anything else — a host no
@@ -37,7 +38,7 @@ export function useOpenIssueLink(
   return (event, targetUrl, targetEnvironmentId, trackers) => {
     // Shift and Alt keep their browser meaning (new window, download), as on commit links.
     const split = asksForSplit(event);
-    if (!split && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return false;
+    if (!split && (isModifiedActivation(event))) return false;
     const resolvedPanelRef = panelRef ?? threadRef;
     // A list page's panel ref is a placeholder, not an environment; the link names its own.
     const environmentId = threadRef?.environmentId ?? targetEnvironmentId;

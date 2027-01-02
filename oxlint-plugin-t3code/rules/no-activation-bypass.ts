@@ -1,17 +1,19 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
+import exemptions from "../activation-exemptions.json" with { type: "json" };
 import { getPropertyName, unwrapExpression } from "../utils.ts";
 
 const RESOLVER = "@t3tools/client-runtime/activation";
 
-/** Functions that show a thread, draft, file or page, whatever the gesture asked for. */
+/**
+ * Functions that show a thread or page whatever the gesture asked for. Openers that take the intent
+ * as an argument are not here: their type already requires it.
+ */
 const OPENERS = new Set([
   "openChatBeside",
   "openChatInNewTab",
   "openExternal",
-  "openLinkedThreadRead",
-  "openSideThread",
   "openThreadInNewWindow",
   "popOutThread",
 ]);
@@ -47,6 +49,12 @@ const inEventHandler = (node: ESTree.Node): boolean => {
   return false;
 };
 
+/** Whether a file is one `exemptions` lists, by its path from the repository root. */
+const isListed = (filename: string, files: ReadonlyArray<string>): boolean => {
+  const path = filename.replaceAll("\\", "/");
+  return files.some((file) => path === file || path.endsWith(`/${file}`));
+};
+
 /** Inside the openers a destination is declared with, which run only as the resolver asked. */
 const inDestination = (node: ESTree.Node): boolean => {
   for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
@@ -74,10 +82,13 @@ export default defineRule({
         message: `${what}. Ask \`${RESOLVER}\` where to open and give a destination the intent (apps/web/src/activation).`,
       });
     const isMobile = MOBILE_APP.test(context.filename);
+    // Each list excuses one thing only, so a file on one is still held to the other.
+    const ownsModifiers = isListed(context.filename, exemptions.ownModifiers);
+    const ownsOpeners = isListed(context.filename, exemptions.ownOpeners);
     return {
       MemberExpression(node) {
         const property = Option.getOrUndefined(getPropertyName(node.property));
-        if (property === "metaKey" || property === "ctrlKey") {
+        if (!ownsModifiers && (property === "metaKey" || property === "ctrlKey")) {
           report(
             node,
             `Reading \`.${property}\` decides what a gesture means outside the resolver`,
@@ -94,7 +105,7 @@ export default defineRule({
           callee.value.type === "MemberExpression" &&
           callee.value.object.type === "Identifier" &&
           callee.value.object.name === "window";
-        if ((OPENERS.has(name) || isWindowOpen) && !inDestination(node)) {
+        if (!ownsOpeners && (OPENERS.has(name) || isWindowOpen) && !inDestination(node)) {
           report(node, `\`${isWindowOpen ? "window.open" : name}\` opens without an intent`);
           return;
         }

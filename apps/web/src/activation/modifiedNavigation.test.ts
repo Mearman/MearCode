@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { installModifiedNavigation } from "./modifiedNavigation";
+import { claimClick, installModifiedNavigation } from "./modifiedNavigation";
 
 /** The platform modifier of whichever machine runs the test. */
 const mod = /mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
@@ -8,7 +8,7 @@ const mod = /mac/i.test(navigator.platform) ? { metaKey: true } : { ctrlKey: tru
 function setup(browser: boolean) {
   const push = vi.fn();
   const history = {
-    location: { pathname: "/env/current" },
+    location: { pathname: "/env/current", search: "" },
     createHref: (path: string) => (browser ? path : `#${path}`),
     push: push as (path: string) => void,
   };
@@ -34,7 +34,7 @@ function setup(browser: boolean) {
     },
   );
   /** Runs `handler` while a click with `modifiers` is being dispatched. */
-  const click = (modifiers: object, handler: () => void) => {
+  const click = (modifiers: object, handler: (event: Event) => void) => {
     const event = Object.assign(new Event("click", { cancelable: true }), {
       button: 0,
       metaKey: false,
@@ -69,6 +69,20 @@ describe("installModifiedNavigation", () => {
     desktop.click(mod, () => desktop.history.push("/settings"));
     expect(desktop.push).toHaveBeenCalledExactlyOnceWith("/settings");
     expect(desktop.openTab).not.toHaveBeenCalled();
+  });
+
+  it("takes picking another run on a page as opening it, and not a claimed click", () => {
+    const { history, push, openTab, click } = setup(true);
+    history.location = { pathname: "/settings", search: "?run=a" };
+    click(mod, () => history.push("/settings?run=b"));
+    expect(openTab).toHaveBeenCalledExactlyOnceWith("/settings?run=b");
+
+    click(mod, () => history.push("/settings?run=a&view=queue"));
+    click(mod, (event) => {
+      claimClick(event);
+      history.push("/env/other");
+    });
+    expect(push).toHaveBeenCalledTimes(1);
   });
 
   it("leaves plain clicks, later navigations and changes within a page alone", () => {

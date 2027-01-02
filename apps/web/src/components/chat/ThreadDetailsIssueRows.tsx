@@ -32,6 +32,7 @@ import {
 import { ThreadDetailsControl, ThreadDetailsMoreButton } from "./ThreadDetailsControl";
 import { preloadIssueDetailPanel } from "./rightPanelSurfacePreload";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 function LinkedIssueRow({
   link,
@@ -67,7 +68,7 @@ function LinkedIssueRow({
     onFocus: preloadIssueDetailPanel,
     onClick: (event: MouseEvent<HTMLElement>) => {
       event.stopPropagation();
-      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (isModifiedActivation(event)) return;
       if (!offersIssues) return;
       event.preventDefault();
       useRightPanelStore.getState().openIssue(threadRef, link);

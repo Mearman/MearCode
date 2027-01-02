@@ -47,6 +47,7 @@ import {
   type Vp,
 } from "./stage";
 import { WRAPPED_CSS } from "./styles";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const lookOf = (id: SlideId): SlideLook => (id === "finale" ? ENDING : LOOKS[id]);
 
@@ -182,7 +183,7 @@ export function WrappedStory({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (isModifiedActivation(event)) return;
       // The command palette and other dialogs open over the story and keep their own keys.
       if (isKeyForDialog(event)) return;
       if (event.key === "Escape") {

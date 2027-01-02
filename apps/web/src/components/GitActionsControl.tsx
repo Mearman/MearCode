@@ -143,6 +143,7 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { ChangeBreakdownGrid } from "./pullRequest/ChangeBreakdownGrid";
 import { useOpenLink } from "~/browser/useOpenLink";
+import { isCommentSubmitShortcut } from "./diffs/commentSubmitShortcut";
 
 /** The folder a Git actions control acts on: a thread's own folder or a tracked repository. */
 export interface GitActionsTarget {
@@ -2164,6 +2165,13 @@ function CheckoutGitActionsControl({
               <Textarea
                 value={dialogCommitMessage}
                 onChange={(event) => setDialogCommitMessage(event.target.value)}
+                onKeyDown={(event) => {
+                  if (!isCommentSubmitShortcut(event) || !canWriteSourceControl || noneSelected) {
+                    return;
+                  }
+                  event.preventDefault();
+                  if (!event.repeat) void runDialogAction(false);
+                }}
                 placeholder={gt`Leave empty to auto-generate`}
                 size="sm"
               />

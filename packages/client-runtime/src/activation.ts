@@ -43,8 +43,13 @@ export const isModPressed = (
 ): boolean => (platform === "mac" ? modifiers.metaKey : modifiers.ctrlKey);
 
 /** Whether any modifier is held, for callers that leave a modified event to the platform. */
-export const isModifiedActivation = (modifiers: ActivationModifiers): boolean =>
-  modifiers.metaKey || modifiers.ctrlKey || modifiers.shiftKey || modifiers.altKey;
+export const isModifiedActivation = (
+  modifiers: Pick<ActivationModifiers, "metaKey" | "ctrlKey"> & {
+    readonly shiftKey?: boolean | undefined;
+    readonly altKey?: boolean | undefined;
+  },
+): boolean =>
+  modifiers.metaKey || modifiers.ctrlKey || modifiers.shiftKey === true || modifiers.altKey === true;
 
 export function resolveActivation(
   input: ActivationInput,

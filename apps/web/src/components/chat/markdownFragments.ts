@@ -1,5 +1,6 @@
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { githubHeadingSlug } from "@t3tools/shared/markdownStreamBlocks";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const SANITIZED_FRAGMENT_PREFIX = "user-content-";
 
@@ -58,10 +59,7 @@ export function handleMarkdownFragmentClick(
   if (
     event.defaultPrevented ||
     event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.shiftKey ||
-    event.altKey
+    isModifiedActivation(event)
   ) {
     return;
   }

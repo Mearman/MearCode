@@ -1,7 +1,7 @@
 import { AgentOutputs } from "./AgentOutputs";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isScopedSelectAllEvent } from "../lib/selectAll";
-import { type OpenIntent, openIntentOf } from "@t3tools/client-runtime/activation";
+import { type OpenIntent, openIntentOf, isModifiedActivation } from "@t3tools/client-runtime/activation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
@@ -1961,7 +1961,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }
     if (event.key === "Escape") {
       const hasQuery = threadSearchQuery.length > 0;
-      const isModified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
+      const isModified = isModifiedActivation(event);
       // After a held Escape clears the field, its repeats must not close the sheet or page behind it.
       if (showThreadList && !hasQuery && (isModified || !event.repeat)) return;
       event.stopPropagation();
@@ -2101,10 +2101,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         keyEvent.key !== "F2" ||
         keyEvent.defaultPrevented ||
         keyEvent.isComposing ||
-        keyEvent.metaKey ||
-        keyEvent.ctrlKey ||
-        keyEvent.altKey ||
-        keyEvent.shiftKey ||
+        isModifiedActivation(keyEvent) ||
         !thread
       ) {
         return;
