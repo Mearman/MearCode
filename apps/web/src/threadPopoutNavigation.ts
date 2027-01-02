@@ -9,6 +9,7 @@ import { assistantCitationFromLocation, sideChatParentId } from "./lib/assistant
 import { randomUUID } from "./lib/utils";
 import { readThreadShell } from "./state/entities";
 import {
+  popoutThreads,
   revealThreadPopout,
   showThreadPopoutCitation,
   useThreadPopoutStore,
@@ -25,7 +26,8 @@ function threadToReveal(location: ParsedLocation): ScopedThreadRef | undefined {
   if (!getClientSettings().focusPoppedOutThreads) return undefined;
   return useThreadPopoutStore
     .getState()
-    .popouts.find(({ threadRef }) => matchesThread(location.pathname, threadRef))?.threadRef;
+    .popouts.flatMap((popout) => popoutThreads(popout))
+    .find((threadRef) => matchesThread(location.pathname, threadRef));
 }
 
 function forwardThreadLink(

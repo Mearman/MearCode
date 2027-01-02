@@ -9,6 +9,7 @@ import {
   keepChatTabOf,
   moveChat,
   provideChatRouter,
+  readFocusedChat,
   readHasChats,
   toggleChatMaximized,
 } from "../chatPanes";
@@ -21,25 +22,31 @@ const splitChat = (edge: PaneEdge) => {
   return true;
 };
 
+/** What the keyboard does with the chats of a window, by default the main one. */
+const WINDOW_COMMANDS = {
+  "pane.close": (windowId?: string) => closeChat(undefined, windowId),
+  "pane.toggleMaximized": (windowId?: string) => toggleChatMaximized(undefined, windowId),
+  "pane.focusNext": (windowId?: string) => goToNextChat(1, windowId),
+  "pane.focusPrevious": (windowId?: string) => goToNextChat(-1, windowId),
+  "pane.moveLeft": (windowId?: string) => moveChat("left", undefined, windowId),
+  "pane.moveRight": (windowId?: string) => moveChat("right", undefined, windowId),
+  "pane.moveUp": (windowId?: string) => moveChat("top", undefined, windowId),
+  "pane.moveDown": (windowId?: string) => moveChat("bottom", undefined, windowId),
+  "pane.nextTab": (windowId?: string) => goToNextChatTab(1, windowId),
+  "pane.previousTab": (windowId?: string) => goToNextChatTab(-1, windowId),
+  "tab.keepOpen": (windowId?: string) => keepChatTabOf(readFocusedChat(windowId)),
+} satisfies Partial<Record<KeybindingCommand, (windowId?: string) => boolean>>;
+
+// These pick a thread in the command palette, which is the main window's.
 const COMMANDS = {
+  ...WINDOW_COMMANDS,
   "pane.splitRight": () => splitChat("right"),
   "pane.splitDown": () => splitChat("bottom"),
-  "pane.close": () => closeChat(),
-  "pane.toggleMaximized": () => toggleChatMaximized(),
-  "pane.focusNext": () => goToNextChat(1),
-  "pane.focusPrevious": () => goToNextChat(-1),
-  "pane.moveLeft": () => moveChat("left"),
-  "pane.moveRight": () => moveChat("right"),
-  "pane.moveUp": () => moveChat("top"),
-  "pane.moveDown": () => moveChat("bottom"),
   "pane.openTab": () => {
     openCommandPalette({ open: "beside", edge: "tab" });
     return true;
   },
-  "pane.nextTab": () => goToNextChatTab(1),
-  "pane.previousTab": () => goToNextChatTab(-1),
-  "tab.keepOpen": () => keepChatTabOf(),
-} satisfies Partial<Record<KeybindingCommand, () => boolean>>;
+} satisfies Partial<Record<KeybindingCommand, (windowId?: string) => boolean>>;
 
 /** Commands that go on while their keys are held. */
 const REPEATS: ReadonlySet<string> = new Set([
@@ -52,6 +59,27 @@ const REPEATS: ReadonlySet<string> = new Set([
 /** The commands a focused desktop browser page hands on, since it gets their keys itself. */
 export const CHAT_PANE_COMMANDS = Object.keys(COMMANDS) as ReadonlyArray<keyof typeof COMMANDS>;
 
+function handlersOf(
+  commands: Readonly<Record<string, (windowId?: string) => boolean>>,
+  windowId?: string,
+): CommandHandlers {
+  return Object.fromEntries(
+    Object.entries(commands).map(([command, run]) => [
+      command,
+      (event: KeyboardEvent) => {
+        if (event.repeat && !REPEATS.has(command)) return;
+        if (!run(windowId)) return false;
+        event.preventDefault();
+        event.stopPropagation();
+      },
+    ]),
+  );
+}
+
+/** The commands for the chats of an extra window. */
+export const chatPaneHandlers = (windowId: string): CommandHandlers =>
+  handlersOf(WINDOW_COMMANDS, windowId);
+
 /** What the keyboard does with the chats of the main window, while it shows them. */
 export function installChatPaneCommands(router: AnyRouter): () => void {
   provideChatRouter(router);
@@ -59,17 +87,8 @@ export function installChatPaneCommands(router: AnyRouter): () => void {
     readHasChats() &&
     !router.state.matches.some((match) => isAppModalPage(match.pathname)) &&
     !isCommandPaletteOpen();
-  const handlers: CommandHandlers = {};
-  for (const command of CHAT_PANE_COMMANDS) {
-    handlers[command] = (event) => {
-      if (event.repeat && !REPEATS.has(command)) return;
-      if (!COMMANDS[command]()) return false;
-      event.preventDefault();
-      event.stopPropagation();
-    };
-  }
   const stops = [
-    registerCommands(handlers, { when: isLive }),
+    registerCommands(handlersOf(COMMANDS), { when: isLive }),
     ...CHAT_PANE_COMMANDS.map((command) =>
       registerMenuAction(command, () => {
         if (isLive()) COMMANDS[command]();

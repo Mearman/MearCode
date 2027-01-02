@@ -1,3 +1,4 @@
+import { listExtraWindow } from "../../test/extraWindow";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { beforeEach, expect, it } from "vite-plus/test";
@@ -95,8 +96,7 @@ it("uncovers the drawer in a pop-out and keeps its side chat tab", () => {
   panels.openThread(threadRef, ThreadId.make("side-chat"));
   panels.setMaximized(threadRef, true);
   const stored = panelState();
-  const popout = { key: scopedThreadKey(threadRef), threadRef, window: {} } as ThreadPopout;
-  useThreadPopoutStore.setState({ popouts: [popout] });
+  using _window = listExtraWindow(threadRef);
 
   revealThreadTerminal(threadRef, "drawer-terminal", { sheetLayout: true });
 

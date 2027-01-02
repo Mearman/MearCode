@@ -9,7 +9,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react";
 import { MessageSquareIcon, XIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import { use, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 
 import {
   closeChatTabOf,
@@ -30,7 +30,7 @@ import { useUiStateStore } from "~/uiStateStore";
 import { resolveThreadLastVisitedAt, resolveThreadStatusPill } from "../Sidebar.logic";
 import { dropChatTab, endTabDrag, moveChatTabDrag } from "./tabDrag";
 import { chatTabMoveMenu, runChatTabMove, type TabMoveAction } from "./tabMoves";
-import { ShownLayoutContext } from "./workspaceWindowContext";
+import { useDrawnWindow } from "./workspaceWindowContext";
 
 /** How far a press moves before it drags the tab instead of clicking it. */
 const DRAG_THRESHOLD = 4;
@@ -46,7 +46,7 @@ export function ChatTabs({
   /** The pane shows the chat, not one of its other tabs. */
   readonly showsChat: boolean;
 }) {
-  const layout = use(ShownLayoutContext);
+  const layout = useDrawnWindow()?.layout;
   const panes = layout === undefined ? [] : chatPanes(layout);
   const pane = panes.find(({ id }) => id === paneId);
   if (pane === undefined) return null;

@@ -1,6 +1,8 @@
 import type { WorkspaceLayout } from "@t3tools/client-runtime/workspace-layout";
 import { createContext, use } from "react";
 
+import type { AppRouter } from "~/router";
+
 import type { WorkspaceElements } from "./workspaceElements";
 
 export interface WorkspaceWindowValue {
@@ -29,6 +31,24 @@ export interface WorkspaceChatValue {
   readonly atRightCorner: boolean;
   /** The panel is open beside the chats. */
   readonly besidePanel: boolean;
+  /** The chat itself is not on screen. Only the tabs of it that are in windows without it are drawn. */
+  readonly tabsOnly: boolean;
+}
+
+/** One of the app's windows, as its panes are on screen. */
+export interface DrawnWindow {
+  readonly windowId: string;
+  readonly view: Window;
+  /** Where its popups mount. Undefined for the body of the page's own window. */
+  readonly popups: HTMLElement | undefined;
+  /** How what it shows goes to other places. Null for the page's own router. */
+  readonly router: AppRouter | null;
+  readonly elements: WorkspaceElements;
+  readonly root: HTMLElement | null;
+  /** Its panes on screen, which a small window has fewer of than its layout. */
+  readonly layout: WorkspaceLayout;
+  /** The one pane on screen of several, and how that came about. */
+  readonly solo: { readonly paneId: string; readonly by: "maximized" | "narrow" } | undefined;
 }
 
 // Apart from WorkspaceWindow, whose library only a chat needs, so the app's first chunk can read it.
@@ -43,12 +63,14 @@ export const useIsUnfocusedChat = () => use(WorkspaceWindowContext)?.chat.focuse
 /** The window of what the Workspace draws between chats, which belongs to none of them. */
 export const WorkspaceIdContext = createContext<string | null>(null);
 
-/** The window's panes as they are on screen. Only what draws tabs reads it, since it changes often. */
-export const ShownLayoutContext = createContext<WorkspaceLayout | undefined>(undefined);
+const NO_WINDOWS: Readonly<Record<string, DrawnWindow>> = {};
 
-/** The panes along the window's top, and at its corners, where the window draws controls of its own. */
-export const PaneCornersContext = createContext<{
-  readonly left: string | undefined;
-  readonly right: string | undefined;
-  readonly top: ReadonlyArray<string>;
-}>({ left: undefined, right: undefined, top: [] });
+/** The windows by their ids. Only what draws tabs reads it, since it changes often. */
+export const DrawnWindowsContext = createContext(NO_WINDOWS);
+
+/** The window this is drawn in, as its panes are on screen. */
+export function useDrawnWindow(): DrawnWindow | undefined {
+  const windows = use(DrawnWindowsContext);
+  const windowId = use(WorkspaceWindowContext)?.windowId;
+  return windowId === undefined ? undefined : windows[windowId];
+}

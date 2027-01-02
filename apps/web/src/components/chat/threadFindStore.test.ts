@@ -1,3 +1,4 @@
+import { listExtraWindow } from "../../../test/extraWindow";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { messageMatcher } from "@t3tools/shared/paletteSearch";
@@ -101,8 +102,7 @@ describe("thread find store", () => {
     setup();
     const popoutWindow = {} as Window;
     const popoutKey = "env-1:thread-2";
-    const popout = { key: popoutKey, threadRef: otherRef, window: popoutWindow } as ThreadPopout;
-    useThreadPopoutStore.setState({ popouts: [popout] });
+    using _window = listExtraWindow(otherRef, { window: popoutWindow });
     openThreadFindOnQuery(threadKey, { query: "main" });
     setThreadFindSelection(popoutKey, "selected");
     expect(threadFindStoreOf(popoutWindow).getState().threadKey).toBeNull();
@@ -123,7 +123,6 @@ describe("thread find store", () => {
     retainThreadFindForRoute({ modalPage: false, threadRef: null });
     expect(useThreadFindStore.getState().threadKey).toBeNull();
     expect(threadFindStoreOf(popoutWindow).getState().query).toBe("popout");
-    useThreadPopoutStore.setState({ popouts: [] });
   });
 });
 

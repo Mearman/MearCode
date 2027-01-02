@@ -1,3 +1,4 @@
+import { listExtraWindow } from "../test/extraWindow";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -25,21 +26,10 @@ beforeEach(() => {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   reveal.mockReset().mockResolvedValue(true);
   vi.stubGlobal("window", { desktopBridge: { revealThreadPopout: reveal } });
-  useThreadPopoutStore.setState({
-    popouts: [
-      {
-        key: scopedThreadKey(threadRef),
-        name: "detached-window",
-        threadRef,
-        // Route tests only read the window’s closed flag, without mounting its portal.
-        window: { closed: false } as Window,
-        chat: {} as HTMLElement,
-        popups: {} as HTMLElement,
-        ChatView: () => null,
-        LinkedThread: () => createElement(Fragment),
-        stopMirroringStyles: () => {},
-      } satisfies ThreadPopout,
-    ],
+  listExtraWindow(threadRef, {
+    name: "detached-window",
+    // Route tests only read the window’s closed flag, without mounting its portal.
+    window: { closed: false } as Window,
   });
 });
 

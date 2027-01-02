@@ -124,6 +124,23 @@ function useMobileSidebarSheetMounted() {
   return context !== null && context.isMobile && context.mobileSheetMounted;
 }
 
+/** Hides the sidebar from what draws in another window than the one that has it, without mounting it again. */
+function SidebarScope({
+  inLayout,
+  children,
+}: {
+  readonly inLayout: boolean;
+  readonly children: React.ReactNode;
+}) {
+  const sidebar = React.use(SidebarContext);
+  const mobile = React.use(SidebarMobileContext);
+  return (
+    <SidebarContext value={inLayout ? sidebar : null}>
+      <SidebarMobileContext value={inLayout ? mobile : null}>{children}</SidebarMobileContext>
+    </SidebarContext>
+  );
+}
+
 /** Closes the mobile sidebar sheet when `open` turns true, so it cannot hide what just opened. */
 function useCloseMobileSidebarOnOpen(open: boolean) {
   const setOpenMobile = React.use(SidebarMobileContext)?.setOpenMobile;
@@ -1068,6 +1085,7 @@ export {
   SidebarMenuSubItem,
   SidebarProvider,
   SidebarRail,
+  SidebarScope,
   SidebarTrigger,
   useCloseMobileSidebarOnOpen,
   useMobileSidebarSheetMounted,

@@ -3,6 +3,7 @@ import {
   isChatPaneId,
   isHomePaneId,
   WORKSPACE_PANES,
+  workspaceTabsets,
 } from "@t3tools/client-runtime/workspace-layout";
 import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -26,13 +27,10 @@ import { drawerPlace } from "../PersistentThreadTerminals";
 import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { TabsPlace, WorkspaceTab, WorkspaceTabPane } from "../workspace/WorkspaceWindow";
+import { paneCorners } from "../workspace/ChatPane";
+import { TabsPlace, tabsPlace, WorkspaceTab, WorkspaceTabPane } from "../workspace/WorkspaceWindow";
 import { ChatTabs } from "../workspace/ChatTabs";
-import {
-  PaneCornersContext,
-  ShownLayoutContext,
-  useWorkspaceWindow,
-} from "../workspace/workspaceWindowContext";
+import { DrawnWindowsContext, useWorkspaceWindow } from "../workspace/workspaceWindowContext";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { ThreadRightPanelSurfaceContent } from "./ThreadWorkspaceReaders";
 
@@ -87,9 +85,14 @@ export function PaneTabStrip({
       ref={(handle) =>
         handle === null
           ? undefined
-          : registerStripSelection(threadRef, paneId, handle.closeSelectedTabs)
+          : registerStripSelection(threadRef, pane, handle.closeSelectedTabs)
       }
-      pane={{ threadRef, paneId, ...(corners ? { corners } : {}) }}
+      pane={{
+        threadRef,
+        windowId: pane.windowId,
+        paneId,
+        ...(corners ? { corners } : {}),
+      }}
       surfaces={surfaces}
       activeSurfaceId={selected?.id ?? null}
       previewSessions={previewState.sessions}
@@ -112,48 +115,61 @@ export function PaneTabStrip({
 }
 
 /**
- * The panes of tabs among the chats, and the tabs of the chat's own pane: the chats that share it,
- * and the chat's other tabs there.
+ * The panes of tabs among the chats, in every window that has any, and the tabs of the chat's own pane:
+ * the chats that share it, and the chat's other tabs there.
  */
 export function ChatTabPanes({ strip }: { readonly strip: ChatTabStripProps }) {
-  const layout = use(ShownLayoutContext);
-  const own = layout && chatPaneOf(layout, strip.threadRef);
+  const windows = use(DrawnWindowsContext);
+  const workspaceWindow = useWorkspaceWindow();
+  const windowId = workspaceWindow?.windowId ?? "";
+  const layout = windows[windowId]?.layout;
+  const own = workspaceWindow?.chat.tabsOnly
+    ? undefined
+    : layout && chatPaneOf(layout, strip.threadRef);
   const placed = usePaneTabs(strip.threadRef).filter(({ paneId }) => !isHomePaneId(paneId));
   // A pane with several chats has a strip for them, whether or not this one has other tabs there.
   const panes =
     own !== undefined && own.chats.length > 1 && !placed.some(({ paneId }) => paneId === own.id)
-      ? [{ paneId: own.id, surfaces: [], selected: null }, ...placed]
+      ? [{ windowId, paneId: own.id, surfaces: [], selected: null }, ...placed]
       : placed;
-  const corners = use(PaneCornersContext);
-  const besidePanel = useWorkspaceWindow()?.chat.besidePanel === true;
-  return panes.map((pane) => (
-    <WorkspaceTabPane key={pane.paneId} paneId={pane.paneId}>
-      <ChatTabPane
-        strip={strip}
-        pane={pane}
-        corners={{
-          left: corners.left === pane.paneId,
-          right: corners.right === pane.paneId && !besidePanel,
-          top: corners.top.includes(pane.paneId),
-        }}
-      />
-    </WorkspaceTabPane>
-  ));
+  return panes.flatMap((pane) => {
+    const drawn = windows[pane.windowId];
+    if (drawn === undefined) return [];
+    const corners = paneCorners(drawn.layout, drawn.solo?.paneId);
+    const besidePanel = workspaceTabsets(drawn.layout).some(
+      ({ id, collapsed }) => id === WORKSPACE_PANES.panel && !collapsed,
+    );
+    return (
+      <WorkspaceTabPane key={tabsPlace(pane)} windowId={pane.windowId} paneId={pane.paneId}>
+        <ChatTabPane
+          strip={strip}
+          pane={pane}
+          isMaximized={drawn.solo?.by === "maximized"}
+          corners={{
+            left: corners.left === pane.paneId,
+            right: corners.right === pane.paneId && !besidePanel,
+            top: corners.top.includes(pane.paneId),
+          }}
+        />
+      </WorkspaceTabPane>
+    );
+  });
 }
 
 function ChatTabPane({
   strip,
   pane,
+  isMaximized,
   corners,
 }: {
   readonly strip: ChatTabStripProps;
   readonly pane: PaneTabs;
+  readonly isMaximized: boolean;
   readonly corners: PaneCorners;
 }) {
   const gt = useGT();
   const { threadRef } = strip;
   const isChats = isChatPaneId(pane.paneId);
-  const isMaximized = useWorkspaceWindow()?.chat.solo === "maximized";
   const maximizeLabel = isMaximized ? gt`Show all panes` : gt`Maximize pane`;
   // The chat is drawn below its tabs, and only covered by what one of them shows.
   const showsChat = isChats && pane.selected === null;
@@ -176,7 +192,7 @@ function ChatTabPane({
                 variant="ghost-muted"
                 size="icon-xs"
                 aria-label={maximizeLabel}
-                onClick={() => toggleTabPaneMaximized(threadRef, pane.paneId)}
+                onClick={() => toggleTabPaneMaximized(threadRef, pane)}
               />
             }
           >
@@ -200,7 +216,7 @@ function ChatTabPane({
         </div>
       )}
     >
-      <TabsPlace place={pane.paneId} />
+      <TabsPlace place={tabsPlace(pane)} />
     </PaneTabStrip>
   );
 }
@@ -308,12 +324,17 @@ export function ChatTabContents({
       ? panelPresent && draws !== "all-but-the-sheet"
       : draws !== "the-sheet",
   );
-  return usePaneContents(threadRef, panes).map(({ key, paneId, surfaces, selected }) => {
+  return usePaneContents(threadRef, panes).map(({ key, windowId, paneId, surfaces, selected }) => {
     const surface = selected?.kind === "terminal" ? null : selected;
     return (
       <WorkspaceTab
         key={key}
-        place={paneId === WORKSPACE_PANES.terminal ? drawerPlace(threadRef) : paneId}
+        windowId={windowId}
+        place={
+          paneId === WORKSPACE_PANES.terminal
+            ? drawerPlace(threadRef)
+            : tabsPlace({ windowId, paneId })
+        }
       >
         <ThreadRightPanelSurfaceContent
           {...content}

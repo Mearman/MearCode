@@ -41,6 +41,7 @@ export function ChatPaneControls() {
   const gt = useGT();
   const workspaceWindow = useWorkspaceWindow();
   if (workspaceWindow === null || !workspaceWindow.chat.split) return null;
+  const { windowId } = workspaceWindow;
   const { paneId, solo } = workspaceWindow.chat;
   return (
     <div
@@ -48,7 +49,7 @@ export function ChatPaneControls() {
       data-chat-pane-controls
     >
       {solo === undefined ? null : <ChatSwitcher workspaceWindow={workspaceWindow} />}
-      <ChatPaneMenu paneId={paneId} />
+      <ChatPaneMenu windowId={windowId} paneId={paneId} />
       {solo === "narrow" ? null : (
         <SharedTooltipTrigger
           label={solo === "maximized" ? gt`Show all panes` : gt`Maximize pane`}
@@ -58,7 +59,7 @@ export function ChatPaneControls() {
               variant="ghost-muted"
               size="icon-xs"
               aria-label={solo === "maximized" ? gt`Show all panes` : gt`Maximize pane`}
-              onClick={() => toggleChatMaximized(paneId)}
+              onClick={() => toggleChatMaximized(paneId, windowId)}
             />
           }
         >
@@ -73,7 +74,7 @@ export function ChatPaneControls() {
             variant="ghost-muted"
             size="icon-xs"
             aria-label={gt`Close pane`}
-            onClick={() => closeChat(paneId)}
+            onClick={() => closeChat(paneId, windowId)}
           />
         }
       >
@@ -83,7 +84,13 @@ export function ChatPaneControls() {
   );
 }
 
-function ChatPaneMenu({ paneId }: { readonly paneId: string }) {
+function ChatPaneMenu({
+  windowId,
+  paneId,
+}: {
+  readonly windowId: string;
+  readonly paneId: string;
+}) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const moves = {
@@ -107,13 +114,13 @@ function ChatPaneMenu({ paneId }: { readonly paneId: string }) {
         <MenuItem onClick={() => splitAt("right")}>{gt`Split right…`}</MenuItem>
         <MenuItem onClick={() => splitAt("bottom")}>{gt`Split down…`}</MenuItem>
         <MenuSeparator />
-        {(open ? readChatMoves(paneId) : []).map((edge) => (
-          <MenuItem key={edge} onClick={() => moveChat(edge, paneId)}>
+        {(open ? readChatMoves(paneId, windowId) : []).map((edge) => (
+          <MenuItem key={edge} onClick={() => moveChat(edge, paneId, windowId)}>
             {moves[edge]}
           </MenuItem>
         ))}
         <MenuSeparator />
-        <MenuItem onClick={() => keepOnlyChat(paneId)}>{gt`Close other panes`}</MenuItem>
+        <MenuItem onClick={() => keepOnlyChat(paneId, windowId)}>{gt`Close other panes`}</MenuItem>
       </MenuPopup>
     </Menu>
   );
@@ -142,7 +149,7 @@ function ChatSwitcher({ workspaceWindow }: { readonly workspaceWindow: Workspace
       <MenuPopup align="end" data-chat-pane-controls>
         <MenuRadioGroup
           value={chat.paneId}
-          onValueChange={(paneId: string) => goToChatPane(paneId, { takeFocus: true })}
+          onValueChange={(paneId: string) => goToChatPane(paneId, { windowId, takeFocus: true })}
         >
           {panes.map(({ id, tab }) =>
             tab === undefined ? null : (

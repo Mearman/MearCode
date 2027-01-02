@@ -52,12 +52,13 @@ import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import savedByLastBuild from "../../../test/fixtures/tabs-before-panes.json";
 import { act, render } from "../../../test/render";
 import { stageBridge } from "../../../test/stageBridge";
+import { WorkspaceWindow } from "../../../test/workspaceWindow";
 import {
   TabsPlace,
+  tabsPlace,
   WorkspacePane,
   WorkspaceTab,
   WorkspaceTabPane,
-  WorkspaceWindow,
 } from "./WorkspaceWindow";
 import { useWorkspaceWindow } from "./workspaceWindowContext";
 
@@ -126,21 +127,21 @@ function Tabs() {
   return (
     <>
       <WorkspacePane paneId="panel" window={workspaceWindow} className="flex w-75 flex-col">
-        <TabsPlace place="panel" />
+        <TabsPlace place={tabsPlace({ windowId: workspaceWindow!.windowId, paneId: "panel" })} />
       </WorkspacePane>
-      {panes.flatMap(({ paneId }) =>
+      {panes.flatMap(({ windowId, paneId }) =>
         paneId === "panel" || paneId === "terminal" ? (
           []
         ) : (
-          <WorkspaceTabPane key={paneId} paneId={paneId}>
+          <WorkspaceTabPane key={paneId} windowId={windowId} paneId={paneId}>
             <div className="flex flex-1 flex-col">
-              <TabsPlace place={paneId} />
+              <TabsPlace place={tabsPlace({ windowId, paneId })} />
             </div>
           </WorkspaceTabPane>
         ),
       )}
-      {usePaneContents(threadRef, panes).map(({ key, paneId, selected }) => (
-        <WorkspaceTab key={key} place={paneId}>
+      {usePaneContents(threadRef, panes).map(({ key, windowId, paneId, selected }) => (
+        <WorkspaceTab key={key} windowId={windowId} place={tabsPlace({ windowId, paneId })}>
           {selected?.kind === "terminal" ? <Terminal /> : null}
           {selected?.kind === "preview" ? (
             <BrowserSurfaceSlot tabId={PAGE} visible className="min-h-0 flex-1" />

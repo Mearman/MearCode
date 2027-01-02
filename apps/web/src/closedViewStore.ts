@@ -19,8 +19,15 @@ export type ClosedView =
       surface: Exclude<RightPanelSurface, { kind: "terminal" }>;
     }
   | { kind: "browser"; threadRef: ScopedThreadRef; snapshot: PreviewSessionSnapshot }
-  /** A chat's tab in a pane of the main window. The thread ran on, so it opens as it is. */
-  | { kind: "chat"; threadRef: ScopedThreadRef; paneId: string; index: number }
+  /** A chat's tab in a pane. The thread ran on, so it opens as it is. */
+  | {
+      kind: "chat";
+      threadRef: ScopedThreadRef;
+      paneId: string;
+      index: number;
+      /** The extra window it was in. */
+      windowId?: string | undefined;
+    }
   /** Terminals that closed together. Their shells are gone, so new ones start in the same folders. */
   | {
       kind: "terminal";

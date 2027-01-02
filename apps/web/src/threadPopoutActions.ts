@@ -13,18 +13,6 @@ import {
 } from "./threadPopoutStore";
 import { buildThreadRouteParams } from "./threadRoutes";
 
-type LoadThreadPopoutChat = Parameters<typeof openThreadPopout>[1];
-let loadChat: LoadThreadPopoutChat | undefined;
-
-/**
- * The host that draws pop-outs supplies the import(). The EPUB preview page reaches this module
- * through thread links, and an import() here makes Rolldown split the main bundle into extra
- * startup chunks.
- */
-export function provideThreadPopoutChat(load: LoadThreadPopoutChat): void {
-  loadChat = load;
-}
-
 /** Opens the thread in its own window. A failure leaves the thread where it is and says so. */
 export function popOutThread(threadRef: ScopedThreadRef, m: M, linked?: LinkedThreadTarget): void {
   const reportFailure = (error?: unknown) => {
@@ -34,9 +22,7 @@ export function popOutThread(threadRef: ScopedThreadRef, m: M, linked?: LinkedTh
       ...(error instanceof Error ? { description: error.message } : {}),
     });
   };
-  // The EPUB preview page has no host, and its links never pop a thread out.
-  if (loadChat === undefined) return reportFailure();
-  void openThreadPopout(threadRef, loadChat, linked).then((opened) => {
+  void openThreadPopout(threadRef, undefined, linked).then((opened) => {
     if (!opened) reportFailure();
   }, reportFailure);
 }
@@ -57,17 +43,17 @@ export function openThreadInNewWindow(input: {
 }
 
 /**
- * For the chat a thread pop-out shows: closes the window and shows its thread in the main window,
- * which comes to the front. Null in the main window, which has nowhere to return to.
+ * For a chat in an extra window: brings it back to the main window, which comes to the front. Null in the
+ * main window, which has nowhere to return to.
  */
-export function useReturnToMainWindow(): (() => void) | null {
+export function useReturnToMainWindow(threadRef: ScopedThreadRef | null): (() => void) | null {
   const view = useOwnerWindow();
-  // In a pop-out this is the pop-out's router, which brings the main window forward.
+  // In an extra window this is a router that brings the main window forward.
   const navigate = useNavigate();
-  const threadRef = useThreadPopoutStore(
-    (state) => state.popouts.find((popout) => popout.window === view)?.threadRef,
+  const isExtra = useThreadPopoutStore((state) =>
+    state.popouts.some((popout) => popout.window === view),
   );
-  if (threadRef === undefined) return null;
+  if (!isExtra || threadRef === null) return null;
   return () => {
     closeThreadPopout(threadRef);
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });

@@ -207,6 +207,7 @@ export interface RightPanelTabsProps {
 
 interface TabStripPane {
   readonly threadRef: ScopedThreadRef;
+  readonly windowId: string;
   readonly paneId: string;
   /**
    * For a pane among the chats, whether it is at the window's top, where the title bar is, and at
@@ -1544,7 +1545,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const addSurfaceMenuBlocked = () =>
     !addSurfaceMenuOpen && view.document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS) !== null;
   const isOtherPanes = () =>
-    props.pane !== undefined && !takesNewTabs(props.pane.threadRef, props.pane.paneId);
+    props.pane !== undefined &&
+    !takesNewTabs(props.pane.threadRef, props.pane.paneId, props.pane.windowId);
   const onNewSurfaceKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || isOtherPanes()) return;
     if (

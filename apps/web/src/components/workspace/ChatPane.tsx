@@ -1,8 +1,11 @@
-import type {
-  ChatPane as ChatPaneInLayout,
-  WorkspaceThread,
+import {
+  type ChatPane as ChatPaneInLayout,
+  cornerChatPanes,
+  topPanes,
+  type WorkspaceLayout,
+  type WorkspaceThread,
 } from "@t3tools/client-runtime/workspace-layout";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, use, useLayoutEffect, useRef, useState } from "react";
 
 import { goToChatPane } from "~/chatPanes";
 import {
@@ -15,42 +18,73 @@ import { enterPane, threadRefOf } from "~/threadTabs";
 
 import type { WorkspaceElements } from "./workspaceElements";
 import {
+  DrawnWindowsContext,
   type WorkspaceChatValue,
   WorkspaceWindowContext,
   type WorkspaceWindowValue,
 } from "./workspaceWindowContext";
 
-/** A chat on screen. `key` stays with what draws it, not with the thread or the pane. */
-interface ChatSlot {
-  readonly key: number;
+/** A chat that draws: in a pane of a window, or only its tabs in windows that do not show it. */
+export interface ChatToDraw {
+  readonly windowId: string;
+  /** Empty for a chat that has no pane on screen. */
   readonly paneId: string;
   readonly tab: ChatPaneInLayout["tab"];
+  /** The chat itself draws in another window. */
+  readonly away: boolean;
+  readonly tabsOnly: boolean;
+}
+
+/** `key` stays with what draws it, not with the thread, the pane or the window. */
+interface ChatSlot extends ChatToDraw {
+  readonly key: number;
 }
 
 /**
- * The chats of a window with React keys. A chat that moves to another pane keeps its key, and the
- * next thread to open in a pane takes over the key of the last one, so neither mounts a chat again.
+ * The chats of all windows with React keys. A chat that moves to another pane or window keeps its key, and
+ * the next thread to open in a pane takes over the key of the last one, so neither mounts a chat again.
  */
-export function useChatSlots(chats: ReadonlyArray<ChatPaneInLayout>): ReadonlyArray<ChatSlot> {
+export function useChatSlots(chats: ReadonlyArray<ChatToDraw>): ReadonlyArray<ChatSlot> {
   const [shown, setShown] = useState<{
     readonly slots: ReadonlyArray<ChatSlot>;
     readonly lastKey: number;
   }>({ slots: [], lastKey: 0 });
   const isSame =
     shown.slots.length === chats.length &&
-    shown.slots.every(
-      ({ paneId, tab }, index) => paneId === chats[index]?.id && tab?.id === chats[index]?.tab?.id,
-    );
+    shown.slots.every((slot, index) => {
+      const chat = chats[index];
+      return (
+        chat !== undefined &&
+        slot.windowId === chat.windowId &&
+        slot.paneId === chat.paneId &&
+        slot.tab?.id === chat.tab?.id &&
+        slot.away === chat.away &&
+        slot.tabsOnly === chat.tabsOnly
+      );
+    });
   if (isSame) return shown.slots;
-  const stays = (slot: ChatSlot) =>
-    slot.tab !== undefined && chats.some(({ tab }) => tab?.id === slot.tab?.id);
-  const kept = chats.map(({ id, tab }) => {
-    const own = shown.slots.find((slot) => slot.tab !== undefined && slot.tab.id === tab?.id);
-    return (own ?? shown.slots.find((slot) => slot.paneId === id && !stays(slot)))?.key;
+  const isChat = (slot: ChatToDraw, chat: ChatToDraw) =>
+    slot.tab !== undefined && slot.tab.id === chat.tab?.id && slot.away === chat.away;
+  const stays = (slot: ChatSlot) => chats.some((chat) => isChat(slot, chat));
+  const used = new Set<number>();
+  const kept = chats.map((chat) => {
+    const key = (
+      shown.slots.find((slot) => isChat(slot, chat)) ??
+      shown.slots.find(
+        (slot) =>
+          slot.windowId === chat.windowId &&
+          slot.paneId === chat.paneId &&
+          !chat.tabsOnly &&
+          !used.has(slot.key) &&
+          !stays(slot),
+      )
+    )?.key;
+    if (key !== undefined) used.add(key);
+    return key;
   });
-  const slots = chats.map(({ id, tab }, index): ChatSlot => {
+  const slots = chats.map((chat, index): ChatSlot => {
     const added = kept.slice(0, index + 1).filter((key) => key === undefined).length;
-    return { key: kept[index] ?? shown.lastKey + added, paneId: id, tab };
+    return { ...chat, key: kept[index] ?? shown.lastKey + added };
   });
   setShown({
     slots,
@@ -63,11 +97,11 @@ export function useChatSlots(chats: ReadonlyArray<ChatPaneInLayout>): ReadonlyAr
  * The composer of one chat. The app reaches the composer of the chat the user is in through `app`, so
  * the focused chat's is there too, and a change of chat gives neither of them another handle.
  */
-function createPaneComposer(app: ComposerHandleRef | null) {
+function createPaneComposer() {
   let handle: ComposerHandleRef["current"] = null;
-  let focused = false;
+  let app: ComposerHandleRef | null = null;
   const publish = () => {
-    if (focused && app !== null) app.current = handle;
+    if (app !== null) app.current = handle;
   };
   return {
     ref: {
@@ -79,8 +113,9 @@ function createPaneComposer(app: ComposerHandleRef | null) {
         publish();
       },
     } satisfies ComposerHandleRef,
-    setFocused: (next: boolean) => {
-      focused = next;
+    /** Gives its handle to the app while the user is in this chat, and with null no longer. */
+    publishTo: (next: ComposerHandleRef | null) => {
+      app = next;
       publish();
     },
   };
@@ -94,37 +129,44 @@ export function ChatPane({
   windowId,
   elements,
   root,
+  layout,
   paneId,
   thread,
   focused,
   split,
   solo,
+  soloPaneId,
   hidden,
-  onScreen,
-  atLeftCorner,
-  atRightCorner,
   besidePanel,
   covered,
   behindTab,
+  isLinked,
+  tabsOnly,
   children,
-}: Omit<WorkspaceChatValue, "element"> &
+}: Omit<WorkspaceChatValue, "element" | "atLeftCorner" | "atRightCorner"> &
   Omit<WorkspaceWindowValue, "chat"> & {
     readonly thread: WorkspaceThread;
-    /** It is drawn, or one of its tabs is. */
-    readonly onScreen: boolean;
+    /** The window's panes as they are on screen. */
+    readonly layout: WorkspaceLayout;
+    readonly soloPaneId: string | undefined;
     /** The maximized panel lies over the chats. */
     readonly covered: boolean;
     /** The pane shows one of the chat's tabs. */
     readonly behindTab: boolean;
+    /** The window's link follows the chat the user is in, as the app's menus and palette do. */
+    readonly isLinked: boolean;
     readonly children: ReactNode;
   }) {
   const view = useOwnerWindow();
+  const windows = use(DrawnWindowsContext);
   const [element] = useState(() => elements.createChat());
   const appComposer = useComposerHandleContext();
-  const [composer] = useState(() => createPaneComposer(appComposer));
+  const [composer] = useState(createPaneComposer);
+  const publishesTo = focused && isLinked ? appComposer : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- gives the app the composer of the chat the user is in
-  useLayoutEffect(() => composer.setFocused(focused), [composer, focused]);
+  useLayoutEffect(() => composer.publishTo(publishesTo), [composer, publishesTo]);
   const pressing = useRef(false);
+  const corners = paneCorners(layout, soloPaneId);
   const value: WorkspaceWindowValue = {
     windowId,
     elements,
@@ -136,13 +178,14 @@ export function ChatPane({
       split,
       solo,
       hidden,
-      atLeftCorner,
-      atRightCorner,
+      atLeftCorner: paneId === corners.left,
+      atRightCorner: paneId === corners.right,
       besidePanel,
+      tabsOnly,
     },
   };
   const goHere = () => {
-    if (!focused) goToChatPane(paneId, { windowId });
+    if (!focused && !tabsOnly) goToChatPane(paneId, { windowId });
   };
   const isControl = (target: EventTarget) =>
     isElementOfAnyWindow(target) && target.closest("[data-chat-pane-controls]") !== null;
@@ -150,8 +193,14 @@ export function ChatPane({
   const noteTabPane = (target: EventTarget) => {
     if (!isElementOfAnyWindow(target)) return;
     const tabPane = target.closest<HTMLElement>("[data-tab-pane]")?.dataset.tabPane;
-    if (tabPane !== undefined || root?.contains(target)) enterPane(threadRefOf(thread), tabPane);
+    const shownIn = Object.values(windows).find((other) => other.root?.contains(target));
+    if (tabPane !== undefined || shownIn !== undefined) {
+      enterPane(threadRefOf(thread), tabPane, shownIn?.windowId ?? windowId);
+    }
   };
+  /** In one of the chat's tabs that is in another window, which leaves the user where they are here. */
+  const isElsewhere = (target: EventTarget) =>
+    isElementOfAnyWindow(target) && target.ownerDocument !== view.document;
   return (
     <WorkspaceWindowContext value={value}>
       <ChatAnchor
@@ -161,12 +210,13 @@ export function ChatPane({
         focused={focused}
         covered={covered}
         behindTab={behindTab}
+        tabsOnly={tabsOnly}
       />
       <div
         className="contents"
         onPointerDownCapture={(event) => {
           noteTabPane(event.target);
-          if (focused || isControl(event.target)) return;
+          if (focused || isControl(event.target) || isElsewhere(event.target)) return;
           // The user is here once they let go. Before that the panel of this chat would open, and the
           // button under the pointer would move away from it.
           pressing.current = true;
@@ -181,15 +231,27 @@ export function ChatPane({
         }}
         onFocusCapture={(event) => {
           noteTabPane(event.target);
-          if (!pressing.current && !isControl(event.target)) goHere();
+          if (!pressing.current && !isControl(event.target) && !isElsewhere(event.target)) goHere();
         }}
       >
-        <ComposerHandleContext value={composer.ref}>
-          {onScreen ? children : null}
-        </ComposerHandleContext>
+        <ComposerHandleContext value={composer.ref}>{children}</ComposerHandleContext>
       </div>
     </WorkspaceWindowContext>
   );
+}
+
+/** The panes along a window's top, and at its corners, where the window draws controls of its own. */
+export function paneCorners(
+  layout: WorkspaceLayout,
+  soloPaneId: string | undefined,
+): {
+  readonly left: string | undefined;
+  readonly right: string | undefined;
+  readonly top: ReadonlyArray<string>;
+} {
+  return soloPaneId === undefined
+    ? { ...cornerChatPanes(layout), top: topPanes(layout) }
+    : { left: soloPaneId, right: soloPaneId, top: [soloPaneId] };
 }
 
 /** First in the pane, so that what it draws is in the page when it measures itself. */
@@ -200,6 +262,7 @@ function ChatAnchor({
   focused,
   covered,
   behindTab,
+  tabsOnly,
 }: {
   readonly elements: WorkspaceElements;
   readonly element: HTMLElement;
@@ -207,9 +270,13 @@ function ChatAnchor({
   readonly focused: boolean;
   readonly covered: boolean;
   readonly behindTab: boolean;
+  readonly tabsOnly: boolean;
 }) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- puts the chat's element in the pane the window's layout has it in
-  useLayoutEffect(() => elements.showPane(paneId, element), [element, elements, paneId]);
+  useLayoutEffect(
+    () => (tabsOnly ? undefined : elements.showPane(paneId, element)),
+    [element, elements, paneId, tabsOnly],
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- marks the element, which React does not draw, for area focus and styles
   useLayoutEffect(
     () => elements.markChat(element, { focused, covered, behindTab }),

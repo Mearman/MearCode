@@ -22,19 +22,32 @@ interface SavedWindow {
   /** Decoded only by the window it belongs to, so one that another build saved is not lost. */
   readonly layout: unknown;
   readonly savedAt: number;
+  /** Set for an extra desktop window that is open, and opens again with the app. */
+  readonly extra?: ExtraWindowPlace;
 }
+
+/** Where an extra desktop window is on the screen, once the desktop app has said so. */
+export interface ExtraWindowPlace {
+  readonly bounds?:
+    | { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+    | undefined;
+  readonly isMaximized?: boolean | undefined;
+}
+
+/** Where a closed tab was. Without a window, it was in the one that showed its chat. */
+export type SavedTabPlace = TabPlace & { readonly windowId?: string | undefined };
 
 /** Where a thread's tabs are, for when the thread opens again in this or another window. */
 interface SavedThread {
   /** As `threadArrangement` gives it. Absent while the tabs are where they open by themselves. */
   readonly arrangement?: unknown;
   /** Where closed tabs were, by their id. */
-  readonly places?: Readonly<Record<string, TabPlace>>;
+  readonly places?: Readonly<Record<string, SavedTabPlace>>;
   readonly savedAt: number;
 }
 
 interface WorkspaceLayoutStoreState {
-  /** The layouts of the windows this page draws: its own, and in the desktop app its pop-outs. */
+  /** The layouts of the windows this page draws: its own, and in the desktop app the extra ones. */
   readonly layouts: Readonly<Record<string, WorkspaceLayout>>;
   /** The chat pane the user is in, in each of those windows. */
   readonly focus: Readonly<Record<string, WindowChatFocus>>;
@@ -82,30 +95,101 @@ export const useWorkspaceLayoutStore = create<WorkspaceLayoutStoreState>()(
   ),
 );
 
-export function readWindowLayout(windowId: string): WorkspaceLayout | undefined {
-  const { layouts, windows } = useWorkspaceLayoutStore.getState();
-  return (
-    layouts[windowId] ?? Option.getOrUndefined(decodeWorkspaceLayout(windows[windowId]?.layout))
-  );
+const decoded = new WeakMap<object, WorkspaceLayout | undefined>();
+
+/** A saved layout, which is the same object each time it is read. */
+function decodeSaved(saved: unknown): WorkspaceLayout | undefined {
+  if (typeof saved !== "object" || saved === null) return undefined;
+  if (!decoded.has(saved)) decoded.set(saved, Option.getOrUndefined(decodeWorkspaceLayout(saved)));
+  return decoded.get(saved);
 }
 
-/** `focus` moves the user in the same step, since a closed pane cannot keep them for a moment. */
-export function saveWindowLayout(
+export function readWindowLayout(windowId: string): WorkspaceLayout | undefined {
+  const { layouts, windows } = useWorkspaceLayoutStore.getState();
+  return layouts[windowId] ?? decodeSaved(windows[windowId]?.layout);
+}
+
+interface WindowChange {
+  readonly layout: WorkspaceLayout;
+  /** Moves the user in the same step, since a closed pane cannot keep them for a moment. */
+  readonly focus?: WindowChatFocus | undefined;
+}
+
+/** Saves the layouts of windows in one step, so that a tab that changes window is always in one. */
+export function saveWindowLayouts(changes: Readonly<Record<string, WindowChange>>): void {
+  const last = useWorkspaceLayoutStore.getState();
+  const changed = Object.entries(changes).filter(
+    ([windowId, { layout }]) => last.layouts[windowId] !== layout,
+  );
+  const moved = Object.entries(changes).flatMap(([windowId, { focus }]) =>
+    focus === undefined || isSameFocus(last.focus[windowId], focus) ? [] : [[windowId, focus]],
+  );
+  if (changed.length + moved.length === 0) return;
+  // Another page may have forgotten this window since this page last saved it.
+  for (const [windowId] of changed) storage.claim(windowId, "windows");
+  useWorkspaceLayoutStore.setState(({ focus, layouts, windows }) => ({
+    layouts: {
+      ...layouts,
+      ...Object.fromEntries(changed.map(([windowId, { layout }]) => [windowId, layout])),
+    },
+    focus: { ...focus, ...Object.fromEntries(moved) },
+    windows: latest(
+      {
+        ...windows,
+        ...Object.fromEntries(
+          changed.map(([windowId, { layout }]) => [
+            windowId,
+            { ...windows[windowId], layout, savedAt: Date.now() },
+          ]),
+        ),
+      },
+      MAX_SAVED_WINDOWS,
+    ),
+  }));
+}
+
+export const saveWindowLayout = (
   windowId: string,
   layout: WorkspaceLayout,
   focus?: WindowChatFocus,
-): void {
-  if (useWorkspaceLayoutStore.getState().layouts[windowId] === layout) {
-    if (focus !== undefined) saveChatFocus(windowId, focus);
-    return;
-  }
-  // Another page may have forgotten this window since this page last saved it.
+): void => saveWindowLayouts({ [windowId]: { layout, focus } });
+
+/** Remembers that an extra window is open, and where, so that it opens again with the app. */
+export function saveExtraWindow(windowId: string, place: ExtraWindowPlace): void {
   storage.claim(windowId, "windows");
-  useWorkspaceLayoutStore.setState(({ focus: focuses, layouts, windows }) => ({
-    layouts: { ...layouts, [windowId]: layout },
-    ...(focus === undefined ? {} : { focus: { ...focuses, [windowId]: focus } }),
-    windows: latest({ ...windows, [windowId]: { layout, savedAt: Date.now() } }, MAX_SAVED_WINDOWS),
+  useWorkspaceLayoutStore.setState(({ windows }) => ({
+    windows: {
+      ...windows,
+      [windowId]: {
+        layout: windows[windowId]?.layout,
+        savedAt: Date.now(),
+        extra: { ...windows[windowId]?.extra, ...place },
+      },
+    },
   }));
+}
+
+/** The extra windows that were open when the app was last, and where. */
+export const readExtraWindows = (): ReadonlyArray<{
+  readonly windowId: string;
+  readonly place: ExtraWindowPlace;
+}> =>
+  Object.entries(useWorkspaceLayoutStore.getState().windows).flatMap(([windowId, { extra }]) =>
+    extra === undefined ? [] : [{ windowId, place: extra }],
+  );
+
+/** Drops the layout of a window that closed. One that opens again later keeps what was saved. */
+export function dropWindowLayout(windowId: string, { forget }: { readonly forget: boolean }): void {
+  if (forget) storage.claim(windowId, "windows");
+  useWorkspaceLayoutStore.setState((state) => {
+    const without = <Value>({ [windowId]: _, ...rest }: Readonly<Record<string, Value>>) => rest;
+    return {
+      layouts: without(state.layouts),
+      focus: without(state.focus),
+      withoutTabPanes: without(state.withoutTabPanes),
+      ...(forget ? { windows: without(state.windows) } : {}),
+    };
+  });
 }
 
 const latest = <Saved extends { readonly savedAt: number }>(
@@ -124,7 +208,9 @@ export function readArrangement(thread: WorkspaceThread): WorkspaceLayout | unde
   return saved === undefined ? undefined : Option.getOrUndefined(decodeWorkspaceLayout(saved));
 }
 
-export const readClosedPlaces = (thread: WorkspaceThread): Readonly<Record<string, TabPlace>> =>
+export const readClosedPlaces = (
+  thread: WorkspaceThread,
+): Readonly<Record<string, SavedTabPlace>> =>
   useWorkspaceLayoutStore.getState().threads[workspaceTabId(thread)]?.places ?? {};
 
 function saveThread(
@@ -160,7 +246,7 @@ export function saveArrangement(
 export function saveClosedPlace(
   thread: WorkspaceThread,
   tabId: string,
-  place: TabPlace | undefined,
+  place: SavedTabPlace | undefined,
 ): void {
   if (place === undefined && readClosedPlaces(thread)[tabId] === undefined) return;
   saveThread(thread, ({ places = {}, ...saved }) => {
@@ -196,9 +282,11 @@ export function readShownLayout(windowId: string): WorkspaceLayout | undefined {
     : layout;
 }
 
+const isSameFocus = (last: WindowChatFocus | undefined, next: WindowChatFocus): boolean =>
+  last?.paneId === next.paneId && last.leaving === next.leaving;
+
 export function saveChatFocus(windowId: string, focus: WindowChatFocus): void {
-  const last = useWorkspaceLayoutStore.getState().focus[windowId];
-  if (last?.paneId === focus.paneId && last.leaving === focus.leaving) return;
+  if (isSameFocus(useWorkspaceLayoutStore.getState().focus[windowId], focus)) return;
   useWorkspaceLayoutStore.setState((state) => ({ focus: { ...state.focus, [windowId]: focus } }));
 }
 
@@ -246,8 +334,8 @@ function nameThisWindow(): string {
 let thisWindowId: string | undefined;
 export const mainWorkspaceWindowId = (): string => (thisWindowId ??= nameThisWindow());
 
-/** A thread's own desktop window, which finds its layout again the next time it opens. */
-export const popoutWorkspaceWindowId = (threadKey: string): string => `thread:${threadKey}`;
+/** Names an extra desktop window for as long as it is open, also over a restart of the app. */
+export const newExtraWindowId = (): string => `extra:${randomUUID()}`;
 
 /** Whether the main window shows a thread's chat in one of its panes, not as a tab of a panel. */
 export const isChatShown = (threadRef: ScopedThreadRef): boolean =>
@@ -265,11 +353,11 @@ export function useIsChatShown(threadRef: ScopedThreadRef | null): boolean {
 
 const NO_CHATS: ReadonlyArray<WorkspaceThread> = [];
 
-/** The threads whose chats the main window has on screen. */
-export function useShownChats(): ReadonlyArray<WorkspaceThread> {
+/** The threads whose chats a window has on screen, by default the main one. */
+export function useShownChats(ofWindow?: string): ReadonlyArray<WorkspaceThread> {
   return useWorkspaceLayoutStore(
     useShallow(({ layouts, shownChats }) => {
-      const windowId = mainWorkspaceWindowId();
+      const windowId = ofWindow ?? mainWorkspaceWindowId();
       const layout = layouts[windowId];
       const shown = shownChats[windowId];
       if (layout === undefined || shown === undefined) return NO_CHATS;

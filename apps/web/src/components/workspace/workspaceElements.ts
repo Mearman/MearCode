@@ -9,7 +9,7 @@ export type WorkspacePaneId = "panel" | "terminal";
 /**
  * The elements a window's content is drawn into. React draws each part once, into an element this
  * owns, and the window's Workspace says where that element goes. So a split, a move or a change of
- * thread never mounts the content again.
+ * thread never mounts the content again. Chats and tabs can go to the elements of another window.
  */
 export interface WorkspaceElements {
   /** Where the window's title bar controls draw, ahead of the panes in reading order. */
@@ -35,7 +35,7 @@ export interface WorkspaceElements {
   ) => void;
   /** An element for the content of tabs, which goes wherever the tabs' place is. */
   readonly createTab: () => HTMLElement;
-  /** Says at which place an element draws: a pane, or a drawer out of sight. */
+  /** Says at which place an element draws: a pane of any window, or a drawer out of sight. */
   readonly showTab: (place: string, element: HTMLElement) => () => void;
   /** Where the tabs of a place draw, until the returned function takes them out. */
   readonly placeTabs: (place: string, host: HTMLElement) => () => void;
@@ -55,6 +55,12 @@ const movesKeepState = (parent: HTMLElement): parent is StateKeepingParent =>
 
 /** What an element loses while it has no box, as in `parking`, or out of the page. */
 interface KeptState {
+  /** Set for an element that changes document, which takes the selection in it away. */
+  readonly selection: Pick<
+    Selection,
+    "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset"
+  > | null;
+  readonly range: readonly [start: number, end: number] | null;
   readonly scrolled: ReadonlyArray<{
     readonly node: Element;
     readonly top: number;
@@ -66,16 +72,43 @@ interface KeptState {
 }
 const keptStates = new WeakMap<HTMLElement, KeptState>();
 
-function keepState(element: HTMLElement) {
-  const scrolled = Array.from(element.querySelectorAll("*")).flatMap((node) => {
+/** Every element below one, also in the shadow roots of editors and diffs. */
+function* elementsIn(root: Element | ShadowRoot): Generator<Element> {
+  for (const node of root.querySelectorAll("*")) {
+    yield node;
+    if (node.shadowRoot) yield* elementsIn(node.shadowRoot);
+  }
+}
+
+const isTextField = (node: Element | null): node is HTMLInputElement | HTMLTextAreaElement =>
+  node !== null && /^(?:input|textarea)$/i.test(node.tagName);
+
+function keepState(element: HTMLElement, leavesDocument: boolean) {
+  const scrolled = Array.from(elementsIn(element)).flatMap((node) => {
     const { scrollTop: top, scrollLeft: left } = node;
     if (top === 0 && left === 0) return [];
     return [{ node, top, left, atEnd: top > 0 && node.scrollHeight - node.clientHeight - top < 2 }];
   });
   const { activeElement } = element.ownerDocument;
+  const focused = element.contains(activeElement) ? activeElement : null;
+  const selection = leavesDocument ? element.ownerDocument.getSelection() : null;
   keptStates.set(element, {
     scrolled,
-    focused: element.contains(activeElement) ? activeElement : null,
+    focused,
+    selection:
+      selection?.anchorNode && element.contains(selection.anchorNode)
+        ? {
+            anchorNode: selection.anchorNode,
+            anchorOffset: selection.anchorOffset,
+            focusNode: selection.focusNode,
+            focusOffset: selection.focusOffset,
+          }
+        : null,
+    // Null for a field without a caret, such as a checkbox.
+    range:
+      leavesDocument && isTextField(focused) && focused.selectionStart !== null
+        ? [focused.selectionStart, focused.selectionEnd ?? focused.selectionStart]
+        : null,
   });
 }
 
@@ -87,7 +120,7 @@ function restoreState(element: HTMLElement) {
     node.scrollTop = atEnd ? node.scrollHeight : top;
     node.scrollLeft = left;
   }
-  const { focused } = kept;
+  const { focused, selection, range } = kept;
   if (
     focused !== null &&
     focused !== element.ownerDocument.activeElement &&
@@ -95,16 +128,25 @@ function restoreState(element: HTMLElement) {
   ) {
     focused.focus({ preventScroll: true });
   }
+  if (range !== null && isTextField(focused)) focused.setSelectionRange(...range);
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
+  if (anchorNode && focusNode && element.contains(anchorNode) && element.contains(focusNode)) {
+    element.ownerDocument
+      .getSelection()
+      ?.setBaseAndExtent(anchorNode, anchorOffset ?? 0, focusNode, focusOffset ?? 0);
+  }
 }
 
 /**
  * Moves an element without removing it first where the browser can, which keeps its focus and the
- * pages of its frames. Its scroll positions are put back, and elsewhere its focus too.
+ * pages of its frames. Its scroll positions are put back, and elsewhere its focus too. Between two
+ * windows no browser can, so frames load again there.
  */
 function moveInto(parent: HTMLElement, element: HTMLElement, before: Node | null = null) {
   if (element.parentNode === parent) return;
-  if (element.isConnected && !element.parentElement?.hidden) keepState(element);
-  if (movesKeepState(parent) && parent.isConnected && element.isConnected) {
+  const leavesDocument = element.ownerDocument !== parent.ownerDocument;
+  if (element.isConnected && !element.parentElement?.hidden) keepState(element, leavesDocument);
+  if (!leavesDocument && movesKeepState(parent) && parent.isConnected && element.isConnected) {
     parent.moveBefore(element, before);
   } else {
     parent.insertBefore(element, before);
@@ -112,6 +154,20 @@ function moveInto(parent: HTMLElement, element: HTMLElement, before: Node | null
   if (parent.isConnected && !parent.hidden) restoreState(element);
 }
 
+// The tabs of every window, since a tab can go from one to another.
+/** The place of each element that draws tabs. */
+const tabs = new Map<HTMLElement, string>();
+const tabHosts = new Map<string, HTMLElement>();
+/** Where an element without a place waits, in the document it is in. */
+const parkings = new WeakMap<Document, HTMLElement>();
+const listeners = new Set<() => void>();
+const moved = () => {
+  for (const listener of listeners) listener();
+};
+const parkingFor = (element: HTMLElement, otherwise: HTMLElement): HTMLElement =>
+  parkings.get(element.ownerDocument) ?? otherwise;
+
+/** `document` is the one of the window that shows them. */
 export function createWorkspaceElements(document: Document): WorkspaceElements {
   const create = (name: string) => {
     const element = document.createElement("div");
@@ -122,6 +178,7 @@ export function createWorkspaceElements(document: Document): WorkspaceElements {
   };
   const parking = document.createElement("div");
   parking.hidden = true;
+  parkings.set(document, parking);
   const panes: Record<WorkspacePaneId, HTMLElement> = {
     panel: create("panel"),
     terminal: create("terminal"),
@@ -140,15 +197,10 @@ export function createWorkspaceElements(document: Document): WorkspaceElements {
     }
   };
 
-  /** The place of each element that draws tabs. */
-  const tabs = new Map<HTMLElement, string>();
-  const tabHosts = new Map<string, HTMLElement>();
-  const listeners = new Set<() => void>();
-  const moved = () => {
-    for (const listener of listeners) listener();
-  };
   const arrangeTabs = () => {
-    for (const [element, place] of tabs) moveInto(tabHosts.get(place) ?? parking, element);
+    for (const [element, place] of tabs) {
+      moveInto(tabHosts.get(place) ?? parkingFor(element, parking), element);
+    }
     moved();
   };
 
@@ -198,7 +250,7 @@ export function createWorkspaceElements(document: Document): WorkspaceElements {
     },
     discard: (element) => {
       for (const tab of tabs.keys()) {
-        if (tab !== element && element.contains(tab)) moveInto(parking, tab);
+        if (tab !== element && element.contains(tab)) moveInto(parkingFor(tab, parking), tab);
       }
       element.remove();
     },

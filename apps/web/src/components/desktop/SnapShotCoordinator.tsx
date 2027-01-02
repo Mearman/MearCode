@@ -55,7 +55,7 @@ import {
   countQuestionRequestAttachments,
   openQuestionAttachmentDraft,
 } from "../../questionAttachments";
-import { useThreadPopoutStore, workingThreadPopout } from "../../threadPopoutStore";
+import { popoutThread, useThreadPopoutStore, workingThreadPopout } from "../../threadPopoutStore";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
 
@@ -481,8 +481,9 @@ function Active({
       switch (event.type) {
         case "requested": {
           // Read now: bringing the main window forward makes it the window last worked in.
+          const popout = workingThreadPopout();
           const current =
-            workingThreadPopout()?.threadRef ?? readSettledTarget(readLastRouteTarget());
+            (popout && popoutThread(popout)) ?? readSettledTarget(readLastRouteTarget());
           const target = current ? resolveExistingSnapShotTarget(current, routeThreadRef) : null;
           // Creating a new draft would navigate the renderer before a self-capture finishes.
           if (target) {

@@ -9,11 +9,8 @@ import { render } from "../../test/render";
 import { createWorkspaceTabs, pagePoint } from "../../test/workspaceTabs";
 import { OwnerWindowContext, useOwnerWindow } from "../lib/ownerWindow";
 import { webGhosttyHost } from "../terminal/ghostty/host";
-import {
-  closeAllThreadPopouts,
-  openThreadPopout,
-  useThreadPopoutStore,
-} from "../threadPopoutStore";
+import { closeAllThreadPopouts } from "../extraWindows";
+import { openThreadPopout, useThreadPopoutStore } from "../threadPopoutStore";
 import { ThreadPopoutHost } from "./ThreadPopoutHost";
 
 const tabIn = (view: Window, id: string) => view.document.querySelector(`[data-tab-id="${id}"]`)!;
@@ -34,7 +31,7 @@ async function openPopout(WindowWorkspace: (props: { id: string }) => React.Reac
   const Chat = () => <WindowWorkspace id="popout" />;
   await openThreadPopout(
     threadRef,
-    async () => ({ ChatView: Chat, LinkedThread: Chat, ensurePierreIconSprite: () => {} }) as never,
+    async () => ({ LinkedThread: Chat, ensurePierreIconSprite: () => {} }) as never,
     { viaEnvironmentId: EnvironmentId.make("here"), ...threadRef, label: "Away", title: "Thread" },
   );
   const { window: view } = useThreadPopoutStore.getState().popouts[0]!;

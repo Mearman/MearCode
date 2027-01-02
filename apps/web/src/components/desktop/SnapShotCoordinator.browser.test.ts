@@ -1,3 +1,4 @@
+import { listExtraWindow } from "../../../test/extraWindow";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -352,22 +353,12 @@ describe("snapshot destination ownership", () => {
       routeDraftId: null,
       routeThreadRef: mainThread,
     });
-    const key = scopedThreadKey(poppedOutThread);
-    const popout: ThreadPopout = {
-      key,
-      name: "t3-thread-popout:1",
-      threadRef: poppedOutThread,
+    using listed = listExtraWindow(poppedOutThread, {
       window,
       chat: document.createElement("div"),
       popups: document.createElement("div"),
-      ChatView: () => null,
-      LinkedThread: () => document.createElement("div") as never,
-      stopMirroringStyles: () => undefined,
-    };
-    useThreadPopoutStore.setState({ popouts: [popout], workingKey: key });
-    using _popouts = {
-      [Symbol.dispose]: () => useThreadPopoutStore.setState({ popouts: [], workingKey: null }),
-    };
+    });
+    useThreadPopoutStore.setState({ workingKey: listed.popout.key });
     const capture = {
       id: "12345678-1234-1234-1234-123456789abe" as DesktopSnapShotId,
       name: "popout.png",

@@ -19,20 +19,21 @@ it("draws a linked thread's read in its window and keeps the window without a sh
       {
         key: "away:there",
         name: "popout",
-        threadRef,
         linked: {
-          viaEnvironmentId: EnvironmentId.make("here"),
-          ...threadRef,
-          label: "Away",
-          title: "Far thread",
+          threadRef,
+          target: {
+            viaEnvironmentId: EnvironmentId.make("here"),
+            ...threadRef,
+            label: "Away",
+            title: "Far thread",
+          },
+          LinkedThread: ((props: { surface: { title: string | null } }) => (
+            <p>Read of {props.surface.title}</p>
+          )) as never,
         },
         window,
         chat,
         popups,
-        ChatView: (() => <p>Live chat</p>) as never,
-        LinkedThread: ((props: { surface: { title: string | null } }) => (
-          <p>Read of {props.surface.title}</p>
-        )) as never,
         stopMirroringStyles: () => {},
       },
     ],

@@ -30,16 +30,15 @@ import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { ChatPaneControls } from "./workspace/ChatPaneControls";
-import { type WindowChat, WorkspacePane, WorkspaceWindow } from "./workspace/WorkspaceWindow";
+import { mainWorkspaceMount } from "./workspace/mainWorkspace";
+import { type WindowChat, WorkspacePane } from "./workspace/WorkspaceWindow";
 import { useWorkspaceWindow } from "./workspace/workspaceWindowContext";
 import type { WorkspaceThread } from "@t3tools/client-runtime/workspace-layout";
-import { threadRefOf } from "../threadTabs";
-import { chatRoute, closeChatTabOf, goToChat, readUnstartedDraftId } from "../chatPanes";
+import { dropGuestTabs, threadRefOf } from "../threadTabs";
+import { closeChatTabOf, goToChat, readUnstartedDraftId } from "../chatPanes";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
-import { useThreadPopout } from "../threadPopoutStore";
-import { mainWorkspaceWindowId } from "../workspaceLayoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -98,9 +97,9 @@ export function useThreadLoadFailure(
 }
 
 /**
- * The window's chats: the one the route names, in the pane the user is in, and those open beside it.
- * Rendered by the `_chat` layout, since an element only survives a route swap when the same parent
- * renders it. `background` keeps the threads mounted, inert and in place under Settings or Usage.
+ * The page with the window's chats: the one the route names, in the pane the user is in, and those open
+ * beside it. `WorkspaceHost` draws them, and this only has the place for them. `background` keeps them
+ * inert and in place under Settings or Usage.
  */
 export function ThreadRouteView({
   target,
@@ -109,7 +108,6 @@ export function ThreadRouteView({
   target: ThreadRouteTarget;
   background?: boolean;
 }) {
-  const navigate = useNavigate();
   const inert = useDeferredBackgroundInert(background);
   const linkedRef = useRouteChatRef(target);
   return (
@@ -118,51 +116,43 @@ export function ThreadRouteView({
       inert={inert}
     >
       {linkedRef === null ? (
-        <ThreadPane target={target} background={background} pane={null} />
+        <ThreadPane target={target} background={background} isMain pane={null} />
       ) : (
-        <WorkspaceWindow
-          windowId={mainWorkspaceWindowId()}
-          threadRef={linkedRef}
-          onGoToChat={(thread, { opened }) => {
-            if (!background) void navigate({ ...chatRoute(thread), replace: !opened });
+        <div
+          className="contents"
+          ref={(host) => {
+            host?.append(mainWorkspaceMount);
           }}
-        >
-          {(pane) => (
-            <ChatPaneThread
-              linked={
-                scopedThreadKey(pane.threadRef) === scopedThreadKey(linkedRef) ? target : null
-              }
-              background={background}
-              pane={pane}
-            />
-          )}
-        </WorkspaceWindow>
+        />
       )}
     </SidebarInset>
   );
 }
 
-/** The thread whose chat the route shows, or null for the link of a draft that is gone. */
-function useRouteChatRef(target: ThreadRouteTarget): ScopedThreadRef | null {
-  const draftId = target.kind === "draft" ? target.draftId : null;
+/** The thread whose chat the route shows, or null for another page and the link of a draft that is gone. */
+export function useRouteChatRef(target: ThreadRouteTarget | null): ScopedThreadRef | null {
+  const draftId = target?.kind === "draft" ? target.draftId : null;
   const session = useComposerDraftStore((store) =>
     draftId === null ? null : store.getDraftSession(draftId),
   );
   const promoted = useComposerDraftStore((store) =>
     draftId === null ? null : store.getPromotedDraftRedirect(draftId),
   );
-  if (target.kind === "server") return target.threadRef;
+  if (target?.kind === "server") return target.threadRef;
   return session ? scopeThreadRef(session.environmentId, session.threadId) : (promoted ?? null);
 }
 
 /** Only the route says that a thread is a draft, so the other panes look for one. */
-function ChatPaneThread({
+export function ChatPaneThread({
   linked,
   background,
+  isMain,
   pane,
 }: {
   readonly linked: ThreadRouteTarget | null;
   readonly background: boolean;
+  /** The pane is in the main window, whose route its chat can change. */
+  readonly isMain: boolean;
   readonly pane: WindowChat;
 }) {
   const threadRef = scopeThreadRef(pane.threadRef.environmentId, pane.threadRef.threadId);
@@ -171,7 +161,7 @@ function ChatPaneThread({
   );
   const target: ThreadRouteTarget =
     linked ?? (draftId === null ? { kind: "server", threadRef } : { kind: "draft", draftId });
-  return <ThreadPane target={target} background={background} pane={pane} />;
+  return <ThreadPane target={target} background={background} isMain={isMain} pane={pane} />;
 }
 
 /**
@@ -182,17 +172,21 @@ function ChatPaneThread({
 function ThreadPane({
   target,
   background,
+  isMain,
   pane,
 }: {
   readonly target: ThreadRouteTarget;
   readonly background: boolean;
+  readonly isMain: boolean;
   /** Null for a link without a thread. */
   readonly pane: WindowChat | null;
 }) {
   const navigate = useNavigate();
-  const linked = pane?.focused !== false;
+  const focused = pane?.focused !== false;
+  const linked = isMain && focused;
+  const tabsOnly = pane?.tabsOnly === true;
   // A chat that shares its window or its pane closes its tab; one alone leaves for the home page.
-  const closesPane = pane?.split === true || pane?.sharesPane === true;
+  const closesPane = !isMain || tabsOnly || pane?.split === true || pane?.sharesPane === true;
   const paneThread = pane?.threadRef;
   // Matches still name the thread being left while a navigation away from it loads.
   const navigating = useRouterState({ select: (state) => state.isLoading });
@@ -205,8 +199,6 @@ function ThreadPane({
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
-  // One view per thread: its own window has the chat, so this one offers the way back.
-  const poppedOut = useThreadPopout(serverThreadRef) !== undefined;
   const shellStatus = useEnvironmentShellStatus(serverThreadRef?.environmentId ?? null);
   const environmentUnreachable = useAtomValue(
     environmentUnreachableAtom(serverThreadRef?.environmentId ?? null),
@@ -334,7 +326,7 @@ function ThreadPane({
       clearPendingFileDropsForThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
       if (linked && navigating) return;
-      if (closesPane && paneThread !== undefined) closeChatTabOf(threadRefOf(paneThread));
+      if (closesPane && paneThread !== undefined) closeThreadTabs(threadRefOf(paneThread));
       else if (!background) void navigate({ to: "/", replace: true });
     }
   }, [
@@ -424,7 +416,8 @@ function ThreadPane({
     if (bootstrapComplete && unlistedThread !== null && !checkingVisibility) {
       leaves = true;
     }
-  } else if (poppedOut) {
+  } else if (pane?.away) {
+    // One view per thread: another window has the chat, so this one offers the way back.
     view = (
       <ThreadPaneState>
         <PoppedOutThreadState threadRef={target.threadRef} />
@@ -450,8 +443,8 @@ function ThreadPane({
   }
   return (
     <>
-      <BackgroundThreadContext value={background || !linked}>
-        <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
+      <BackgroundThreadContext value={background || !focused}>
+        <HiddenThreadContext value={background || tabsOnly}>{view}</HiddenThreadContext>
       </BackgroundThreadContext>
       {redirect}
     </>
@@ -460,14 +453,21 @@ function ThreadPane({
 
 function CloseChatTab({ thread }: { readonly thread: WorkspaceThread | undefined }) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the tab of a thread that may not be shown, as Navigate leaves its page
-  useEffect(() => void (thread && closeChatTabOf(threadRefOf(thread))), [thread]);
+  useEffect(() => void (thread && closeThreadTabs(threadRefOf(thread))), [thread]);
   return null;
+}
+
+/** Takes a thread off the screen: its chat's tab, and its other tabs in windows without the chat. */
+function closeThreadTabs(threadRef: ScopedThreadRef): void {
+  closeChatTabOf(threadRef);
+  dropGuestTabs(threadRef);
 }
 
 /** What a pane shows in place of a chat, under a header with the pane's own controls. */
 function ThreadPaneState({ children }: { readonly children: React.ReactNode }) {
   const workspaceWindow = useWorkspaceWindow();
   const split = workspaceWindow?.chat.split === true;
+  if (workspaceWindow?.chat.tabsOnly) return null;
   return (
     <WorkspacePane
       paneId="chat"

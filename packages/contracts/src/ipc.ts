@@ -1214,6 +1214,40 @@ export type DesktopThreadNotificationEvent =
       >;
     };
 
+/** Where a thread pop-out opens: where it was, or under the pointer. It is moved onto a display. */
+export const ThreadPopoutPlace = Schema.Struct({
+  bounds: Schema.optional(
+    Schema.Struct({
+      x: Schema.Finite,
+      y: Schema.Finite,
+      width: Schema.Finite,
+      height: Schema.Finite,
+    }),
+  ),
+  isMaximized: Schema.optional(Schema.Boolean),
+  /** The point of the screen a tab was let go at. */
+  at: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
+});
+export type ThreadPopoutPlace = typeof ThreadPopoutPlace.Type;
+
+/** What the main process tells the page about a pop-out of it. */
+export const ThreadPopoutEvent = Schema.Union([
+  /** The user closes the window. It stays until `closeThreadPopout`, so the page can take out its tabs. */
+  Schema.Struct({ type: Schema.Literal("close-requested") }),
+  /** Where the window is now, which for a maximized one is where it goes when it is not. */
+  Schema.Struct({
+    type: Schema.Literal("moved"),
+    bounds: Schema.Struct({
+      x: Schema.Finite,
+      y: Schema.Finite,
+      width: Schema.Finite,
+      height: Schema.Finite,
+    }),
+    isMaximized: Schema.Boolean,
+  }),
+]);
+export type ThreadPopoutEvent = typeof ThreadPopoutEvent.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1252,10 +1286,15 @@ export interface DesktopBridge {
   revealWindow: () => Promise<void>;
   /**
    * A thread pop-out is an empty window this page draws into. The main process refuses
-   * `window.open`, so this lets the next `window.open("about:blank", name)` through.
+   * `window.open`, so this lets the next `window.open("about:blank", name)` through, and says
+   * where that window goes.
    */
-  allowThreadPopout: (name: string) => Promise<void>;
+  allowThreadPopout: (name: string, place?: ThreadPopoutPlace) => Promise<void>;
   revealThreadPopout: (name: string) => Promise<boolean>;
+  /** Closes the window without asking this page again. Absent in a desktop app older than the page. */
+  closeThreadPopout?: (name: string) => Promise<void>;
+  /** Absent in a desktop app older than the page, whose pop-outs then close at once. */
+  onThreadPopoutEvent?: (listener: (name: string, event: ThreadPopoutEvent) => void) => () => void;
   stages: DesktopStageBridge;
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:
