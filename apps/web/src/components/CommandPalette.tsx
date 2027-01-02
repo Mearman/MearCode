@@ -715,12 +715,17 @@ function OpenCommandPaletteDialog(props: {
   // The chord on the control that opened the project picker.
   const carriedIntent =
     props.openIntent?.kind === "new-thread-in" ? props.openIntent.intent : undefined;
+  const startPickedThread = (projectRef: ScopedProjectRef) =>
+    carriedIntent
+      ? handleNewThread(projectRef, { intent: carriedIntent })
+      : handleNewThread(projectRef);
   const openProjectNewThread = (projectRef: ScopedProjectRef) => {
     const group =
       addProjectDraftId === null
         ? undefined
         : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
-    return handleNewThread(projectRef, { ...(group ? { group } : {}), intent: carriedIntent });
+    if (group) return handleNewThread(projectRef, { group, intent: carriedIntent });
+    return startPickedThread(projectRef);
   };
   const openSyncedProject = async (
     projectRef: ScopedProjectRef,
@@ -1119,9 +1124,7 @@ function OpenCommandPaletteDialog(props: {
       locationByEnvironmentId: projectEnvironmentLocationById,
       pin: projectPin,
       runProject: async (project) => {
-        await handleNewThread(scopeProjectRef(project.environmentId, project.id), {
-          intent: carriedIntent,
-        });
+        await startPickedThread(scopeProjectRef(project.environmentId, project.id));
       },
       destinationOf: (project) => {
         const start = (intent: OpenIntent) =>

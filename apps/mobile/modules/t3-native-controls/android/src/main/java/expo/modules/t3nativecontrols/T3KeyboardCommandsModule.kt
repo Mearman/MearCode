@@ -93,6 +93,7 @@ class T3KeyboardCommandsView(
 
   private fun shiftCommandFor(keyCode: Int): String? =
     when (keyCode) {
+      KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "paletteSubmitBeside"
       KeyEvent.KEYCODE_C -> "copyThreadReference"
       KeyEvent.KEYCODE_H -> "cycleHost"
       KeyEvent.KEYCODE_BACKSLASH -> "splitPane"
@@ -113,10 +114,10 @@ class T3KeyboardCommandsView(
     }
 
   private fun plainCommandFor(keyCode: Int): String? =
-    if (keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) {
-      "thread.jump.${keyCode - KeyEvent.KEYCODE_1 + 1}"
-    } else {
-      null
+    when (keyCode) {
+      in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> "thread.jump.${keyCode - KeyEvent.KEYCODE_1 + 1}"
+      KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "paletteSubmitBackground"
+      else -> null
     }
 }
 

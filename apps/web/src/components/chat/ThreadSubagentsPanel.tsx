@@ -197,6 +197,7 @@ function RowActionButton(props: {
           }}
           onMouseDown={handlers?.onMouseDown}
           onAuxClick={handlers?.onAuxClick}
+          onKeyDown={handlers?.onKeyDown}
           className="relative"
         >
           {props.children}

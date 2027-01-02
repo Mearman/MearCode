@@ -4038,7 +4038,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // Shift alone picks the current project. With the platform modifier it asks for a split.
     const currentProjectShift = (event?.shiftKey ?? false) && intent !== "beside";
     const startThread = (ref: ScopedProjectRef) =>
-      handleNewThread(readNewThreadProjectRef(ref), ...(intent ? [{ intent }] : []));
+      intent
+        ? handleNewThread(readNewThreadProjectRef(ref), { intent })
+        : handleNewThread(readNewThreadProjectRef(ref));
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: currentProjectShift,
       scopedProjectGroups:
