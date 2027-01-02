@@ -1,4 +1,11 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  type ActivationIntent,
+  isModifiedActivation,
+  openIntentOf,
+} from "@t3tools/client-runtime/activation";
+import { activationIntentOf } from "~/activation/activation";
+import { threadDestination } from "~/activation/destinations";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
 import { promptLinkRepositoryOf } from "@t3tools/client-runtime/prompt-links";
@@ -3361,7 +3368,9 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+    // A thread row takes a modified Enter for a tab or a split; every other key needs none.
+    const modified = isModifiedActivation(event);
+    if (modified && event.key !== "Enter") return;
 
     if (
       event.key === "Backspace" &&
@@ -3411,17 +3420,29 @@ function OpenCommandPaletteDialog(props: {
     if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       const rowsAreStale = deferredQuery !== query;
       const highlightedItem = settleHighlightedItem(highlightedItemValue);
+      const intent = activationIntentOf(event);
+      // Left to the chords on the same keys where the row has no tab or split to open.
+      if (modified && (!highlightedItem?.threadRef || openIntentOf(intent) === undefined)) return;
       if (highlightedItem || rowsAreStale) {
         (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
         event.preventDefault();
         event.stopPropagation();
       }
-      if (highlightedItem) executeItem(highlightedItem);
+      if (highlightedItem) executeItem(highlightedItem, intent);
     }
   }
 
-  function executeItem(item: CommandPaletteActionItem | CommandPaletteSubmenuItem): void {
-    if (item.disabled) {
+  function executeItem(
+    item: CommandPaletteActionItem | CommandPaletteSubmenuItem,
+    intent: ActivationIntent = "open",
+  ): void {
+    if (item.disabled || intent === "ignore") {
+      return;
+    }
+
+    if (item.threadRef && (intent === "background" || intent === "beside")) {
+      setOpen(false);
+      threadDestination(item.threadRef, { open: () => {} })(intent);
       return;
     }
 
