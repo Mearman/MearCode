@@ -902,6 +902,7 @@ export const Thread = {
       }),
     ),
 
+  /** The person answers from a client, whose connection the server stamps them on. */
   respond: (
     threadId: ThreadId,
     requestId: string,
@@ -920,6 +921,9 @@ export const Thread = {
         commandId: ctx.nextCommandId("respond"),
         threadId: tid,
         requestId: RuntimeRequestId.make(requestId),
+        createdBy: "user",
+        creationSource: "web",
+        answerAuthor: { type: "user" },
         ...input,
       }),
   }),
