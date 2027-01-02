@@ -7,7 +7,7 @@ How to keep it:
 - A change that adds or alters behaviour upstream does not have adds or updates the entry that owns it, or writes a new one, in the same pull request. Say what differs from upstream, not how the code does it.
 - A new entry needs `Paths` (the files that carry the difference, as globs) and `Refs` (the pull requests or commits that introduced it). Put detail that does not fit in an entry in a page under `docs/`, and link it from the entry.
 - When upstream adopts a behaviour, or the fork drops one, delete the entry or narrow its `Paths`. A glob that matches nothing that differs from upstream fails the check.
-- `node .github/scripts/fork-ledger.cjs --upstream <ref>` fails when a file differs from upstream and no entry claims it, when a glob matches nothing that differs, or when an entry cites nothing. `<ref>` is the `upstream` branch that [the sync workflow](../../.github/workflows/sync-upstream.yml) keeps equal to upstream's `main`. [The Fork ledger workflow](../../.github/workflows/fork-ledger.yml) runs it on every pull request and on `main`, and fails a pull request that adds a file outside [Not listed](#not-listed) unless it also changes this file or its description says `Ledger: none (<reason>)`.
+- After `git fetch origin upstream`, `node .github/scripts/fork-ledger.cjs --upstream origin/upstream` fails when a file differs from upstream and no entry claims it, when a glob matches nothing that differs, or when an entry cites nothing. The `upstream` branch is the one [the sync workflow](../../.github/workflows/sync-upstream.yml) keeps equal to upstream's `main`. [The Fork ledger workflow](../../.github/workflows/fork-ledger.yml) runs it on every pull request and on `main`, and fails a pull request that adds a file outside [Not listed](#not-listed) unless it also changes this file or its description says `Ledger: none (<reason>)`.
 - The entries under Clients, Documentation and Repository tooling list the directories whose files differ from upstream, because the behaviour those files carry is described by the entries above them. A file in a directory they do not list needs an entry of its own.
 - The check proves a file is claimed. It does not prove an entry is accurate, or that a change inside an already claimed file was written up. Read the entry when you change its files.
 
@@ -26,7 +26,7 @@ MearCode claims none of the names, paths or link schemes T3 Code does: its comma
 
 ### MearCode runs beside T3 Code <!-- product-name: keep -->
 
-MearCode refuses to open T3 Code's data folder, because it applies database migrations T3 Code does not have, and keeps its own background service, single-instance lock and link scheme. A CI check proves a fork build shares no name with upstream. See [Running beside T3 Code](../../README.md#running-beside-t3-code).
+MearCode refuses to open T3 Code's data folder, because it applies database migrations T3 Code does not have, and keeps its own background service, single-instance lock and link scheme. A CI check proves a fork build shares no name with upstream. See the "Running beside T3 Code" section of the [README](../../README.md).
 
 - Paths: `apps/desktop/src/backend/DesktopHomeOwner.ts`, `packages/shared/src/upstreamHome.ts`, `scripts/check-fork-coexistence.sh`
 - Refs: introduced in `9a6c204c21`; main pull requests [#472](https://github.com/Mearman/MearCode/pull/472)
