@@ -24,8 +24,7 @@ import { readPreparedConnection } from "../../state/session";
 import { useEnvironmentConnected, useEnvironmentSaved } from "../../state/environments";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { linkedThreadRouteParams } from "../../linkedThreadSurface";
-import { isMacPlatform } from "../../lib/utils";
-import { isThreadWindowModifier } from "../../threadClick";
+import { activationIntentOf } from "../../activation/activation";
 import { openThreadInNewWindow } from "../../threadPopoutActions";
 import { openLinkedThreadRead } from "../../lib/sideChatPane";
 import { useLinkedEnvironmentLabel } from "../../state/peerLinks";
@@ -138,9 +137,9 @@ export function MarkdownThreadLink(props: {
       label: linkedLabel,
       title: knownTitle,
     };
-    // Cmd/Ctrl+click and Cmd/Ctrl+Enter open a window here, not the other place as elsewhere.
+    // Shift asks for a window of its own, as on every thread link.
     const openInWindow = (event: MouseEvent | KeyboardEvent) => {
-      if (!isThreadWindowModifier(event, isMacPlatform(navigator.platform))) return false;
+      if (activationIntentOf(event, { shiftOpensWindow: true }) !== "window") return false;
       event.preventDefault();
       const { href } = router.buildLocation({
         to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",

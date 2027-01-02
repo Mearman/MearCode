@@ -2,13 +2,13 @@ import { agentOutputs } from "../../state/agentOutputs";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 import { waitingChangeText } from "@t3tools/client-runtime/state/outbox-notices";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
-import { openChatInNewTab } from "../../chatPanes";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
@@ -1228,11 +1228,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const handleClick = (event: ReactMouseEvent) => {
     onThreadClick(event, threadRef);
   };
-  // A middle click opens the thread in a tab it keeps, beside the chat the user is in.
+  // A middle click goes where the sidebar sends a modified one.
   const handleAuxClick = (event: ReactMouseEvent) => {
     if (event.button !== 1 || props.preview) return;
     event.preventDefault();
-    openChatInNewTab(threadRef);
+    onThreadClick(event, threadRef);
   };
   const wokeAt = isWoke ? props.wokeAt : null;
   const handleDismissWoke = wokeAt === null ? null : () => onAcknowledgeWoke(threadRef, wokeAt);
@@ -1242,17 +1242,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const handleKeyDown = (event: ReactKeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    const modified = isModifiedActivation(event);
     if (
-      event.defaultPrevented ||
-      event.nativeEvent.isComposing ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      event.shiftKey
-    ) {
-      return;
-    }
-    if (
+      !modified &&
       event.key === "F2" &&
       !isRenaming &&
       readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
@@ -1261,11 +1254,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       onStartRename(threadRef, thread.title);
       return;
     }
-    if (event.key !== "Enter" && event.key !== " ") return;
+    // Space stays plain: Alt+Space is the window menu.
+    if (event.key !== "Enter" && (event.key !== " " || modified)) return;
     event.preventDefault();
-    // A modified Enter does what the same click does. Space stays plain: Alt+Space is the window menu.
-    const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
-    if (event.key === "Enter" && modified) onThreadClick(event, threadRef);
+    // A modified Enter does what the same click does, ahead of any chord on the same keys.
+    if (modified) {
+      event.stopPropagation();
+      onThreadClick(event, threadRef);
+    }
     else onThreadActivate(threadRef);
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
@@ -2604,6 +2600,14 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               event.preventDefault();
             }}
             onClick={(event) => props.onSelect(props.thread, event)}
+            onAuxClick={(event) => {
+              if (event.button !== 1) return;
+              event.preventDefault();
+              props.onSelect(props.thread, event);
+            }}
+            onMouseDown={(event) => {
+              if (event.button === 1) event.preventDefault();
+            }}
             onContextMenu={(event) => {
               event.preventDefault();
               props.onContextMenu(

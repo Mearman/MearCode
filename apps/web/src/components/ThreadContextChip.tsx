@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isModifiedActivation, openIntentOf } from "@t3tools/client-runtime/activation";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -11,8 +12,8 @@ import { useGT, useMessages } from "gt-react";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useProjectIconFallbacks } from "~/state/projects";
 import { openSideChatInPopout } from "~/lib/sideChatPane";
-import { isMacPlatform } from "~/lib/utils";
-import { isThreadWindowModifier } from "~/threadClick";
+import { activationHandlers, activationIntentOf } from "~/activation/activation";
+import { threadDestination } from "~/activation/destinations";
 import { popOutThread } from "~/threadPopoutActions";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
 import { textDirection } from "~/textDirection";
@@ -59,6 +60,12 @@ export function ThreadContextChip(props: {
   const iconFallbacks = useProjectIconFallbacks(project, groupingSettings);
   const title = shellTitle || metadata?.title.trim() || props.record.title;
   const messages = useMessages();
+  const destination = threadDestination(threadRef, {
+    // The link's own click opens it in place.
+    open: () => {},
+    window: () => popOutThread(threadRef, messages),
+  });
+  const handlers = activationHandlers(destination, { shiftOpensWindow: true });
   return (
     <Tooltip>
       <TooltipTrigger
@@ -71,25 +78,22 @@ export function ThreadContextChip(props: {
                 to="/$environmentId/$threadId"
                 params={{ environmentId, threadId }}
                 onClick={(event) => {
-                  // The desktop app opens no window for its own address, so it makes one here.
-                  // A browser follows the link into a new tab or window itself.
-                  // Shift+click means a new window too, and is refused the same way.
-                  if (
-                    threadPopoutsSupported &&
-                    (event.shiftKey ||
-                      isThreadWindowModifier(event, isMacPlatform(navigator.platform)))
-                  ) {
+                  const intent = openIntentOf(
+                    activationIntentOf(event, { shiftOpensWindow: true }),
+                  );
+                  if (intent === "background" || intent === "beside") {
                     event.preventDefault();
-                    popOutThread(threadRef, messages);
+                    destination(intent);
                     return;
                   }
-                  if (
-                    event.defaultPrevented ||
-                    event.shiftKey ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.altKey
-                  )
+                  // The desktop app opens no window for its own address, so it makes one here.
+                  // A browser follows the link into a new window itself.
+                  if (intent === "window" && threadPopoutsSupported) {
+                    event.preventDefault();
+                    destination(intent);
+                    return;
+                  }
+                  if (event.defaultPrevented || intent !== "open" || isModifiedActivation(event))
                     return;
                   const lineage = readThreadShell(threadRef)?.lineage;
                   if (
@@ -104,11 +108,9 @@ export function ThreadContextChip(props: {
                     event.preventDefault();
                   }
                 }}
-                onAuxClick={(event) => {
-                  if (!threadPopoutsSupported || event.button !== 1) return;
-                  event.preventDefault();
-                  popOutThread(threadRef, messages);
-                }}
+                onMouseDown={handlers.onMouseDown}
+                onAuxClick={handlers.onAuxClick}
+                onKeyDown={handlers.onKeyDown}
                 draggable={false}
               />
             }

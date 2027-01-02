@@ -1,4 +1,7 @@
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -13,6 +16,8 @@ import {
 } from "react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useShallow } from "zustand/react/shallow";
+import { activationHandlers } from "~/activation/activation";
+import { threadDestination } from "~/activation/destinations";
 import { composerDraftPreview } from "~/lib/terminalContext";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
@@ -131,6 +136,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   isActive: boolean;
   jumpLabel: string | null;
   cardHeight: string;
+  threadRef: ScopedThreadRef;
   onNavigate: (draftId: DraftId) => void;
   onDiscard: (draftId: DraftId) => void;
   onContextMenu: (
@@ -171,28 +177,25 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
-  const handleActivate = () => onNavigate(draftId);
+  const destination = threadDestination(props.threadRef, { open: () => onNavigate(draftId) });
+  const handlers = activationHandlers(destination);
   const handleKeyDown = (event: ReactKeyboardEvent) => {
     // Keys targeting the nested discard button belong to the button:
     // preventDefault here would swallow Space's synthesized click and
     // navigate instead of discarding.
     if ((event.target as HTMLElement).closest("button")) return;
-    if (
-      event.defaultPrevented ||
-      event.nativeEvent.isComposing ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey
-    ) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (isModifiedActivation(event) && !(event.shiftKey && event.key === "F10")) {
+      handlers.onKeyDown(event);
       return;
     }
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       event.preventDefault();
       const rect = event.currentTarget.getBoundingClientRect();
       onContextMenu(draftId, { x: rect.left, y: rect.bottom }, "keyboard");
-    } else if (!event.shiftKey && (event.key === "Enter" || event.key === " ")) {
+    } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      onNavigate(draftId);
+      destination("open");
     }
   };
   const handleContextMenu = (event: ReactMouseEvent) => {
@@ -227,7 +230,9 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
           isFileDragOver && "ring-1 ring-inset ring-primary/70",
         )}
         {...fileDropHandlers}
-        onClick={handleActivate}
+        onClick={handlers.onClick}
+        onMouseDown={handlers.onMouseDown}
+        onAuxClick={handlers.onAuxClick}
         onContextMenu={handleContextMenu}
         onKeyDown={handleKeyDown}
       >
@@ -399,6 +404,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
           <SidebarDraftRow
             key={draftId}
             draftId={draftId}
+            threadRef={scopeThreadRef(session.environmentId, session.threadId)}
             composer={composer}
             fallbackLabel={
               draftTerminalLabel(session, props.terminalLabels) ??

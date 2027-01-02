@@ -12,6 +12,7 @@ import type { ToolCallDiffTarget } from "../diffPanelStore";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import type { useNavigate } from "@tanstack/react-router";
 
+import { openThreadInBackgroundTab, openThreadInSplit } from "../activation/destinations";
 import { getClientSettings } from "../hooks/useSettings";
 import { linkedThreadRouteParams } from "../linkedThreadSurface";
 import { isElementOfAnyWindow } from "./ownerWindow";
@@ -95,6 +96,14 @@ export function openSideThread(input: {
   readonly navigate: (threadRef: ScopedThreadRef) => void;
 }): SideThreadOpenTarget {
   const { threadRef, panelRef } = input;
+  if (input.intent === "background") {
+    openThreadInBackgroundTab(threadRef);
+    return "main";
+  }
+  if (input.intent === "beside") {
+    openThreadInSplit(threadRef);
+    return "main";
+  }
   const settings = getClientSettings();
   const target = resolveSideThreadOpenTarget({
     preference: settings.sideThreadOpenTarget,

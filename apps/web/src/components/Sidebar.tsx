@@ -1,6 +1,7 @@
 import { AgentOutputs } from "./AgentOutputs";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isScopedSelectAllEvent } from "../lib/selectAll";
+import { openIntentOf } from "@t3tools/client-runtime/activation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
@@ -124,7 +125,6 @@ import {
   threadTraversalDirectionFromCommand,
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { isMacPlatform } from "~/lib/utils";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -224,8 +224,13 @@ import {
 import { openChatBeside, openChatInNewTab, readHasChats } from "../chatPanes";
 import { isChatShown } from "../workspaceLayoutStore";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
-import { openThreadInNewWindow, popOutThread } from "../threadPopoutActions";
-import { isThreadWindowModifier, resolveThreadClick } from "../threadClick";
+import { popOutThread } from "../threadPopoutActions";
+import { activationIntentOf } from "../activation/activation";
+import {
+  openThreadInBackgroundTab,
+  openThreadInSplit,
+  threadDestination,
+} from "../activation/destinations";
 import {
   applySidebarThreadDrop,
   groupSidebarThreadsByProject,
@@ -1866,13 +1871,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
 
-  const openThreadRowInNewWindow = (threadRef: ScopedThreadRef) => {
-    const { href } = router.buildLocation({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(threadRef),
-    });
-    openThreadInNewWindow({ threadRef, href, m: messages });
-  };
   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
     clearSelection();
     if (isMobile) {
@@ -1931,21 +1929,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     changeThreadSearch("");
   };
   const selectThreadSearchResult = useStableCallback(
-    (thread: EnvironmentThreadShell, event?: ReactMouseEvent) => {
+    (thread: EnvironmentThreadShell, event?: ReactMouseEvent | ReactKeyboardEvent) => {
+      const intent = event ? activationIntentOf(event) : "open";
+      if (intent === "ignore") return;
       useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
       const ref = scopeThreadRef(thread.environmentId, thread.id);
-      // Search results are not selectable, so only the new-window click differs from a plain one.
-      if (event && isThreadWindowModifier(event, isMacPlatform(navigator.platform))) {
-        openThreadRowInNewWindow(ref);
-        return;
-      }
       // A row listed for a message match opens find on it, as the palette does.
       const match = threadSearchMatchByKey.get(
         threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
       );
       const query = threadSearch.query;
-      navigateToThread(ref);
-      if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
+      threadDestination(ref, {
+        open: () => {
+          navigateToThread(ref);
+          if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
+        },
+      })(openIntentOf(intent) ?? "open");
     },
   );
   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -1987,7 +1986,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       const result = threadSearchResults[activeIndex];
-      if (result) selectThreadSearchResult(result);
+      if (result) selectThreadSearchResult(result, event);
     }
   };
 
@@ -2034,11 +2033,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadRef: ScopedThreadRef,
   ) => {
     if (isSidebarNestedLinkClick(event.target)) return;
-    const action = resolveThreadClick(
-      event,
-      isMacPlatform(navigator.platform),
-      useThreadSelectionStore.getState().hasSelection(),
-    );
+    const action = activationIntentOf(event, {
+      selectable: true,
+      hasSelection: useThreadSelectionStore.getState().hasSelection(),
+    });
     const threadKey = scopedThreadKey(threadRef);
     const openThreadKey =
       routeRowThreadKey !== null && orderedThreadKeysRef.current.includes(routeRowThreadKey)
@@ -2046,15 +2044,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : null;
     if (action !== "open") event.preventDefault();
     if (action === "ignore") return;
-    if (action === "window") {
-      openThreadRowInNewWindow(threadRef);
+    if (action === "background") {
+      openThreadInBackgroundTab(threadRef);
       return;
     }
-    if (action === "toggle") {
+    if (action === "beside") {
+      openThreadInSplit(threadRef);
+      return;
+    }
+    if (action === "toggle-selection") {
       toggleThreadSelection(threadKey, openThreadKey);
       return;
     }
-    if (action === "range") {
+    if (action === "extend-selection") {
       rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
       return;
     }

@@ -4,7 +4,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   resolveSideThreadOpenTarget,
   sideThreadKindOf,
-  sideThreadOpenIntentOf,
 } from "./sideThread.ts";
 
 const parentThreadId = ThreadId.make("parent");
@@ -43,7 +42,9 @@ describe("resolveSideThreadOpenTarget", () => {
   it.each([
     // preference, intent, panelAvailable, target
     ["panel", "primary", true, "panel"],
-    ["panel", "alternate", true, "main"],
+    // A thread that cannot be a chat tab opens beside, in the panel.
+    ["main", "background", true, "panel"],
+    ["main", "beside", true, "panel"],
     // The context menu names a place, whatever the preference.
     ["panel", "main", true, "main"],
     // With no panel to open in, every way of asking lands on the main view.
@@ -54,17 +55,4 @@ describe("resolveSideThreadOpenTarget", () => {
       expect(resolveSideThreadOpenTarget({ preference, intent, panelAvailable })).toBe(target);
     },
   );
-});
-
-describe("sideThreadOpenIntentOf", () => {
-  const plain = { metaKey: false, ctrlKey: false, button: 0 };
-
-  it("takes the platform's modifier and the middle button as the other place", () => {
-    expect(sideThreadOpenIntentOf(plain, true)).toBe("primary");
-    expect(sideThreadOpenIntentOf({ ...plain, metaKey: true }, true)).toBe("alternate");
-    expect(sideThreadOpenIntentOf({ ...plain, ctrlKey: true }, false)).toBe("alternate");
-    expect(sideThreadOpenIntentOf({ ...plain, button: 1 }, false)).toBe("alternate");
-    // A key press has no button.
-    expect(sideThreadOpenIntentOf({ metaKey: true, ctrlKey: false }, true)).toBe("alternate");
-  });
 });

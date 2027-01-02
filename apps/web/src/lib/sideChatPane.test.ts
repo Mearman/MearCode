@@ -45,7 +45,7 @@ it("opens a side thread beside the thread the click was in, or in its place", ()
   expect(surfaces().map((surface) => surface.id)).toEqual(["thread:side-chat"]);
   expect(navigated).toEqual([]);
 
-  expect(open({ threadRef: sideChatRef, panelRef: mainRef, intent: "alternate" })).toBe("main");
+  expect(open({ threadRef: sideChatRef, panelRef: mainRef, intent: "main" })).toBe("main");
   expect(navigated).toEqual([sideChatRef]);
 
   // No panel shows a thread beside itself, of another environment, or where there is none.

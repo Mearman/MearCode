@@ -1,4 +1,3 @@
-import { isModPressed } from "./activation.ts";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import type { SideThreadOpenTarget } from "@t3tools/contracts/settings";
 
@@ -49,14 +48,15 @@ export function sideThreadComposer(kind: SideThreadKind): SideThreadComposer {
 }
 
 /**
- * How the user asked to open a side thread: a plain click or Enter, the same with the modifier
- * (or a middle click), or one of the two places named outright, as a context menu does.
+ * How the user asked to open a side thread: a plain click or Enter, for a background tab or a split
+ * beside (see `activation.ts`), or one of the two places named outright, as a context menu does.
  */
-export type SideThreadOpenIntent = "primary" | "alternate" | SideThreadOpenTarget;
+export type SideThreadOpenIntent = "primary" | "background" | "beside" | SideThreadOpenTarget;
 
 /**
- * Where a side thread opens. The preference names the plain click's place and the modifier takes
- * the other; without a panel to open in, everything goes to the main view.
+ * Where a side thread opens when it is not a chat tab or split: the preference names the plain
+ * click's place, and a thread that cannot be a chat tab takes the panel for the other two intents.
+ * Without a panel to open in, everything goes to the main view.
  */
 export function resolveSideThreadOpenTarget(input: {
   readonly preference: SideThreadOpenTarget;
@@ -67,25 +67,12 @@ export function resolveSideThreadOpenTarget(input: {
   switch (input.intent) {
     case "primary":
       return input.preference;
-    case "alternate":
-      return input.preference === "panel" ? "main" : "panel";
+    case "background":
+    case "beside":
+      return "panel";
     default:
       return input.intent;
   }
-}
-
-/** The intent of a click, an auxiliary click or a key press on a side thread's row. */
-export function sideThreadOpenIntentOf(
-  event: {
-    readonly metaKey: boolean;
-    readonly ctrlKey: boolean;
-    /** Absent on key events. */
-    readonly button?: number;
-  },
-  mac: boolean,
-): Extract<SideThreadOpenIntent, "primary" | "alternate"> {
-  if (event.button === 1) return "alternate";
-  return isModPressed(event, mac ? "mac" : "other") ? "alternate" : "primary";
 }
 
 /** Where a side thread opens on mobile: the inspector pane where the layout has one. */
