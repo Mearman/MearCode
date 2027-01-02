@@ -10,9 +10,11 @@ import {
   tabsetsOf,
 } from "@t3tools/client-runtime/workspace-layout";
 import { selectTab } from "@t3tools/client-runtime/workspace-tabs";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { openChatBeside, openChatInNewTab } from "../chatPanes";
+import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { activationHandlers } from "./activation";
 import {
   openPanelInPlace,
@@ -127,4 +129,12 @@ export function surfaceDestination(threadRef: ScopedThreadRef, open: () => void)
     background: () => openSurfaceInBackground(threadRef, open),
     beside: () => openSurfaceInSplit(threadRef, open),
   });
+}
+
+/** An unsent draft, which `open` shows. A tab or a split holds it as it does a thread. */
+export function openDraftDestination(draftId: DraftId, open: () => void): Destination {
+  const draft = useComposerDraftStore.getState().getDraftSession(draftId);
+  return draft === null
+    ? defineDestination({ open })
+    : threadDestination(scopeThreadRef(draft.environmentId, draft.threadId), { open });
 }
