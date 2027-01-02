@@ -376,10 +376,21 @@ export function closeEmptyWindow(windowId: string): void {
  * and another tab to its chat, or beside the main window's chats where its own is not open.
  */
 export function closeExtraWindow({ key: windowId, linked }: ThreadPopout): void {
-  const layout = readWindowLayout(windowId);
-  if (linked !== undefined || layout === undefined) return;
+  const all = readWindowLayout(windowId);
+  if (linked !== undefined || all === undefined) return;
+  for (const thread of guestThreads(all)) {
+    const threadRef = threadRefOf(thread);
+    const home = tabWindowOf(threadRef);
+    const homeLayout = useWorkspaceLayoutStore.getState().layouts[home];
+    if (home === windowId || !homeLayout || !chatPaneOf(homeLayout, thread)) continue;
+    const surfaces = panesOf(threadRef).flatMap((pane) =>
+      pane.windowId === windowId ? pane.surfaces : [],
+    );
+    moveTabs(threadRef, surfaces, { to: "window", windowId: home });
+  }
+  const layout = readWindowLayout(windowId) ?? EMPTY_WINDOW_LAYOUT;
   const main = mainWorkspaceWindowId();
-  const { focus, layouts } = useWorkspaceLayoutStore.getState();
+  const { focus } = useWorkspaceLayoutStore.getState();
   const chats = chatTabs(layout).map(({ data }) => data);
   const returned = returnChats(
     readWindowLayout(main) ?? EMPTY_WINDOW_LAYOUT,
@@ -387,11 +398,8 @@ export function closeExtraWindow({ key: windowId, linked }: ThreadPopout): void 
     focus[main]?.paneId,
   );
   const next = guestThreads(layout).reduce((last, thread) => {
-    const isOpen = Object.entries(layouts).some(
-      ([other, open]) => other !== windowId && chatPaneOf(open, thread) !== undefined,
-    );
     const taken = takeTabs(layout, guestTabIds(layout, thread));
-    if (isOpen || taken === undefined || chatPaneOf(last, thread) !== undefined) return last;
+    if (taken === undefined || chatPaneOf(last, thread) !== undefined) return last;
     return giveTabs(last, taken.tabs) ?? last;
   }, returned);
   saveWindowLayouts({

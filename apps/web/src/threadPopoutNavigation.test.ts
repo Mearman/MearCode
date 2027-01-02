@@ -1,5 +1,4 @@
 import { listExtraWindow } from "../test/extraWindow";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
@@ -8,12 +7,11 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { createElement, Fragment } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { __setClientSettingsForTests } from "./hooks/useSettings";
 import { installThreadPopoutNavigation } from "./threadPopoutNavigation";
-import { type ThreadPopout, useThreadPopoutStore } from "./threadPopoutStore";
+import { useThreadPopoutStore } from "./threadPopoutStore";
 
 const threadRef = {
   environmentId: EnvironmentId.make("home"),

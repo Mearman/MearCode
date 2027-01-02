@@ -18,7 +18,6 @@ import {
   threadFindStoreOf,
   useThreadFindStore,
 } from "./threadFindStore";
-import { type ThreadPopout, useThreadPopoutStore } from "../../threadPopoutStore";
 
 const threadRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-1"));
 const otherRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-2"));

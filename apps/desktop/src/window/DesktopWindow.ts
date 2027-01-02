@@ -1203,6 +1203,7 @@ export const make = Effect.gen(function* () {
         const state = readPopoutState();
         if (state === null) return;
         clearTimeout(movedTimer);
+        // oxlint-disable-next-line effecttsgo/global-timers -- a window's own events run outside any fiber
         movedTimer = setTimeout(
           () => tellPage({ type: "moved", bounds: state.bounds, isMaximized: state.isMaximized }),
           POPOUT_MOVED_DELAY_MS,
@@ -1225,6 +1226,7 @@ export const make = Effect.gen(function* () {
         if (isQuitting || window.isDestroyed()) return;
         event.preventDefault();
         tellPage({ type: "close-requested" });
+        // oxlint-disable-next-line effecttsgo/global-timers -- a window's own events run outside any fiber
         closeTimer ??= setTimeout(() => popout.destroy(), POPOUT_CLOSE_TIMEOUT_MS);
       });
       const altMenuTap = installWindowInputHandlers(popout.webContents, () => popout);

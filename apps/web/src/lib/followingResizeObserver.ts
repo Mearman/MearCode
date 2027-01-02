@@ -18,6 +18,13 @@ class FollowingResizeObserver implements ResizeObserver {
   constructor(private readonly callback: ResizeObserverCallback) {}
 
   observe(target: Element, options?: ResizeObserverOptions): void {
+    let observers = observersOf.get(target);
+    if (observers === undefined) observersOf.set(target, (observers = new Set()));
+    observers.add(this);
+    this.observeIn(target, options);
+  }
+
+  private observeIn(target: Element, options: ResizeObserverOptions | undefined): void {
     this.targets.get(target)?.observer.unobserve(target);
     const view = target.ownerDocument.defaultView ?? window;
     let observer = this.observers.get(view);
@@ -26,9 +33,6 @@ class FollowingResizeObserver implements ResizeObserver {
       this.observers.set(view, observer);
     }
     this.targets.set(target, { observer, options });
-    let observers = observersOf.get(target);
-    if (observers === undefined) observersOf.set(target, (observers = new Set()));
-    observers.add(this);
     observer.observe(target, options);
   }
 
@@ -39,14 +43,14 @@ class FollowingResizeObserver implements ResizeObserver {
   }
 
   disconnect(): void {
-    for (const target of [...this.targets.keys()]) this.unobserve(target);
+    for (const target of this.targets.keys()) this.unobserve(target);
     this.observers.clear();
   }
 
   /** Has the window that an element is in now observe it. */
   follow(target: Element): void {
     const known = this.targets.get(target);
-    if (known !== undefined) this.observe(target, known.options);
+    if (known !== undefined) this.observeIn(target, known.options);
   }
 }
 
@@ -60,6 +64,6 @@ export function installFollowingResizeObserver(view: Window & typeof globalThis)
 /** Tells the observers of elements that those changed window. */
 export function followResizeObservers(elements: Iterable<Element>): void {
   for (const element of elements) {
-    for (const observer of [...(observersOf.get(element) ?? [])]) observer.follow(element);
+    for (const observer of observersOf.get(element) ?? []) observer.follow(element);
   }
 }

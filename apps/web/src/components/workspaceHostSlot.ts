@@ -1,4 +1,4 @@
-import { type ComponentType, useSyncExternalStore } from "react";
+import { type ComponentType, createElement, useSyncExternalStore } from "react";
 
 // The chat's code is not in the app's first chunks, while what draws chats has to outlive every page.
 
@@ -11,8 +11,9 @@ export function provideWorkspaceHost(next: ComponentType): void {
   for (const listener of listeners) listener();
 }
 
-export const useWorkspaceHost = (): ComponentType | null =>
-  useSyncExternalStore(
+/** Where what draws the chats is, as soon as there is any. */
+export function WorkspaceHostSlot() {
+  const current = useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -20,3 +21,5 @@ export const useWorkspaceHost = (): ComponentType | null =>
     () => host,
     () => null,
   );
+  return current === null ? null : createElement(current);
+}

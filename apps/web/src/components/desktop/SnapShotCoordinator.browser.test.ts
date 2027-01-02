@@ -1,9 +1,5 @@
 import { listExtraWindow } from "../../../test/extraWindow";
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   DesktopBridge,
@@ -37,7 +33,7 @@ import {
   resolveSnapShotDeliveryTarget,
   SnapShotCoordinator,
 } from "./SnapShotCoordinator";
-import { type ThreadPopout, useThreadPopoutStore } from "../../threadPopoutStore";
+import { useThreadPopoutStore } from "../../threadPopoutStore";
 import {
   beginSnapShotAnimation,
   dismissAllSnapShotAnimations,

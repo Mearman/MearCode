@@ -168,6 +168,14 @@ interface WindowRoom {
   /** The panel lies over the chats, where no pane can be beside them. */
   readonly isSheet: boolean;
 }
+const withRoom = (
+  rooms: Readonly<Record<string, WindowRoom>>,
+  windowId: string,
+  room: WindowRoom | undefined,
+): Readonly<Record<string, WindowRoom>> => {
+  const { [windowId]: _, ...others } = rooms;
+  return room === undefined ? others : { ...others, [windowId]: room };
+};
 const ALL_ROOM: WindowRoom = { root: null, fit: "all", isSheet: false };
 
 /**
@@ -189,9 +197,7 @@ export function WorkspaceWindows({
   useThreadPopoutStore((state) => state.popouts);
   const [rooms, setRooms] = useState<Readonly<Record<string, WindowRoom>>>({});
   const setRoom = useStableCallback((windowId: string, room: WindowRoom | undefined) =>
-    setRooms(({ [windowId]: _, ...others }) =>
-      room === undefined ? others : { ...others, [windowId]: room },
-    ),
+    setRooms((last) => withRoom(last, windowId, room)),
   );
   const starts = windows.map((window) => startOf(window, layouts, focuses));
   const pages = new Map(

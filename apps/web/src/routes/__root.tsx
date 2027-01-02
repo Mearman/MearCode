@@ -55,7 +55,7 @@ import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
 import { isElectron } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
-import { useWorkspaceHost } from "../components/workspaceHostSlot";
+import { WorkspaceHostSlot } from "../components/workspaceHostSlot";
 import {
   deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKeyFromPath,
@@ -187,7 +187,6 @@ function RootRouteBranch() {
       }),
     [],
   );
-  const WorkspaceHost = useWorkspaceHost();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { authGateState } = Route.useRouteContext();
   const primaryEnvironmentAuthenticated = authGateState.status === "authenticated";
@@ -249,7 +248,7 @@ function RootRouteBranch() {
       <AppSidebarLayout showSidebar={!isWelcome}>
         <Outlet />
         {/* After the pages, which have the place for what it draws. */}
-        {WorkspaceHost === null ? null : <WorkspaceHost />}
+        <WorkspaceHostSlot />
       </AppSidebarLayout>
       {/* Beside the layout, so its windows do not read the main window's sidebar state. */}
       <ThreadPopoutHost />

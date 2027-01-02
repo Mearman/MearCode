@@ -16,6 +16,7 @@ import {
   restoreExtraWindows,
 } from "../extraWindows";
 import { useBroadcastMode } from "../hooks/useBroadcastMode";
+import { useRouteChatRef } from "../hooks/useRouteChatRef";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 import { OwnerWindowContext } from "../lib/ownerWindow";
 import { usePanelAnimationSettings } from "../panelAnimations";
@@ -27,7 +28,7 @@ import { mainWorkspaceWindowId, useWorkspaceLayoutStore } from "../workspaceLayo
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
 import { QuitHoldOverlay } from "./QuitHoldOverlay";
 import { ReopenClosedViewShortcut } from "./ReopenClosedViewShortcut";
-import { ChatPaneThread, useRouteChatRef } from "./ThreadRouteView";
+import { ChatPaneThread } from "./ThreadRouteView";
 import { createPopoutRouter, startPopoutWindow } from "./ThreadPopoutHost";
 import { PortalContainerContext } from "./ui/portal-container";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
@@ -36,6 +37,8 @@ import { mainWorkspaceElements, mainWorkspaceMount } from "./workspace/mainWorks
 import { takeTabDrops } from "./workspace/tabDrag";
 import { createWorkspaceElements, type WorkspaceElements } from "./workspace/workspaceElements";
 import { type WorkspaceWindowProps, WorkspaceWindows } from "./workspace/WorkspaceWindow";
+
+const loadPopoutContent = () => import("./threadPopoutChat");
 
 /** What an extra window keeps for as long as it is open. */
 interface WindowParts {
@@ -75,7 +78,7 @@ function WorkspaceHost() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the native windows again that were open when the app was last, and closes them when a page without the app shell, such as /connect, unmounts this host
   useEffect(() => {
     const stop = followExtraWindows();
-    void restoreExtraWindows(() => import("./threadPopoutChat"));
+    void restoreExtraWindows(loadPopoutContent);
     return () => {
       stop();
       closeAllThreadPopouts();
@@ -141,6 +144,10 @@ function WorkspaceHost() {
 }
 
 provideWorkspaceHost(WorkspaceHost);
+
+// The page with the chats comes from here, so that what draws them is there with it. A bare import of this
+// file in its route would be in the app's first chunks.
+export { ThreadRouteView } from "./ThreadRouteView";
 
 /** The thread an extra window is about: the chat the user is in, or that of a tab without its chat. */
 function useWindowThread(windowId: string): ScopedThreadRef | null {

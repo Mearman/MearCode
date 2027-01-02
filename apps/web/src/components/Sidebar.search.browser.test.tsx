@@ -21,7 +21,10 @@ import {
 import { openApp } from "../../test/openApp";
 
 vi.mock("~/environments/primary/auth", { spy: true });
-vi.mock("~/components/ThreadRouteView", () => ({ ThreadRouteView: () => null }));
+vi.mock("~/components/ThreadRouteView", () => ({
+  ThreadRouteView: () => null,
+  ChatPaneThread: () => null,
+}));
 
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([

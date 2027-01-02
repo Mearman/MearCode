@@ -1375,7 +1375,13 @@ function TerminalSessionViewport({
 
   const shownIn = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the terminal draws on a canvas and listens to its window by itself, so it has to hear that it is in another one
-  useLayoutEffect(() => void terminalRef.current?.rebind(), [shownIn]);
+  useLayoutEffect(
+    () => void terminalRef.current?.rebind(),
+    [
+      // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The terminal finds its new window by itself.
+      shownIn,
+    ],
+  );
 
   const attachContainer = (mount: HTMLDivElement) => {
     containerRef.current = mount;

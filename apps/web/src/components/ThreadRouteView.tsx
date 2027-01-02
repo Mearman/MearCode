@@ -30,6 +30,7 @@ import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { ChatPaneControls } from "./workspace/ChatPaneControls";
+import { useRouteChatRef } from "../hooks/useRouteChatRef";
 import { mainWorkspaceMount } from "./workspace/mainWorkspace";
 import { type WindowChat, WorkspacePane } from "./workspace/WorkspaceWindow";
 import { useWorkspaceWindow } from "./workspace/workspaceWindowContext";
@@ -127,19 +128,6 @@ export function ThreadRouteView({
       )}
     </SidebarInset>
   );
-}
-
-/** The thread whose chat the route shows, or null for another page and the link of a draft that is gone. */
-export function useRouteChatRef(target: ThreadRouteTarget | null): ScopedThreadRef | null {
-  const draftId = target?.kind === "draft" ? target.draftId : null;
-  const session = useComposerDraftStore((store) =>
-    draftId === null ? null : store.getDraftSession(draftId),
-  );
-  const promoted = useComposerDraftStore((store) =>
-    draftId === null ? null : store.getPromotedDraftRedirect(draftId),
-  );
-  if (target?.kind === "server") return target.threadRef;
-  return session ? scopeThreadRef(session.environmentId, session.threadId) : (promoted ?? null);
 }
 
 /** Only the route says that a thread is a draft, so the other panes look for one. */

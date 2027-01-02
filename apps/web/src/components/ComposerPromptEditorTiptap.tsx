@@ -2323,7 +2323,11 @@ function ComposerPromptEditorTiptapInner(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses native caret blinking after 15s idle in the focused editor DOM
   useEffect(() => {
     if (editor) return installSteadyIdleCaret(editor);
-  }, [editor, shownIn]);
+  }, [
+    editor,
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- It listens to the document it is in.
+    shownIn,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the editor listens to its document by itself, so it has to hear that it is in another window
   useLayoutEffect(() => {
