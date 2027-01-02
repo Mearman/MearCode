@@ -2093,15 +2093,17 @@ it("keeps several threads as tabs of one pane, with only the one shown mounted",
   // One chat alone in its pane has no strip, as before.
   expect(tabs()).toEqual([]);
 
-  // A middle click on a sidebar thread opens it as a tab beside the chat.
+  // A middle click on a sidebar thread opens it as a tab behind the chat, which stays.
   const row = (title: string) => page.getByText(title).first().element();
   await act(() => {
     const target = row("Thread bee");
     for (const type of ["mousedown", "mouseup", "auxclick"])
       target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 1 }));
   });
-  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
   await vi.waitFor(() => expect(tabs()).toEqual(["Thread ant", "Thread bee"]));
+  expect(path()).toBe(`/${ENVIRONMENT_ID}/${alpha.id}`);
+  await page.getByRole("tab", { name: /^Thread bee/ }).click();
+  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${beta.id}`));
   // The pane shows one chat, and the one behind it is not mounted.
   expect([...composersByThread().keys()]).toEqual(["Thread bee"]);
 
@@ -2307,7 +2309,7 @@ it("renders a shown chat's stream as often with chats waiting behind it, and a h
 
   // With two chats waiting behind it as tabs.
   await middleClick("Thread fox");
-  await vi.waitFor(() => expect(path()).toBe(`/${ENVIRONMENT_ID}/${hidden.id}`));
+  await vi.waitFor(() => expect(tabs()).toEqual(["Thread elk", "Thread fox"]));
   await middleClick("Thread gnu");
   await vi.waitFor(() => expect(tabs()).toEqual(["Thread elk", "Thread fox", "Thread gnu"]));
   await page.getByRole("tab", { name: /^Thread elk/ }).click();

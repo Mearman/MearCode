@@ -47,7 +47,8 @@ export function openThreadInBackgroundTab(threadRef: ScopedThreadRef): void {
   if (focused === undefined) return openChatInNewTab(threadRef);
   const { windowId, layout, pane, tab } = focused;
   if (paneWithChat(layout, threadRef) !== undefined) return;
-  const next = openChatTab(layout, pane.id, threadRef);
+  // After the other tabs, so that several opened this way stay in the order they were asked for.
+  const next = openChatTab(layout, pane.id, threadRef, pane.chats.length);
   if (next === undefined) return;
   const shownId = tabsetsOf(layout.root).find(({ id }) => id === pane.id)?.selectedId ?? tab.id;
   saveWindowLayout(windowId, selectTab(next, shownId) ?? next);
