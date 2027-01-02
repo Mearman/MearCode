@@ -257,6 +257,7 @@ function PullRequestRowImpl({
                   openLabel: openOnHostLabel(sourceControlClients.get(entry.provider), m),
                   position: { x: event.clientX, y: event.clientY },
                   source: contextMenuSourceOf(event),
+                  openInApp: (intent) => onSelect(entry, intent),
                 });
               }}
             >

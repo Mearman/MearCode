@@ -80,12 +80,14 @@ export function useSideThreadTrigger() {
             ? []
             : ([{ id: "panel", label: gt`Open in side panel` }] as const)),
           { id: "main", label: gt`Open in main view` },
+          { id: "background", label: gt`Open in new tab` },
+          { id: "beside", label: gt`Open in split pane` },
         ] as const;
         void api.contextMenu
           .show(items, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event))
           .then(
             (clicked) => {
-              if (clicked === "panel" || clicked === "main") open(clicked);
+              if (clicked !== null) open(clicked);
             },
             () => undefined,
           );

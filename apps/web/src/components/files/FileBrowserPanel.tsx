@@ -287,6 +287,9 @@ export default function FileBrowserPanel({
         const clicked = await api.contextMenu.show(
           [
             ...(isFile ? [{ id: "open-in-new-tab", label: gt`Open in new tab` }] : []),
+            ...(isFile && threadRef
+              ? [{ id: "open-in-split", label: gt`Open in split pane` }]
+              : []),
             ...(canOpenPreview ? [{ id: "open-preview", label: gt`Open preview` }] : []),
             ...fileMenuItems,
             ...(downloadFile && item.kind !== "directory"
@@ -320,6 +323,10 @@ export default function FileBrowserPanel({
         }
         if (clicked === "open-in-new-tab") {
           onOpenFile(panelPath(relativePath), "kept");
+          return;
+        }
+        if (clicked === "open-in-split" && threadRef) {
+          surfaceDestination(threadRef, () => onOpenFile(panelPath(relativePath), "kept"))("beside");
           return;
         }
         if (clicked === "open-preview") {

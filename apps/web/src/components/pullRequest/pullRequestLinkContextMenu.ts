@@ -12,7 +12,11 @@ import { readLocalApi } from "~/localApi";
 
 import { toastManager } from "../ui/toast";
 
-export type PullRequestLinkContextMenuAction = "copy-link" | "open-external";
+export type PullRequestLinkContextMenuAction =
+  | "open-tab"
+  | "open-split"
+  | "copy-link"
+  | "open-external";
 
 export const openOnHostLabel = (
   host: SourceControlDefinition,
@@ -24,9 +28,16 @@ export const openOnHostLabel = (
 
 function pullRequestLinkContextMenuItems(
   openLabel: string,
+  opensInApp: boolean,
   m: M,
 ): readonly ContextMenuItem<PullRequestLinkContextMenuAction>[] {
   return [
+    ...(opensInApp
+      ? ([
+          { id: "open-tab", label: m(msg("Open in new tab")) },
+          { id: "open-split", label: m(msg("Open in split pane")) },
+        ] as const)
+      : []),
     { id: "copy-link", label: m(msg("Copy link")), icon: "copy" },
     { id: "open-external", label: openLabel },
   ];
@@ -37,11 +48,14 @@ export async function showPullRequestLinkContextMenu({
   openLabel,
   position,
   source,
+  openInApp,
 }: {
   readonly url: string;
   readonly openLabel: string;
   readonly position: { readonly x: number; readonly y: number };
   readonly source: ContextMenuSource;
+  /** Opens the request in the app, where this place can. */
+  readonly openInApp?: ((intent: "background" | "beside") => void) | undefined;
 }): Promise<void> {
   const m = await getMessages();
   const api = readLocalApi();
@@ -49,7 +63,7 @@ export async function showPullRequestLinkContextMenu({
   let action: PullRequestLinkContextMenuAction | null = null;
   try {
     action = await api.contextMenu.show(
-      pullRequestLinkContextMenuItems(openLabel, m),
+      pullRequestLinkContextMenuItems(openLabel, openInApp !== undefined, m),
       position,
       source,
     );
@@ -57,7 +71,9 @@ export async function showPullRequestLinkContextMenu({
     return;
   }
   try {
-    if (action === "copy-link")
+    if (action === "open-tab") openInApp?.("background");
+    else if (action === "open-split") openInApp?.("beside");
+    else if (action === "copy-link")
       await writeTextToClipboard(url, {
         target: "link",
         unavailableMessage: msg("Clipboard API is unavailable while copying link."),

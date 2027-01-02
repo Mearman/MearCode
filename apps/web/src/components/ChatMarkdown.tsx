@@ -277,6 +277,7 @@ import {
   nodeToPlainText,
 } from "./chat/MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./chat/markdownActionFailure";
+import { splitShownSurface } from "../activation/destinations";
 
 const isAssetNotFoundError = Schema.is(AssetWorkspaceAssetNotFoundError);
 
@@ -1941,6 +1942,19 @@ const CHAT_MARKDOWN_COMPONENTS = {
                   );
                 }
               },
+              openInSplit:
+                threadRef === undefined
+                  ? undefined
+                  : async (target) => {
+                      const result = await openExternalLinkInPreview(target);
+                      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                        reportMarkdownActionFailure(
+                          { operation: "open-link-in-preview", target },
+                          result.cause,
+                        );
+                      }
+                      splitShownSurface(threadRef);
+                    },
               openExternal: (target) => openExternalLink(target),
               copyLink: (target) =>
                 writeTextToClipboard(target, {

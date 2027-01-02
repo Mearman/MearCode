@@ -276,6 +276,12 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         [
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt`Preview media` }] as const) : []),
           ...(openInDiff ? ([{ id: "open-in-diff", label: gt`Open diff` }] as const) : []),
+          ...(threadRef !== undefined && panelPath
+            ? ([
+                { id: "open-tab", label: gt`Open in new tab` },
+                { id: "open-split", label: gt`Open in split pane` },
+              ] as const)
+            : []),
           ...(onOpen ? ([{ id: "open", label: openInEditorMenuLabel }] as const) : []),
           ...(onOpenInBrowser
             ? ([{ id: "open-in-browser", label: gt`Open in integrated browser` }] as const)
@@ -301,6 +307,13 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       }
       if (clicked === "open-in-diff") {
         openInDiff?.();
+        return;
+      }
+      if ((clicked === "open-tab" || clicked === "open-split") && threadRef !== undefined) {
+        surfaceDestination(
+          threadRef,
+          handleOpenInFilePreview,
+        )(clicked === "open-tab" ? "background" : "beside");
         return;
       }
       if (clicked === "open") {
