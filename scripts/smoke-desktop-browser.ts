@@ -50,6 +50,7 @@ const t3Home = NodePath.join(home, "t3");
 NodeFS.mkdirSync(NodePath.join(t3Home, "userdata"), { recursive: true });
 NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite"));
 
+const READ_TIMEOUT_MS = 3_000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function until<Value>(
@@ -61,7 +62,8 @@ async function until<Value>(
   let last: unknown;
   while (Date.now() < deadline) {
     try {
-      const value = await read();
+      // A page whose process is gone never answers.
+      const value = await Promise.race([read(), sleep(READ_TIMEOUT_MS).then(() => null)]);
       if (value !== null && value !== undefined && value !== false) return value;
     } catch (error) {
       last = error;
