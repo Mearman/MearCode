@@ -365,6 +365,139 @@ it.effect("t3_mcp_server_update sets how a command server starts, in its own sco
   }).pipe(Effect.provide(layerEnvironment())),
 );
 
+// Values saved as plain text (an agent wrote a literal, or a file was edited by hand) carry no
+// `sensitive` flag, so the view cannot rely on it to tell a login from a setting.
+const PLAIN_HEADER = "Bearer made-up-header-token-0001";
+const PLAIN_ENV = "made-up-env-key-0002";
+const PLAIN_CLIENT_SECRET = "made-up-client-secret-0003";
+const plainServers = {
+  remote: {
+    enabled: true,
+    transport: {
+      type: "http" as const,
+      url: "https://mcp.example.com/mcp",
+      headers: [
+        { name: "Authorization", value: PLAIN_HEADER, sensitive: false },
+        { name: "X-Team", value: "${TEAM}", sensitive: false },
+        { name: "X-Empty", value: "", sensitive: false },
+      ],
+      oauth: {
+        clientId: "client-id",
+        clientSecret: { value: PLAIN_CLIENT_SECRET, sensitive: false },
+      },
+    },
+  },
+  local: {
+    enabled: true,
+    transport: {
+      type: "stdio" as const,
+      command: "local-mcp",
+      args: [],
+      env: [
+        { name: "API_KEY", value: PLAIN_ENV, sensitive: false },
+        { name: "TOKEN_FROM", value: "${env:HOST_TOKEN}", sensitive: false },
+      ],
+    },
+  },
+};
+const redactedPlainServers = {
+  remote: {
+    enabled: true,
+    url: "https://mcp.example.com/mcp",
+    headers: { Authorization: { stored: true }, "X-Team": "${TEAM}", "X-Empty": "" },
+    oauth: { clientId: "client-id", clientSecret: { stored: true } },
+  },
+  local: {
+    enabled: true,
+    command: "local-mcp",
+    args: [],
+    env: { API_KEY: { stored: true }, TOKEN_FROM: "${env:HOST_TOKEN}" },
+  },
+};
+const expectNoPlainSecret = (result: unknown) => {
+  const text = JSON.stringify(result);
+  for (const value of [PLAIN_HEADER, PLAIN_ENV, PLAIN_CLIENT_SECRET]) {
+    expect(text).not.toContain(value);
+  }
+};
+
+it.effect("t3_mcp_servers_read never shows a plain-text secret, at either scope", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const read = (input: { readonly projectId?: typeof projectId }) =>
+      toolkit.handle("t3_mcp_servers_read", input).pipe(Stream.unwrap, Stream.runCollect);
+    const environment = (yield* read({})).at(-1)?.result;
+    const project = (yield* read({ projectId })).at(-1)?.result;
+    expectNoPlainSecret(environment);
+    expectNoPlainSecret(project);
+    expect(environment).toEqual({ servers: redactedPlainServers });
+    expect(project).toEqual({ servers: redactedPlainServers });
+  }).pipe(
+    Effect.provide(
+      layerEnvironment({
+        settings: {
+          mcpServers: plainServers,
+          projectSettingsOverrides: {
+            [projectId]: { defaultAutoPull: false, mcpServers: plainServers },
+          },
+        },
+      }),
+    ),
+  ),
+);
+
+it.effect("t3_mcp_server_update keeps a plain-text secret that is sent back as stored", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "remote",
+        server: {
+          url: "https://mcp.example.com/other",
+          headers: { Authorization: { stored: true }, "X-Team": "${TEAM}" },
+          oauth: { clientId: "client-id", clientSecret: { stored: true } },
+        },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expectNoPlainSecret(result.at(-1)?.result);
+    const saved = (yield* settings.getSettings).mcpServers.remote?.transport;
+    expect(saved).toMatchObject({
+      url: "https://mcp.example.com/other",
+      headers: [
+        { name: "Authorization", value: PLAIN_HEADER },
+        { name: "X-Team", value: "${TEAM}" },
+      ],
+      oauth: { clientSecret: { value: PLAIN_CLIENT_SECRET } },
+    });
+  }).pipe(Effect.provide(layerEnvironment({ settings: { mcpServers: plainServers } }))),
+);
+
+it.effect("t3_mcp_server_update saves a literal header or client secret as a secret", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const settings = yield* Settings.ServerSettingsService;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", {
+        name: "remote",
+        server: {
+          url: "https://mcp.example.com/mcp",
+          headers: { Authorization: PLAIN_HEADER, "X-Team": "${TEAM}" },
+          oauth: { clientId: "client-id", clientSecret: PLAIN_CLIENT_SECRET },
+        },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expectNoPlainSecret(result.at(-1)?.result);
+    expect((yield* settings.getSettings).mcpServers.remote?.transport).toMatchObject({
+      headers: [
+        { name: "Authorization", value: PLAIN_HEADER, sensitive: true },
+        { name: "X-Team", value: "${TEAM}", sensitive: false },
+      ],
+      oauth: { clientSecret: { value: PLAIN_CLIENT_SECRET, sensitive: true } },
+    });
+  }).pipe(Effect.provide(layerEnvironment())),
+);
+
 it("preferences cuts writing-style instructions at a whole grapheme", () => {
   const view = (customInstructions: string) =>
     EnvironmentHandlers.preferences({
