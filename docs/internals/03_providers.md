@@ -28,7 +28,7 @@ Use `ProviderHost` instead of importing the server. Keep client exports browser 
   installer-owned binaries. Keep uploads outside the workspace.
 - Gate Stop on the provider's turn-start signal. Settle pending tools, subagents and requests
   on every exit. Check pending work and listening servers before recycling a process.
-- Enforce a thread's disabled skills through the provider's own switch when it has one (Claude, Codex, Copilot, OpenCode). An ACP agent has none, so the instructions T3 Code sends name them (`t3AcpInstructions`); disabling a skill cannot be hard-enforced there.
+- Enforce a thread's disabled skills through the provider's own switch when it has one (Claude, Codex, Copilot, OpenCode). An ACP agent has none, so the instructions MearCode sends name them (`t3AcpInstructions`); disabling a skill cannot be hard-enforced there.
 - Report quota and rate limits as `usage_limit` with the reset time when known.
 - Bump `updatedAt` on every [manifest](../../apps/server/src/provider/model-manifest.json) edit.
   Replay real recordings through orchestration. Register every adapter in `adapterContract`.
