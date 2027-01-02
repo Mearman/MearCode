@@ -81,7 +81,10 @@ const readTab = (app: ElectronApplication, origin: string) =>
     const guest = webContents
       .getAllWebContents()
       .find(
-        (contents) => contents.getType() === "webview" && contents.getURL().startsWith(pageOrigin),
+        (contents) =>
+          contents.getType() === "webview" &&
+          !contents.isCrashed() &&
+          contents.getURL().startsWith(pageOrigin),
       );
     const host = guest?.hostWebContents;
     if (!guest || !host) return null;
@@ -119,6 +122,23 @@ const inPage = (app: ElectronApplication, origin: string, code: string) =>
         ?.executeJavaScript(script, true)) as unknown,
     { pageOrigin: origin, script: code },
   );
+
+/** Ends the page's process, and waits for the tab to show the same address in a new one. */
+async function crashAndRecover(app: ElectronApplication, origin: string): Promise<void> {
+  const held = await until("the page to crash", () => readTab(app, origin));
+  await app.evaluate(
+    ({ webContents }, id) => webContents.fromId(id)?.forcefullyCrashRenderer(),
+    held.id,
+  );
+  await until(
+    `a new page at ${held.page.url}`,
+    async () => {
+      const tab = await readTab(app, origin);
+      return tab && tab.id !== held.id && tab.page.url === held.page.url && tab.bounds;
+    },
+    30_000,
+  );
+}
 
 /** What the screen shows, for the pictures a person reviews. */
 async function screenshot(app: ElectronApplication, name: string): Promise<void> {
@@ -625,6 +645,10 @@ try {
     async () => (await readTab(launched, origin))?.page.marker,
     30_000,
   );
+  // Crashed at once, while the server may still be connecting to it and has not reported its address.
+  await check("a page that crashes as it opens comes back at its address", () =>
+    crashAndRecover(launched, origin),
+  );
   await inPage(
     launched,
     origin,
@@ -753,6 +777,10 @@ try {
       )) as string;
     }, origin);
     expectEqual(made, "public-key", "the passkey");
+  });
+  await check("a tab whose page crashes stays open and loads its address again", async () => {
+    await crashAndRecover(launched, origin);
+    await expectOverSlot(launched, origin, window);
   });
   await check("the page ends with the app page that drew its view", async () => {
     const last = await until("the page", () => readTab(launched, origin));
