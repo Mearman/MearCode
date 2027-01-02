@@ -218,3 +218,36 @@ describe("T3 device instructions", () => {
     assert.equal(stripT3PromptInstructions(prose), prose);
   });
 });
+
+describe("T3 disabled skills instructions", () => {
+  const state = {
+    interactionMode: "default",
+    hasT3Mcp: true,
+    hasDeviceTools: false,
+    hasBrowserTools: false,
+  } as const;
+
+  it("names the skills the user turned off, and resends when that list changes", () => {
+    const disabled = { ...state, disabledSkills: ["deploy", "release"] };
+    const first = t3AcpPromptWithInstructions({ prompt: "Hi", state: disabled });
+    assert.include(first, '"deploy", "release"');
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "Hi", state: disabled, previousState: disabled }),
+      "Hi",
+    );
+    const changed = t3AcpPromptWithInstructions({
+      prompt: "Hi",
+      state: { ...state, disabledSkills: ["deploy"] },
+      previousState: disabled,
+    });
+    assert.include(changed, '"deploy"');
+    assert.notInclude(changed, '"release"');
+  });
+
+  it("stays out of the prompt when no skill is turned off", () => {
+    assert.notInclude(
+      t3AcpPromptWithInstructions({ prompt: "Hi", state: { ...state, disabledSkills: [] } }),
+      "disabled skills",
+    );
+  });
+});
