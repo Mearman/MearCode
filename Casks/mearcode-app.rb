@@ -4,8 +4,8 @@ cask "mearcode-app" do
     arch arm: "arm64", intel: "x64"
 
     on_arm do
-      version "0.44.5"
-      sha256 "c121debaf3d37db4d21f75a3fc0fa1942648ec5afb451cdfd18091307396a9e9"
+      version "0.44.6"
+      sha256 "a19fb3f26ea6e100cb5157bb0f554e8210a429ca6f270a4de7bfe7e3c38be90e"
     end
     on_intel do
       version "0.44.6"
