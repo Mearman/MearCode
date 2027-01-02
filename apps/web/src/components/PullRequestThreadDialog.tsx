@@ -41,6 +41,8 @@ import {
 import { Input } from "./ui/input";
 import { Spinner } from "./ui/spinner";
 import { toastManager } from "./ui/toast";
+import { heldNavigationIntent, navigateWithIntent } from "../activation/modifiedNavigation";
+import { activationIntentOf } from "../activation/activation";
 
 interface PullRequestThreadDialogProps {
   open: boolean;
@@ -148,7 +150,10 @@ export function PullRequestThreadDialog({
       pullRequestResolution.isFetching);
   const statusTone = pullRequestStatusTone(resolvedPullRequest?.state);
 
-  const handleConfirm = async (mode: "local" | "worktree") => {
+  const handleConfirm = async (
+    mode: "local" | "worktree",
+    intent: "background" | "beside" | undefined = heldNavigationIntent(),
+  ) => {
     if (!preparePullRequestThreadAction.isAllowed) return;
     if (
       mode === "worktree" &&
@@ -190,11 +195,13 @@ export function PullRequestThreadDialog({
       }
       return;
     }
-    await onPrepared({
-      branch: result.value.branch,
-      worktreePath: result.value.worktreePath,
-      pullRequestUrl: result.value.pullRequest.url,
-    });
+    await navigateWithIntent(intent, () =>
+      onPrepared({
+        branch: result.value.branch,
+        worktreePath: result.value.worktreePath,
+        pullRequestUrl: result.value.pullRequest.url,
+      }),
+    );
     if (!result.value.isOnPullRequestHead) {
       toastManager.add(offHeadPullRequestCheckoutToast(terminology, m));
     }
@@ -298,7 +305,11 @@ export function PullRequestThreadDialog({
                   }
                   event.preventDefault();
                   if (!isResolving && !preparePullRequestThreadAction.isPending) {
-                    void handleConfirm("worktree");
+                    const intent = activationIntentOf(event);
+                    void handleConfirm(
+                      "worktree",
+                      intent === "background" || intent === "beside" ? intent : undefined,
+                    );
                   }
                 }}
               />

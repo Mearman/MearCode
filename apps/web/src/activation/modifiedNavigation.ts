@@ -36,6 +36,24 @@ const heldIntent = (event: MouseEvent) => {
 
 let click: MouseEvent | undefined;
 let answering = false;
+let stated: "background" | "beside" | undefined;
+
+/**
+ * Runs `open`, whose navigation before its first wait goes where `intent` says. For a handler that
+ * answers a key press itself, which has no click for the navigation to read.
+ */
+export function navigateWithIntent<T>(
+  intent: "background" | "beside" | undefined,
+  open: () => T,
+): T {
+  const before = stated;
+  stated = intent ?? before;
+  try {
+    return open();
+  } finally {
+    stated = before;
+  }
+}
 
 /** Runs a destination's opener, so the navigation it does is not answered a second time. */
 export function answerOnce(open: () => void): void {
@@ -55,7 +73,9 @@ export function answerOnce(open: () => void): void {
 export function heldNavigationIntent(): "background" | "beside" | undefined {
   // Only while the click is still being dispatched is what follows its doing, and a handler that
   // already answered the modifier has prevented the default.
-  if (answering || !click || click.eventPhase === 0 || click.defaultPrevented) return undefined;
+  if (answering) return undefined;
+  if (stated !== undefined) return stated;
+  if (!click || click.eventPhase === 0 || click.defaultPrevented) return undefined;
   return heldIntent(click);
 }
 

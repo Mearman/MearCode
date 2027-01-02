@@ -328,6 +328,7 @@ import { IssueGlyph } from "~/components/issue/issuePresentation";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { navigateWithIntent } from "../activation/modifiedNavigation";
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
@@ -3387,7 +3388,7 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    // A thread row takes a modified Enter for a tab or a split; every other key needs none.
+    // A row takes a modified Enter for a tab or a split; every other key needs none.
     const modified = isModifiedActivation(event);
     if (modified && event.key !== "Enter") return;
 
@@ -3440,9 +3441,7 @@ function OpenCommandPaletteDialog(props: {
       const rowsAreStale = deferredQuery !== query;
       const highlightedItem = settleHighlightedItem(highlightedItemValue);
       const intent = activationIntentOf(event);
-      // Left to the chords on the same keys where the row has no tab or split to open.
-      const opensElsewhere = highlightedItem?.threadRef ?? highlightedItem?.destination;
-      if (modified && (!opensElsewhere || openIntentOf(intent) === undefined)) return;
+      if (modified && openIntentOf(intent) === undefined) return;
       if (highlightedItem || rowsAreStale) {
         (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
         event.preventDefault();
@@ -3460,13 +3459,14 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    if (intent === "background" || intent === "beside") {
+    const elsewhere = intent === "background" || intent === "beside" ? intent : undefined;
+    if (elsewhere) {
       const destination =
         item.destination ??
         (item.threadRef && threadDestination(item.threadRef, { open: () => {} }));
       if (destination) {
         setOpen(false);
-        destination(intent);
+        destination(elsewhere);
         return;
       }
     }
@@ -3480,7 +3480,9 @@ function OpenCommandPaletteDialog(props: {
       setOpen(false);
     }
 
-    const running = besideEdge === null ? item.run() : runBesideChat(besideEdge, item.run);
+    // A row with no tab or split of its own may still navigate or make a thread, which asks then.
+    const run = () => (besideEdge === null ? item.run() : runBesideChat(besideEdge, item.run));
+    const running = elsewhere ? navigateWithIntent(elsewhere, run) : run();
     void running.catch((error: unknown) => {
       toastManager.add(
         stackedThreadToast({

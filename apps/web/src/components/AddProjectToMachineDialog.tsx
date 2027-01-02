@@ -64,6 +64,7 @@ import { MiddleTruncate } from "./ui/middle-truncate";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { Toggle, ToggleGroup } from "./ui/toggle-group";
 import { textDirection } from "~/textDirection";
+import { heldNavigationIntent, navigateWithIntent } from "../activation/modifiedNavigation";
 
 interface AddProjectToMachineRequest {
   readonly projectRef: ScopedProjectRef;
@@ -236,6 +237,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
 
   const submit = async () => {
     if (!project || !target || submitting) return;
+    const intent = heldNavigationIntent();
     if (destinationPath.trim().length === 0) {
       setError(gt`Choose a folder on the other machine.`);
       return;
@@ -282,10 +284,11 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       if (useRequest.getState().request === request) {
         const targetRef = scopeProjectRef(target.environmentId, projectId);
         close();
-        if (request.onReady) request.onReady(targetRef);
+        const onReady = request.onReady;
+        if (onReady) navigateWithIntent(intent, () => onReady(targetRef));
         else {
           silenceProjectCloneToasts(targetRef);
-          openClonedProject(targetRef);
+          navigateWithIntent(intent, () => openClonedProject(targetRef));
         }
       }
     } catch (cause) {

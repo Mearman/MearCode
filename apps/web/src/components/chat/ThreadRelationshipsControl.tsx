@@ -124,6 +124,7 @@ import {
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
+import { heldNavigationIntent, navigateWithIntent } from "../../activation/modifiedNavigation";
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
@@ -894,6 +895,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       mergeErrorToastId.current = null;
     }
     setBusyAction("merge");
+    const intent = heldNavigationIntent();
     const result = await mergeBack({
       environmentId: props.environmentId,
       input: {
@@ -910,7 +912,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       });
       return;
     }
-    openThread(mergeTargetThreadId);
+    navigateWithIntent(intent, () => openThread(mergeTargetThreadId));
   };
 
   const detach = async () => {

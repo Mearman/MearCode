@@ -33,6 +33,7 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { rewindToMessage } from "./chatViewSend";
 import { makeThreadErrorSetter } from "../ChatView.logic";
+import { heldNavigationIntent, navigateWithIntent } from "../../activation/modifiedNavigation";
 interface TimelineRewindInput {
   readonly environmentId: EnvironmentId;
   readonly routeThreadRef: ScopedThreadRef;
@@ -186,6 +187,8 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
   }) => {
+    // Read before the fork is made: the click that asked is past by the time it opens.
+    const intent = heldNavigationIntent();
     if (!activeThread || activeEnvironmentUnavailable) return;
     const sourceThreadRef = scopeThreadRef(environmentId, input.sourceThreadId);
     // The address may still name the chat the user came from, if this is another pane.
@@ -230,10 +233,12 @@ export function useTimelineRewind(input: TimelineRewindInput) {
       ? isThreadRoutePathname(pathname, sourceThreadRef)
       : pathname === pagePathname;
     if (!stayed) return;
-    await navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(targetThreadRef),
-    });
+    await navigateWithIntent(intent, () =>
+      navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(targetThreadRef),
+      }),
+    );
   };
   const onForkFromRunStable = useStableCallback(onForkFromRun);
   const onRevertTimelineTurn = (targetTurnCount: number, messageId: MessageId) => {
