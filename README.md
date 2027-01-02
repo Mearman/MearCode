@@ -100,6 +100,7 @@ Read the matching doc before changing code in that area; code review enforces th
 | Wire budgets, server metrics & perf        | [16_performance-regressions.md](docs/internals/16_performance-regressions.md)               |
 | Repo & package scripts                     | [17_scripts.md](docs/internals/17_scripts.md)                                               |
 | Client parity across web and mobile        | [18_client-parity.md](docs/internals/18_client-parity.md)                                   |
+| Where MearCode differs from upstream       | [fork-ledger.md](docs/internals/fork-ledger.md)                                             |
 
 ## Conventions
 
@@ -191,9 +192,15 @@ Engage proactively with the discussions, issues and pull requests of pingdotgg/t
 
 ### Adding to this fork
 
-The default branch is upstream's `main` plus MearCode's name, icons, documentation and CI. Add each feature as one standalone change that names the problem it solves, has a test that fails without it, and has been run in an isolated instance.
+The default branch is upstream's `main` plus what the [fork ledger](docs/internals/fork-ledger.md) lists. Add each feature as one standalone change that names the problem it solves, has a test that fails without it, and has been run in an isolated instance.
 
 An earlier fork's features are kept on the `backup/main-before-rebuild-20261222` branch as reference. Do not assume that code is correct. Merging that branch brings nothing back, because its history is already part of the default branch, so copy what you need into new commits.
+
+### Keeping the fork ledger
+
+Always keep [the fork ledger](docs/internals/fork-ledger.md) complete: it lists every feature MearCode has that upstream does not, every behaviour it changes and everything it removes, each with the files that carry it and the pull requests or commits that introduced it. This README holds the rule and the ledger holds the list, so keep short summaries here and put detail in the ledger or in a page under `docs/` that the ledger links.
+
+A change that adds, alters or removes behaviour relative to upstream updates its entry, or adds one, in the same pull request. Fix an entry that is wrong when you notice it, and delete an entry once upstream has the behaviour or the fork drops it. `node .github/scripts/fork-ledger.cjs --upstream upstream` fails when a file differs from upstream and no entry claims it, when an entry lists a file that no longer differs, and when an entry cites nothing. CI runs it, and it also fails a pull request that adds a file without changing the ledger unless the description says `Ledger: none (<reason>)`. The check proves a file is claimed, not that its entry is accurate, so read the entry whenever you change the files it lists.
 
 ### Following upstream
 
