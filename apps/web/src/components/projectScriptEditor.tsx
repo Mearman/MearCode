@@ -1,3 +1,4 @@
+import { isCommentSubmitShortcut } from "./diffs/commentSubmitShortcut";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -51,6 +52,7 @@ import { Label } from "./ui/label";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const SCRIPT_ICONS: Array<{ id: ProjectScriptIcon; label: string | Msg }> = [
   { id: "play", label: msg({ context: "icon name, play symbol" })`Play` },
@@ -338,7 +340,7 @@ function ProjectScriptEditorForm({
     if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Tab") return;
-    const hasModifier = event.shiftKey || event.altKey || event.ctrlKey || event.metaKey;
+    const hasModifier = isModifiedActivation(event);
     // Leave bare Escape unhandled so it keeps dismissing the dialog.
     if (event.key === "Escape" && !hasModifier) return;
     event.preventDefault();
@@ -461,7 +463,17 @@ function ProjectScriptEditorForm({
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
-        <form id={formId} onSubmit={submit}>
+        <form
+          id={formId}
+          onSubmit={submit}
+          onKeyDown={(event) => {
+            // The shortcut recorder keeps the keys it captures.
+            if (event.defaultPrevented || !isCommentSubmitShortcut(event)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) event.currentTarget.requestSubmit();
+          }}
+        >
           <fieldset className="space-y-4" disabled={isSaving || !canEditActions}>
             <div className="space-y-1.5">
               <Label htmlFor="script-name">

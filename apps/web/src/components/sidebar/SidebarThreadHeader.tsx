@@ -112,6 +112,13 @@ export function SidebarThreadHeader({
           }
           disabled={newThreadDisabled}
           onClick={onNewThread}
+          // Middle button: keeps the browser's autoscroll from starting under the click.
+          onMouseDown={(event) => {
+            if (event.button === 1) event.preventDefault();
+          }}
+          onAuxClick={(event) => {
+            if (event.button === 1) onNewThread(event);
+          }}
         >
           <SquarePenIcon />
         </SidebarHeaderIconButton>

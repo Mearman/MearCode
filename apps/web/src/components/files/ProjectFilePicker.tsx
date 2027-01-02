@@ -1,3 +1,6 @@
+import { isModifiedActivation, openIntentOf } from "@t3tools/client-runtime/activation";
+import { activationIntentOf } from "~/activation/activation";
+import { surfaceDestination } from "~/activation/destinations";
 import { useAtomValue } from "@effect/atom-react";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -125,6 +128,9 @@ function OpenProjectFilePicker(props: ProjectFilePickerProps & { target: ActiveP
       />
     ),
     icon: <PierreEntryIcon pathValue={match.path} kind="file" theme={resolvedTheme} />,
+    destination: surfaceDestination(target.threadRef, () =>
+      useRightPanelStore.getState().openFile(target.threadRef, projectPanelPath(match.path)),
+    ),
     run: async () => {
       useRightPanelStore.getState().openFile(target.threadRef, projectPanelPath(match.path));
     },
@@ -160,7 +166,22 @@ function OpenProjectFilePicker(props: ProjectFilePickerProps & { target: ActiveP
           </span>
         ) : null
       }
-      inputProps={{ dir: "ltr", placeholder: gt`Search files…` }}
+      inputProps={{
+        dir: "ltr",
+        placeholder: gt`Search files…`,
+        // The input turns Enter into a plain click of the row, which loses the modifiers.
+        onKeyDown: (event) => {
+          if (event.key !== "Enter" || !isModifiedActivation(event)) return;
+          const item = items.find(({ value }) => value === activeItemValue);
+          const intent = openIntentOf(activationIntentOf(event));
+          if (!item?.destination || intent === undefined || intent === "open") return;
+          event.preventBaseUIHandler();
+          event.preventDefault();
+          event.stopPropagation();
+          props.setOpen(false);
+          item.destination(intent);
+        },
+      }}
       mode="none"
       items={items.map((item) => item.value)}
       onItemHighlighted={(value) => {
@@ -181,10 +202,12 @@ function OpenProjectFilePicker(props: ProjectFilePickerProps & { target: ActiveP
         highlightedItemValue={activeItemValue}
         isActionsOnly={false}
         keybindings={keybindings}
-        onExecuteItem={(item) => {
-          if (item.kind !== "action" || result.isPending) return;
+        onExecuteItem={(item, intent = "open") => {
+          if (item.kind !== "action" || result.isPending || intent === "ignore") return;
           props.setOpen(false);
-          void item.run();
+          if (item.destination && (intent === "background" || intent === "beside")) {
+            item.destination(intent);
+          } else void item.run();
         }}
         emptyStateMessage={emptyStateMessage}
       />

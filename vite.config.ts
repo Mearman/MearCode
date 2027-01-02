@@ -573,6 +573,23 @@ export default defineConfig({
         rules: { "t3code/no-mock-soup-in-tests": "error" },
       },
       {
+        // Where something opens is the activation resolver's call. Files with modifier reads or
+        // openers of their own are listed in oxlint-plugin-t3code/activation-exemptions.json.
+        files: ["apps/web/src/**", "apps/mobile/src/**", "apps/mobile-nitro/src/**"],
+        excludeFiles: [
+          // The destinations themselves.
+          "apps/web/src/activation/**",
+          // Keyboard shortcuts match modifiers against user bindings rather than choosing a place.
+          "apps/web/src/keybindings.ts",
+          "apps/web/src/shortcuts/**",
+          "apps/web/src/components/settings/KeybindingsSettings.logic.ts",
+          "apps/web/src/components/settings/CaptureShortcutConfig.tsx",
+          "**/*.{test,spec,story,testkit}.{ts,tsx}",
+          "**/{test,testkit}/**",
+        ],
+        rules: { "t3code/no-activation-bypass": "error" },
+      },
+      {
         files: ["apps/web/src/**", "apps/mobile/src/**", "apps/desktop/src/**"],
         // Users still pick their own project icon from the full Lucide set.
         excludeFiles: ["apps/web/src/projectIconOptions.ts"],

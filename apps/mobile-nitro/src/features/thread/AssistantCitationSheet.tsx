@@ -40,6 +40,7 @@ import {
   extractQuotablePassages,
   selectedCitationPassage,
 } from "./assistantCitationHelpers.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 export { assistantCitationDraftWithinLimit, extractQuotablePassages };
 
@@ -145,12 +146,14 @@ export function goToCitedMessage(
   const key = scopedThreadKey(citation);
   requestThreadMessageJump(key, citation.messageId);
   if (key === scopedThreadKey(current)) return;
-  navigation.push("Thread", {
-    environmentId: citation.environmentId,
-    threadId: citation.threadId,
-    title: "",
-    subtitle: "",
-  });
+  threadDestination(citation, () =>
+    navigation.push("Thread", {
+      environmentId: citation.environmentId,
+      threadId: citation.threadId,
+      title: "",
+      subtitle: "",
+    }),
+  )(pressIntent());
 }
 
 /** Opens a picker sheet to quote a passage from a message into the composer. */

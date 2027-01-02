@@ -12,6 +12,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { confirmDeleteThread } from "../home/threadListActions.ts";
 import { useThreadInspectorPreviewOpener } from "./threadInspectorContext.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 /**
  * apps/mobile's ThreadSideChatsRow: the parent thread's side chats. Each opens as a normal thread
@@ -76,21 +77,17 @@ export function ThreadSideChatsRow(props: {
                 <Pressable
                   onPress={() => {
                     props.onClose?.();
-                    if (openInspectorPreview !== null) {
-                      openInspectorPreview({
-                        type: "thread",
-                        environmentId: sideChat.environmentId,
-                        threadId: sideChat.id,
-                        title: sideChat.title,
-                      });
-                      return;
-                    }
-                    navigation.push("Thread", {
+                    const chat = {
                       environmentId: sideChat.environmentId,
                       threadId: sideChat.id,
-                      title: sideChat.title,
-                      subtitle: "",
-                    });
+                    };
+                    threadDestination(chat, () => {
+                      if (openInspectorPreview !== null) {
+                        openInspectorPreview({ type: "thread", ...chat, title: sideChat.title });
+                        return;
+                      }
+                      navigation.push("Thread", { ...chat, title: sideChat.title, subtitle: "" });
+                    })(pressIntent());
                   }}
                   layout={{
                     maxWidth: 192,

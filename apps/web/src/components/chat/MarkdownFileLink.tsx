@@ -1,3 +1,5 @@
+import { asksForSplit } from "~/activation/activation";
+import { surfaceDestination } from "~/activation/destinations";
 import type { appLinkIcon } from "@t3tools/client-runtime/app-links";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
@@ -274,6 +276,12 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         [
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt`Preview media` }] as const) : []),
           ...(openInDiff ? ([{ id: "open-in-diff", label: gt`Open diff` }] as const) : []),
+          ...(threadRef !== undefined && panelPath
+            ? ([
+                { id: "open-tab", label: gt`Open in new tab` },
+                { id: "open-split", label: gt`Open in split pane` },
+              ] as const)
+            : []),
           ...(onOpen ? ([{ id: "open", label: openInEditorMenuLabel }] as const) : []),
           ...(onOpenInBrowser
             ? ([{ id: "open-in-browser", label: gt`Open in integrated browser` }] as const)
@@ -299,6 +307,13 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       }
       if (clicked === "open-in-diff") {
         openInDiff?.();
+        return;
+      }
+      if ((clicked === "open-tab" || clicked === "open-split") && threadRef !== undefined) {
+        surfaceDestination(
+          threadRef,
+          handleOpenInFilePreview,
+        )(clicked === "open-tab" ? "background" : "beside");
         return;
       }
       if (clicked === "open") {
@@ -369,6 +384,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   const handlePrimaryClick = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
+    // Mod keeps the editor; with Shift too the file opens in a split here.
+    if (canOpenInPanel && asksForSplit(event)) {
+      surfaceDestination(threadRef, handleOpenInFilePreview)("beside");
+      return;
+    }
     if (onOpen && shouldOpenMarkdownFileLinkInEditor(event)) {
       handleOpenInEditor();
       return;
@@ -378,6 +398,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       return;
     }
     handleOpenInFilePreview();
+  };
+  const openBehindOnMiddleClick = (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.button !== 1 || !canOpenInPanel) return;
+    event.preventDefault();
+    surfaceDestination(threadRef, handleOpenInFilePreview)("background");
   };
   const preventMiddleClick = (event: ReactMouseEvent<HTMLElement>) => {
     // Middle-clicking an <a> skips onClick and would open href as a broken app route.
@@ -405,7 +430,8 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       data-markdown-copy={copyMarkdown}
       data-spoken-file={spoken ? "" : undefined}
       onClick={handlePrimaryClick}
-      onAuxClick={preventMiddleClick}
+      onMouseDown={preventMiddleClick}
+      onAuxClick={openBehindOnMiddleClick}
       onContextMenu={handleContextMenu}
       onKeyDown={openContextMenuFromKeyboard}
     >

@@ -19,6 +19,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../ui/menu";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 /**
  * Search, language filter, and sort for a list of downloadable models. Callers own the state, so
@@ -72,7 +73,7 @@ export function ModelCatalogToolbar<Sort extends string>(props: {
           onChange={(e) => onSearch(e.target.value)}
           onKeyDown={(event) => {
             if (event.key !== "Escape" || event.defaultPrevented) return;
-            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (isModifiedActivation(event)) return;
             const composing = event.nativeEvent.isComposing || event.keyCode === 229;
             if (!composing && !search && !event.repeat) return;
             event.stopPropagation();

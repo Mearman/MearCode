@@ -1,6 +1,7 @@
 import { definePlugin } from "@oxlint/plugins";
 
 import maxSettingsDescriptionLength from "./rules/max-settings-description-length.ts";
+import noActivationBypass from "./rules/no-activation-bypass.ts";
 import namespaceNodeImports from "./rules/namespace-node-imports.ts";
 import noCollapsedNitroScrollView from "./rules/no-collapsed-nitro-scroll-view.ts";
 import noDomTestEnvironment from "./rules/no-dom-test-environment.ts";
@@ -51,6 +52,7 @@ export default definePlugin({
   rules: {
     "max-settings-description-length": maxSettingsDescriptionLength,
     "namespace-node-imports": namespaceNodeImports,
+    "no-activation-bypass": noActivationBypass,
     "no-collapsed-nitro-scroll-view": noCollapsedNitroScrollView,
     "no-dom-test-environment": noDomTestEnvironment,
     "no-em-dash-copy": noEmDashCopy,

@@ -70,6 +70,12 @@ import {
 } from "./lib/windowControlsOverlay";
 import { isLocalEnvironmentDisabled } from "./localEnvironment";
 import { startProviderAuthDelivery } from "./providerAuthDelivery";
+import {
+  answerModifiedPanelOpens,
+  openDraftDestination,
+  threadDestination,
+} from "./activation/destinations";
+import { installModifiedNavigation, openBrowserTab } from "./activation/modifiedNavigation";
 import { getRouter, type AppRouter } from "./router";
 import { isThreadPoppedOut, useThreadPopoutStore } from "./threadPopoutStore";
 import { appAtomRegistry } from "./rpc/atomRegistry";
@@ -312,6 +318,17 @@ export function startAppServices(): AppRouter {
   const router = getRouter(
     skipEmbeddedPages(isElectron ? createHashHistory() : createBrowserHistory()),
   );
+  answerModifiedPanelOpens();
+  installModifiedNavigation(router, {
+    document,
+    location: () => new URL(window.location.href),
+    browser: !isElectron,
+    openTab: openBrowserTab,
+    threadDestination: (target, open) =>
+      target.kind === "server"
+        ? threadDestination(target.threadRef, { open })
+        : openDraftDestination(target.draftId, open),
+  });
   // The desktop app sends these for macOS swipe gestures.
   registerMenuAction("navigation.back", () => navigateHistory("back"));
   registerMenuAction("navigation.forward", () => navigateHistory("forward"));

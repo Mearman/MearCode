@@ -10,6 +10,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
 import { environmentThreadShells } from "../../state/threads";
+import { pressIntent } from "../../lib/pressDestinations";
 
 const actionId = (action: ChatTabAction): string =>
   action.kind === "move"
@@ -126,7 +127,13 @@ function ChatTab(props: {
           props.shown && "bg-subtle",
         )}
         onPress={() => {
-          if (!props.shown) props.onShow(thread);
+          // Mod with Shift moves the tab into a split of its own.
+          const split =
+            pressIntent() === "beside"
+              ? actions.find((action) => action.kind === "split" && action.edge === "right")
+              : undefined;
+          if (split) props.onAction(thread, split);
+          else if (!props.shown) props.onShow(thread);
         }}
       >
         {status === null ? null : (

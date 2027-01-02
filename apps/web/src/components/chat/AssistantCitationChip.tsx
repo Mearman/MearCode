@@ -39,19 +39,34 @@ import { resolveAssistantCitationCommentDismissal } from "./assistantCitationCom
 import { observeAssistantCitationCommentSource } from "./AssistantCitationSource";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { textDirection } from "~/textDirection";
+import { defineDestination, isModifiedActivation } from "@t3tools/client-runtime/activation";
+import { activationHandlers } from "../../activation/activation";
+import { openThreadInBackgroundTab, openThreadInSplit } from "../../activation/destinations";
 
 function useCitationSourceLinkProps(citation: AssistantCitation) {
   const navigate = useNavigate();
   const parentThreadId = useSideChatParentId(
     scopeThreadRef(citation.environmentId, citation.threadId),
   );
+  // The side chat's quote shows on its parent, where the side chat is a tab.
+  const shownRef = scopeThreadRef(citation.environmentId, parentThreadId ?? citation.threadId);
+  const handlers = activationHandlers(
+    defineDestination({
+      open: () => {},
+      background: () => openThreadInBackgroundTab(shownRef),
+      beside: () => {
+        openThreadInSplit(shownRef);
+        void openAssistantCitation(navigate, citation, parentThreadId);
+      },
+    }),
+  );
   return {
     ...assistantCitationRoute(citation, parentThreadId),
+    ...handlers,
     "data-markdown-copy": serializeAssistantCitation(citation),
     onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-        return;
-      }
+      handlers.onClick(event);
+      if (event.button !== 0 || isModifiedActivation(event)) return;
       event.preventDefault();
       void openAssistantCitation(navigate, citation, parentThreadId);
     },

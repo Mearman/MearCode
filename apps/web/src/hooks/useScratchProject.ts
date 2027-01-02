@@ -21,6 +21,7 @@ import {
 } from "~/state/environments";
 import { projectEnvironment } from "~/state/projects";
 import { type NewThreadHandler, useNewThreadHandler } from "./useHandleNewThread";
+import { heldNavigationIntent, navigateWithIntent } from "../activation/modifiedNavigation";
 
 async function reportScratchFailure(error: unknown, title?: string) {
   const m = await getMessages();
@@ -81,11 +82,12 @@ export function createScratchProjectActions(input: {
   };
 
   const startScratchThread = async (environmentId: EnvironmentId) => {
+    const intent = heldNavigationIntent();
     const project = await openScratchProject(environmentId);
     if (project) {
-      await input
-        .handleNewThread(scopeProjectRef(project.environmentId, project.id))
-        .catch((error: unknown) => reportScratchFailure(error));
+      await navigateWithIntent(intent, () =>
+        input.handleNewThread(scopeProjectRef(project.environmentId, project.id)),
+      ).catch((error: unknown) => reportScratchFailure(error));
     }
   };
 

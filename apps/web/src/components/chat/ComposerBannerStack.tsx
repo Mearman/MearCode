@@ -19,6 +19,7 @@ import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { isPreviewFocused } from "~/lib/previewFocus";
 import { getTerminalFocusOwner } from "~/lib/terminalFocus";
 import { backgroundVoiceInput, hasPresentedActiveVoiceInput } from "~/speech/voiceInputSession";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 /**
  * Where a notice sits in the stack. The machine comes first, then what needs you; the
@@ -185,7 +186,7 @@ function NoticeText({
 function bannerTakesEscape(banner: HTMLElement, event: KeyboardEvent): boolean {
   if (event.key !== "Escape" || event.repeat || event.defaultPrevented) return false;
   if (event.isComposing || event.keyCode === 229) return false;
-  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+  if (isModifiedActivation(event)) return false;
   // A maximized right panel leaves the chat column mounted but inert.
   if (banner.closest("[inert]") || banner.getClientRects().length === 0) return false;
   const doc = banner.ownerDocument;

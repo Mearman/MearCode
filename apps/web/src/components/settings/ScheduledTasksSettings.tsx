@@ -1,4 +1,6 @@
+import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { threadLinkHandlers } from "~/activation/destinations";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
@@ -24,7 +26,7 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   type EnvironmentId,
@@ -1164,7 +1166,12 @@ function ScheduledTaskThreadLink({
     dir: textDirection(title),
   };
   return open === "direct" ? (
-    <Link to="/$environmentId/$threadId" params={buildThreadRouteParams(ref)} {...linkProps}>
+    <Link
+      to="/$environmentId/$threadId"
+      params={buildThreadRouteParams(ref)}
+      {...linkProps}
+      {...threadLinkHandlers(ref)}
+    >
       {title}
     </Link>
   ) : (
@@ -1495,6 +1502,7 @@ function ScheduledTaskEditorDialog({
   readonly onClose: () => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
   return (
     <Dialog
       open
@@ -1505,7 +1513,17 @@ function ScheduledTaskEditorDialog({
       }}
     >
       {/* The form owns the draft so a keystroke re-renders it, not the dialog chrome. */}
-      <DialogPopup className="max-w-xl" {...(finalFocus && { finalFocus })}>
+      <DialogPopup
+        className="max-w-xl"
+        {...(finalFocus && { finalFocus })}
+        onKeyDown={(event) => {
+          if (!isCommentSubmitShortcut(event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          // The button carries the rules for when the draft can be saved.
+          if (!event.repeat) saveButtonRef.current?.click();
+        }}
+      >
         <ScheduledTaskEditorForm
           initialEnvironmentId={initialEnvironmentId}
           task={task}
@@ -1513,6 +1531,7 @@ function ScheduledTaskEditorDialog({
           saving={saving}
           onSavingChange={setSaving}
           onClose={onClose}
+          saveButtonRef={saveButtonRef}
         />
       </DialogPopup>
     </Dialog>
@@ -1693,6 +1712,7 @@ function ScheduledTaskEditorForm({
   saving,
   onSavingChange: setSaving,
   onClose,
+  saveButtonRef,
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly task: ScheduledTask | null;
@@ -1700,6 +1720,7 @@ function ScheduledTaskEditorForm({
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
   readonly onClose: () => void;
+  readonly saveButtonRef: RefObject<HTMLButtonElement | null>;
 }) {
   const messages = useMessages();
   const locale = useLocale();
@@ -2679,6 +2700,7 @@ function ScheduledTaskEditorForm({
             automaticBaseRefLoading ||
             (draft.enabled && draft.scheduleMode === "webhook" && webhookDenial !== undefined)
           }
+          ref={saveButtonRef}
           onClick={() => void submit()}
         >
           {draft.editingId ? gt`Save task` : gt`Create task`}

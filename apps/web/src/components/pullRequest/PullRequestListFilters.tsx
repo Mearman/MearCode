@@ -70,6 +70,7 @@ import { PullRequestActorAvatar } from "./pullRequestPresentation";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { Unresolved } from "~/i18n/messages";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 type ProjectFilterProject = ProjectFaviconProject & { readonly id: ProjectId };
 
@@ -164,7 +165,7 @@ export function PullRequestSearchInput({
           const composing = event.nativeEvent.isComposing || event.keyCode === 229;
           if (event.key === "Enter" && !composing) submit(event.currentTarget.value);
           if (event.key !== "Escape" || event.defaultPrevented) return;
-          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          if (isModifiedActivation(event)) return;
           if (!composing && !event.currentTarget.value) return;
           // The pull requests page leaves on an Escape that reaches it.
           event.stopPropagation();

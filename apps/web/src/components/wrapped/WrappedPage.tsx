@@ -37,6 +37,7 @@ import { Button } from "../ui/button";
 import { ENDING } from "./slides";
 import { cssVars } from "./stage";
 import { WrappedStory } from "./WrappedStory";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const MARK_BOX = `${T3_WORDMARK_VIEWBOX.x} ${T3_WORDMARK_VIEWBOX.y} ${T3_WORDMARK_VIEWBOX.width} ${T3_WORDMARK_VIEWBOX.height}`;
 
@@ -245,7 +246,7 @@ function StartPage({
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.repeat) return;
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (isModifiedActivation(event)) return;
     // An open dialog has its own Escape and Enter.
     if (asksForUsage || isKeyForDialog(event)) return;
     if (event.key === "Escape") close();

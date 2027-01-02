@@ -247,9 +247,12 @@ it("resolves an unloaded thread with its icon and the correct destination", asyn
   const link = screen.getByRole("link", { name: "Thread, Older essay" });
   await expect.element(link).toBeVisible();
   await expect.element(screen.getByRole("img", { name: "Essays project icon" })).toBeVisible();
-  // Cmd/Ctrl+click opens a thread window and leaves this view where it is.
+  // Cmd/Ctrl+click asks for a background tab, and Shift+click for a window. Both stay here.
   const before = screen.router?.state.location.pathname;
   await link.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+  expect(state.popOutThread).not.toHaveBeenCalled();
+  expect(screen.router?.state.location.pathname).toBe(before);
+  await link.click({ modifiers: ["Shift"] });
   expect(state.popOutThread).toHaveBeenCalledExactlyOnceWith(
     { environmentId, threadId },
     expect.anything(),
@@ -304,8 +307,8 @@ it.for([{ name: "a machine only this environment links to", linkedId: "linked-vm
     await chip.click();
     expect(panel().surfaces).toHaveLength(1);
     expect(screen.router?.state.location.pathname).toBe("/");
-    // The modifier opens the read in a window of its own, and this view stays.
-    await chip.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+    // Shift opens the read in a window of its own, and this view stays.
+    await chip.click({ modifiers: ["Shift"] });
     expect(state.openInNewWindow).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         threadRef: link,

@@ -36,6 +36,7 @@ import { ProblemRow, useReasonAlert } from "./components/ProblemRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSelectRow } from "./components/SettingsSelectRow";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 /** Conversations an agent keeps itself, which can continue as threads. */
 export function SettingsProviderSessionsRouteScreen({
@@ -140,11 +141,10 @@ function SessionList(props: {
   const loadFirst = useEffectEvent(() => load());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Opening the page is the request, and listing starts the agent on the environment.
   useEffect(() => loadFirst(), []);
-  const open = (threadId: ThreadId) =>
-    openDetail({
-      name: "Thread",
-      params: { environmentId: String(environmentId), threadId: String(threadId) },
-    });
+  const open = (threadId: ThreadId) => {
+    const ref = { environmentId: String(environmentId), threadId: String(threadId) };
+    threadDestination(ref, () => openDetail({ name: "Thread", params: ref }))(pressIntent());
+  };
   const importOne = async (session: AcpRegistrySession) => {
     const result = await list.importSession(session, importSession);
     const reason = result === null ? null : acpSessionFailure(result, m);

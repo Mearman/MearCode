@@ -3,6 +3,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
@@ -17,6 +18,7 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { openDraftDestination } from "../activation/destinations";
 import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
 import { newDraftId, newThreadId } from "../lib/utils";
@@ -60,6 +62,7 @@ import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { heldNavigationIntent } from "../activation/modifiedNavigation";
 
 export const LAST_USED_PROJECT_STORAGE_KEY = "t3code:last-used-project:v1";
 export const lastUsedProjectKeySchema = Schema.NullOr(Schema.String);
@@ -121,8 +124,12 @@ export function createNewThreadHandler(router: AnyRouter) {
        * never the project's ordinary draft, and an ordinary call never opens or changes it.
        */
       group?: ThreadGroup;
+      /** Where the draft shows: in place by default, as a tab behind, or focused in a split. */
+      intent?: OpenIntent | undefined;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
+    // Read before anything is awaited, while the click that asked is still being dispatched.
+    const intent = options?.intent ?? heldNavigationIntent() ?? "open";
     const projects = readProjects();
     const projectGroupingSettings = selectProjectGroupingSettings(getClientSettings());
     // Read at call time; status pushes replace the config map and would recreate every sidebar handler.
@@ -149,6 +156,14 @@ export function createNewThreadHandler(router: AnyRouter) {
       if (options?.prompt === undefined) return;
       if (hasContent(draftId)) return;
       setPrompt(draftId, options.prompt);
+    };
+    const showDraft = async (draftId: DraftId) => {
+      if (intent !== "open") return openDraftDestination(draftId, () => {})(intent);
+      await router.navigate({
+        to: "/draft/$draftId",
+        params: { draftId },
+        replace: options?.replace ?? false,
+      });
     };
     const currentRouteTarget = getCurrentRouteTarget();
     const carrySourceShell =
@@ -378,11 +393,7 @@ export function createNewThreadHandler(router: AnyRouter) {
         ) {
           return opened;
         }
-        await router.navigate({
-          to: "/draft/$draftId",
-          params: { draftId: emptyStoredDraftThread.draftId },
-          replace: options?.replace ?? false,
-        });
+        await showDraft(emptyStoredDraftThread.draftId);
         return opened;
       })();
     }
@@ -447,11 +458,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       }
       seedPrompt(draftId);
       defaultEnvMode?.applyProjectFile(draftId);
-      await router.navigate({
-        to: "/draft/$draftId",
-        params: { draftId },
-        replace: options?.replace ?? false,
-      });
+      await showDraft(draftId);
       return { draftId, threadId };
     })();
   };

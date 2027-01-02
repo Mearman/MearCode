@@ -1,3 +1,5 @@
+import { activationIntentOf, asksForSplit } from "~/activation/activation";
+import { splitShownSurface } from "~/activation/destinations";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -114,8 +116,9 @@ function ThreadServersList(props: ThreadServersPanelProps) {
 
   const open = async (server: DiscoveredLocalServer, event: MouseEvent<HTMLElement>) => {
     if (event.button > 1) return;
-    // Like links: modified and middle clicks go to the system browser.
-    if (event.metaKey || event.ctrlKey || event.button === 1) {
+    const split = asksForSplit(event);
+    // Like links: modified and middle clicks go to the system browser, and mod with Shift to a split here.
+    if (!split && activationIntentOf(event) === "background") {
       event.preventDefault();
       // This machine's browser reaches another environment's loopback only through a forward.
       // Starting a forward runs the probe; only a confirmed local environment opens directly.
@@ -150,7 +153,9 @@ function ThreadServersList(props: ThreadServersPanelProps) {
         .catch((error: unknown) => reportFailure(gt`Unable to open in browser`, error));
       return;
     }
+    if (split) event.preventDefault();
     const result = await openDiscoveredPort({ threadRef, port: server, openPreview });
+    if (split && result._tag === "Success") splitShownSurface(threadRef);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       reportFailure(gt`Unable to open preview`, squashAtomCommandFailure(result));
     }

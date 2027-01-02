@@ -1,4 +1,6 @@
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { activationHandlers } from "~/activation/activation";
 import { formatCount } from "@t3tools/shared/usageFormat";
 import { MessageSquareIcon } from "lucide-react";
 import { memo } from "react";
@@ -42,7 +44,7 @@ function IssueRowImpl({
   showTracker: boolean;
   /** Names the server this row was read from, where the list spans more than one. */
   environmentLabel?: string | undefined;
-  onSelect: (entry: IssueRowTarget) => void;
+  onSelect: (entry: IssueRowTarget, intent: OpenIntent) => void;
   onIntent?: (entry: IssueRowTarget | null) => void;
 }) {
   const locale = useFormattingLocale();
@@ -61,7 +63,7 @@ function IssueRowImpl({
       <button
         type="button"
         aria-current={selected ? "true" : undefined}
-        onClick={() => onSelect(entry)}
+        {...activationHandlers((intent) => onSelect(entry, intent))}
         onPointerEnter={() => onIntent?.(entry)}
         onPointerLeave={(event) => {
           if (event.currentTarget !== document.activeElement) onIntent?.(null);

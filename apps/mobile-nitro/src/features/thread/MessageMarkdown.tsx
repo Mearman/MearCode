@@ -135,6 +135,7 @@ import {
 } from "./threadInspectorContext.ts";
 import { hasThreadLinks, useThreadLinkChips } from "./threadLinkChips.ts";
 import { cachedImageDimensions, displaySize, rememberImageDimensions } from "./ViewedImages.tsx";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 type Navigation = StackNavigationProp<DetailRoutes>;
 
@@ -306,6 +307,8 @@ function linkedThreadRef(link: ThreadLink, messageEnvironmentId: EnvironmentId):
  * connected to its environment, else read-only through the linking thread's environment.
  */
 export function openThreadLink(navigation: Navigation, via: ScopedThreadRef, link: ThreadLink) {
+  // Read now: the link's environment may be asked first, long after this touch.
+  const intent = pressIntent();
   const ref = linkedThreadRef(link, via.environmentId);
   // Also when the thread is already on top: it still has to scroll.
   if (link.messageId !== undefined) {
@@ -326,7 +329,9 @@ export function openThreadLink(navigation: Navigation, via: ScopedThreadRef, lin
         .find((entry) => entry.environmentId === ref.environmentId && entry.id === shell.projectId)
     : undefined;
   const pushThread = () =>
-    navigation.push("Thread", { ...ref, title, subtitle: project?.title ?? "" });
+    threadDestination(ref, () =>
+      navigation.push("Thread", { ...ref, title, subtitle: project?.title ?? "" }),
+    )(intent);
   const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
   const own = presentations.get(ref.environmentId);
   const reach = {
@@ -375,7 +380,9 @@ export function openThreadLink(navigation: Navigation, via: ScopedThreadRef, lin
         return;
       }
       // An environment that does not answer still opens the thread, which says it is offline.
-      navigation.push("Thread", { ...target, title: found?.title ?? "", subtitle: "" });
+      threadDestination(target, () =>
+        navigation.push("Thread", { ...target, title: found?.title ?? "", subtitle: "" }),
+      )(intent);
     });
   };
   if (resolveLinkedThreadOpen({ ...reach, linked: true }) === "direct") {

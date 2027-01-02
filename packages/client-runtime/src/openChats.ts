@@ -1,6 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 
+import { type Destination, defineDestination } from "./activation.ts";
+
 import type { EnvironmentThreadShell } from "./state/models.ts";
 import { selectTab } from "./workspaceTabs.ts";
 import { filterSearchableThreads } from "./state/threadSearch.ts";
@@ -24,6 +26,7 @@ import {
   showPageInLayout,
   splitChatPane,
   stepChatTabInPane,
+  tabsetsOf,
   type WorkspaceLayout,
   workspaceTabId,
   type WorkspaceThread,
@@ -159,6 +162,67 @@ export function openOpenChatTab(open: OpenChats, thread: WorkspaceThread): OpenC
   const next =
     open.layout && paneId !== undefined ? openChatTab(open.layout, paneId, thread) : undefined;
   return next === undefined ? open : { ...open, layout: next };
+}
+
+/**
+ * Adds a chat after the tabs of a pane and leaves the pane on the tab it showed. Undefined when the
+ * thread is already open, or the pane has no chat to stay on.
+ */
+export function openChatTabBehind(
+  layout: WorkspaceLayout,
+  paneId: string,
+  thread: WorkspaceThread,
+): WorkspaceLayout | undefined {
+  const pane = chatPanes(layout).find(({ id }) => id === paneId);
+  if (pane?.tab === undefined || paneWithChat(layout, thread) !== undefined) return undefined;
+  const next = openChatTab(layout, pane.id, thread, pane.chats.length);
+  if (next === undefined) return undefined;
+  const shownId = tabsetsOf(layout.root).find(({ id }) => id === pane.id)?.selectedId;
+  return selectTab(next, shownId ?? pane.tab.id) ?? next;
+}
+
+/**
+ * Opens a thread behind or beside the chat the route names. `show` is true when the route must go to
+ * the thread as well: it is wanted focused, or there are no chats to keep. With as many panes as
+ * there can be, a thread asked for beside takes a tab.
+ */
+export function openChatWithIntent(
+  open: OpenChats,
+  thread: WorkspaceThread,
+  intent: "background" | "beside",
+): { readonly open: OpenChats; readonly show: boolean } {
+  const paneId = open.focus?.paneId;
+  if (open.layout === undefined || paneId === undefined) return { open, show: true };
+  if (intent === "beside") {
+    const hasRoom = chatPanes(open.layout).length < MAX_CHAT_PANES;
+    return {
+      open: hasRoom ? openChatBeside(open, thread, "right") : openOpenChatTab(open, thread),
+      show: true,
+    };
+  }
+  const layout = openChatTabBehind(open.layout, paneId, thread);
+  return { open: layout === undefined ? open : { ...open, layout }, show: false };
+}
+
+/**
+ * A thread on a mobile client. `show` is what a plain tap does, and also runs where the thread is
+ * wanted focused or there are no chats to keep.
+ */
+export function chatDestination(
+  store: { readonly get: () => OpenChats; readonly set: (open: OpenChats) => void },
+  thread: WorkspaceThread,
+  show: () => void,
+): Destination {
+  const openAs = (intent: "background" | "beside") => () => {
+    const opened = openChatWithIntent(store.get(), thread, intent);
+    store.set(opened.open);
+    if (opened.show) show();
+  };
+  return defineDestination({
+    open: show,
+    background: openAs("background"),
+    beside: openAs("beside"),
+  });
 }
 
 /**

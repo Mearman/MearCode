@@ -25,6 +25,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 /** Machines an unasked connect was tried for; a failed one leaves the card's button after that. */
 const followTried = new Set<string>();
@@ -176,12 +177,14 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
   const openThere = () => {
     if (handoff.state !== "departed") return;
     if (presentations.get(handoff.environmentId)?.connection.phase === "connected") {
-      navigation.push("Thread", {
-        environmentId: handoff.environmentId,
-        threadId: handoff.threadId,
-        title: thread.title,
-        subtitle: "",
-      });
+      threadDestination(handoff, () =>
+        navigation.push("Thread", {
+          environmentId: handoff.environmentId,
+          threadId: handoff.threadId,
+          title: thread.title,
+          subtitle: "",
+        }),
+      )(pressIntent());
       return;
     }
     navigation.push("LinkedThread", {

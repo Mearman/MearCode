@@ -23,6 +23,7 @@ import { countLineBreaks } from "./fullFileText";
 import { findMarkdownFragment, type MarkdownPiece } from "./markdownPieces";
 import { createPositionMemory, previewPositionKey } from "./previewPosition";
 import { RenderedMarkdownFind } from "./RenderedMarkdownFind";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const ESTIMATED_LINE_PX = 24;
 
@@ -308,14 +309,7 @@ export function ChunkedMarkdown(props: {
   };
 
   const handleFragmentClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    ) {
+    if (event.defaultPrevented || event.button !== 0 || isModifiedActivation(event)) {
       return;
     }
     const target = event.target;

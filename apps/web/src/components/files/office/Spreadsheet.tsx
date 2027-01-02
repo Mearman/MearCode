@@ -42,6 +42,7 @@ import {
 import { externalUrl } from "./links";
 import { bufferedViewport, cachedViewport, retainCachedViewport } from "./sheet-viewport";
 import { isPressMove } from "~/lib/pressPointer";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const isSupersededError = Schema.is(SupersededError);
 
@@ -206,14 +207,7 @@ export default function Spreadsheet(props: {
         aria-label={gt`Sheets`}
         className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-t border-border px-2"
         onKeyDown={(event) => {
-          if (
-            event.altKey ||
-            event.ctrlKey ||
-            event.metaKey ||
-            event.shiftKey ||
-            event.nativeEvent.isComposing
-          )
-            return;
+          if (isModifiedActivation(event) || event.nativeEvent.isComposing) return;
           // Focus moves before the worker confirms the selected sheet.
           const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
           const current = Array.from(buttons).findIndex((button) => button === event.target);

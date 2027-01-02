@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
 import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
 import { type EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { EyeIcon, LayersIcon, PenLineIcon, UsersIcon, type LucideIcon } from "lucide-react";
@@ -84,7 +85,7 @@ export function PullRequestListGroups({
   } | null;
   showProvider: boolean;
   statsRef: RefCallback<HTMLDivElement>;
-  onSelect: (entry: PullRequestRowTarget) => void;
+  onSelect: (entry: PullRequestRowTarget, intent: OpenIntent) => void;
   onIntent: (entry: PullRequestRowTarget | null) => void;
   hostActionsOf: (entry: EnvironmentPullRequestEntry) => ReadonlySet<PullRequestAction>;
   onActed: (result: PullRequestSpeedActionResult) => void;

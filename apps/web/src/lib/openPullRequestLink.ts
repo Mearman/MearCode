@@ -1,3 +1,5 @@
+import { asksForSplit } from "~/activation/activation";
+import { splitShownSurface } from "~/activation/destinations";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
@@ -33,6 +35,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../state/server
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { reviewEnvironment } from "../state/review";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export function usePullRequestPreviewTarget(
   environmentId: EnvironmentId | null,
@@ -80,7 +83,8 @@ function shouldOpenPullRequestExternally(
   event: Pick<MouseEvent<HTMLElement>, "metaKey" | "ctrlKey"> &
     Partial<Pick<MouseEvent<HTMLElement>, "button" | "shiftKey" | "altKey">>,
 ): boolean {
-  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1;
+  if (asksForSplit(event)) return false;
+  return isModifiedActivation(event) || event.button === 1;
 }
 
 export function useOpenChangeRequestLink(
@@ -111,7 +115,8 @@ export function useOpenChangeRequestLink(
   });
   const openLink = useOpenLink(threadRef);
   return (event, targetUrl, targetThreadRef, targetEnvironmentId, onCommitUnavailable) => {
-    if (!openInApp || shouldOpenPullRequestExternally(event)) return false;
+    const split = asksForSplit(event);
+    if ((!openInApp && !split) || shouldOpenPullRequestExternally(event)) return false;
     const clickedThreadRef = targetThreadRef ?? threadRef;
     const resolvedThreadRef = clickedThreadRef ? rightPanelHostRef(clickedThreadRef) : undefined;
     const resolvedPanelRef = panelRef ?? resolvedThreadRef;
@@ -151,6 +156,7 @@ export function useOpenChangeRequestLink(
           ...(revealUrl === undefined ? {} : { revealUrl }),
           number,
         });
+        if (split) splitShownSurface(resolvedPanelRef);
         // The pull request list keeps its selection in the URL; the Issues page's panel does not.
         if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF) {
           void navigate({
@@ -274,7 +280,7 @@ export function useOpenChangeRequestLink(
             return;
           }
           return openLink(targetUrl, {
-            event: { metaKey: event.metaKey, ctrlKey: event.ctrlKey, button: event.button },
+            event,
             threadRef: resolvedThreadRef,
           });
         })

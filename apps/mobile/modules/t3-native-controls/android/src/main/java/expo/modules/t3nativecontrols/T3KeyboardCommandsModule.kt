@@ -1,7 +1,9 @@
 package expo.modules.t3nativecontrols
 
 import android.content.Context
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Window
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
@@ -12,6 +14,8 @@ import expo.modules.kotlin.views.ExpoView
 class T3KeyboardCommandsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("T3KeyboardCommands")
+
+    Function("pressModifiers") { PressModifiers.current() }
 
     View(T3KeyboardCommandsView::class) {
       Prop("enabledCommands") { view: T3KeyboardCommandsView, commands: List<String> ->
@@ -93,6 +97,7 @@ class T3KeyboardCommandsView(
 
   private fun shiftCommandFor(keyCode: Int): String? =
     when (keyCode) {
+      KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "paletteSubmitBeside"
       KeyEvent.KEYCODE_C -> "copyThreadReference"
       KeyEvent.KEYCODE_H -> "cycleHost"
       KeyEvent.KEYCODE_BACKSLASH -> "splitPane"
@@ -113,10 +118,10 @@ class T3KeyboardCommandsView(
     }
 
   private fun plainCommandFor(keyCode: Int): String? =
-    if (keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9) {
-      "thread.jump.${keyCode - KeyEvent.KEYCODE_1 + 1}"
-    } else {
-      null
+    when (keyCode) {
+      in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> "thread.jump.${keyCode - KeyEvent.KEYCODE_1 + 1}"
+      KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "paletteSubmitBackground"
+      else -> null
     }
 }
 
@@ -172,4 +177,33 @@ class KeyCaptureCallback(
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean =
     onKey?.invoke(event) == true || base.dispatchKeyEvent(event)
+
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    PressModifiers.record(event)
+    return base.dispatchTouchEvent(event)
+  }
+}
+
+/**
+ * The modifiers held during the latest touch, which a press handler in JavaScript reads. Bits as in
+ * client-runtime's PRESS_MODIFIER_BITS.
+ */
+object PressModifiers {
+  // A press is handled as its touch ends; anything later, such as a TalkBack activation, has none.
+  private const val LIFETIME_MS = 1000L
+  @Volatile private var latest = 0 to 0L
+
+  fun record(event: MotionEvent) {
+    var bits = 0
+    if (event.metaState and KeyEvent.META_META_ON != 0) bits = bits or 1
+    if (event.metaState and KeyEvent.META_CTRL_ON != 0) bits = bits or 2
+    if (event.metaState and KeyEvent.META_SHIFT_ON != 0) bits = bits or 4
+    if (event.metaState and KeyEvent.META_ALT_ON != 0) bits = bits or 8
+    latest = bits to SystemClock.uptimeMillis()
+  }
+
+  fun current(): Int {
+    val (bits, recordedAt) = latest
+    return if (SystemClock.uptimeMillis() - recordedAt < LIFETIME_MS) bits else 0
+  }
 }

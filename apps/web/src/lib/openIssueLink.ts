@@ -1,3 +1,5 @@
+import { asksForSplit } from "~/activation/activation";
+import { splitShownSurface } from "~/activation/destinations";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { IssueTrackerConnectionList } from "@t3tools/contracts/issue";
@@ -10,6 +12,7 @@ import { ISSUES_PANEL_REF, PULL_REQUESTS_PANEL_REF, useRightPanelStore } from ".
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects } from "../state/entities";
 import { environmentServerConfigsAtom } from "../state/server";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 /**
  * Opens an issue link beside the thread, and says whether it did. Anything else — a host no
@@ -34,7 +37,8 @@ export function useOpenIssueLink(
   const router = useRouter();
   return (event, targetUrl, targetEnvironmentId, trackers) => {
     // Shift and Alt keep their browser meaning (new window, download), as on commit links.
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+    const split = asksForSplit(event);
+    if (!split && isModifiedActivation(event)) return false;
     const resolvedPanelRef = panelRef ?? threadRef;
     // A list page's panel ref is a placeholder, not an environment; the link names its own.
     const environmentId = threadRef?.environmentId ?? targetEnvironmentId;
@@ -87,6 +91,7 @@ export function useOpenIssueLink(
       ...(resolvedPanelRef.environmentId === environmentId ? {} : { environmentId }),
       ...surface,
     });
+    if (split) splitShownSurface(resolvedPanelRef);
     return true;
   };
 }

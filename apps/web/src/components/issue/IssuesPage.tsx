@@ -1,4 +1,6 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { surfaceDestination } from "~/activation/destinations";
 import {
   applyIssueContinuations,
   groupIssues,
@@ -504,9 +506,15 @@ export function IssuesPage() {
       ),
     ),
   );
-  const selectEntry = (entry: Omit<IssueRowTarget, "host"> & { readonly host?: string }) => {
+  const selectEntry = (
+    entry: Omit<IssueRowTarget, "host"> & { readonly host?: string },
+    intent: OpenIntent,
+  ) => {
     if (rightPanelRef === null) return;
-    useRightPanelStore.getState().openIssue(rightPanelRef, entry);
+    const open = () => useRightPanelStore.getState().openIssue(rightPanelRef, entry);
+    surfaceDestination(rightPanelRef, open)(intent);
+    // The link follows what is shown, and a background tab is not.
+    if (intent === "background") return;
     updateSearch({
       selectedEnvironmentId: entry.environmentId,
       selectedProjectId: entry.projectId,
@@ -987,11 +995,14 @@ export function IssuesPage() {
                     });
                   }}
                   onSelectIssue={({ host, ...reference }) =>
-                    selectEntry({
-                      ...reference,
-                      ...(host === undefined ? {} : { host }),
-                      environmentId: panelEnvironmentId,
-                    })
+                    selectEntry(
+                      {
+                        ...reference,
+                        ...(host === undefined ? {} : { host }),
+                        environmentId: panelEnvironmentId,
+                      },
+                      "open",
+                    )
                   }
                 />
               ) : (

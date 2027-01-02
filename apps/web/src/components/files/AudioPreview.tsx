@@ -9,6 +9,7 @@ import { middleTruncateAttachmentName } from "../composerInlineChip";
 import { cn } from "~/lib/utils";
 import { waveformBars } from "./voiceWaveform";
 import { Spinner } from "../ui/spinner";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export const AudioPreviewUnmountContext = createContext<((audio: HTMLAudioElement) => void) | null>(
   null,
@@ -264,8 +265,7 @@ function AudioChip(props: AudioPreviewProps) {
             className="absolute inset-0 m-0 w-full cursor-pointer opacity-0"
             onKeyDown={(event) => {
               const player = audio.current;
-              if (!player || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
-                return;
+              if (!player || isModifiedActivation(event)) return;
               const delta = event.key === "ArrowRight" ? 5 : event.key === "ArrowLeft" ? -5 : 0;
               if (!delta) return;
               event.preventDefault();

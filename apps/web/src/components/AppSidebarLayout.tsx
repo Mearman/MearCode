@@ -72,6 +72,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
 
@@ -218,7 +219,7 @@ function registerPullRequestsEscapeCommand(router: AnyRouter): () => void {
     {
       observe: (event, consumed) => {
         if (consumed || event.repeat || event.isComposing || event.key !== "Escape") return;
-        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        if (isModifiedActivation(event)) return;
         if (router.state.location.pathname !== "/pull-requests") return;
         if (isKeyForDialog(event)) return;
         event.preventDefault();

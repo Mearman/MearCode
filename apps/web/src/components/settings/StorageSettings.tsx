@@ -1,4 +1,5 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { threadLinkHandlers } from "~/activation/destinations";
 import type {
   StorageCleanupReport,
   StorageCleanupSettings,
@@ -344,6 +345,7 @@ function CleanupThread({
       to="/$environmentId/$threadId"
       params={buildThreadRouteParams(ref)}
       className="underline underline-offset-2 hover:text-foreground"
+      {...threadLinkHandlers(ref)}
     >
       {title}
     </Link>

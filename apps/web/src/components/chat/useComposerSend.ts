@@ -1,3 +1,5 @@
+import { activationHandlers } from "~/activation/activation";
+import { openDraftDestination, threadDestination } from "~/activation/destinations";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -1838,12 +1840,15 @@ export function useComposerSend(input: ComposerSendInput) {
               timeout: 5_000,
               actionProps: {
                 children: m(msg({ context: "verb, opens the background thread" })`Open`),
-                onClick: () => {
-                  void navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(backgroundThreadRef),
-                  });
-                },
+                ...activationHandlers(
+                  threadDestination(backgroundThreadRef, {
+                    open: () =>
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(backgroundThreadRef),
+                      }),
+                  }),
+                ),
               },
             });
           }
@@ -2017,9 +2022,12 @@ export function useComposerSend(input: ComposerSendInput) {
               description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
               actionProps: {
                 children: m(msg("Open draft")),
-                onClick: () => {
-                  void navigate({ to: "/draft/$draftId", params: { draftId } });
-                },
+                ...activationHandlers((intent) =>
+                  openDraftDestination(
+                    draftId,
+                    () => void navigate({ to: "/draft/$draftId", params: { draftId } }),
+                  )(intent),
+                ),
               },
             }),
           );
@@ -2055,9 +2063,12 @@ export function useComposerSend(input: ComposerSendInput) {
           timeout: 0,
           actionProps: {
             children: m(msg("Open draft")),
-            onClick: () => {
-              void navigate({ to: "/draft/$draftId", params: { draftId } });
-            },
+            ...activationHandlers((intent) =>
+              openDraftDestination(
+                draftId,
+                () => void navigate({ to: "/draft/$draftId", params: { draftId } }),
+              )(intent),
+            ),
           },
         }),
       });

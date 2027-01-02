@@ -95,12 +95,16 @@ import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useProjectsInSidebarOrder } from "../home/projects-in-sidebar-order";
 import { threadOpens } from "../../state/threadOpens";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
 
 const PALETTE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
   "paletteDismiss",
   "paletteNext",
   "palettePrevious",
+  "paletteSubmitBackground",
+  "paletteSubmitBeside",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ];
 const ROW_MIN_HEIGHT = 50;
@@ -780,6 +784,20 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
     dismissFallback.current = setTimeout(handleDismissed, 400);
   }
 
+  /** A chord or held modifier on a thread opens it behind or beside the chat; anything else runs as usual. */
+  function runResultAs(item: CommandPaletteResult, intent: OpenIntent) {
+    const thread =
+      item.kind === "thread" && !beside
+        ? threads.find(
+            (candidate) => scopedThreadKey(candidate.environmentId, candidate.id) === item.key,
+          )
+        : undefined;
+    if (!thread) return runResult(item);
+    threadDestination({ environmentId: thread.environmentId, threadId: thread.id }, () =>
+      runResult(item),
+    )(intent);
+  }
+
   function onCommand(command: HardwareKeyboardCommand) {
     if (command === "commandPalette" || command === "paletteDismiss") {
       close();
@@ -788,6 +806,11 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
         results[nextPaletteIndex(selectedIndex, command === "paletteNext" ? 1 : -1, results.length)]
           ?.key ?? null,
       );
+    } else if (command === "paletteSubmitBackground" || command === "paletteSubmitBeside") {
+      const item = results[selectedIndex];
+      if (item) {
+        close(() => runResultAs(item, command === "paletteSubmitBeside" ? "beside" : "background"));
+      }
     } else {
       const item = results[threadJumpIndex(command)];
       if (item) close(() => runResult(item));
@@ -864,7 +887,8 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
                     submitBehavior="submit"
                     onSubmitEditing={() => {
                       const item = results[selectedIndex];
-                      if (item) close(() => runResult(item));
+                      const intent = pressIntent();
+                      if (item) close(() => runResultAs(item, intent));
                     }}
                   />
                 </View>
@@ -917,7 +941,10 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
                       selected={item.key === selectedKey}
                       searchMatch={item.fromMessages ? contentMatchByKey.get(item.key) : undefined}
                       searchQuery={search.query}
-                      onSelect={() => close(() => runResult(item))}
+                      onSelect={() => {
+                        const intent = pressIntent();
+                        close(() => runResultAs(item, intent));
+                      }}
                     />
                   </>
                 )}

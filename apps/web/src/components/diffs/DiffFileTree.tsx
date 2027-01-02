@@ -27,6 +27,7 @@ import {
   type DiffFileTreeEntry,
 } from "./diffFileTree.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export type { DiffFileTreeEntry } from "./diffFileTree.logic";
 
@@ -312,14 +313,7 @@ export function DiffFileTree({
         model={model}
         aria-label={ariaLabel}
         onClickCapture={(event) => {
-          if (
-            event.defaultPrevented ||
-            event.button !== 0 ||
-            event.ctrlKey ||
-            event.metaKey ||
-            event.shiftKey ||
-            event.altKey
-          ) {
+          if (event.defaultPrevented || event.button !== 0 || isModifiedActivation(event)) {
             return;
           }
           // Pierre emits no change for its sole selected row; read before the click to avoid double reveals.

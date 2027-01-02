@@ -17,6 +17,8 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { writeTextToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useScratchProject } from "./useScratchProject";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { heldNavigationIntent } from "../activation/modifiedNavigation";
 
 export const TRIAGE_CLI_COMMAND = "npx t3 triage";
 
@@ -74,7 +76,11 @@ export function useStartTriage() {
 
   // `routeChanged` tells the steps the user went elsewhere while they waited;
   // the draft then stays closed instead of pulling them away.
-  const openTriageDraft = async (environmentId: EnvironmentId, routeChanged: () => boolean) => {
+  const openTriageDraft = async (
+    environmentId: EnvironmentId,
+    routeChanged: () => boolean,
+    intent: OpenIntent | undefined,
+  ) => {
     const prepared = await prepare({
       environmentId,
       input: { client: currentClientMetadata() },
@@ -86,10 +92,12 @@ export function useStartTriage() {
     // A null result means the user went elsewhere; only a throw is a failure.
     await handleNewThread(scopeProjectRef(project.value.environmentId, project.value.id), {
       prompt: prepared.value.prompt,
+      intent,
     }).catch(() => fail(m(msg("T3 Code could not open a new thread."))));
   };
 
   return async (environmentId: EnvironmentId) => {
+    const intent = heldNavigationIntent();
     if (scratchWorkspaceRootFor(environmentId) === null) {
       fail(m(msg("This machine cannot start threads without a project.")));
       return;
@@ -108,6 +116,7 @@ export function useStartTriage() {
     await openTriageDraft(
       environmentId,
       () => router.state.location.href !== requestingRouteHref,
+      intent,
     ).finally(() => {
       clearTimeout(pendingTimer);
       if (pendingToastId !== undefined) toastManager.close(pendingToastId);

@@ -2,10 +2,12 @@ import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { BrowserLinkTarget } from "@t3tools/contracts/settings";
 
+import { asksForSplit } from "~/activation/activation";
 import { ensureClientSettingsHydrated, getClientSettings } from "~/hooks/useSettings";
 import { readEnvironmentScope } from "~/state/session";
 import { isPreviewAvailableFor } from "./previewRuntime";
 import { isWebUrl } from "@t3tools/shared/url";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export { isWebUrl };
 
@@ -23,18 +25,12 @@ export interface ResolveLinkTargetInput {
 }
 
 export function resolveLinkTarget(input: ResolveLinkTargetInput): BrowserLinkTarget {
-  if (
-    input.event.metaKey ||
-    input.event.ctrlKey ||
-    input.event.shiftKey ||
-    input.event.altKey ||
-    input.event.button === 1
-  )
-    return "system";
+  const canShow = input.canOpenInApp && isWebUrl(input.url);
+  // A split is in the app whatever a plain click of the link does.
+  if (asksForSplit(input.event)) return canShow ? "app" : "system";
+  if (isModifiedActivation(input.event) || input.event.button === 1) return "system";
   if (input.preference !== "app") return "system";
-  if (!input.canOpenInApp) return "system";
-  if (!isWebUrl(input.url)) return "system";
-  return "app";
+  return canShow ? "app" : "system";
 }
 
 /** Before hydration, the default "system" would ignore a saved "app" link target. */

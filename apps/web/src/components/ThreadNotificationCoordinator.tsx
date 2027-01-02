@@ -1,3 +1,5 @@
+import { activationHandlers } from "~/activation/activation";
+import { threadDestination } from "~/activation/destinations";
 import { getMessages, msg, mSource } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import {
@@ -470,11 +472,16 @@ export function startThreadNotifications(
         },
         actionProps: {
           children: m(msg("Open thread")),
-          onClick: async () => {
+          ...activationHandlers((intent) => {
             toastManager.close(toastId);
-            if (isThreadPoppedOut(threadRef) && (await revealThreadPopout(threadRef))) return;
-            openThread();
-          },
+            threadDestination(threadRef, {
+              open: () =>
+                void (async () => {
+                  if (isThreadPoppedOut(threadRef) && (await revealThreadPopout(threadRef))) return;
+                  openThread();
+                })(),
+            })(intent);
+          }),
         },
       });
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);

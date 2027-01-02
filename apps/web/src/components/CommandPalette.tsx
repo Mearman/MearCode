@@ -1,4 +1,13 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  type ActivationIntent,
+  isModifiedActivation,
+  openIntentOf,
+  defineDestination,
+  type OpenIntent,
+} from "@t3tools/client-runtime/activation";
+import { activationIntentOf } from "~/activation/activation";
+import { threadDestination } from "~/activation/destinations";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type MessageResolver } from "../i18n/messages";
 import { promptLinkRepositoryOf } from "@t3tools/client-runtime/prompt-links";
@@ -319,6 +328,7 @@ import { IssueGlyph } from "~/components/issue/issuePresentation";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { navigateWithIntent } from "../activation/modifiedNavigation";
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
@@ -703,12 +713,20 @@ function OpenCommandPaletteDialog(props: {
     }
     return true;
   };
+  // The chord on the control that opened the project picker.
+  const carriedIntent =
+    props.openIntent?.kind === "new-thread-in" ? props.openIntent.intent : undefined;
+  const startPickedThread = (projectRef: ScopedProjectRef) =>
+    carriedIntent
+      ? handleNewThread(projectRef, { intent: carriedIntent })
+      : handleNewThread(projectRef);
   const openProjectNewThread = (projectRef: ScopedProjectRef) => {
     const group =
       addProjectDraftId === null
         ? undefined
         : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
-    return group ? handleNewThread(projectRef, { group }) : handleNewThread(projectRef);
+    if (group) return handleNewThread(projectRef, { group, intent: carriedIntent });
+    return startPickedThread(projectRef);
   };
   const openSyncedProject = async (
     projectRef: ScopedProjectRef,
@@ -1107,7 +1125,16 @@ function OpenCommandPaletteDialog(props: {
       locationByEnvironmentId: projectEnvironmentLocationById,
       pin: projectPin,
       runProject: async (project) => {
-        await handleNewThread(scopeProjectRef(project.environmentId, project.id));
+        await startPickedThread(scopeProjectRef(project.environmentId, project.id));
+      },
+      destinationOf: (project) => {
+        const start = (intent: OpenIntent) =>
+          void handleNewThread(scopeProjectRef(project.environmentId, project.id), { intent });
+        return defineDestination({
+          open: () => start("open"),
+          background: () => start("background"),
+          beside: () => start("beside"),
+        });
       },
       noProject:
         scratchTargetEnvironmentId === null
@@ -3361,7 +3388,9 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
-    if (event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return;
+    // A row takes a modified Enter for a tab or a split; every other key needs none.
+    const modified = isModifiedActivation(event);
+    if (modified && event.key !== "Enter") return;
 
     if (
       event.key === "Backspace" &&
@@ -3411,18 +3440,35 @@ function OpenCommandPaletteDialog(props: {
     if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       const rowsAreStale = deferredQuery !== query;
       const highlightedItem = settleHighlightedItem(highlightedItemValue);
+      const intent = activationIntentOf(event);
+      if (modified && openIntentOf(intent) === undefined) return;
       if (highlightedItem || rowsAreStale) {
         (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
         event.preventDefault();
         event.stopPropagation();
       }
-      if (highlightedItem) executeItem(highlightedItem);
+      if (highlightedItem) executeItem(highlightedItem, intent);
     }
   }
 
-  function executeItem(item: CommandPaletteActionItem | CommandPaletteSubmenuItem): void {
-    if (item.disabled) {
+  function executeItem(
+    item: CommandPaletteActionItem | CommandPaletteSubmenuItem,
+    intent: ActivationIntent = "open",
+  ): void {
+    if (item.disabled || intent === "ignore") {
       return;
+    }
+
+    const elsewhere = intent === "background" || intent === "beside" ? intent : undefined;
+    if (elsewhere) {
+      const destination =
+        item.destination ??
+        (item.threadRef && threadDestination(item.threadRef, { open: () => {} }));
+      if (destination) {
+        setOpen(false);
+        destination(elsewhere);
+        return;
+      }
     }
 
     if (item.kind === "submenu") {
@@ -3434,7 +3480,9 @@ function OpenCommandPaletteDialog(props: {
       setOpen(false);
     }
 
-    const running = besideEdge === null ? item.run() : runBesideChat(besideEdge, item.run);
+    // A row with no tab or split of its own may still navigate or make a thread, which asks then.
+    const run = () => (besideEdge === null ? item.run() : runBesideChat(besideEdge, item.run));
+    const running = elsewhere ? navigateWithIntent(elsewhere, run) : run();
     void running.catch((error: unknown) => {
       toastManager.add(
         stackedThreadToast({

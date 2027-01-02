@@ -1,4 +1,5 @@
 import "~/index.css";
+import { provideChatRouter } from "~/chatPanes";
 import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadFamily } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -228,7 +229,7 @@ it("waits for the title lookup before showing a transfer whose thread has no she
   await expect.element(failed.getByText(deletedSideChat, { exact: true })).toBeVisible();
 });
 
-it("opens an idle child beside the thread, and in its place with the modifier", async () => {
+it("opens an idle child beside the thread, and in a split with mod and Shift", async () => {
   setup();
   const projection = makeThreadProjectionFixture();
   const childId = ThreadId.make("omitted-child");
@@ -281,7 +282,10 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
   });
   expect(screen.router?.state.location.pathname).toBe("/");
   // Idle children can be omitted from the shell; the route loads the child's own detail.
-  await child.click({ modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"] });
+  provideChatRouter(screen.router!);
+  await child.click({
+    modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control", "Shift"],
+  });
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe("/local/omitted-child"),
   );

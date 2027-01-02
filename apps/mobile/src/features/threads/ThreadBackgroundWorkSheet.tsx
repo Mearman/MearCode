@@ -49,6 +49,7 @@ import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import { CommandCodeText } from "./thread-work-log";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 function AgentElapsed({
   environmentId,
@@ -135,11 +136,9 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
       openLinkedRead(child, child.linked, title, { source: target, replace: true });
       return;
     }
-    navigation.dispatch(
-      StackActions.replace("Thread", {
-        environmentId: child.environmentId,
-        threadId: child.threadId,
-      }),
+    const ref = { environmentId: child.environmentId, threadId: child.threadId };
+    threadDestination(ref, () => navigation.dispatch(StackActions.replace("Thread", ref)))(
+      pressIntent(),
     );
   };
   return (

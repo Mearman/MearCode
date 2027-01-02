@@ -31,6 +31,7 @@ import {
   listOutdentForTab,
 } from "@t3tools/client-runtime/composer-editor/list-continuation";
 import type { Dispatch, RefObject, SetStateAction } from "react";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const continueListForEnter = (value: string, start: number, end: number) =>
   start === end ? listContinuationForEnter(value, start) : null;
@@ -159,7 +160,7 @@ export function composerCommandKeyHandler(input: {
     direction: "backward" | "forward",
     event: KeyboardEvent,
   ): boolean => {
-    if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) {
+    if (isModifiedActivation(event) || event.isComposing) {
       return false;
     }
     const edge = direction === "backward" ? "start" : "end";

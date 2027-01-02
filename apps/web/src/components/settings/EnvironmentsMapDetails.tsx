@@ -43,6 +43,7 @@ import {
 } from "@t3tools/client-runtime/environments-map";
 import { useForgetPeerLink } from "./LinkedEnvironmentsSettings";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 type GT = ReturnType<typeof useGT>;
 
@@ -520,7 +521,7 @@ function StackDetails({
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Escape" || event.defaultPrevented) return;
-                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                if (isModifiedActivation(event)) return;
                 const composing = event.nativeEvent.isComposing || event.keyCode === 229;
                 if (!composing && !query && !event.repeat) return;
                 event.stopPropagation();

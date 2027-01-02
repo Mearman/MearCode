@@ -120,6 +120,7 @@ import {
   type ThreadRowItemContent,
   TITLE_TEXT_LAYOUT,
 } from "./ThreadRowLines.tsx";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 // apps/mobile's ThreadListRow (features/threads/thread-list-items.tsx) and its metrics: body
 // text 16/23, label text 13/17, a 20 pt project icon, 20/10 row padding.
@@ -1650,12 +1651,14 @@ function ThreadListRowView(props: ThreadRowData) {
     requestSearchMatchJump(context.searchMatch);
     rememberActiveThreadSearch();
     const release = warmThread({ environmentId: thread.environmentId, threadId: thread.id });
-    selectSplitDetail<DetailRoutes, "Thread">(navigation, splitRole, "Thread", {
-      environmentId: thread.environmentId,
-      threadId: thread.id,
-      title: thread.title,
-      subtitle: projectTitle,
-    });
+    threadDestination({ environmentId: thread.environmentId, threadId: thread.id }, () =>
+      selectSplitDetail<DetailRoutes, "Thread">(navigation, splitRole, "Thread", {
+        environmentId: thread.environmentId,
+        threadId: thread.id,
+        title: thread.title,
+        subtitle: projectTitle,
+      }),
+    )(pressIntent());
     // The thread screen's readers hold the subscription by then.
     setTimeout(release, 1000);
   };

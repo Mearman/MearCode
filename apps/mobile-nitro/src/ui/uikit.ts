@@ -13,6 +13,12 @@ export function dismissKeyboard(): void {
   native.dismiss();
 }
 
+/** See T3UIKit.pressModifiers. */
+export function pressModifiers(): number {
+  native ??= new T3UIKit();
+  return native.pressModifiers();
+}
+
 /** See T3UIKit.reducesMotion. */
 export function reducesMotion(): boolean {
   native ??= new T3UIKit();

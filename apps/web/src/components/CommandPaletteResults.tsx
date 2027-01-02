@@ -1,4 +1,6 @@
 import { startPaletteThreadDrag } from "./CommandPalette.drag";
+import type { ActivationIntent } from "@t3tools/client-runtime/activation";
+import { activationIntentOf } from "~/activation/activation";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
@@ -43,7 +45,10 @@ interface CommandPaletteResultsProps {
   highlightedItemValue?: string | null;
   isActionsOnly: boolean;
   keybindings: ResolvedKeybindingsConfig;
-  onExecuteItem: (item: CommandPaletteActionItem | CommandPaletteSubmenuItem) => void;
+  onExecuteItem: (
+    item: CommandPaletteActionItem | CommandPaletteSubmenuItem,
+    intent?: ActivationIntent,
+  ) => void;
   pendingItemValue?: string | null;
 }
 
@@ -338,7 +343,10 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
   isActive: boolean;
   isPending?: boolean;
   keybindings: ResolvedKeybindingsConfig;
-  onExecuteItem: (item: CommandPaletteActionItem | CommandPaletteSubmenuItem) => void;
+  onExecuteItem: (
+    item: CommandPaletteActionItem | CommandPaletteSubmenuItem,
+    intent?: ActivationIntent,
+  ) => void;
   onHoverItem?: (value: string) => void;
 }) {
   const shortcutLabel = props.item.shortcutCommand
@@ -373,8 +381,13 @@ const CommandPaletteResultRow = memo(function CommandPaletteResultRow(props: {
       onMouseDown={(event) => {
         event.preventDefault();
       }}
-      onClick={() => {
-        props.onExecuteItem(props.item);
+      onClick={(event) => {
+        props.onExecuteItem(props.item, activationIntentOf(event));
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        props.onExecuteItem(props.item, activationIntentOf(event));
       }}
     >
       <CommandPaletteResultContent item={props.item} />

@@ -203,6 +203,7 @@ import {
 } from "@t3tools/client-runtime/composer-editor/attachment-insertion";
 import type { ComposerDraftContextRecords } from "./composerContextPresentation";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export interface ComposerPromptEditorHandle {
   focus: () => void;
@@ -749,10 +750,7 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
         if (
           !editor.isEditable ||
           event.key !== "Tab" ||
-          event.shiftKey ||
-          event.altKey ||
-          event.metaKey ||
-          event.ctrlKey ||
+          isModifiedActivation(event) ||
           !(event.target instanceof HTMLElement) ||
           event.target.dataset.citationCommentTrigger === undefined
         ) {
@@ -1033,7 +1031,7 @@ function shownCodeUnits(parent: ProseMirrorNode, start: number, end: number): bo
 
 function isComposingSelectAll(view: EditorView, event: KeyboardEvent) {
   if (!view.editable || !view.composing || event.defaultPrevented || event.repeat) return false;
-  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+  if (!isModifiedActivation(event)) return false;
   const key = event.key.toLowerCase();
   if (key === "a") return true;
   if (event.code !== "KeyA") return false;

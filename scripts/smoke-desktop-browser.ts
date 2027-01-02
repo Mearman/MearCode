@@ -704,7 +704,8 @@ try {
   await check("the thread moves to a window of its own with its page alive", async () => {
     await inPage(launched, origin, "scrollTo(0, 400)");
     const held = await until("the page's state", () => readTab(launched, origin));
-    await thread.click({ modifiers: ["ControlOrMeta"] });
+    await thread.click({ button: "right" });
+    await window.getByRole("menuitem", { name: /^Pop out into window/u }).click();
     const after = await until(
       "the page in the other window",
       async () => {

@@ -1,3 +1,5 @@
+import { threadDestination } from "~/activation/destinations";
+import { activationHandlers } from "~/activation/activation";
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
@@ -122,6 +124,7 @@ import {
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
+import { heldNavigationIntent, navigateWithIntent } from "../../activation/modifiedNavigation";
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6;
 const THREAD_LINEAGE_PAGE_COUNT = 12;
@@ -864,6 +867,13 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     });
   };
 
+  const threadRowHandlers = (threadId: ThreadId) =>
+    activationHandlers(
+      threadDestination(scopeThreadRef(props.environmentId, threadId), {
+        open: () => openThread(threadId),
+      }),
+    );
+
   // A subagent or side chat of this thread opens beside it or in its place, as the click asks.
   const openSideThreadRow = (threadId: ThreadId, intent: SideThreadOpenIntent) => {
     openSideThread({
@@ -885,6 +895,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       mergeErrorToastId.current = null;
     }
     setBusyAction("merge");
+    const intent = heldNavigationIntent();
     const result = await mergeBack({
       environmentId: props.environmentId,
       input: {
@@ -901,7 +912,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       });
       return;
     }
-    openThread(mergeTargetThreadId);
+    navigateWithIntent(intent, () => openThread(mergeTargetThreadId));
   };
 
   const detach = async () => {
@@ -1029,7 +1040,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     const openProps =
       isSideChat || (isSubagent && !isParent)
         ? trigger((intent) => openSideThreadRow(threadId, intent))
-        : { onClick: () => openThread(threadId) };
+        : threadRowHandlers(threadId);
     const RelationshipPopup = agent ? ThreadHoverCardPopup : TooltipPopup;
     const relationshipTooltip = agent ? (
       <LineageSubagentTooltip
@@ -1148,7 +1159,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
                     variant="ghost"
                     part="primary"
                     aria-label={`${threadTitle} ${threadRelationshipStatusLabel(rowStatus, m)}`}
-                    onClick={() => openThread(threadId)}
+                    {...threadRowHandlers(threadId)}
                   />
                 }
               >

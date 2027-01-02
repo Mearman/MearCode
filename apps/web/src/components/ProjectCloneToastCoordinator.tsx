@@ -1,3 +1,5 @@
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { activationHandlers } from "~/activation/activation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useParams } from "@tanstack/react-router";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -91,8 +93,8 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
     return draft?.environmentId === environmentId && draft.projectId === projectId;
   };
 
-  const openProject = (projectId: ProjectId) => {
-    void handleNewThread(scopeProjectRef(environmentId, projectId));
+  const openProject = (projectId: ProjectId, intent: OpenIntent) => {
+    void handleNewThread(scopeProjectRef(environmentId, projectId), { intent });
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens, updates and closes imperative toastManager toasts to match the current project clones
@@ -185,11 +187,11 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
           timeout: 8_000,
           actionProps: {
             children: m(msg("Open project")),
-            onClick: () => {
+            ...activationHandlers((intent) => {
               silenceProjectCloneToasts(ref);
               closeToast();
-              openProject(clone.projectId);
-            },
+              openProject(clone.projectId, intent);
+            }),
           },
           data: { hideCopyButton: true },
         });

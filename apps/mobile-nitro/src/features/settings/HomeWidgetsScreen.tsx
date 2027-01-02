@@ -25,6 +25,7 @@ import { isUnsupportedServer } from "../../widgets/homeWidgetsRuntime.ts";
 import { Note, SettingsPage, TextBlock } from "./controls.tsx";
 import { EllipsisMenu } from "./EllipsisMenu.tsx";
 import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.tsx";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 export function HomeWidgetsScreen() {
   const m = useMessages();
@@ -85,8 +86,11 @@ function EnvironmentWidgets(props: { readonly target: SettingsTarget }) {
           : null;
 
   const openThread = (widget: HomeWidget) => {
-    if (widget.threadId === undefined) return;
-    openAppLink({ kind: "thread", environmentId, threadId: widget.threadId });
+    const { threadId } = widget;
+    if (threadId === undefined) return;
+    threadDestination({ environmentId, threadId }, () =>
+      openAppLink({ kind: "thread", environmentId, threadId }),
+    )(pressIntent());
   };
   const remove = async (widget: HomeWidget) => {
     const choice = await showAlert(m(msg("Delete widget?")), widget.title, [

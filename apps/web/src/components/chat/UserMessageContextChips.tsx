@@ -1,3 +1,5 @@
+import { activationHandlers } from "~/activation/activation";
+import { surfaceDestination } from "~/activation/destinations";
 import { getFiletypeFromFileName } from "@pierre/diffs/utils/getFiletypeFromFileName";
 import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
@@ -155,10 +157,13 @@ function UserMessageMentionChip(props: {
           render={<button type="button" />}
           aria-label={gt`Preview ${{ name: props.record.path }}`}
           data-markdown-copy={props.copyMarkdown}
-          onClick={() => {
-            if (ctx.threadRef)
-              useRightPanelStore.getState().openFile(ctx.threadRef, props.record.path);
-          }}
+          {...activationHandlers((intent) => {
+            const { threadRef } = ctx;
+            if (!threadRef) return;
+            surfaceDestination(threadRef, () =>
+              useRightPanelStore.getState().openFile(threadRef, props.record.path),
+            )(intent);
+          })}
         >
           <WorkspaceEntryIcon
             path={props.record.path}

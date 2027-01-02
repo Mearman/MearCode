@@ -3,6 +3,7 @@ import { type M, getMessages, msg } from "gt-react";
 
 type ExternalLinkContextMenuAction =
   | "open-in-preview"
+  | "open-in-split"
   | "open-external"
   | "copy-link"
   | "link-to-thread"
@@ -18,6 +19,7 @@ type ExternalLinkContextMenuFailureOperation =
 
 const FAILURE_OPERATION_BY_ACTION = {
   "open-in-preview": "open-link-in-preview",
+  "open-in-split": "open-link-in-preview",
   "open-external": "open-link-external",
   "copy-link": "copy-link",
   "link-to-thread": "link-pull-request-to-thread",
@@ -26,6 +28,7 @@ const FAILURE_OPERATION_BY_ACTION = {
 
 const EXTERNAL_LINK_CONTEXT_MENU_ITEMS = [
   { id: "open-in-preview", label: msg("Open in integrated browser") },
+  { id: "open-in-split", label: msg("Open in split pane") },
   { id: "open-external", label: msg("Open in system browser") },
   { id: "copy-link", label: msg("Copy Link") },
 ] as const satisfies readonly ContextMenuItem<ExternalLinkContextMenuAction>[];
@@ -33,14 +36,15 @@ const EXTERNAL_LINK_CONTEXT_MENU_ITEMS = [
 function externalLinkContextMenuItems(
   options: {
     readonly canOpenInPreview: boolean;
+    readonly canOpenInSplit: boolean;
     readonly threadLinkAction?: "link-to-thread" | "unlink-from-thread" | undefined;
   },
   m: M,
 ): readonly ContextMenuItem<ExternalLinkContextMenuAction>[] {
-  const items = (
-    options.canOpenInPreview
-      ? EXTERNAL_LINK_CONTEXT_MENU_ITEMS
-      : EXTERNAL_LINK_CONTEXT_MENU_ITEMS.filter((item) => item.id !== "open-in-preview")
+  const items = EXTERNAL_LINK_CONTEXT_MENU_ITEMS.filter(
+    (item) =>
+      (item.id !== "open-in-preview" || options.canOpenInPreview) &&
+      (item.id !== "open-in-split" || options.canOpenInSplit),
   ).map((item) => ({ id: item.id, label: m(item.label) }));
   if (options.threadLinkAction === undefined) return items;
   return [
@@ -65,6 +69,8 @@ interface ShowExternalLinkContextMenuOptions {
     position: { readonly x: number; readonly y: number },
   ) => Promise<ExternalLinkContextMenuAction | null>;
   readonly openInPreview: (href: string) => Promise<void>;
+  /** Opens the link in the integrated browser beside the chat, where there is a chat to split. */
+  readonly openInSplit?: ((href: string) => Promise<void>) | undefined;
   readonly openExternal: (href: string) => Promise<void>;
   readonly copyLink: (href: string) => Promise<unknown>;
   readonly updateThreadLink?: (href: string, linked: boolean) => Promise<void>;
@@ -100,6 +106,7 @@ export async function showExternalLinkContextMenu({
   threadLinkAction,
   showContextMenu,
   openInPreview,
+  openInSplit,
   openExternal,
   copyLink,
   updateThreadLink,
@@ -109,7 +116,14 @@ export async function showExternalLinkContextMenu({
   let action: ExternalLinkContextMenuAction | null;
   try {
     action = await showContextMenu(
-      externalLinkContextMenuItems({ canOpenInPreview, threadLinkAction }, m),
+      externalLinkContextMenuItems(
+        {
+          canOpenInPreview,
+          canOpenInSplit: canOpenInPreview && openInSplit !== undefined,
+          threadLinkAction,
+        },
+        m,
+      ),
       position,
     );
   } catch (cause) {
@@ -120,6 +134,8 @@ export async function showExternalLinkContextMenu({
   try {
     if (action === "open-in-preview") {
       await openInPreview(href);
+    } else if (action === "open-in-split") {
+      await openInSplit?.(href);
     } else if (action === "open-external") {
       await openExternal(href);
     } else if (action === "copy-link") {

@@ -11,6 +11,7 @@ import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useWorkflowThreadTarget, type WorkflowThreadOpen } from "./WorkflowStepCard.tsx";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 /** What a subject is called in one line: its label, then its title when that says more. */
 export function workflowSubjectLine(subject: WorkflowRunSubject): string {
@@ -35,8 +36,10 @@ export function useOpenWorkflowThread(mode: "push" | "replace" = "push") {
       return;
     }
     const params = { ...target.ref, title, subtitle: "" };
-    if (mode === "replace") navigation.replace("Thread", params);
-    else navigation.push("Thread", params);
+    threadDestination(target.ref, () => {
+      if (mode === "replace") navigation.replace("Thread", params);
+      else navigation.push("Thread", params);
+    })(pressIntent());
   };
 }
 

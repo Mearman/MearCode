@@ -1,3 +1,5 @@
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { activationHandlers } from "~/activation/activation";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ThreadHeadingState } from "@t3tools/client-runtime/state/thread-groups";
 import { SidebarHeadingChevron, sidebarHeadingStep } from "./SidebarHeadingChevron";
@@ -59,7 +61,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   draggedProject: SidebarProjectSnapshot | undefined;
   onDropProject: (group: SidebarProjectSnapshot) => void;
   onToggle: (group: SidebarProjectSnapshot, step?: "up" | "down") => void;
-  onNewThread: (group: SidebarProjectSnapshot) => void;
+  onNewThread: (group: SidebarProjectSnapshot, intent: OpenIntent) => void;
   onContextMenu: (
     group: SidebarProjectSnapshot,
     position: { x: number; y: number },
@@ -213,7 +215,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
               size="icon-xs"
               variant="ghost-muted"
               aria-label={gt`New thread in ${{ project: group.displayName }}`}
-              onClick={() => props.onNewThread(group)}
+              {...activationHandlers((intent) => props.onNewThread(group, intent))}
             />
           }
           label={

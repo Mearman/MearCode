@@ -34,6 +34,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 function errorMessage(error: unknown, m: M): string {
   return error instanceof Error && error.message.trim()
@@ -215,7 +216,7 @@ export function AcpRegistrySearchStep({
             onChange={(event) => registry.type(event.currentTarget.value)}
             onKeyDown={(event) => {
               if (event.key !== "Escape" || event.defaultPrevented) return;
-              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              if (isModifiedActivation(event)) return;
               const composing = event.nativeEvent.isComposing || event.keyCode === 229;
               if (!composing && !query && !event.repeat) return;
               event.stopPropagation();

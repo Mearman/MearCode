@@ -1,3 +1,5 @@
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { activationHandlers } from "~/activation/activation";
 import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -98,7 +100,7 @@ export async function startFanoutThread(input: {
   readonly model: string;
   readonly uncertainSubmissions: Map<string, ThreadId>;
   readonly start: (threadId: ThreadId) => Promise<AtomCommandResult<unknown, unknown>>;
-  readonly openThread: (threadId: ThreadId) => void;
+  readonly openThread: (threadId: ThreadId, intent: OpenIntent) => void;
 }): Promise<boolean> {
   const m = await getMessages();
   const { retryKey, uncertainSubmissions } = input;
@@ -167,7 +169,7 @@ export async function startFanoutThread(input: {
               },
               actionProps: {
                 children: m(msg("Open thread")),
-                onClick: () => input.openThread(retainedThreadId),
+                ...activationHandlers((intent) => input.openThread(retainedThreadId, intent)),
               },
             }
           : {}),

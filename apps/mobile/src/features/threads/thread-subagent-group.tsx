@@ -23,6 +23,7 @@ import { WorkLogBlock, WorkLogIconSlot, WorkLogPressable } from "./work-log-layo
 
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 type SubagentItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
 function AgentMark({ environmentId, item }: { environmentId: EnvironmentId; item: SubagentItem }) {
@@ -116,23 +117,24 @@ export function ThreadSubagentGroup(props: {
                 });
                 return;
               }
-              if (
-                openInspector(
-                  { environmentId: props.environmentId, threadId: members[0]!.threadId },
-                  {
-                    type: "thread",
-                    environmentId: target.environmentId,
-                    threadId: target.threadId,
-                  },
+              const ref = {
+                environmentId: String(target.environmentId),
+                threadId: String(target.threadId),
+              };
+              threadDestination(ref, () => {
+                if (
+                  openInspector(
+                    { environmentId: props.environmentId, threadId: members[0]!.threadId },
+                    {
+                      type: "thread",
+                      environmentId: target.environmentId,
+                      threadId: target.threadId,
+                    },
+                  )
                 )
-              )
-                return;
-              navigation.dispatch(
-                StackActions.push("Thread", {
-                  environmentId: String(target.environmentId),
-                  threadId: String(target.threadId),
-                }),
-              );
+                  return;
+                navigation.dispatch(StackActions.push("Thread", ref));
+              })(pressIntent());
             }}
           >
             <WorkLogIconSlot>

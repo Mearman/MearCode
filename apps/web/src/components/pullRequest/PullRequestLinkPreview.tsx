@@ -28,6 +28,7 @@ import {
   PullRequestReviewOutcomeBadge,
   resolvePullRequestState,
 } from "./pullRequestPresentation";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 interface PullRequestLinkPreviewTarget {
   readonly environmentId: EnvironmentId;
@@ -96,7 +97,7 @@ export function PullRequestLinkPreview({
     confirmBeforeOpen === true
       ? cloneElement(link, {
           onClick: (event: MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            if (isModifiedActivation(event)) return;
             event.preventDefault();
             event.stopPropagation();
             if (resolvingClick) return;

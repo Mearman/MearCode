@@ -1,3 +1,4 @@
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 import { createStore } from "zustand";
 import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
@@ -3294,16 +3295,37 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     const running = phase === "running" || phase === "connecting";
-    const alternateModifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+    // A click with modifiers held does what Enter with the same ones does in the composer.
+    const intent = isModifiedActivation(event)
+      ? composerSubmissionIntentForKey({
+          event: {
+            type: "keydown",
+            key: "Enter",
+            code: "Enter",
+            metaKey: event.metaKey,
+            ctrlKey: event.ctrlKey,
+            shiftKey: event.shiftKey,
+            altKey: event.altKey,
+          },
+          keybindings,
+          context: getShortcutContext(event.target),
+          isSoftwareKeyboardOpen: false,
+          hasSoftwareKeyboard: false,
+          isDraftThread: routeKind === "draft",
+          isRunning: running,
+          sendShortcut: settings.sendShortcut,
+          prompt: promptRef.current,
+        })
+      : null;
     submitComposer(
       event,
       resolveComposerDispatchMode({
         running,
-        alternateModifier,
+        alternateModifier: intent === "alternate",
         activeTurnDefault: followUpBehavior,
         canSteer,
       }),
-      running && alternateModifier ? "alternate" : undefined,
+      intent ?? undefined,
     );
   };
   const handleSubmitMessageStable = useStableCallback(handleSubmitMessage);

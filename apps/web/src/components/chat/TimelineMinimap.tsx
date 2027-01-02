@@ -29,6 +29,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 // A release outside the window can skip `mouseup`, so the next button-free
 // `mousemove` also counts.
@@ -265,7 +266,7 @@ export function TimelineMinimap({
             // Capture so Escape dismisses the preview before embedded side-chat bubble listeners.
             onKeyDownCapture={(event) => {
               if (event.key !== "Escape" || activeItem === null || event.defaultPrevented) return;
-              if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+              if (isModifiedActivation(event)) return;
               event.preventDefault();
               event.stopPropagation();
               setActiveIndex(null);

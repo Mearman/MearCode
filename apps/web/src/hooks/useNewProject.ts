@@ -18,6 +18,7 @@ import { projectEnvironment } from "~/state/projects";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { suggestAppAccessForRemote } from "../components/sourceControlAppAccessToast";
+import { heldNavigationIntent, navigateWithIntent } from "../activation/modifiedNavigation";
 
 function errorMessage(error: unknown, m: M): string {
   return error instanceof Error && error.message.trim().length > 0
@@ -79,6 +80,7 @@ export function useNewProject() {
     },
     openProject: (projectRef: ScopedProjectRef, project: EnvironmentProject) => Promise<void>,
   ): Promise<boolean> => {
+    const intent = heldNavigationIntent();
     const result = await createNew({
       environmentId: input.environmentId,
       input: { name: input.name },
@@ -137,15 +139,17 @@ export function useNewProject() {
       return null;
     });
     if (project === null) return true;
-    await openProject(projectRef, project).catch((error: unknown) => {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: m(msg("Failed to open project")),
-          description: errorMessage(error, m),
-        }),
-      );
-    });
+    await navigateWithIntent(intent, () => openProject(projectRef, project)).catch(
+      (error: unknown) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: m(msg("Failed to open project")),
+            description: errorMessage(error, m),
+          }),
+        );
+      },
+    );
     return true;
   };
 }

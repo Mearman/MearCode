@@ -64,6 +64,7 @@ import { issueStatus, issueTimeline } from "./issuePresentation.ts";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 type IssueAccess = NonNullable<ReturnType<typeof useIssueAccess>>;
 
@@ -505,16 +506,18 @@ function LinkedThreads(props: Rows["linkedThreads"]) {
             title={title}
             subtitle={thread.archivedAt !== null ? m(msg("Archived thread")) : null}
             onPress={() =>
-              navigation.push("Thread", {
-                environmentId,
-                threadId: thread.id,
-                title,
-                subtitle:
-                  projects.find(
-                    (project) =>
-                      project.environmentId === environmentId && project.id === thread.projectId,
-                  )?.title ?? m(msg("Project")),
-              })
+              threadDestination({ environmentId, threadId: thread.id }, () =>
+                navigation.push("Thread", {
+                  environmentId,
+                  threadId: thread.id,
+                  title,
+                  subtitle:
+                    projects.find(
+                      (project) =>
+                        project.environmentId === environmentId && project.id === thread.projectId,
+                    )?.title ?? m(msg("Project")),
+                }),
+              )(pressIntent())
             }
           />
         );

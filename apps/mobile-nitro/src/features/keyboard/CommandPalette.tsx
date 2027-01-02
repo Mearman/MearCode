@@ -99,6 +99,8 @@ import {
   nextPaletteIndex,
 } from "./commandPaletteItems.ts";
 import { type HardwareKeyboardCommand, threadJumpIndex } from "./hardwareKeyboardCommands.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
 
 export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "commandPalette",
@@ -106,6 +108,8 @@ export const PALETTE_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> =
   "paletteNext",
   "palettePrevious",
   "paletteSubmit",
+  "paletteSubmitBackground",
+  "paletteSubmitBeside",
   ...THREAD_JUMP_KEYBINDING_COMMANDS,
 ];
 
@@ -815,10 +819,25 @@ function OpenCommandPaletteContent({ picker }: { readonly picker: ThreadPicker |
     item.run();
   };
 
+  /** A chord or held modifier on a thread opens it behind or beside the chat; anything else runs as usual. */
+  const runResultAs = (item: CommandPaletteResult, intent: OpenIntent) => {
+    const thread =
+      item.kind === "thread" && !picker
+        ? threads.find((candidate) => scopedKey(candidate.environmentId, candidate.id) === item.key)
+        : undefined;
+    if (!thread) return runResult(item);
+    threadDestination({ environmentId: thread.environmentId, threadId: thread.id }, () =>
+      runResult(item),
+    )(intent);
+  };
+
   const handlersRef = useRef<PaletteHandlers>({ select: () => {} });
   useLayoutEffect(() => {
     handlersRef.current = {
-      select: (item) => closeWithAction(() => runResult(item)),
+      select: (item) => {
+        const intent = pressIntent();
+        closeWithAction(() => runResultAs(item, intent));
+      },
     };
     paletteKeyDispatcher = (command) => {
       if (command === "commandPalette" || command === "paletteDismiss") {
@@ -828,6 +847,12 @@ function OpenCommandPaletteContent({ picker }: { readonly picker: ThreadPicker |
       if (command === "paletteSubmit") {
         const chosen = results[selectedIndex];
         if (chosen) closeWithAction(() => runResult(chosen));
+        return;
+      }
+      if (command === "paletteSubmitBackground" || command === "paletteSubmitBeside") {
+        const chosen = results[selectedIndex];
+        const intent = command === "paletteSubmitBeside" ? "beside" : "background";
+        if (chosen) closeWithAction(() => runResultAs(chosen, intent));
         return;
       }
       if (command === "paletteNext" || command === "palettePrevious") {

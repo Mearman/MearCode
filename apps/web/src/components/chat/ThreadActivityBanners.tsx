@@ -6,10 +6,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import {
-  sideThreadOpenIntentOf,
-  type SideThreadOpenIntent,
-} from "@t3tools/client-runtime/side-thread";
+import { type SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
   compactBackgroundWorkLabels,
   presentPendingBackgroundWork,
@@ -33,8 +30,8 @@ import {
 } from "lucide-react";
 import { Fragment } from "react";
 import type { MessageResolver } from "~/i18n/messages";
+import { sideThreadHandlers } from "~/hooks/useSideThreadTrigger";
 import { tickLiveDuration } from "~/lib/tickTextContent";
-import { isMacPlatform } from "~/lib/utils";
 import { BackgroundWorkDetailsPanel, BackgroundWorkDetailsTrigger } from "./BackgroundWorkDetails";
 import { UserExclamationIcon } from "../UserExclamationIcon";
 import { Button, InlineButton } from "../ui/button";
@@ -90,13 +87,7 @@ export function childInputNowItem(
         <span className="whitespace-nowrap">
           <InlineButton
             tone="muted"
-            onClick={(event) =>
-              onOpenThread(
-                child.id,
-                child.environmentId,
-                sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
-              )
-            }
+            {...sideThreadHandlers((intent) => onOpenThread(child.id, child.environmentId, intent))}
           >
             {child.title}
           </InlineButton>
@@ -106,13 +97,7 @@ export function childInputNowItem(
     )),
     actions: (
       <InlineButton
-        onClick={(event) =>
-          onOpenThread(
-            first.id,
-            first.environmentId,
-            sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
-          )
-        }
+        {...sideThreadHandlers((intent) => onOpenThread(first.id, first.environmentId, intent))}
       >
         {first.hasPendingApprovals ? <T>Open approval</T> : <T>Open question</T>}
       </InlineButton>

@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { threadDestination } from "~/activation/destinations";
+import { activationHandlers } from "~/activation/activation";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { hostReportsMoveBlockers, threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
 import {
@@ -266,12 +268,15 @@ function HostPressureAgentRow(props: {
       ) : (
         <span className="min-w-18 flex-1 truncate *:max-w-full">
           <InlineButton
-            onClick={() =>
-              void navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(threadRef),
-              })
-            }
+            {...activationHandlers(
+              threadDestination(threadRef, {
+                open: () =>
+                  void navigate({
+                    to: "/$environmentId/$threadId",
+                    params: buildThreadRouteParams(threadRef),
+                  }),
+              }),
+            )}
           >
             <span dir={textDirection(name)} className="truncate">
               {name}

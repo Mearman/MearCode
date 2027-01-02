@@ -7,6 +7,7 @@ import type { WorkspaceSurface } from "@t3tools/client-runtime/workspace-layout"
 import { resolveMobileSideThreadPresentation } from "@t3tools/client-runtime/side-thread";
 
 import { useWorkspacePaneState } from "../layout/AdaptiveWorkspaceLayout";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations";
 
 export type ThreadInspectorMode = "route" | "git" | "files" | "agents" | "preview";
 
@@ -110,11 +111,13 @@ export function useReturnToThread() {
 export function useOpenThread() {
   const navigation = useNavigation();
   return (thread: { readonly environmentId: string; readonly threadId: string }) =>
-    navigation.dispatch(
-      isNearestThreadRoute(navigation.getState(), thread)
-        ? StackActions.popTo("Thread", thread, { merge: true })
-        : StackActions.push("Thread", thread),
-    );
+    threadDestination(thread, () =>
+      navigation.dispatch(
+        isNearestThreadRoute(navigation.getState(), thread)
+          ? StackActions.popTo("Thread", thread, { merge: true })
+          : StackActions.push("Thread", thread),
+      ),
+    )(pressIntent());
 }
 
 // `Thread` has no `getId`, so `popTo("Thread")` lands on the nearest one whatever thread it shows.

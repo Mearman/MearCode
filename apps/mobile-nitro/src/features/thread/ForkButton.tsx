@@ -23,6 +23,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { impactHaptic, showAlert } from "../../ui/uikit.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 const SHELL_WAIT_MS = 2_000;
 
@@ -131,6 +132,8 @@ export function useForkFromRun(threadRef: ScopedThreadRef) {
       appAtomRegistry.get(environmentThreadShells.threadShellAtom(threadRef))?.title ??
       mNow(msg("Thread"));
     const title = mNow(msg`${{ title: sourceTitle }} fork`);
+    // The modifiers belong to this touch, which is long past once the fork is ready.
+    const intent = pressIntent();
     setBusy(true);
     impactHaptic();
     const result = await runAtomCommand(appAtomRegistry, threadEnvironment.forkFromRun, {
@@ -170,7 +173,9 @@ export function useForkFromRun(threadRef: ScopedThreadRef) {
     }
     // Each thread is its own route here, so losing focus covers switching chats in the split view.
     if (!navigation.isFocused()) return;
-    navigation.push("Thread", { environmentId, threadId: targetThreadId, title, subtitle: "" });
+    threadDestination({ environmentId, threadId: targetThreadId }, () =>
+      navigation.push("Thread", { environmentId, threadId: targetThreadId, title, subtitle: "" }),
+    )(intent);
   };
 
   return { fork, busy };

@@ -1,4 +1,6 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { threadDestination } from "~/activation/destinations";
+import { activationHandlers } from "~/activation/activation";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { contextMenuSourceOf } from "~/contextMenuSource";
@@ -57,6 +59,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -259,7 +262,7 @@ export const ChatHeader = memo(function ChatHeader({
     openMenu({ x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event));
   };
   const handleTitleDoubleClick = (event: ReactMouseEvent) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (isModifiedActivation(event)) return;
     if ((event.target as HTMLElement).closest("[data-thread-title-chevron]") !== null) return;
     closeMenu();
     startRename();
@@ -379,7 +382,11 @@ export const ChatHeader = memo(function ChatHeader({
                     <button
                       type="button"
                       aria-label={gt`Open ancestor thread: ${{ title: ancestor.title }}`}
-                      onClick={() => onOpenAncestor?.(ancestor.ref)}
+                      {...activationHandlers(
+                        threadDestination(ancestor.ref, {
+                          open: () => onOpenAncestor?.(ancestor.ref),
+                        }),
+                      )}
                       className="inline-flex min-w-0 max-w-32 cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       data-abandons-rename
                     />

@@ -5,6 +5,12 @@ public final class T3KeyboardCommandsModule: Module {
   public func definition() -> ModuleDefinition {
     Name("T3KeyboardCommands")
 
+    OnCreate {
+      DispatchQueue.main.async { _ = T3JumpModifierMonitor.installSendEventHook }
+    }
+
+    Function("pressModifiers") { T3PressModifiers.current() }
+
     View(T3KeyboardCommandsView.self) {
       Prop("enabledCommands") { (view: T3KeyboardCommandsView, commands: [String]) in
         view.setEnabledCommands(commands)
@@ -27,7 +33,7 @@ public final class T3KeyboardCommandsView: ExpoView {
   public override var inputView: UIView? { shortcutInputView }
 
   public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-    if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss),
+    if action == #selector(openCommandPalette) || action == #selector(paletteNext) || action == #selector(palettePrevious) || action == #selector(paletteDismiss) || action == #selector(paletteSubmitBackground) || action == #selector(paletteSubmitBeside),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {
       return false
@@ -46,6 +52,8 @@ public final class T3KeyboardCommandsView: ExpoView {
       enabledCommand("paletteNext", input: UIKeyCommand.inputDownArrow, modifiers: [], action: #selector(paletteNext), title: "Next Result"),
       enabledCommand("palettePrevious", input: UIKeyCommand.inputUpArrow, modifiers: [], action: #selector(palettePrevious), title: "Previous Result"),
       enabledCommand("paletteDismiss", input: UIKeyCommand.inputEscape, modifiers: [], action: #selector(paletteDismiss), title: "Close Command Palette"),
+      enabledCommand("paletteSubmitBackground", input: "\r", modifiers: .command, action: #selector(paletteSubmitBackground), title: "Open in Background Tab"),
+      enabledCommand("paletteSubmitBeside", input: "\r", modifiers: [.command, .shift], action: #selector(paletteSubmitBeside), title: "Open in Split"),
       enabledCommand("back", input: "[", modifiers: .command, action: #selector(goBack), title: "Back"),
       enabledCommand("files", input: "f", modifiers: [.command, .shift], action: #selector(openFiles), title: "Open Files"),
       enabledCommand("terminal", input: "t", modifiers: [.command, .shift], action: #selector(openTerminal), title: "Open Terminal"),
@@ -161,6 +169,8 @@ public final class T3KeyboardCommandsView: ExpoView {
   @objc private func paletteNext() { emit("paletteNext") }
   @objc private func palettePrevious() { emit("palettePrevious") }
   @objc private func paletteDismiss() { emit("paletteDismiss") }
+  @objc private func paletteSubmitBackground() { emit("paletteSubmitBackground") }
+  @objc private func paletteSubmitBeside() { emit("paletteSubmitBeside") }
   @objc private func jumpToThread(_ sender: UIKeyCommand) {
     guard let input = sender.input else { return }
     emit("thread.jump.\(input)")
@@ -219,7 +229,7 @@ final class T3JumpModifierMonitor {
     .keyboard1, .keyboard2, .keyboard3, .keyboard4, .keyboard5, .keyboard6, .keyboard7,
     .keyboard8, .keyboard9,
   ]
-  private static let installSendEventHook: Void = {
+  static let installSendEventHook: Void = {
     guard
       let original = class_getInstanceMethod(
         UIApplication.self, #selector(UIApplication.sendEvent(_:))),
@@ -280,9 +290,39 @@ final class T3JumpModifierMonitor {
   }
 }
 
+/// The modifiers held during the latest touch, which a press handler in JavaScript reads. Bits as in
+/// client-runtime's PRESS_MODIFIER_BITS.
+final class T3PressModifiers {
+  /// A press is handled as its touch ends; anything later, such as a VoiceOver activation, has none.
+  private static let lifetime: TimeInterval = 1
+  private static let lock = NSLock()
+  private static var bits = 0
+  private static var recordedAt: TimeInterval = 0
+
+  static func record(_ flags: UIKeyModifierFlags) {
+    var next = 0
+    if flags.contains(.command) { next |= 1 }
+    if flags.contains(.control) { next |= 2 }
+    if flags.contains(.shift) { next |= 4 }
+    if flags.contains(.alternate) { next |= 8 }
+    lock.lock()
+    defer { lock.unlock() }
+    bits = next
+    recordedAt = ProcessInfo.processInfo.systemUptime
+  }
+
+  static func current() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return ProcessInfo.processInfo.systemUptime - recordedAt < lifetime ? bits : 0
+  }
+}
+
 extension UIApplication {
   /// Swapped with `sendEvent(_:)`, so this call runs the original.
   @objc fileprivate func t3JumpModifierSendEvent(_ event: UIEvent) {
+    // Before the original, which is what delivers the press.
+    if event.type == .touches { T3PressModifiers.record(event.modifierFlags) }
     t3JumpModifierSendEvent(event)
     if let presses = event as? UIPressesEvent { T3JumpModifierMonitor.observe(presses) }
   }

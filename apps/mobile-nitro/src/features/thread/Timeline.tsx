@@ -162,6 +162,7 @@ import { SubagentProviderMark, useSubagentProvider, SubagentStatusDot } from "./
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
 import { type WorktreeSetupCardProps, WorktreeSetupFoldChip } from "./WorktreeSetupCard.tsx";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 /** What a row needs from the screen besides its own entry: toggles, copy and history. */
 export interface TimelineActions {
@@ -1767,11 +1768,13 @@ function useOpenAgentThread() {
       else navigation.push("LinkedThread", params);
       return;
     }
-    if (openInspectorPreview !== null) {
-      openInspectorPreview({ type: "thread", environmentId, threadId, title });
-    } else {
-      navigation.push("Thread", { environmentId, threadId, title, subtitle: "" });
-    }
+    threadDestination({ environmentId, threadId }, () => {
+      if (openInspectorPreview !== null) {
+        openInspectorPreview({ type: "thread", environmentId, threadId, title });
+      } else {
+        navigation.push("Thread", { environmentId, threadId, title, subtitle: "" });
+      }
+    })(pressIntent());
   };
 }
 

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { threadLinkHandlers } from "~/activation/destinations";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { guestLinkEnd, guestLinkStatus } from "@t3tools/client-runtime/shared-threads";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -45,6 +46,7 @@ export function SharedThreadsSettings({
                 params={{ environmentId, threadId }}
                 dir={textDirection(title)}
                 className="underline-offset-2 hover:underline"
+                {...threadLinkHandlers(scopeThreadRef(environmentId, threadId))}
               >
                 {title}
               </Link>

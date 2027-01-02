@@ -35,6 +35,7 @@ import { queueComposerDraft } from "../thread/Composer.tsx";
 import { changeRequestTerm, changeRequestTermKind } from "./pullRequestActions.ts";
 import { pullRequestTarget, type PullRequestParams } from "./pullRequestDiff.ts";
 import { usePullRequestConnected } from "./pullRequestPermissions.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 export type LinkedThread = PullRequestLinkedThreadsResult["threads"][number];
 
@@ -129,16 +130,18 @@ export function usePullRequestAgent(params: PullRequestParams, pr: PullRequestDe
   const actions = pr ? pullRequestAgentActions(pr, canWatch, m) : [];
 
   const openThread = (thread: LinkedThread) =>
-    navigation.push("Thread", {
-      environmentId: params.environmentId,
-      threadId: thread.id,
-      title: thread.title || mNow(msg("Untitled thread")),
-      subtitle:
-        projects.find(
-          (project) =>
-            project.environmentId === params.environmentId && project.id === thread.projectId,
-        )?.title ?? mNow(msg("Project")),
-    });
+    threadDestination({ environmentId: params.environmentId, threadId: thread.id }, () =>
+      navigation.push("Thread", {
+        environmentId: params.environmentId,
+        threadId: thread.id,
+        title: thread.title || mNow(msg("Untitled thread")),
+        subtitle:
+          projects.find(
+            (project) =>
+              project.environmentId === params.environmentId && project.id === thread.projectId,
+          )?.title ?? mNow(msg("Project")),
+      }),
+    )(pressIntent());
 
   const ask = (thread: LinkedThread | undefined, task: PullRequestAgentTask) => {
     if (pr === null || !canAsk) return;

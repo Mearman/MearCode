@@ -17,6 +17,7 @@ import { markdownProseDirection, type TextDirection } from "~/textDirection";
 import { type PromptStashEntry } from "../../promptStashStore";
 import { ComposerBanner } from "./ComposerBanner";
 import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 const SNIPPET_MAX_CHARS = 90;
 const COMPOSER_TEXTBOX_SELECTOR = 'textarea, [role="textbox"]';
@@ -206,7 +207,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (entries.length === 0) return;
-      if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (isModifiedActivation(event)) return;
       event.preventDefault();
       event.stopPropagation();
       const currentIndex = entries.findIndex((entry) => entry.id === highlightedEntry?.id);
@@ -223,7 +224,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       return;
     }
     if (event.key === "Enter") {
-      if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) {
+      if (isModifiedActivation(event)) {
         // A focused restore button would otherwise fire its native click.
         if (drawer.contains(target) && target.closest("[data-stash-restore]")) {
           event.preventDefault();

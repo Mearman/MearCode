@@ -228,6 +228,7 @@ import { useThreadContentInsets } from "./embedWidth.ts";
 import { HeldSendNotice } from "./QueueHoldCard.tsx";
 import { PendingUserInputCard, StopOverlay } from "./RequestCards.tsx";
 import { useBarLineBeside } from "../../ui/bottomInsets.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 // apps/mobile's composer: a 44 pt row in a pill (48 pt on phone, 62 pt / r31 on iPad split).
 const BUTTON = 44;
@@ -1525,11 +1526,14 @@ export const Composer = memo(function Composer(props: {
       }
       reviewComments.commit();
       settle(null);
-      navigation.push("Thread", {
-        ...started.ref,
-        title: m(msg("Side chat")),
-        subtitle: "",
-      });
+      // A side chat the send started takes the screen: a modified send means something else.
+      threadDestination(started.ref, () =>
+        navigation.push("Thread", {
+          ...started.ref,
+          title: m(msg("Side chat")),
+          subtitle: "",
+        }),
+      )("open");
       return;
     }
     if (approvals.length > 0) {
@@ -1880,12 +1884,14 @@ export const Composer = memo(function Composer(props: {
       : undefined;
     const record = found === undefined || "payload" in found ? undefined : found;
     if (record?.kind === "thread") {
-      navigation.push("Thread", {
-        environmentId: record.environmentId,
-        threadId: record.threadId,
-        title: record.title,
-        subtitle: "",
-      });
+      threadDestination(record, () =>
+        navigation.push("Thread", {
+          environmentId: record.environmentId,
+          threadId: record.threadId,
+          title: record.title,
+          subtitle: "",
+        }),
+      )(pressIntent());
       return;
     }
     const token = reference ? undefined : collectComposerInlineTokens(`${source} `)[0];

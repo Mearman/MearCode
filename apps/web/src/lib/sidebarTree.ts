@@ -1,3 +1,5 @@
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
+
 const ROW = "[data-sidebar-row]";
 
 /** Ref callback for a sidebar list; installs its keyboard navigation and returns its cleanup. */
@@ -102,15 +104,7 @@ export function installSidebarTree(root: HTMLElement) {
       contextMenuRow = row;
       return;
     }
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey
-    )
-      return;
+    if (event.defaultPrevented || event.isComposing || isModifiedActivation(event)) return;
     if (!(row instanceof HTMLElement) || !row.matches(ROW)) return;
     const rows = visibleRows();
     const index = rows.indexOf(row);

@@ -29,6 +29,7 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { assistantCitationCommentChanged } from "./assistantCitationCommentDismissal";
 import { ComposerDictationLevel } from "./ComposerSpeechButton";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 /** Lets the popover settle the editor's draft when the popover itself is dismissed. */
 export type AssistantCitationCommentEditorHandle = {
@@ -169,7 +170,7 @@ export function AssistantCitationCommentEditor({
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
-          if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+          if (event.repeat || isModifiedActivation(event)) {
             return;
           }
           if (confirmingDiscard) keepEditing();

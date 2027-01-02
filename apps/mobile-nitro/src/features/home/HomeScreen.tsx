@@ -220,6 +220,7 @@ import {
 } from "./ThreadListRow.tsx";
 import { useBottomInset, useListBottomPadding } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { pressIntent, threadDestination } from "../../lib/pressDestinations.ts";
 
 type ShelfKind = "working" | "snoozed" | "settled";
 
@@ -2046,12 +2047,14 @@ function ChatsContent() {
       />
       <AgentOutputs
         openThread={(target) =>
-          selectSplitDetail<DetailRoutes, "Thread">(stackNavigation, splitRole, "Thread", {
-            environmentId: target.environmentId,
-            threadId: target.threadId,
-            title: "",
-            subtitle: "",
-          })
+          threadDestination(target, () =>
+            selectSplitDetail<DetailRoutes, "Thread">(stackNavigation, splitRole, "Thread", {
+              environmentId: target.environmentId,
+              threadId: target.threadId,
+              title: "",
+              subtitle: "",
+            }),
+          )(pressIntent())
         }
       />
       {hasAnyThreads ? (
@@ -2107,12 +2110,14 @@ function ChatsContent() {
         <HostPressurePill
           onClearanceChange={setNoticeClearance}
           onOpenThread={(target) =>
-            selectSplitDetail<DetailRoutes, "Thread">(stackNavigation, splitRole, "Thread", {
-              environmentId: target.environmentId,
-              threadId: target.threadId,
-              title: target.title ?? "",
-              subtitle: "",
-            })
+            threadDestination(target, () =>
+              selectSplitDetail<DetailRoutes, "Thread">(stackNavigation, splitRole, "Thread", {
+                environmentId: target.environmentId,
+                threadId: target.threadId,
+                title: target.title ?? "",
+                subtitle: "",
+              }),
+            )(pressIntent())
           }
         />
       )}

@@ -1,3 +1,8 @@
+import { isModifiedActivation, openIntentOf } from "@t3tools/client-runtime/activation";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { KeyboardEvent, MouseEvent } from "react";
+import { activationIntentOf } from "~/activation/activation";
+import { surfaceDestination } from "~/activation/destinations";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -60,9 +65,12 @@ import { isMacPlatform } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { type PreviewAction, subscribePreviewAction } from "../preview/previewActionBus";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { claimClick } from "../../activation/modifiedNavigation";
 
 interface FileBrowserPanelProps {
   environmentId: EnvironmentId;
+  /** The thread whose panel files open in, for a background tab or a split. */
+  threadRef?: ScopedThreadRef;
   cwd: string;
   projectName: string;
   selectedPath: string | null;
@@ -184,6 +192,7 @@ export default function FileBrowserPanel({
   environmentId,
   cwd,
   projectName,
+  threadRef,
   selectedPath: requestedPath,
   selectedPathRevealId,
   onOpenFile,
@@ -279,6 +288,9 @@ export default function FileBrowserPanel({
         const clicked = await api.contextMenu.show(
           [
             ...(isFile ? [{ id: "open-in-new-tab", label: gt`Open in new tab` }] : []),
+            ...(isFile && threadRef
+              ? [{ id: "open-in-split", label: gt`Open in split pane` }]
+              : []),
             ...(canOpenPreview ? [{ id: "open-preview", label: gt`Open preview` }] : []),
             ...fileMenuItems,
             ...(downloadFile && item.kind !== "directory"
@@ -312,6 +324,12 @@ export default function FileBrowserPanel({
         }
         if (clicked === "open-in-new-tab") {
           onOpenFile(panelPath(relativePath), "kept");
+          return;
+        }
+        if (clicked === "open-in-split" && threadRef) {
+          surfaceDestination(threadRef, () => onOpenFile(panelPath(relativePath), "kept"))(
+            "beside",
+          );
           return;
         }
         if (clicked === "open-preview") {
@@ -710,6 +728,19 @@ export default function FileBrowserPanel({
     });
   }, [entryKinds, model, selectedPath, selectedPathRevealId]);
 
+  const openElsewhere = (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
+    const intent = openIntentOf(activationIntentOf(event));
+    if (!threadRef || (intent !== "background" && intent !== "beside")) return;
+    const row = event.nativeEvent
+      .composedPath()
+      .find((node) => node instanceof HTMLElement && node.hasAttribute("data-item-path"));
+    const path = row instanceof HTMLElement ? row.getAttribute("data-item-path") : null;
+    if (!path || entryKindsRef.current.get(path) !== "file") return;
+    event.preventDefault();
+    event.stopPropagation();
+    surfaceDestination(threadRef, () => onOpenFile(panelPath(path), "kept"))(intent);
+  };
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col bg-background"
@@ -818,14 +849,20 @@ export default function FileBrowserPanel({
           model={model}
           aria-label={gt`${{ projectName }} files`}
           className="min-h-0 flex-1 overflow-hidden"
+          onAuxClickCapture={(event) => {
+            if (event.button === 1) openElsewhere(event);
+          }}
+          // Mod and Shift clicks keep selecting rows, so only Enter and the middle button open.
+          onKeyDownCapture={(event) => {
+            if (event.key === "Enter" && isModifiedActivation(event)) openElsewhere(event);
+          }}
           onClickCapture={(event) => {
+            // A modified click selects rows; whatever the selection shows is not asked elsewhere.
+            if (isModifiedActivation(event)) claimClick(event.nativeEvent);
             if (
               event.defaultPrevented ||
               event.button !== 0 ||
-              event.ctrlKey ||
-              event.metaKey ||
-              event.shiftKey ||
-              event.altKey ||
+              isModifiedActivation(event) ||
               dragMention.isDragInProgress()
             ) {
               return;

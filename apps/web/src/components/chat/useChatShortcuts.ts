@@ -32,6 +32,7 @@ import {
 } from "./composerFocusRedirect";
 import { isTabMoveCommand, TAB_MOVE_COMMANDS } from "../workspace/tabMoves";
 import { COMPOSER_SHORTCUT_COMMANDS, composerShortcutCommands } from "./composerShortcuts";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 /** Returning false lets the key through, except for cycling while a terminal owns focus. */
 export type ChatShortcutHandler = (context: {
@@ -172,7 +173,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       input.getShortcutContext(event.target).modelPickerOpen
     )
       return true;
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+    if (isModifiedActivation(event)) return false;
     pendingStops.current.add(event);
     return true;
   };

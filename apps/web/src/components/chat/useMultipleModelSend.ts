@@ -1,3 +1,4 @@
+import { threadDestination } from "~/activation/destinations";
 import { useMessages, msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -218,11 +219,16 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                 },
               });
             },
-            openThread: (threadId) =>
-              void navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
-              }),
+            openThread: (threadId, intent) => {
+              const threadRef = scopeThreadRef(environmentId, threadId);
+              threadDestination(threadRef, {
+                open: () =>
+                  void navigate({
+                    to: "/$environmentId/$threadId",
+                    params: buildThreadRouteParams(threadRef),
+                  }),
+              })(intent);
+            },
           });
           if (started) startedCount += 1;
           else failedSelections.push(target.selection);

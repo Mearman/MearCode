@@ -101,8 +101,8 @@ export function usePullRequestThreads(
   const openThread = (thread: LinkedThread) => {
     openExistingThread({ environmentId: params.environmentId, threadId: thread.id });
   };
-  const openThreadRoute = (destination: ReactNavigation.RootParamList["Thread"]) => {
-    navigation.dispatch(StackActions.push("Thread", destination));
+  const openDraftRoute = (draft: NonNullable<ReactNavigation.RootParamList["Thread"]["draft"]>) => {
+    navigation.dispatch(StackActions.push("Thread", { draft }));
   };
   const [busy, setBusy] = useState(false);
   const ask = async (thread?: LinkedThread, task: PullRequestAgentTask = "ask") => {
@@ -184,10 +184,7 @@ export function usePullRequestThreads(
       );
       previousPrompts.current.set(draftKey, pullRequestAgentPrompt(task, terminology));
       if (thread) openThread(thread);
-      else
-        openThreadRoute({
-          draft: { draftId: draftKey, title: gt`Ask about #${{ number: pr.number }}` },
-        });
+      else openDraftRoute({ draftId: draftKey, title: gt`Ask about #${{ number: pr.number }}` });
     });
     pending.current = false;
     setBusy(false);
