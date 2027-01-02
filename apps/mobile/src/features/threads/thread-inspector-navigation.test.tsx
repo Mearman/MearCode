@@ -13,6 +13,8 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+// A plain tap: nothing is held.
+vi.mock("../../native/pressModifiers", () => ({ pressModifiers: () => 0 }));
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: harness.inspectorSupported } }),
 }));

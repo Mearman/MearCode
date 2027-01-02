@@ -43,8 +43,12 @@ function setup(browser: boolean) {
       altKey: false,
       ...modifiers,
     });
+    // Node drops `eventPhase` to none after the first listener; a browser keeps it until the end.
+    let phase = 2;
+    Object.defineProperty(event, "eventPhase", { get: () => phase });
     document.addEventListener("click", handler, { once: true });
     document.dispatchEvent(event);
+    phase = 0;
   };
   return { history, push, destination, openTab, click };
 }

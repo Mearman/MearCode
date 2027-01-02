@@ -7,6 +7,7 @@ import savedBeforeChatTabs from "../test/fixtures/layout-before-chat-tabs.json" 
 
 import {
   canReopenOpenChatTab,
+  chatDestination,
   chatTabActions,
   closeChatOf,
   closeOpenChatTab,
@@ -240,4 +241,20 @@ it("opens a thread focused beside the shown chat", () => {
   expect(beside.show).toBe(true);
   expect(show(beside.open, "b").besideName).toEqual(["a", "left"]);
   expect(openChatWithIntent(NO_OPEN_CHATS, chat("b"), "background").show).toBe(true);
+});
+
+it("shows a thread for a destination only where it is to be focused", () => {
+  let open = show(NO_OPEN_CHATS, "a").open;
+  let shown = 0;
+  const destination = chatDestination(
+    { get: () => open, set: (next) => (open = next) },
+    chat("b"),
+    () => shown++,
+  );
+
+  destination("background");
+  expect(shown).toBe(0);
+  expect(show(open, "a").chats[0]?.chats).toHaveLength(2);
+  destination("beside");
+  expect(shown).toBe(1);
 });
