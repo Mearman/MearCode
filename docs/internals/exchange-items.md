@@ -158,7 +158,7 @@ The thread itself stays as it is. A passage that has an item can show its state 
 - An agent in another harness connects to the [MCP endpoint](../user/outside-agents.md) that exists and uses the same tools, within the access it was approved for. It can ask, answer, declare and trace. It cannot be woken, so it reads the answer when it calls again.
 - Where its client supports MCP elicitation, a question to the person can be shown there as well. MCP lets a server ask only while it handles a call, and only with flat forms, so the record here stays the source and elicitation is one way to display it.
 - MearCode does not see the questions another harness asks through its own tool, or the prose in it. Only what that agent declares is recorded.
-- A stock T3 Code server stores no items. A MearCode client connected to one shows those it can derive from the thread, as it does for declared outputs, and says that the rest is unavailable. A stock client connected to MearCode shows ordinary messages and question cards.
+- A [stock](connectivity/README.md) server stores no items. A MearCode client connected to one shows those it can derive from the thread, as it does for declared outputs, and says that the rest is unavailable. A stock client connected to MearCode shows ordinary messages and question cards.
 
 ## Prior art
 
