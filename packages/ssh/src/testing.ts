@@ -236,6 +236,14 @@ export const ownershipCases: ReadonlyArray<OwnershipCase> = [
     ],
   },
   {
+    name: "no ID: a released app's server below a wrapper that passed it another argument",
+    processes: { wrapper: {}, p: { extraArgument: true, below: "wrapper" } },
+    records: [
+      { key: "a", pid: "p", server: [] },
+      { key: "b", pid: "wrapper", server: ["wrapper", "p"] },
+    ],
+  },
+  {
     name: "no ID: a server with an ID on another port at its PID",
     processes: { p: { launchId: ID_1, elsewhere: "port" } },
     records: [{ key: "a", pid: "p", server: [] }],

@@ -50,7 +50,7 @@ replacing itself, with either outliving the other. Which live processes are a re
      earlier record is gone.
 
    Its ID then counts as the record's. If it has none, the server is that process and those below it
-   with the same command; the desktop app takes only that process.
+   that serve the same port and home; the desktop app takes only that process.
 
 3. Otherwise the server is gone, and a disconnect signals nothing.
 
@@ -64,9 +64,12 @@ replacing itself, with either outliving the other. Which live processes are a re
 | ID or none | None        | An ID or none       | Claimed by another managed record: it has that ID, or was written later | None                                                 |
 | ID or none | None        | No server           | Not looked at                                                           | None                                                 |
 
-One case is not told apart. A released app's wrapper has died, so its record names no live process,
-while its server lives and has the PID in the older record of a dead server on the same port. That
-older record then claims it.
+Some servers are not told apart from a record's own:
+
+- One restarted by hand with the whole command, ID included (rule 1).
+- One started by hand without an ID, for the record's port and this home, that got the recorded PID.
+- A released app's server whose wrapper has died, so that its record names no live process, while the
+  server has the PID in the older record of a dead server on the same port. That record claims it.
 
 The scripts in `packages/ssh` and `DesktopHomeOwner.ts` each implement this. The cases in
 `packages/ssh/src/testing.ts` run against both.

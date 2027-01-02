@@ -908,6 +908,20 @@ id_processes() {
     fi
   done
 }
+# Sets SERVE_TARGET to what MANAGED_ARGS serves: the port, the home and any launch ID, without other
+# arguments, which a host wrapper can add for the server that it starts.
+serve_target() {
+  SERVE_COMMAND="\${MANAGED_ARGS##* serve --host }"
+  SERVE_COMMAND="\${SERVE_COMMAND% }"
+  SERVE_HOME="\${SERVE_COMMAND#* --base-dir }"
+  SERVE_TARGET="\${SERVE_COMMAND%% --base-dir *} --base-dir \${SERVE_HOME%% --[a-z]*}"
+  case "$SERVE_COMMAND" in
+    *" --launch-id "*)
+      SERVE_LAUNCH="\${SERVE_COMMAND##* --launch-id }"
+      SERVE_TARGET="$SERVE_TARGET --launch-id \${SERVE_LAUNCH%% *}"
+      ;;
+  esac
+}
 # Whether the process that find_server looks at is the server of another managed record than the one
 # in directory $1: that one names its ID, or was written later and names a process of the same server.
 # A PID has one process at a time, so of two records with the same PID the earlier one's is gone.
@@ -924,7 +938,8 @@ other_record_has() {
       case "$MANAGED_ARGS " in *" --launch-id $PROCESS_ID "*) return 0 ;; esac
       continue
     fi
-    [ "\${MANAGED_ARGS##* serve --host }" = "$RECORD_COMMAND" ] || continue
+    serve_target
+    [ "$SERVE_TARGET" = "$RECORD_TARGET" ] || continue
     case "$BELOW_RECORDED" in *" $FILE_PID "*) return 0 ;; esac
     case " $(process_tree "$FILE_PID" | tr '\\n' ' ')" in *" $RECORD_PID "*) return 0 ;; esac
   done
@@ -939,7 +954,7 @@ find_server() {
   RECORD_PID="$FILE_PID"
   RECORD_ID="$FILE_ID"
   WRITTEN_ID="$FILE_ID"
-  RECORD_COMMAND=""
+  RECORD_TARGET=""
   RECORD_SERVERS=""
   RECORD_TAKEN=0
   if [ -n "$RECORD_ID" ]; then RECORD_SERVERS="$(id_processes "$RECORD_ID")"; fi
@@ -954,7 +969,8 @@ find_server() {
     return 0
   fi
   RECORD_TAKEN=1
-  RECORD_COMMAND="\${MANAGED_ARGS##* serve --host }"
+  serve_target
+  RECORD_TARGET="$SERVE_TARGET"
   PROCESS_ID=""
   case "$MANAGED_ARGS" in
     *" --launch-id "*)
@@ -969,7 +985,7 @@ find_server() {
   fi
   if [ -n "$RECORD_ID" ] && [ -n "$PROCESS_ID" ]; then return 0; fi
   # Without an ID on both sides it has to run what a launch over this record would have started.
-  case "$RECORD_COMMAND " in
+  case "$RECORD_TARGET " in
     "127.0.0.1 --port $(cat "$1/port" 2>/dev/null || true) --base-dir $HOME/${PRODUCT_IDENTITY.homeDirName} "*) ;;
     *) return 0 ;;
   esac
@@ -982,9 +998,9 @@ find_server() {
   fi
   RECORD_SERVERS="$RECORD_PID "
   for SERVE_PID in $(process_tree "$RECORD_PID"); do
-    if managed_server_running "$SERVE_PID" && [ "\${MANAGED_ARGS##* serve --host }" = "$RECORD_COMMAND" ]; then
-      RECORD_SERVERS="$RECORD_SERVERS$SERVE_PID "
-    fi
+    managed_server_running "$SERVE_PID" || continue
+    serve_target
+    if [ "$SERVE_TARGET" = "$RECORD_TARGET" ]; then RECORD_SERVERS="$RECORD_SERVERS$SERVE_PID "; fi
   done
 }
 # Makes $2 the PID in the record in directory $1, for another process of the same server. The PID
@@ -994,19 +1010,20 @@ move_record() {
   printf '%s\\n' "$2" >"$1/pid"
   if [ -n "$RECORD_ID" ]; then printf '%s %s\\n' "$2" "$RECORD_ID" >"$1/server-id"; fi
 }
-# Lists the server recorded in directory $1 in STOPPING, to be stopped. Its ID, or its command if it
+# Lists the server recorded in directory $1 in STOPPING, to be stopped. Its ID, or what it serves if it
 # has none, is what tells its processes from one that gets the PID of a stopped one meanwhile.
 mark_stopping() {
   find_server "$1"
   STOPPING="$RECORD_SERVERS"
   STOPPING_ID="$RECORD_ID"
-  STOPPING_COMMAND="$RECORD_COMMAND"
+  STOPPING_TARGET="$RECORD_TARGET"
 }
 stopping_running() {
   managed_server_running "$1" || return 1
   [ -n "$MANAGED_ARGS" ] || return 0
   if [ -z "$STOPPING_ID" ]; then
-    [ "\${MANAGED_ARGS##* serve --host }" = "$STOPPING_COMMAND" ]
+    serve_target
+    [ "$SERVE_TARGET" = "$STOPPING_TARGET" ]
     return
   fi
   case "$MANAGED_ARGS " in *" --launch-id $STOPPING_ID "*) return 0 ;; esac
@@ -1741,8 +1758,9 @@ fi
 # would lose the home to it or take the home from it, so wait while the home is
 # held and start one only once it is free. The managed server an update just
 # stopped may still be exiting. The sleep count bounds a host clock that stops.
-# Looked up once, since this launch holds the lock and so no recorded server can appear meanwhile.
-find_server "$STATE_DIR"
+# Looked up once: a scan of every process each second is slow on BusyBox. The lock keeps other
+# launches from recording a server, but one with the recorded ID that turns up later is not seen.
+if [ -z "$REMOTE_PORT" ]; then find_server "$STATE_DIR"; fi
 OWNER_WAITED=0
 OWNER_DEADLINE=$(($(date +%s) + @@T3_READY_TIMEOUT_SECONDS@@))
 while [ -z "$REMOTE_PORT" ] && [ -z "$RECORD_SERVERS" ] && home_owned; do
