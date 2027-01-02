@@ -107,6 +107,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
           sparse-checkout-cone-mode: false
 
       - name: Setup Vite+
@@ -263,6 +266,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
           sparse-checkout-cone-mode: false
 
       - name: Setup Vite+

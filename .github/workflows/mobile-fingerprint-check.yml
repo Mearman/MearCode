@@ -113,6 +113,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/web/*
             /apps/web/package.json
             /apps/web/deps/

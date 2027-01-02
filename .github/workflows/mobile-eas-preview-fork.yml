@@ -182,6 +182,13 @@ jobs:
           allow-unsafe-pr-checkout: true
           # No sparse-checkout: see mobile-eas-preview.yml.
 
+      # Narrowed after a full checkout, so the clone stays complete for eas-cli to archive.
+      # .github/unchecked-paths says why these files are left out.
+      - name: Leave out the unchecked files
+        if: steps.expo-token.outputs.present == 'true'
+        shell: bash
+        run: git sparse-checkout set --no-cone '/*' '!/Formula/mearcode.rb' '!/Casks/mearcode-app.rb' '!/bucket/mearcode.json'
+
       # Scripts and actions come from main, not from the PR.
       - name: Checkout trusted scripts
         if: steps.expo-token.outputs.present == 'true'
@@ -358,6 +365,12 @@ jobs:
           # Fork code by design; the environment approval above is the gate.
           allow-unsafe-pr-checkout: true
 
+      # Narrowed after a full checkout, so the clone stays complete for eas-cli to archive.
+      # .github/unchecked-paths says why these files are left out.
+      - name: Leave out the unchecked files
+        shell: bash
+        run: git sparse-checkout set --no-cone '/*' '!/Formula/mearcode.rb' '!/Casks/mearcode-app.rb' '!/bucket/mearcode.json'
+
       # Scripts and actions come from main, not from the PR.
       - name: Checkout trusted scripts
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -434,6 +447,12 @@ jobs:
           fetch-depth: 0
           # Fork code by design; the environment approval above is the gate.
           allow-unsafe-pr-checkout: true
+
+      # Narrowed after a full checkout, so the clone stays complete for eas-cli to archive.
+      # .github/unchecked-paths says why these files are left out.
+      - name: Leave out the unchecked files
+        shell: bash
+        run: git sparse-checkout set --no-cone '/*' '!/Formula/mearcode.rb' '!/Casks/mearcode-app.rb' '!/bucket/mearcode.json'
 
       # Scripts and actions come from main, not from the PR.
       - name: Checkout trusted scripts
