@@ -5,6 +5,7 @@ import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
 import packageConfig from "./vite.package.config.ts";
 import legacyMockSoupAllowlist from "./oxlint-plugin-t3code/legacy-mock-soup-allowlist.json" with { type: "json" };
+import legacyActivationAllowlist from "./oxlint-plugin-t3code/legacy-activation-allowlist.json" with { type: "json" };
 
 // Directories whose tests belong to a package's own test config. desktop also
 // owns the kde-snap-shot tests through its `include`.
@@ -571,6 +572,23 @@ export default defineConfig({
         ],
         excludeFiles: legacyMockSoupAllowlist,
         rules: { "t3code/no-mock-soup-in-tests": "error" },
+      },
+      {
+        // Where something opens is the activation resolver's call. The legacy list only shrinks.
+        files: ["apps/web/src/**", "apps/mobile/src/**", "apps/mobile-nitro/src/**"],
+        excludeFiles: [
+          // The destinations themselves.
+          "apps/web/src/activation/**",
+          // Keyboard shortcuts match modifiers against user bindings rather than choosing a place.
+          "apps/web/src/keybindings.ts",
+          "apps/web/src/shortcuts/**",
+          "apps/web/src/components/settings/KeybindingsSettings.logic.ts",
+          "apps/web/src/components/settings/CaptureShortcutConfig.tsx",
+          "**/*.{test,spec,story,testkit}.{ts,tsx}",
+          "**/{test,testkit}/**",
+          ...legacyActivationAllowlist,
+        ],
+        rules: { "t3code/no-activation-bypass": "error" },
       },
       {
         files: ["apps/web/src/**", "apps/mobile/src/**", "apps/desktop/src/**"],
