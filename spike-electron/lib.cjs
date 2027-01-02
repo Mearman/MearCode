@@ -10,7 +10,7 @@ function os(...args) {
   const mac = process.platform === "darwin", shot = args[0] === "shot";
   const [command, ...rest] = process.platform === "linux" ? ["bash", "input.sh"] : mac ? (shot ? ["/usr/sbin/screencapture", "-x", args[1]] : ["./input"]) : ["powershell", "-ExecutionPolicy", "Bypass", "-File", "input.ps1"];
   const all = mac && shot ? rest : [...rest, ...args.map(String)];
-  return new Promise((resolve, reject) => { const c = spawn(command, all, { cwd: __dirname, stdio: "inherit" }); c.on("error", reject); c.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${args[0]} exit ${code}`)))); });
+  return new Promise((resolve, reject) => { const c = spawn(command, all, { cwd: __dirname, stdio: "inherit", windowsHide: true }); c.on("error", reject); c.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${args[0]} exit ${code}`)))); });
 }
 const physical = (p) => (process.platform === "win32" ? screen.dipToScreenPoint(p) : p);
 const at = (win, x, y) => { const b = win.getContentBounds(); return physical({ x: b.x + x, y: b.y + y }); };

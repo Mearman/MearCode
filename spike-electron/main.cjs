@@ -5,4 +5,4 @@ app.whenReady().then(async () => {
   await require(`./${process.env.SECTION.startsWith("park") ? "park" : process.env.SECTION}.cjs`)();
   console.log("RESULTS " + JSON.stringify({ platform: process.platform, section: process.env.SECTION, ...L.results })); app.exit(0);
 }).catch((e) => { console.error(e); app.exit(2); });
-setTimeout(() => { console.error("gave up"); app.exit(3); }, 420000);
+setTimeout(() => { console.error("gave up"); app.exit(3); }, 300000);

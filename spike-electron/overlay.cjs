@@ -3,7 +3,7 @@ const { WebContentsView, webContents } = require("electron");
 const { sleep, record, limit, until, os, at, click, pixels, openApp, makePage, js, attempt, getOrigin, SLOT } = require("./lib.cjs");
 module.exports = async () => {
   const app = await openApp(); const page = makePage(); app.contentView.addChildView(page); page.setBounds(SLOT); await page.webContents.loadURL(`${getOrigin()}/page.html`); await sleep(500);
-  const over = [150, 130], bare = [300, 130], outside = [560, 300];
+  const over = [110, 150], bare = [300, 130], outside = [560, 300];
   await attempt("the app's own element is covered by the view", async () => {
     await js(app.webContents, `document.getElementById("over").style.display = "block"; null`); await sleep(400);
     const [a, b, c] = await pixels(app, [over, bare, outside], "covered"); record("the app's own element is covered by the view", a === "red" && b === "red" && c === "green", { over: a, bare: b, outside: c });
