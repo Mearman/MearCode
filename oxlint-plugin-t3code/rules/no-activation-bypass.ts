@@ -16,8 +16,9 @@ const OPENERS = new Set([
   "popOutThread",
 ]);
 
-const OPENED_ROUTE = /^(?:\/\$environmentId\/\$threadId|\/draft\/|\/pull-requests|\/issues)/u;
-const OPENED_SCREENS = new Set(["Thread", "PullRequest"]);
+// The web app answers a modifier on navigation itself (activation/modifiedNavigation); the mobile
+// clients have no such place, and no tab or split for anything but a thread.
+const MOBILE_APP = /[\\/]apps[\\/]mobile(?:-nitro)?[\\/]/u;
 const NAVIGATORS = new Set(["navigate", "push"]);
 const INTENTS = new Set(["open", "background", "beside", "window"]);
 
@@ -36,18 +37,6 @@ const calleeName = (node: ESTree.CallExpression): string | undefined => {
   if (callee.value.type === "Identifier") return callee.value.name;
   if (callee.value.type !== "MemberExpression") return undefined;
   return Option.getOrUndefined(getPropertyName(callee.value.property));
-};
-
-const routeOfOptions = (node: unknown): string | undefined => {
-  const expression = unwrapExpression(node);
-  if (Option.isNone(expression) || expression.value.type !== "ObjectExpression") return undefined;
-  for (const property of expression.value.properties) {
-    if (property.type !== "Property") continue;
-    if (Option.getOrUndefined(getPropertyName(property.key)) === "to") {
-      return literalString(property.value);
-    }
-  }
-  return undefined;
 };
 
 const inEventHandler = (node: ESTree.Node): boolean => {
@@ -84,10 +73,7 @@ export default defineRule({
         node,
         message: `${what}. Ask \`${RESOLVER}\` where to open and give a destination the intent (apps/web/src/activation).`,
       });
-    // The mobile clients have no tab or split for a pull request, so its screen has one way to open.
-    const screens = /[\\/]apps[\\/]mobile(?:-nitro)?[\\/]/u.test(context.filename)
-      ? new Set(["Thread"])
-      : OPENED_SCREENS;
+    const isMobile = MOBILE_APP.test(context.filename);
     return {
       MemberExpression(node) {
         const property = Option.getOrUndefined(getPropertyName(node.property));
@@ -113,34 +99,15 @@ export default defineRule({
           return;
         }
         if (NAVIGATORS.has(name)) {
-          const [first] = node.arguments;
-          const route = routeOfOptions(first);
-          const screen = literalString(first);
-          const opens =
-            (route !== undefined && OPENED_ROUTE.test(route)) ||
-            (screen !== undefined && screens.has(screen));
-          if (opens && !inDestination(node)) {
-            report(node, `\`${name}\` opens ${route ?? screen} without an intent`);
+          const screen = literalString(node.arguments[0]);
+          if (isMobile && screen === "Thread" && !inDestination(node)) {
+            report(node, `\`${name}\` opens a thread without an intent`);
           }
           return;
         }
         const intent = literalString(node.arguments[0]);
         if (intent !== undefined && INTENTS.has(intent) && /destination$/iu.test(name)) {
           if (inEventHandler(node)) report(node, `A fixed "${intent}" discards the event`);
-        }
-      },
-      JSXOpeningElement(node) {
-        if (node.name.type !== "JSXIdentifier" || node.name.name !== "Link") return;
-        let route: string | undefined;
-        for (const attribute of node.attributes) {
-          if (attribute.type !== "JSXAttribute" || attribute.name.type !== "JSXIdentifier")
-            continue;
-          // A link that takes auxiliary clicks has wired the resolver's handlers.
-          if (attribute.name.name === "onAuxClick") return;
-          if (attribute.name.name === "to") route = literalString(attribute.value);
-        }
-        if (route !== undefined && OPENED_ROUTE.test(route)) {
-          report(node, `A bare link to ${route} opens a browser tab rather than one of the app's`);
         }
       },
     };
