@@ -112,6 +112,9 @@ export function SidebarThreadHeader({
           }
           disabled={newThreadDisabled}
           onClick={onNewThread}
+          onAuxClick={(event) => {
+            if (event.button === 1) onNewThread(event);
+          }}
         >
           <SquarePenIcon />
         </SidebarHeaderIconButton>

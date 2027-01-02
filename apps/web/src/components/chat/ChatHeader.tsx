@@ -1,3 +1,4 @@
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { threadDestination } from "~/activation/destinations";
 import { activationHandlers } from "~/activation/activation";
@@ -82,7 +83,7 @@ interface ChatHeaderProps {
   /** The buttons of the chat's pane, in a window that is split. */
   paneControls?: ReactNode;
   /** Omitted where the project is a plain label: a thread pop-out starts no threads. */
-  onNewThreadInProject?: (() => void) | undefined;
+  onNewThreadInProject?: ((intent: OpenIntent) => void) | undefined;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
 }
@@ -346,7 +347,7 @@ export const ChatHeader = memo(function ChatHeader({
                     <button
                       type="button"
                       aria-label={gt`New thread in ${{ project: activeProjectName }}`}
-                      onClick={onNewThreadInProject}
+                      {...activationHandlers(onNewThreadInProject)}
                       className="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       data-abandons-rename
                     />

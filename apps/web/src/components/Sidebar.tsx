@@ -1,7 +1,7 @@
 import { AgentOutputs } from "./AgentOutputs";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isScopedSelectAllEvent } from "../lib/selectAll";
-import { openIntentOf } from "@t3tools/client-runtime/activation";
+import { type OpenIntent, openIntentOf } from "@t3tools/client-runtime/activation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
@@ -1551,18 +1551,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     setDraggedProjectKey(null);
   });
-  const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
-    if (isMobile) setOpenMobile(false);
-    const [entry] = buildSidebarProjectPickerEntries({
-      groups: [group],
-      preferredProjectRef: resolveThreadActionProjectRef({
-        ...newThreadContext,
-        activeThread: newThreadContext.activeThread ?? undefined,
-      }),
-    });
-    const target = entry?.targetProject ?? group;
-    void handleNewThread(readNewThreadProjectRef(scopeProjectRef(target.environmentId, target.id)));
-  });
+  const startThreadInProjectFolder = useStableCallback(
+    (group: SidebarProjectSnapshot, intent?: OpenIntent) => {
+      if (isMobile) setOpenMobile(false);
+      const [entry] = buildSidebarProjectPickerEntries({
+        groups: [group],
+        preferredProjectRef: resolveThreadActionProjectRef({
+          ...newThreadContext,
+          activeThread: newThreadContext.activeThread ?? undefined,
+        }),
+      });
+      const target = entry?.targetProject ?? group;
+      void handleNewThread(
+        readNewThreadProjectRef(scopeProjectRef(target.environmentId, target.id)),
+        {
+          intent,
+        },
+      );
+    },
+  );
   const handleProjectFolderContextMenu = useStableCallback(
     (
       group: SidebarProjectSnapshot,
@@ -4026,6 +4033,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroups.length,
   );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
+    const intent = event && openIntentOf(activationIntentOf(event));
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
       scopedProjectGroups:
@@ -4038,7 +4046,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
     if (scopedProjectRef) {
       if (isMobile) setOpenMobile(false);
-      void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
+      void handleNewThread(readNewThreadProjectRef(scopedProjectRef), { intent });
       return;
     }
     if (event?.shiftKey || canReuseCurrentProject) {
@@ -4048,7 +4056,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         activeDraftThread: newThreadContext.activeDraftThread,
         activeThread: newThreadContext.activeThread ?? undefined,
         defaultProjectRef: newThreadContext.defaultProjectRef,
-        handleNewThread: (ref) => handleNewThread(readNewThreadProjectRef(ref)),
+        handleNewThread: (ref) => handleNewThread(readNewThreadProjectRef(ref), { intent }),
       }).then((started) => {
         if (!started) openCommandPalette({ open: "new-thread-in" });
       });
@@ -4599,9 +4607,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   environmentLabelById.get(environmentId) ?? null,
                               })
                             }
-                            onNewThread={(projectRef) => {
+                            onNewThread={(projectRef, intent) => {
                               if (isMobile) setOpenMobile(false);
-                              void handleNewThread(projectRef, { group: outline.group });
+                              void handleNewThread(projectRef, { group: outline.group, intent });
                             }}
                             onEdit={(kind) => {
                               const members = threads.filter(

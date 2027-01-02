@@ -161,6 +161,10 @@ const testServerConfigs = () =>
     ["environment-ssh", { settings: testState.targetSettings }],
   ]);
 
+const openedBehind = vi.hoisted(() => vi.fn());
+vi.mock("../activation/destinations", () => ({
+  openDraftDestination: (draftId: string) => (intent: string) => openedBehind(draftId, intent),
+}));
 vi.mock("../rpc/atomRegistry", () => ({
   appAtomRegistry: {
     get: (atom: unknown) =>
@@ -312,6 +316,19 @@ describe.each([
     expect(assigned.mock.invocationCallOrder[0]).toBeLessThan(
       testState.router.navigate.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("leaves the user where they are when the draft is asked for behind or beside", async () => {
+    testState.reset(draft);
+    testState.router.navigate.mockClear();
+    openedBehind.mockClear();
+    const opened = await useNewThreadHandler()(
+      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
+      { intent: "background" },
+    );
+
+    expect(openedBehind).toHaveBeenCalledWith(opened?.draftId, "background");
+    expect(testState.router.navigate).not.toHaveBeenCalled();
   });
 
   it("opens the draft before the project file is read, then applies its workspace default", async () => {

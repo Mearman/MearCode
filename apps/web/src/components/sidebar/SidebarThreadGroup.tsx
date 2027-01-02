@@ -1,3 +1,5 @@
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
+import { activationHandlers } from "~/activation/activation";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -278,7 +280,7 @@ export function SidebarThreadGroup(props: {
   onEdit: (action: "rename" | "dissolve") => void;
   /** Read when the menu opens: the projects and machines a new thread in the group can start in. */
   newThreadDestinations: () => readonly ThreadGroupDestination[];
-  onNewThread: (projectRef: ScopedProjectRef) => void;
+  onNewThread: (projectRef: ScopedProjectRef, intent: OpenIntent) => void;
 }) {
   const gt = useGT();
   const {
@@ -536,7 +538,7 @@ export function SidebarThreadGroup(props: {
                 {destinations.map(({ projectRef, projectLabel, environmentLabel }) => (
                   <MenuItem
                     key={`${projectRef.environmentId}:${projectRef.projectId}`}
-                    onClick={() => props.onNewThread(projectRef)}
+                    {...activationHandlers((intent) => props.onNewThread(projectRef, intent))}
                   >
                     {projectLabel}
                     {environmentLabel ? <MenuItemDetail>{environmentLabel}</MenuItemDetail> : null}
@@ -547,10 +549,10 @@ export function SidebarThreadGroup(props: {
           ) : (
             <MenuItem
               disabled={destinations.length === 0}
-              onClick={() => {
+              {...activationHandlers((intent) => {
                 const [destination] = destinations;
-                if (destination) props.onNewThread(destination.projectRef);
-              }}
+                if (destination) props.onNewThread(destination.projectRef, intent);
+              })}
             >
               <SquarePenIcon />
               <T>New thread in group</T>

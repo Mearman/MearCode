@@ -1,3 +1,4 @@
+import type { OpenIntent } from "@t3tools/client-runtime/activation";
 import { AgentOutputs } from "./AgentOutputs";
 import { slowConnectionLabel } from "@t3tools/client-runtime/connection";
 import {
@@ -1504,7 +1505,12 @@ export default function ChatView(props: ChatViewProps) {
       handleNewThread,
     );
   };
-  const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
+  const openNewThreadInActiveProject = useStableCallback((intent: OpenIntent) => {
+    startNewThreadForProject(
+      activeProjectRef && readNewThreadProjectRef(activeProjectRef),
+      (projectRef) => handleNewThread(projectRef, { intent }),
+    );
+  });
   const projectGroupingSettings = selectProjectGroupingSettings(settings);
   const activeDraftLogicalProjectKey =
     !isServerThread && activeProject
@@ -3315,7 +3321,7 @@ export default function ChatView(props: ChatViewProps) {
     thread: activeThreadShell,
     providers: providerStatuses,
     onStartFresh: freshSessionCommandAvailable ? armFreshSessionStable : undefined,
-    onStartThread: poppedOut ? undefined : handleNewThreadInActiveProjectStable,
+    onStartThread: poppedOut ? undefined : openNewThreadInActiveProject,
   });
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const heldRunsBanner = useHeldRunsBanner({
@@ -4486,7 +4492,7 @@ export default function ChatView(props: ChatViewProps) {
               }
               paneControls={chatPane?.split ? <ChatPaneControls /> : undefined}
               // A pop-out is pinned to its thread, so its project is a label there.
-              {...(poppedOut ? {} : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}
+              {...(poppedOut ? {} : { onNewThreadInProject: openNewThreadInActiveProject })}
               {...(activeDraftLogicalProjectKey
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
