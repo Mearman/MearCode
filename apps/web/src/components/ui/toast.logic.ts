@@ -125,30 +125,3 @@ export function shouldRenderThreadScopedToast(
 
   return shownThreads.some((shown) => shown.threadId === toastThreadId);
 }
-
-/** The gap between toasts of an open stack, and how far each peeks out of a closed one. */
-const TOAST_STACK_STEP = 12;
-/** Base UI measures a toast after it first draws it, so a new one needs some room to be drawn in. */
-const UNMEASURED_TOAST_HEIGHT = 64;
-
-/** How much room a stack of toasts takes, closed or open. */
-export function resolveToastStackHeight(
-  layout: {
-    readonly frontmostHeight: number;
-    readonly items: ReadonlyArray<{
-      readonly offsetY: number;
-      readonly toast: { readonly height?: number | null | undefined };
-    }>;
-  },
-  expanded: boolean,
-): number {
-  if (layout.items.length === 0) return 0;
-  const steps = (layout.items.length - 1) * TOAST_STACK_STEP;
-  if (!expanded) return Math.max(layout.frontmostHeight, UNMEASURED_TOAST_HEIGHT) + steps;
-  return (
-    Math.max(
-      ...layout.items.map(({ offsetY, toast }) => offsetY + normalizeToastHeight(toast.height)),
-      UNMEASURED_TOAST_HEIGHT,
-    ) + steps
-  );
-}

@@ -276,11 +276,6 @@ function layerPool(
           zoomMain: () => Effect.die("unexpected zoom"),
           allowThreadPopout: () => Effect.void,
           revealThreadPopout: () => Effect.succeed(false),
-          allowStage: () => Effect.die("unexpected allowStage"),
-          placeStage: () => Effect.die("unexpected placeStage"),
-          enterStage: () => Effect.die("unexpected enterStage"),
-          leaveStage: () => Effect.die("unexpected leaveStage"),
-          captureStage: () => Effect.die("unexpected captureStage"),
           threadPopout: () => Effect.succeedNone,
           workingThreadPopout: Effect.succeedNone,
           runMainContentsCommand:

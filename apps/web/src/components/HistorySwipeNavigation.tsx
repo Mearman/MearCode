@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 
 import { cn, isMacPlatform } from "../lib/utils";
 import { canNavigateHistory, navigateHistory, type HistoryDirection } from "../navigationHistory";
-import { WindowOverlay } from "./ui/window-overlay";
 
 const SWIPE_TRIGGER_DISTANCE = 120;
 // Movement needed before the gesture picks an axis; first events are often diagonal.
@@ -229,11 +228,7 @@ export function HistorySwipeNavigation() {
     };
   }, []);
 
-  return swipe === null ? null : (
-    <WindowOverlay>
-      <SwipeIndicator {...swipe} />
-    </WindowOverlay>
-  );
+  return swipe === null ? null : <SwipeIndicator {...swipe} />;
 }
 
 // A circle pinned to the edge of the main content that peeks in up to half its width.

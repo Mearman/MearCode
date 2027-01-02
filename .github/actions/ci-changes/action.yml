@@ -5,8 +5,6 @@ outputs:
     value: ${{ steps.detect.outputs.build }}
   desktop_launch:
     value: ${{ steps.detect.outputs.desktop_launch }}
-  desktop_browser:
-    value: ${{ steps.detect.outputs.desktop_browser }}
   test:
     value: ${{ steps.detect.outputs.test }}
   test_packages:

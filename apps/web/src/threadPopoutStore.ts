@@ -7,7 +7,6 @@ import { create } from "zustand";
 import { isElectron } from "./env";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
-import { keyboardDocument, visibleWindow } from "./lib/stageWindow";
 import { trackPenPresses } from "./lib/pressPointer";
 
 export interface ThreadPopout {
@@ -103,8 +102,7 @@ export function threadPopoutWindow(threadRef: ScopedThreadRef): Window | undefin
 
 /** Whether the user is looking at the thread in its own window. */
 export function isThreadPopoutFocused(threadRef: ScopedThreadRef): boolean {
-  const popout = findThreadPopout(threadRef);
-  return popout !== undefined && keyboardDocument(popout.window).hasFocus();
+  return findThreadPopout(threadRef)?.window.document.hasFocus() ?? false;
 }
 
 /** Shows a quote of the thread in its own window. */
@@ -121,7 +119,7 @@ export function showThreadPopoutCitation(
 export function focusedThreadPopout(): ThreadPopout | undefined {
   return useThreadPopoutStore
     .getState()
-    .popouts.find((popout) => keyboardDocument(popout.window).hasFocus());
+    .popouts.find((popout) => popout.window.document.hasFocus());
 }
 
 let inputWindow: Window | null = typeof window === "undefined" ? null : window;
@@ -130,9 +128,8 @@ const inputWindowListeners = new Set<() => void>();
 /** Records presses and keys in a window; a thread pop-out's must be tracked as well as this page's. */
 function trackInputWindow(view: Window): void {
   const record = () => {
-    const shownIn = visibleWindow(view);
-    if (inputWindow === shownIn) return;
-    inputWindow = shownIn;
+    if (inputWindow === view) return;
+    inputWindow = view;
     for (const listener of inputWindowListeners) listener();
   };
   // Assistive technology can click or open a menu without a press or key before it.
@@ -275,13 +272,8 @@ function trackWindowButtons(child: Document, name: string): () => void {
  * makes them with this page's document instead, and adopts them when they are inserted.
  */
 function makeNodesWithThisDocument(child: Document): void {
-  // Electron ties a <webview> to the page of the document that makes it.
-  const createWebview = child.createElement.bind(child);
   Object.defineProperties(child, {
-    createElement: {
-      value: (name: string, options?: ElementCreationOptions) =>
-        name === "webview" ? createWebview(name) : document.createElement(name, options),
-    },
+    createElement: { value: document.createElement.bind(document) },
     createElementNS: { value: document.createElementNS.bind(document) },
     createTextNode: { value: document.createTextNode.bind(document) },
     createComment: { value: document.createComment.bind(document) },
@@ -294,23 +286,8 @@ function suppressPrimaryPaste(event: MouseEvent): void {
   if (event.button === 1) event.preventDefault();
 }
 
-/** Makes an empty window ready for this page to draw into. Returns what stops the style copy. */
-export function prepareDrawnWindow(child: Window): () => void {
-  makeNodesWithThisDocument(child.document);
-  trackPenPresses(child.document);
-  trackInputWindow(child);
-  if (window.desktopBridge?.getPrimaryPasteEnabled?.() === false) {
-    child.addEventListener("mouseup", suppressPrimaryPaste, true);
-  }
-  return mirrorDocumentStyles(child.document);
-}
-
-export function createDrawnContainer(
-  child: Document,
-  role: "data-app-root" | "data-popup-root",
-): HTMLElement {
+function createPopoutContainer(child: Document): HTMLElement {
   const container = document.createElement("div");
-  container.toggleAttribute(role, true);
   child.body.appendChild(container);
   return container;
 }
@@ -319,7 +296,7 @@ export function createDrawnContainer(
  * The packaged app loads its styles from files. A chat drawn before they arrive is measured
  * unstyled, and the timeline keeps the widest width it has measured.
  */
-export function stylesLoaded(child: Document): Promise<unknown> {
+function stylesLoaded(child: Document): Promise<unknown> {
   const pending = [
     ...child.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'),
   ].filter((link) => link.sheet === null);
@@ -371,7 +348,13 @@ export async function openThreadPopout(
     if (cancelled) return true;
     const child = window.open("about:blank", name, "popup");
     if (child === null) return false;
-    const stopMirroringDocument = prepareDrawnWindow(child);
+    makeNodesWithThisDocument(child.document);
+    trackPenPresses(child.document);
+    trackInputWindow(child);
+    if (window.desktopBridge?.getPrimaryPasteEnabled?.() === false) {
+      child.addEventListener("mouseup", suppressPrimaryPaste, true);
+    }
+    const stopMirroringDocument = mirrorDocumentStyles(child.document);
     const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
     const stopMirroringStyles = () => {
       stopMirroringDocument();
@@ -399,8 +382,8 @@ export async function openThreadPopout(
       threadRef,
       ...(linked ? { linked } : {}),
       window: child,
-      chat: createDrawnContainer(child.document, "data-app-root"),
-      popups: createDrawnContainer(child.document, "data-popup-root"),
+      chat: createPopoutContainer(child.document),
+      popups: createPopoutContainer(child.document),
       ChatView: ready[0].ChatView,
       LinkedThread: ready[0].LinkedThread,
       stopMirroringStyles,

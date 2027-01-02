@@ -6,7 +6,6 @@ import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@t3tools/contracts
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../test/render";
-import { stageBridge } from "../../test/stageBridge";
 
 const mocks = vi.hoisted(() => ({
   getClientSettings: vi.fn<() => Promise<ClientSettings | null>>(),
@@ -72,9 +71,6 @@ const snapshot = (tabId: string, updatedAt: string): PreviewSessionSnapshot => (
 });
 
 function setup(): Disposable {
-  Object.assign(window, {
-    desktopBridge: { stages: stageBridge, getWindowZoomFactor: () => 1, preview: null },
-  });
   __resetClientSettingsPersistenceForTests();
   mocks.getClientSettings.mockReset().mockResolvedValue(DEFAULT_CLIENT_SETTINGS);
   mocks.setClientSettings.mockReset().mockResolvedValue(undefined);
@@ -88,19 +84,11 @@ function setup(): Disposable {
   });
   return {
     [Symbol.dispose]() {
-      Reflect.deleteProperty(window, "desktopBridge");
       resetPreviewStateForTests();
       __resetClientSettingsPersistenceForTests();
     },
   };
 }
-
-const stageDocuments = () =>
-  [...document.querySelectorAll<HTMLIFrameElement>("[data-test-stage]")].map(
-    (frame) => frame.contentDocument!,
-  );
-const hostedPages = () =>
-  stageDocuments().flatMap((stage) => [...stage.querySelectorAll("webview")]);
 
 async function renderHost() {
   await using stack = new AsyncDisposableStack();
@@ -119,7 +107,7 @@ async function renderHost() {
   });
   await act(() => ensureClientSettingsHydrated());
   const environment = stack.move();
-  return environment;
+  return { container: screen.container, [Symbol.asyncDispose]: () => environment.disposeAsync() };
 }
 
 describe("ElectronBrowserHost", () => {
@@ -133,9 +121,11 @@ describe("ElectronBrowserHost", () => {
       serverEpoch: "server-a",
       revision: 1,
     });
-    await using _host = await renderHost();
-    await vi.waitFor(() => expect(hostedPages()).toHaveLength(2));
-    const before = hostedPages();
+    await using screen = await renderHost();
+
+    const host = screen.container.querySelector("[data-electron-browser-host]")!;
+    const webviews = () => [...host.querySelectorAll("webview")];
+    const before = webviews();
     expect(before.map((node) => node.getAttribute("data-preview-server-tab")).toSorted()).toEqual([
       "tab_7",
       "tab_8",
@@ -147,9 +137,7 @@ describe("ElectronBrowserHost", () => {
     const observer = new MutationObserver((records) => {
       for (const record of records) detached.push(...record.removedNodes);
     });
-    for (const stage of stageDocuments()) {
-      observer.observe(stage, { childList: true, subtree: true });
-    }
+    observer.observe(host, { childList: true, subtree: true });
 
     await act(async () => {
       reconcilePreviewServerSessions(threadRef, {
@@ -165,7 +153,7 @@ describe("ElectronBrowserHost", () => {
     observer.disconnect();
 
     expect(detached).toEqual([]);
-    const after = hostedPages();
+    const after = webviews();
     expect(after).toHaveLength(2);
     expect(after.every((node, index) => node.isSameNode(before[index]!))).toBe(true);
   });

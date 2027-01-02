@@ -167,21 +167,9 @@ The code runs in one window and the nodes live in another, so:
   `Suspense`. React can delay committing a suspended tree, and
   Tiptap destroys an editor that is not committed right after its first render. A lazy chat
   crashed the composer on the first pop-out of each launch.
-- Electron ends the page of a `<webview>` that changes document, and loses a page's full-size
-  captures and its Tab order when a `WebContentsView` holds the page directly. So a desktop-hosted
-  page is in a [stage](../../apps/web/src/browser/stage.ts): a native view whose document this page
-  draws into, and which [the main process](../../apps/desktop/src/window/Stages.ts) moves to the
-  window of the page's `BrowserSurfaceSlot`.
-  - A stage is above everything its window draws, whatever the `z-index`. A page steps aside for a
-    picture of itself while something [floats over it](../../apps/web/src/browser/pageCovers.ts).
-    That sees only what mounts outside the app's tree: the `components/ui` popups, and anything else
-    fixed through `WindowOverlay`. Prefer a side that does not open over the page.
-  - Controls over a page are children of its slot, which draws them in the stage. `useOwnerWindow()`
-    there is the stage. `visibleWindow()` is the window the user sees it in, whose shortcut scopes
-    its keys run.
-  - Each native view has a keyboard focus of its own. `element.focus()` does not bring the keyboard
-    into a stage or out of it; `enterStage()` and `leaveStage()` do.
-  - A drag that moves a stage has to use `dragPoint()`, because positions inside it stand still.
+- A desktop-hosted browser page is a webview in the main document, and Electron destroys a
+  webview that moves. `BrowserSurfaceSlot` does not present it in a pop-out; it offers the way
+  back instead.
 
 ## React Compiler
 

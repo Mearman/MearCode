@@ -1,6 +1,5 @@
 import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
-import { focusBrowserControls } from "~/browser/browserSurfaceFocus";
 import { FindBar } from "../FindBar";
 import { previewBridge } from "./previewBridge";
 
@@ -31,12 +30,6 @@ export function PreviewFindBar({ tabId, focusRequestId, onClose }: PreviewFindBa
       void previewBridge?.stopFindInPage(tabId).catch(() => undefined);
     };
   }, [tabId]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the bar focuses its field when it opens or is asked for again, and the field is in the page's native view
-  useEffect(() => {
-    focusBrowserControls(tabId);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Each find shortcut bumps the request id.
-  }, [focusRequestId, tabId]);
 
   const search = (text: string, options: { forward: boolean; newSession: boolean }) => {
     if (!previewBridge) return;
