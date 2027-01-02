@@ -699,6 +699,51 @@ it.effect("a user's desktop tab outlives a stalled setup that an agent stops wai
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect.each([
+  { outcome: "never answers", fails: false },
+  { outcome: "fails", fails: true },
+])("a desktop page replaced while its setup $outcome is set up again", ({ fails }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.promise(() => desktopDetachReady.promise);
+      const events = yield* manager.subscribeEvents;
+      const stalled = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<void>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => answered.resolve()));
+      desktopSetup = () => {
+        desktopSetup = null;
+        stalled.resolve();
+        return answered.promise;
+      };
+      desktopRendersNext = true;
+      const { tabId } = yield* manager.open({
+        threadId: scope.thread.threadId,
+        runtime: "server",
+      });
+      yield* Effect.promise(() => stalled.promise);
+
+      // The page crashed, and the desktop mounted another one, which has loaded its address.
+      const key = { threadId: scope.thread.threadId, tabId };
+      desktopPageUrl = "http://localhost:5173/";
+      desktopDetaches.emit("detach", key);
+      desktopDetaches.emit("attach", key);
+      // Lets the server hear of the new page while the old one's setup is still under way.
+      yield* Effect.yieldNow;
+      if (fails) answered.reject(new Error("Target crashed"));
+
+      let event = yield* PubSub.take(events);
+      while (event.type !== "navigated" || event.snapshot.navStatus._tag !== "Success") {
+        event = yield* PubSub.take(events);
+      }
+      expect(event.snapshot.navStatus).toMatchObject({ url: "http://localhost:5173/" });
+      expect(desktopConnections).toHaveLength(2);
+      expect(desktopConnections[0]!.browser.close).toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("an implicit open never replaces the agent's own tab while it reconnects", () =>
   Effect.scoped(
     Effect.gen(function* () {
