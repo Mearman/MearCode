@@ -279,3 +279,29 @@ it("moves a whole pane, and opens the windows again that were open", async () =>
   await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 39 for ${two.threadId}.`));
   expect(chatTab(one, other)).not.toBeNull();
 });
+
+it("ends the drag of a tab that leaves its window, whose own strip never hears of the drop", async () => {
+  await using app = await openTwoChats();
+  const { one, two } = app;
+  const panel = useRightPanelStore.getState();
+  await act(() => panel.open(two, "files"));
+  await act(() => panel.open(two, "pull-requests"));
+  const other = await openWindowWith(chat(one));
+  const tabs = () => [
+    ...document.querySelectorAll<HTMLElement>("[data-active-tab]:not([data-chat-tab])"),
+  ];
+  await vi.waitFor(() => expect(tabs()).toHaveLength(2));
+  await commands.dragBetweenWindows(pointAt(tabs()[0]!), pointAt(paneIn(other)));
+  await vi.waitFor(() =>
+    expect(panesOf(two).some(({ windowId }) => windowId === other)).toBe(true),
+  );
+  await vi.waitFor(() => expect(tabs()).toHaveLength(1));
+  expect(document.documentElement.hasAttribute("data-workspace-tab-drag")).toBe(false);
+  // The tab that stayed sorts again, which it does not while its strip takes the last drag for its own.
+  const stayed = tabs()[0]!;
+  await userEvent.click(stayed);
+  expect(stayed.style.transform).toBe("");
+  expect(stayed.className).not.toMatch(/(^| )z-10( |$)/);
+  await commands.dragBetweenWindows(pointAt(tabs()[0]!), pointAt(paneIn(other)));
+  await vi.waitFor(() => expect(tabs()).toHaveLength(0));
+});

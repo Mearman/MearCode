@@ -152,7 +152,9 @@ const markPanelContent = (page: Page, key: string) =>
     ([selector, name, value]) => {
       const shown = [
         ...document.querySelectorAll(`[data-workspace-content="panel"] ${selector}`),
-      ].filter((element) => (element.firstElementChild?.getBoundingClientRect().height ?? 0) > 50);
+      ].filter((element) =>
+        [...element.querySelectorAll("*")].some((part) => part.clientHeight > 50),
+      );
       if (shown.length !== 1) throw new Error(`${shown.length} tabs show in the panel`);
       Object.assign(shown[0]!, { [name!]: value });
     },
@@ -164,7 +166,7 @@ const hasMarkedContent = (page: Page, key: string) =>
       [...document.querySelectorAll(selector!)].some(
         (element) =>
           Reflect.get(element, name!) === value &&
-          (element.firstElementChild?.getBoundingClientRect().height ?? 0) > 50,
+          [...element.querySelectorAll("*")].some((part) => part.clientHeight > 50),
       ),
     [TAB_CONTENTS, MARK, key],
   );

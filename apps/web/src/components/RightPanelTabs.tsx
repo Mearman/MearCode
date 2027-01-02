@@ -1085,12 +1085,14 @@ function SortableTabList(props: {
     dropTabs(strip.ownerDocument, point, moving);
     return true;
   });
-  const onNativeStart = useStableCallback((event: DragEvent, active: { id: string | number }) => {
-    const ids = movingIdsOf(String(active.id));
-    const moving = readDragged(props.surfaces.filter(({ id }) => ids.includes(id)));
-    if (moving !== null) startNativeTabDrag(event, moving);
-  });
-  const isAtList = useStableCallback((point: { x: number; y: number }) =>
+  const startDrag = useStableCallback(
+    (event: DragEvent, activeId: string | number, onEnd: (isInList: boolean) => void) => {
+      const ids = movingIdsOf(String(activeId));
+      const moving = readDragged(props.surfaces.filter(({ id }) => ids.includes(id)));
+      if (moving !== null) startNativeTabDrag(event, moving, onEnd);
+    },
+  );
+  const isInList = useStableCallback((point: { x: number; y: number }) =>
     isAtStrip(tabListRef.current, point),
   );
   const sensors = useSensors(
@@ -1101,7 +1103,7 @@ function SortableTabList(props: {
       onDrop: onDropOut,
       onFinish: finishDrag,
     }),
-    useSensor(NativeDragSensor, { onNativeStart, isAtList, onFinish: finishDrag }),
+    useSensor(NativeDragSensor, { startDrag, isInList, onFinish: finishDrag }),
   );
   const mounted = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the document-level pointer sensor can finish after this list unmounts
