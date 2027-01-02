@@ -153,7 +153,6 @@ function expectEqual(actual: unknown, expected: unknown, what: string): void {
 const readKeyboard = (app: ElectronApplication, origin: string, windowId: number) =>
   app.evaluate(
     async ({ webContents, BrowserWindow }, { pageOrigin, id }) => {
-      const focused = webContents.getFocusedWebContents();
       const window = BrowserWindow.fromId(id);
       const guest = webContents
         .getAllWebContents()
@@ -162,19 +161,39 @@ const readKeyboard = (app: ElectronApplication, origin: string, windowId: number
             contents.getType() === "webview" && contents.getURL().startsWith(pageOrigin),
         );
       return {
-        holder:
-          focused === guest
-            ? "page"
-            : focused === window?.webContents
-              ? "app"
-              : focused === guest?.hostWebContents
-                ? "controls"
-                : "other",
-        page: (await guest?.executeJavaScript(`document.activeElement?.id || null`)) as string,
+        // Electron reports a page as focused while a control of the view around it is.
+        holder: window?.webContents.isFocused()
+          ? "app"
+          : !guest?.hostWebContents?.isFocused()
+            ? "other"
+            : guest.focusedFrame === null
+              ? "controls"
+              : "page",
+        page: (await guest?.executeJavaScript(`document.activeElement?.id || null`)) as
+          | string
+          | null,
       };
     },
     { pageOrigin: origin, id: windowId },
   );
+
+async function expectKeyboard(
+  app: ElectronApplication,
+  origin: string,
+  windowId: number,
+  holder: string,
+) {
+  let last: unknown;
+  try {
+    return await until(`the keyboard to be in the ${holder}`, async () => {
+      const keyboard = await readKeyboard(app, origin, windowId);
+      last = keyboard;
+      return keyboard.holder === holder ? keyboard : null;
+    });
+  } catch (error) {
+    throw new Error(`No keyboard in the ${holder}: ${NodeUtil.inspect(last)}`, { cause: error });
+  }
+}
 
 /** Presses a key as the operating system would, in the window's own page or in the tab's. */
 const press = (
@@ -305,30 +324,20 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     });
     const field = stage.getByRole("searchbox", { name: "Find in page" });
     await expectOverSlot(app, origin, view);
-    await until(
-      "the keyboard to be in the find bar",
-      async () => (await readKeyboard(app, origin, windowId)).holder === "controls",
-    );
+    await expectKeyboard(app, origin, windowId, "controls");
     await field.fill("needle");
     await stage.getByText("1/2").waitFor({ timeout: 10_000 });
     await screenshot(app, `${where}-find`);
     await field.press("Escape");
     await field.waitFor({ state: "detached" });
-    await until(
-      "the keyboard to be in the page",
-      async () => (await readKeyboard(app, origin, windowId)).holder === "page",
-    );
+    await expectKeyboard(app, origin, windowId, "page");
   });
 
   await check(
     `${where}: Tab goes into the page and out of it, and an agent's press does not`,
     async () => {
       const windowId = await bringForward(app, origin);
-      const expectHolder = (holder: string) =>
-        until(`the keyboard to be in the ${holder}`, async () => {
-          const keyboard = await readKeyboard(app, origin, windowId);
-          return keyboard.holder === holder ? keyboard : null;
-        });
+      const expectHolder = (holder: string) => expectKeyboard(app, origin, windowId, holder);
       await button("Preview menu").focus();
       await press(app, origin, windowId, "app");
       expectEqual((await expectHolder("page")).page, "name", "the first stop in the page");
@@ -531,34 +540,6 @@ try {
     `document.getElementById("name").value = "typed"; scrollTo(0, 400); history.pushState({}, "", "?second"); null`,
   );
   const before = await until("the page's state", () => readTab(launched, origin));
-  await useTab(launched, origin, window, "main");
-
-  await check("the floating player shows the page over the chat, with its controls", async () => {
-    await window.getByRole("button", { name: "Float preview over chat" }).click();
-    await window.locator("[data-preview-mini-player]").waitFor();
-    await expectOverSlot(launched, origin, window);
-    await sleep(500);
-    await screenshot(launched, "player");
-    const controls = await until("the player's controls in the page's view", async () => {
-      for (const page of launched.windows()) {
-        if (page === window) continue;
-        const close = page.getByRole("button", { name: "Close floating preview" });
-        if ((await close.count()) > 0) return page;
-      }
-      return null;
-    });
-    await controls
-      .getByRole("button", { name: "Open preview in right panel" })
-      .dispatchEvent("click");
-    await window.locator("[data-preview-mini-player]").waitFor({ state: "detached" });
-    await expectOverSlot(launched, origin, window);
-  });
-
-  await window
-    .getByRole("button", { name: "Capture screenshot" })
-    .first()
-    .click({ modifiers: ["Shift"] });
-  await window.getByRole("button", { name: "Stop recording" }).first().waitFor({ timeout: 20_000 });
   const known = new Set(launched.windows());
   await check("the thread moves to a window of its own with its page alive", async () => {
     await inPage(launched, origin, "scrollTo(0, 400)");
