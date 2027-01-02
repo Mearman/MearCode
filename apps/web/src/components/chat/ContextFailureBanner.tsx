@@ -1,5 +1,3 @@
-import type { OpenIntent } from "@t3tools/client-runtime/activation";
-import { activationHandlers } from "~/activation/activation";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -31,7 +29,7 @@ export function useContextFailureBannerItem(input: {
   /** Undefined where a fresh session cannot be armed. */
   readonly onStartFresh: (() => void) | undefined;
   /** Undefined where the window is pinned to its thread. */
-  readonly onStartThread: ((intent: OpenIntent) => void) | undefined;
+  readonly onStartThread: (() => void) | undefined;
 }): ComposerBannerStackItem | null {
   const { thread, providers, onStartFresh, onStartThread } = input;
   const m = useMessages();
@@ -86,11 +84,7 @@ export function useContextFailureBannerItem(input: {
           </InlineButton>
         ) : null}
         {choices.canStartThread && onStartThread !== undefined ? (
-          <InlineButton
-            touchTarget="padded"
-            disabled={pending}
-            {...activationHandlers(onStartThread)}
-          >
+          <InlineButton touchTarget="padded" disabled={pending} onClick={onStartThread}>
             {m(msg("New thread"))}
           </InlineButton>
         ) : null}
