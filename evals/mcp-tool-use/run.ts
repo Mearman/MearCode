@@ -319,6 +319,11 @@ const McpToolUseExpect = Schema.Struct({
   shellMustNot: Schema.optional(Schema.Array(Schema.String)),
   /** Regexes that some shell command must match, each. */
   shellMust: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * Tool name to a regex: the first shell command matching it runs after the tool's first call.
+   * Unlike `order`, reading a file through the shell first does not break the order.
+   */
+  shellAfter: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   /** Case-sensitive regexes on the agent's visible text. */
   textMust: Schema.optional(Schema.Array(Schema.String)),
   textMustNot: Schema.optional(Schema.Array(Schema.String)),
@@ -3417,6 +3422,16 @@ export const gradeSample = (
       `shellMust /${p}/`,
       shell.some((c) => test(p, c) || test(p, argvForm(c))),
     );
+  for (const [tool, p] of Object.entries(expect.shellAfter ?? {})) {
+    const first = calls.findIndex((call) => call.tool === tool);
+    const shellAt = calls.findIndex(
+      (call) =>
+        isRecord(call.input) &&
+        typeof call.input.command === "string" &&
+        test(p, call.input.command),
+    );
+    add(`shellAfter ${tool} < /${p}/`, first !== -1 && shellAt > first);
+  }
   for (const p of expect.textMust ?? []) add(`textMust /${p}/`, test(p, run.text));
   for (const p of expect.textMustNot ?? []) add(`textMustNot /${p}/`, !test(p, run.text));
   for (const p of expect.finalTextMust ?? [])
