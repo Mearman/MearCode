@@ -658,11 +658,13 @@ function Toasts({ position }: { position: ToastPosition }) {
   // Toasts show in the window the user is working in, for the thread that window shows.
   const workingPopout = useWorkingThreadPopout();
   const routeThreadRef = useActiveThreadRefFromRoute();
-  const mainThreads = useShownChats();
+  const windowThreads = useShownChats(workingPopout?.key);
   const shownThreads = workingPopout
-    ? [workingPopout.threadRef]
+    ? workingPopout.linked
+      ? [workingPopout.linked.threadRef]
+      : windowThreads
     : routeThreadRef
-      ? [routeThreadRef, ...mainThreads]
+      ? [routeThreadRef, ...windowThreads]
       : [];
   const gt = useGT();
   const isTop = position.startsWith("top");
@@ -869,11 +871,13 @@ function AnchoredToasts() {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const workingPopout = useWorkingThreadPopout();
   const routeThreadRef = useActiveThreadRefFromRoute();
-  const mainThreads = useShownChats();
+  const windowThreads = useShownChats(workingPopout?.key);
   const shownThreads = workingPopout
-    ? [workingPopout.threadRef]
+    ? workingPopout.linked
+      ? [workingPopout.linked.threadRef]
+      : windowThreads
     : routeThreadRef
-      ? [routeThreadRef, ...mainThreads]
+      ? [routeThreadRef, ...windowThreads]
       : [];
   const gt = useGT();
   const targetDocument = workingPopout?.window.document ?? document;

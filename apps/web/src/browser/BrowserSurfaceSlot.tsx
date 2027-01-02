@@ -1,3 +1,4 @@
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -52,8 +53,9 @@ export function BrowserSurfaceSlot({
   const still = useBrowserSurfaceStore((state) => state.stillByTabId[tabId]);
 
   // The lease lives as long as this element for one tab, so the ref callback owns it.
+  // Of the element's own document, which is another one once its tab moves to another window.
+  const view = useOwnerWindow();
   const attachSurface = (element: HTMLDivElement) => {
-    const view = element.ownerDocument.defaultView ?? window;
     let lease = acquireBrowserSurface(tabId, fitSourceContent);
     // The page goes above the sheet that holds its slot, and above what that sheet covers.
     const sheet = element.closest('[data-slot="sheet-viewport"]');

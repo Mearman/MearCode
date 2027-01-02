@@ -229,7 +229,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     confirmAndUnpinThread,
     markThreadUnread,
   } = useThreadActions();
-  const returnToMainWindow = useReturnToMainWindow();
+  const returnToMainWindow = useReturnToMainWindow(activeThreadRef);
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const switchGitRef = useAtomCommand(vcsEnvironment.switchRef, { reportFailure: false });

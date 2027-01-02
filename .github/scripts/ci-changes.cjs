@@ -105,7 +105,18 @@ const DESKTOP_BROWSER = [
   /^apps\/desktop\/src\/(preview|window)\//,
   /^apps\/web\/src\/(browser|components\/preview)\//,
   /^apps\/web\/src\/(threadPopoutStore\.ts|lib\/stageWindow\.ts|components\/(ThreadPopoutHost|ui\/(toast|window-overlay))\.tsx)$/,
-  /^scripts\/(smoke-desktop-browser\.ts|fixtures\/desktop-launch\/)/,
+  /^scripts\/(smoke-desktop-browser\.ts|lib\/desktop-smoke\.ts|fixtures\/desktop-launch\/)/,
+];
+
+// Tabs are dragged between native windows by the system, which no test of a page can see. Build runs
+// scripts/smoke-desktop-windows.ts for what moves them, and for what a move must not mount again.
+const DESKTOP_WINDOWS = [
+  /^apps\/desktop\/src\/window\//,
+  /^apps\/web\/src\/(extraWindows|chatPanes|threadTabs|threadPopoutStore|workspaceLayoutStore|workspaceSurfaces)\.ts$/,
+  /^apps\/web\/src\/components\/(workspace\/|(WorkspaceHost|ThreadRouteView|ThreadPopoutHost|RightPanelTabs)\.tsx$)/,
+  /^packages\/client-runtime\/src\/workspace/,
+  /^packages\/terminal-ghostty\/src\/surface\.ts$/,
+  /^scripts\/(smoke-desktop-windows\.ts|lib\/desktop-smoke\.ts|fixtures\/desktop-launch\/)/,
 ];
 
 // The vendored terminal library, and what builds it or checks it.
@@ -265,6 +276,7 @@ function decide(files, packages, full) {
     );
   const desktopLaunch = touches(DESKTOP_LAUNCH);
   const desktopBrowser = touches(DESKTOP_BROWSER);
+  const desktopWindows = touches(DESKTOP_WINDOWS);
 
   return {
     affected: [...affected].sort(),
@@ -274,9 +286,11 @@ function decide(files, packages, full) {
         has("t3") ||
         has("@t3tools/web") ||
         desktopLaunch ||
-        desktopBrowser,
+        desktopBrowser ||
+        desktopWindows,
       desktop_launch: desktopLaunch,
       desktop_browser: desktopBrowser,
+      desktop_windows: desktopWindows,
       test: tested.length > 0,
       // Empty means every package the Test job covers.
       test_packages: everything ? "" : tested.map((pkg) => pkg.name).join(" "),

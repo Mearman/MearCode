@@ -1,37 +1,45 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { chatTabs, resolveWindowFocus } from "@t3tools/client-runtime/workspace-layout";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
+import type { ThreadPopoutPlace } from "@t3tools/contracts/ipc";
 import { create } from "zustand";
 
 import { isElectron } from "./env";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
 import { keyboardDocument, visibleWindow } from "./lib/stageWindow";
+import { installFollowingResizeObserver } from "./lib/followingResizeObserver";
 import { trackPenPresses } from "./lib/pressPointer";
+import { useWorkspaceLayoutStore } from "./workspaceLayoutStore";
 
+/** An extra window of the desktop app, with the tabs that its layout has, or with a linked thread. */
 export interface ThreadPopout {
+  /** The id of the window's layout. For a linked thread, which has none, the thread's key. */
   readonly key: string;
   /** The window's name, which is how the desktop app finds it. */
   readonly name: string;
-  readonly threadRef: ScopedThreadRef;
   /** Set for a linked environment's thread, shown read-only until this client connects to it. */
-  readonly linked?: LinkedThreadTarget | undefined;
+  readonly linked?: LinkedThreadPopout | undefined;
   readonly window: Window;
-  /** Where React draws the chat. */
+  /** Where React draws what the window shows. */
   readonly chat: HTMLElement;
-  /** Where the chat's menus, popovers, tooltips and dialogs mount. */
+  /** Where the window's menus, popovers, tooltips and dialogs mount. */
   readonly popups: HTMLElement;
-  /** The chat, which `openThreadPopout` loads before it lists the window. */
-  readonly ChatView: typeof import("./components/ChatView").default;
-  /** Loaded with the chat, so it is not part of the app's startup chunks. */
-  readonly LinkedThread: typeof import("./components/chat/LinkedThreadPane").LinkedThread;
   readonly stopMirroringStyles: () => void;
 }
 
+interface LinkedThreadPopout {
+  readonly target: LinkedThreadTarget;
+  readonly threadRef: ScopedThreadRef;
+  /** Loaded with the window, so it is not part of the app's startup chunks. */
+  readonly LinkedThread: typeof import("./components/chat/LinkedThreadPane").LinkedThread;
+}
+
 /**
- * Threads shown in their own window. The window is an empty document this page draws into, so a
- * pop-out shares this page's connections, drafts and thread state instead of starting a client.
+ * The extra windows that are open. Each is an empty document this page draws into, so it shares this
+ * page's connections, drafts and thread state instead of starting a client.
  *
  * Desktop only: a browser freezes the frames, timers and resize observers of a covered or
  * background page, which would freeze the pop-outs it draws. The desktop app keeps its page running.
@@ -39,11 +47,11 @@ export interface ThreadPopout {
 export const useThreadPopoutStore = create<{
   readonly popouts: ReadonlyArray<ThreadPopout>;
   /**
-   * The quote each pop-out last went to, by thread key. The main window keeps a quote in its URL;
+   * The quote each popped-out thread last went to, by its key. The main window keeps a quote in its URL;
    * a pop-out must leave that URL alone.
    */
   readonly citations: Readonly<Record<string, ThreadPopoutCitation>>;
-  /** The pop-out the user last worked in, by thread key; null when that is the main window. */
+  /** The `key` of the pop-out the user last worked in; null when that is the main window. */
   readonly workingKey: string | null;
 }>(() => ({ popouts: [], citations: {}, workingKey: null }));
 
@@ -59,14 +67,51 @@ export const threadPopoutsSupported = isElectron;
 // moment. A fresh name for each pop-out always makes a new window.
 let openedPopouts = 0;
 
-function findThreadPopout(threadRef: ScopedThreadRef): ThreadPopout | undefined {
-  const key = scopedThreadKey(threadRef);
-  return useThreadPopoutStore.getState().popouts.find((popout) => popout.key === key);
+type Layouts = ReturnType<typeof useWorkspaceLayoutStore.getState>["layouts"];
+
+/** The threads whose chat is a tab of an extra window, shown or behind another one. */
+export function popoutThreads(
+  popout: ThreadPopout,
+  layouts: Layouts = useWorkspaceLayoutStore.getState().layouts,
+): ReadonlyArray<ScopedThreadRef> {
+  if (popout.linked) return [popout.linked.threadRef];
+  const layout = layouts[popout.key];
+  return layout === undefined
+    ? []
+    : chatTabs(layout).map(({ data }) => scopeThreadRef(data.environmentId, data.threadId));
 }
+
+const popoutWithThread = (
+  popouts: ReadonlyArray<ThreadPopout>,
+  layouts: Layouts,
+  key: string | null,
+): ThreadPopout | undefined =>
+  key === null
+    ? undefined
+    : popouts.find((popout) =>
+        popoutThreads(popout, layouts).some((threadRef) => scopedThreadKey(threadRef) === key),
+      );
+
+/** The extra window that has the thread's chat, if one does. */
+export const findThreadPopout = (threadRef: ScopedThreadRef): ThreadPopout | undefined =>
+  popoutWithThread(
+    useThreadPopoutStore.getState().popouts,
+    useWorkspaceLayoutStore.getState().layouts,
+    scopedThreadKey(threadRef),
+  );
 
 export function useThreadPopout(threadRef: ScopedThreadRef | null): ThreadPopout | undefined {
   const key = threadRef === null ? null : scopedThreadKey(threadRef);
-  return useThreadPopoutStore((state) => state.popouts.find((popout) => popout.key === key));
+  const popouts = useThreadPopoutStore((state) => state.popouts);
+  return useWorkspaceLayoutStore(({ layouts }) => popoutWithThread(popouts, layouts, key));
+}
+
+/** The chat the user is in, in an extra window. Undefined where it only has other tabs. */
+export function popoutThread(popout: ThreadPopout): ScopedThreadRef | undefined {
+  if (popout.linked) return popout.linked.threadRef;
+  const { layouts, focus } = useWorkspaceLayoutStore.getState();
+  const chat = resolveWindowFocus(layouts[popout.key], focus[popout.key])?.thread;
+  return chat && scopeThreadRef(chat.environmentId, chat.threadId);
 }
 
 /**
@@ -172,23 +217,31 @@ export function focusedClipboard(): Clipboard {
   return (focusedThreadPopout()?.window.navigator ?? navigator).clipboard;
 }
 
-/** Raises the thread's Electron window and reports whether it took focus. */
+const shownListeners = new Set<(threadRef: ScopedThreadRef, windowId: string) => void>();
+/** Hears which thread an extra window is raised for, which can be behind another tab there. */
+export function onThreadPopoutReveal(
+  listener: (threadRef: ScopedThreadRef, windowId: string) => void,
+): () => void {
+  shownListeners.add(listener);
+  return () => shownListeners.delete(listener);
+}
+
+/** Raises the window that has the thread, shows the thread there, and reports whether it took focus. */
 export async function revealThreadPopout(threadRef: ScopedThreadRef): Promise<boolean> {
   const popout = findThreadPopout(threadRef);
   if (!popout) return false;
-  if (popout.window.closed) {
-    closeThreadPopout(threadRef);
-    return false;
-  }
+  for (const listener of shownListeners) listener(threadRef, popout.key);
+  return revealPopout(popout);
+}
+
+/** Raises an extra window and reports whether it took focus. */
+export async function revealPopout(popout: ThreadPopout): Promise<boolean> {
+  const isOpen = () => useThreadPopoutStore.getState().popouts.includes(popout);
+  if (popout.window.closed) return false;
   const bridge = window.desktopBridge;
   if (!bridge) return false;
   const focused = await bridge.revealThreadPopout(popout.name).catch(() => false);
-  if (findThreadPopout(threadRef) !== popout) return false;
-  if (popout.window.closed) {
-    closeThreadPopout(threadRef);
-    return false;
-  }
-  return focused;
+  return isOpen() && !popout.window.closed && focused;
 }
 
 interface WindowControlsOverlay extends EventTarget {
@@ -303,6 +356,8 @@ function suppressPrimaryPaste(event: MouseEvent): void {
 /** Makes an empty window ready for this page to draw into. Returns what stops the style copy. */
 export function prepareDrawnWindow(child: Window): () => void {
   makeNodesWithThisDocument(child.document);
+  installFollowingResizeObserver(window);
+  installFollowingResizeObserver(child as typeof window);
   trackPenPresses(child.document);
   trackInputWindow(child);
   if (window.desktopBridge?.getPrimaryPasteEnabled?.() === false) {
@@ -340,27 +395,31 @@ export function stylesLoaded(child: Document): Promise<unknown> {
   );
 }
 
-const opening = new Set<string>();
-// One entry for each open that is still waiting. `closeAllThreadPopouts` calls them.
+// One entry for each open that is still waiting. `closeAllPopouts` calls them.
 const cancelPendingOpens = new Set<() => void>();
 
+/** What an extra window loads first: what it draws, which is not part of the app's startup chunks. */
+export type LoadPopoutContent = () => Promise<typeof import("./components/threadPopoutChat")>;
+
 /**
- * Opens the thread in its own window, or raises the one it already has. False when the window
- * could not be made; a request that another one overtakes is not a failure. `popOutThread`
- * reports a failure to the user.
+ * Opens an extra window. `show` runs once the window is listed, to put tabs in it before it draws.
+ * Undefined when a window could not be made, and null when it closed or was cancelled meanwhile.
  */
-export async function openThreadPopout(
-  threadRef: ScopedThreadRef,
-  // The caller imports the chat. The EPUB preview page bundles this store too, and an import()
+export async function openPopout({
+  key,
+  place,
+  load,
+  linked,
+  show,
+}: {
+  readonly key: string;
+  readonly place?: ThreadPopoutPlace | undefined;
+  // The caller imports the content. The EPUB preview page bundles this store too, and an import()
   // here makes Rolldown move the main page's modules into extra eagerly loaded chunks.
-  loadChat: () => Promise<typeof import("./components/threadPopoutChat")>,
-  linked?: LinkedThreadTarget,
-): Promise<boolean> {
-  if (isThreadPoppedOut(threadRef)) return revealThreadPopout(threadRef);
-  const key = scopedThreadKey(threadRef);
-  // A second request for the same thread can arrive while the first one waits.
-  if (opening.has(key)) return true;
-  opening.add(key);
+  readonly load: LoadPopoutContent;
+  readonly linked?: Omit<LinkedThreadPopout, "LinkedThread"> | undefined;
+  readonly show?: (() => void) | undefined;
+}): Promise<ThreadPopout | null | undefined> {
   let cancelled = false;
   // The window and its style mirror until the store lists them. An open that stops before then
   // closes both.
@@ -373,10 +432,10 @@ export async function openThreadPopout(
   try {
     openedPopouts += 1;
     const name = `t3-thread-popout:${openedPopouts}`;
-    await window.desktopBridge?.allowThreadPopout(name);
-    if (cancelled) return true;
+    await window.desktopBridge?.allowThreadPopout(name, place);
+    if (cancelled) return null;
     const child = window.open("about:blank", name, "popup");
-    if (child === null) return false;
+    if (child === null) return undefined;
     const stopMirroringDocument = prepareDrawnWindow(child);
     const stopTrackingWindowButtons = trackWindowButtons(child.document, name);
     const stopMirroringStyles = () => {
@@ -388,31 +447,23 @@ export async function openThreadPopout(
     const closed = new Promise<"closed">((resolve) => {
       child.addEventListener("pagehide", () => resolve("closed"), { once: true });
     });
-    // The chat loads here, with the first pop-out, so pages without one do not download it. It
-    // must not load under Suspense instead: React holds a suspended tree back for a moment before
-    // it shows it, and the composer's editor is destroyed when its first render is not shown at
-    // once.
-    const ready = await Promise.race([
-      Promise.all([loadChat(), stylesLoaded(child.document)]),
-      closed,
-    ]);
-    if (ready === "closed" || cancelled || child.closed) return true;
+    // The chat loads here, with the first window, so pages without one do not download it. It must
+    // not load under Suspense instead: React holds a suspended tree back for a moment before it
+    // shows it, and the composer's editor is destroyed when its first render is not shown at once.
+    const ready = await Promise.race([Promise.all([load(), stylesLoaded(child.document)]), closed]);
+    if (ready === "closed" || cancelled || child.closed) return null;
     // The chat's file icons point at a sprite, which they find only in their own document.
     ready[0].ensurePierreIconSprite(child.document);
     const popout: ThreadPopout = {
       key,
       name,
-      threadRef,
-      ...(linked ? { linked } : {}),
+      ...(linked ? { linked: { ...linked, LinkedThread: ready[0].LinkedThread } } : {}),
       window: child,
       chat: createDrawnContainer(child.document, "data-app-root"),
       popups: createDrawnContainer(child.document, "data-popup-root"),
-      ChatView: ready[0].ChatView,
-      LinkedThread: ready[0].LinkedThread,
       stopMirroringStyles,
     };
-    // The user closing the window returns the thread to the main window.
-    child.addEventListener("pagehide", () => closeThreadPopout(threadRef));
+    child.addEventListener("pagehide", () => hearPagehide(name));
     watchMainWindowFocus();
     child.addEventListener("focus", () => useThreadPopoutStore.setState({ workingKey: key }));
     // A new window opens in front, but the user can leave it while the chat loads.
@@ -421,34 +472,77 @@ export async function openThreadPopout(
       workingKey: child.document.hasFocus() ? key : state.workingKey,
     }));
     pending = null;
-    return true;
+    show?.();
+    return popout;
   } finally {
-    // Also when the chat fails to load, which `popOutThread` reports.
+    // Also when the content fails to load, which the caller reports.
     pending?.stopMirroringStyles();
     pending?.window.close();
-    opening.delete(key);
     cancelPendingOpens.delete(cancel);
   }
 }
 
-/** Closes every pop-out. Nothing draws into them once the part of the app that does is gone. */
-export function closeAllThreadPopouts(): void {
-  for (const cancel of cancelPendingOpens) cancel();
-  for (const popout of useThreadPopoutStore.getState().popouts) closeThreadPopout(popout.threadRef);
+/** What `extraWindows` does, which the modules below it and the EPUB preview page cannot import. */
+interface ExtraWindowActions {
+  readonly open: (
+    threadRef: ScopedThreadRef,
+    load?: LoadPopoutContent,
+    linked?: LinkedThreadTarget,
+  ) => Promise<boolean>;
+  readonly bringBack: (threadRef: ScopedThreadRef) => void;
+  readonly userCloses: (popout: ThreadPopout) => void;
+}
+let actions: ExtraWindowActions | undefined;
+export function provideExtraWindowActions(provided: ExtraWindowActions): void {
+  actions = provided;
 }
 
-/** Closes the thread's window, which returns the thread to the main window. */
-export function closeThreadPopout(threadRef: ScopedThreadRef): void {
-  const popout = findThreadPopout(threadRef);
-  if (!popout) return;
-  useThreadPopoutStore.setState((state) => {
-    const { [popout.key]: _citation, ...citations } = state.citations;
-    return {
-      popouts: state.popouts.filter((entry) => entry !== popout),
-      citations,
-      workingKey: state.workingKey === popout.key ? null : state.workingKey,
-    };
-  });
+/**
+ * Opens a thread in an extra window of its own, or raises the one it already has. False when the window
+ * could not be made, and where the page has no host for it. `popOutThread` reports that to the user.
+ */
+export const openThreadPopout: ExtraWindowActions["open"] = async (threadRef, load, linked) =>
+  isThreadPoppedOut(threadRef)
+    ? revealThreadPopout(threadRef)
+    : ((await actions?.open(threadRef, load, linked)) ?? false);
+
+/** Brings a thread that has a window of its own back to the main window. */
+export const closeThreadPopout = (threadRef: ScopedThreadRef): void =>
+  actions?.bringBack(threadRef);
+
+/** A desktop app that asks before a window closes has this page close it. One that does not, closed it. */
+function hearPagehide(name: string): void {
+  const popout = useThreadPopoutStore.getState().popouts.find((open) => open.name === name);
+  if (popout === undefined) return;
+  const asks = window.desktopBridge?.onThreadPopoutEvent !== undefined;
+  // Unasked, the app is quitting, and the window opens again with it.
+  if (!popout.linked && !asks && actions) actions.userCloses(popout);
+  else dropPopout(popout);
+}
+
+/** Takes a window off the list and closes it. What it drew has to be elsewhere by then, or is lost. */
+export function dropPopout(popout: ThreadPopout): void {
+  if (!useThreadPopoutStore.getState().popouts.includes(popout)) return;
+  useThreadPopoutStore.setState((state) => ({
+    popouts: state.popouts.filter((entry) => entry !== popout),
+    workingKey: state.workingKey === popout.key ? null : state.workingKey,
+  }));
   popout.stopMirroringStyles();
-  popout.window.close();
+  const close = window.desktopBridge?.closeThreadPopout;
+  // Closed by itself it would ask this page first.
+  if (close && !popout.window.closed) void close(popout.name).catch(() => popout.window.close());
+  else popout.window.close();
+}
+
+/** Forgets the quote a thread went to in its window, once it has none. */
+export function forgetThreadPopoutCitation(threadRef: ScopedThreadRef): void {
+  useThreadPopoutStore.setState((state) => {
+    const { [scopedThreadKey(threadRef)]: _citation, ...citations } = state.citations;
+    return { citations };
+  });
+}
+
+/** Cancels the windows that are still opening. */
+export function cancelOpeningPopouts(): void {
+  for (const cancel of cancelPendingOpens) cancel();
 }

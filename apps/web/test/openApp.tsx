@@ -1,6 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { Profiler, type ProfilerOnRenderCallback } from "react";
+import { onTestFinished } from "vite-plus/test";
 
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -49,14 +50,17 @@ export async function openApp(
     ),
     { router: false },
   );
-  return {
-    ...screen,
-    router,
-    async [Symbol.asyncDispose]() {
-      style.remove();
-      await screen[Symbol.asyncDispose]();
-      // The page keeps its window over the tests of a file, and a window keeps the chats it had open.
-      useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {}, threads: {} });
-    },
+  let isOpen = true;
+  const dispose = async () => {
+    if (!isOpen) return;
+    isOpen = false;
+    style.remove();
+    await screen[Symbol.asyncDispose]();
+    // The page keeps its window over the tests of a file, and a window keeps the chats it had open.
+    useWorkspaceLayoutStore.setState({ layouts: {}, windows: {}, focus: {}, threads: {} });
   };
+  // A test that timed out keeps running and has not disposed of its app. That app and the next test's would
+  // each save the one layout as their own address has it, without end, and the page would stop answering.
+  onTestFinished(dispose);
+  return { ...screen, router, [Symbol.asyncDispose]: dispose };
 }

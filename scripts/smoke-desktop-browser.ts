@@ -1,18 +1,23 @@
 // A standalone script with no Effect runtime: it drives the built app and prints progress.
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-date
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers
 
 // Opens a browser tab in the built desktop app, moves its thread to a window of its own and back, and uses what a browser tab offers in each place: automation, annotation, find, screenshots, recording, picture in picture, passkeys, and the app's own menus and toasts over the page. A browser tab is a native view, so none of this can be seen from the app's page alone.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import type * as Electron from "electron";
-import { _electron, type ElectronApplication, type Page } from "playwright-core";
+import type { ElectronApplication, Page } from "playwright-core";
 
-const FIXTURE_DB = NodePath.join(import.meta.dirname, "fixtures/desktop-launch/statev2.sqlite");
-const THREAD_TITLE = "Release launch check";
-const STEP_TIMEOUT_MS = 60_000;
+import {
+  expectEqual,
+  sleep,
+  startSmokeRun,
+  STEP_TIMEOUT_MS,
+  THREAD_TITLE,
+  until,
+} from "./lib/desktop-smoke.ts";
+
 /** For what a person waits on with a hand on the mouse: a page that returns from behind a menu. */
 const PROMPT_TIMEOUT_MS = 1_500;
 const PAGE = `<!doctype html>
@@ -36,44 +41,8 @@ const { values } = NodeUtil.parseArgs({
     "artifacts-dir": { type: "string" },
   },
 });
-const { executable, app: appDirectory } = values;
-if (!executable || !appDirectory) {
-  throw new Error(
-    "Usage: smoke-desktop-browser.ts --executable <electron> --app <dir> [--artifacts-dir <dir>]",
-  );
-}
-const artifactsDir = NodePath.resolve(values["artifacts-dir"] ?? "desktop-browser-check");
-NodeFS.mkdirSync(artifactsDir, { recursive: true });
-
-const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-browser-"));
-const t3Home = NodePath.join(home, "t3");
-NodeFS.mkdirSync(NodePath.join(t3Home, "userdata"), { recursive: true });
-NodeFS.copyFileSync(FIXTURE_DB, NodePath.join(t3Home, "userdata/statev2.sqlite"));
-
-const READ_TIMEOUT_MS = 3_000;
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-async function until<Value>(
-  what: string,
-  read: () => Promise<Value | null | undefined | false>,
-  timeoutMs = 15_000,
-): Promise<Value> {
-  const deadline = Date.now() + timeoutMs;
-  let last: unknown;
-  while (Date.now() < deadline) {
-    try {
-      // A page whose process is gone never answers.
-      const value = await Promise.race([read(), sleep(READ_TIMEOUT_MS).then(() => null)]);
-      if (value !== null && value !== undefined && value !== false) return value;
-    } catch (error) {
-      last = error;
-    }
-    await sleep(100);
-  }
-  throw new Error(
-    `Timed out waiting for ${what}.${last instanceof Error ? ` ${last.message}` : ""}`,
-  );
-}
+const run = startSmokeRun("smoke-desktop-browser", values);
+const { check, screenshot, t3Home } = run;
 
 /** Reads the browser tab's page and the native view that holds it, as the main process has them. */
 const readTab = (app: ElectronApplication, origin: string) =>
@@ -154,39 +123,6 @@ async function crashAndRecover(app: ElectronApplication, origin: string): Promis
       `${error instanceof Error ? error.message : error} Crashed ${held.id}, now ${NodeUtil.inspect(guests)}`,
       { cause: error },
     );
-  }
-}
-
-/** What the screen shows, for the pictures a person reviews. */
-async function screenshot(app: ElectronApplication, name: string): Promise<void> {
-  const png = await app.evaluate(async ({ desktopCapturer, screen }) => {
-    const { width, height } = screen.getPrimaryDisplay().size;
-    const [source] = await desktopCapturer.getSources({
-      types: ["screen"],
-      thumbnailSize: { width, height },
-    });
-    return source?.thumbnail.toPNG().toString("base64") ?? null;
-  });
-  if (png) NodeFS.writeFileSync(NodePath.join(artifactsDir, `${name}.png`), png, "base64");
-}
-
-let app: ElectronApplication | undefined;
-const results: Array<{ readonly name: string; readonly error: string | null }> = [];
-async function check(name: string, run: () => Promise<void>): Promise<void> {
-  let error: string | null = null;
-  try {
-    await run();
-  } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
-    if (app) await screenshot(app, `failed-${results.length}`).catch(() => {});
-  }
-  results.push({ name, error });
-  console.log(`${error === null ? "PASS" : "FAIL"} ${name}${error === null ? "" : `: ${error}`}`);
-}
-
-function expectEqual(actual: unknown, expected: unknown, what: string): void {
-  if (!NodeUtil.isDeepStrictEqual(actual, expected)) {
-    throw new Error(`${what}: ${NodeUtil.inspect(actual)}, not ${NodeUtil.inspect(expected)}`);
   }
 }
 
@@ -362,7 +298,7 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
       async () => (await readTab(app, origin))?.bounds === null,
     );
     await view.locator("[data-browser-surface-slot] img").waitFor();
-    await screenshot(app, `${where}-menu`);
+    await screenshot(`${where}-menu`);
     await view.keyboard.press("Escape");
     await expectOverSlot(app, origin, view, PROMPT_TIMEOUT_MS);
   });
@@ -382,7 +318,7 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     await expectOverSlot(app, origin, view);
     await field.fill("needle");
     await stage.getByText("1/2").waitFor({ timeout: 10_000 });
-    await screenshot(app, `${where}-find`);
+    await screenshot(`${where}-find`);
     await field.press("Escape");
     await field.waitFor({ state: "detached" });
     await expectKeyboard(app, origin, windowId, "page");
@@ -445,7 +381,7 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
       ),
     );
     await expectOverSlot(app, origin, view);
-    await screenshot(app, `${where}-zoomed`);
+    await screenshot(`${where}-zoomed`);
     await zoom(0);
     await expectOverSlot(app, origin, view);
   });
@@ -459,7 +395,7 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
       return typeof width === "number" && slot !== null && Math.abs(width - slot.width) > 5;
     });
     await sleep(500);
-    await screenshot(app, `${where}-device`);
+    await screenshot(`${where}-device`);
     await button("Preview menu").click();
     await view.getByRole("menuitem", { name: "Hide device toolbar" }).click();
     await expectOverSlot(app, origin, view);
@@ -469,7 +405,7 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     await button("Annotate preview").click();
     await button("Cancel annotation").waitFor();
     await sleep(500);
-    await screenshot(app, `${where}-annotate`);
+    await screenshot(`${where}-annotate`);
     await button("Cancel annotation").click();
     await button("Annotate preview").waitFor();
   });
@@ -506,7 +442,7 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     // The page and the toast are both in sight, each in a view of its own.
     await expectOverSlot(app, origin, view);
     await sleep(700);
-    await screenshot(app, `${where}-toast`);
+    await screenshot(`${where}-toast`);
     if (toast.page === view) throw new Error("The toast is drawn under the page.");
     const toastWindow = await app.evaluate(async ({ webContents, BrowserWindow }) => {
       for (const contents of webContents.getAllWebContents()) {
@@ -616,28 +552,8 @@ interface DesktopSettingsBridge {
   setClientSettings: (settings: Record<string, unknown>) => Promise<void>;
 }
 
-let main: Page | undefined;
 try {
-  app = await _electron.launch({
-    executablePath: executable,
-    args: [NodePath.resolve(appDirectory), "--no-sandbox"],
-    timeout: STEP_TIMEOUT_MS,
-    env: {
-      ...(process.env as Record<string, string>),
-      XDG_CONFIG_HOME: NodePath.join(home, ".config"),
-      XDG_DATA_HOME: NodePath.join(home, ".local/share"),
-      T3CODE_HOME: t3Home,
-      T3CODE_TELEMETRY_ENABLED: "false",
-      T3CODE_DISABLE_AUTO_UPDATE: "true",
-    },
-  });
-  const launched = app;
-  const window = await until(
-    "the app's window",
-    async () => launched.windows().find((page) => page.url().includes("://app/")),
-    STEP_TIMEOUT_MS,
-  );
-  main = window;
+  const { app: launched, window } = await run.launch();
   const thread = window.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
   await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
   await window.evaluate(async () => {
@@ -679,7 +595,7 @@ try {
     await window.locator("[data-preview-mini-player]").waitFor();
     await expectOverSlot(launched, origin, window);
     await sleep(500);
-    await screenshot(launched, "player");
+    await screenshot("player");
     const controls = await until("the player's controls in the page's view", async () => {
       for (const page of launched.windows()) {
         if (page === window) continue;
@@ -812,21 +728,8 @@ try {
     );
   });
 } catch (error) {
-  results.push({
-    name: "the check itself",
-    error: error instanceof Error ? error.message : String(error),
-  });
-  console.error(error);
-  await main?.screenshot({ path: NodePath.join(artifactsDir, "failure.png") }).catch(() => {});
+  await run.fail(error);
 } finally {
-  const failed = results.filter(({ error }) => error !== null);
-  console.log(
-    `${results.length - failed.length} of ${results.length} desktop browser checks passed.`,
-  );
-  if (failed.length > 0) process.exitCode = 1;
-  const appProcess = app?.process();
-  await Promise.race([app?.close().catch(() => {}), sleep(10_000)]);
-  if (appProcess && appProcess.exitCode === null) appProcess.kill("SIGKILL");
+  await run.finish("desktop browser");
   server.close();
-  NodeFS.rmSync(home, { recursive: true, force: true, maxRetries: 5 });
 }

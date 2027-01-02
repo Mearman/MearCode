@@ -53,6 +53,7 @@
         "prepare-server-compile-cache.cjs",
         "smoke-desktop-app.ts",
         "smoke-desktop-browser.ts",
+        "smoke-desktop-windows.ts",
         "verify-windows-desktop-artifact.ts",
       ],
       // The `t3` npm package's files: copied into the package, never imported.

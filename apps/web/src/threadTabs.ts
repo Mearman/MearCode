@@ -8,14 +8,19 @@ import {
   chatPanes,
   chatPanesFit,
   isHomePaneId,
+  mapTabsets,
   maximizeChatPane,
   maximizedPane,
+  NO_THREAD_PAGE,
   type PaneEdge,
+  replaces,
+  resolveWindowFocus,
   showPageInLayout,
   threadArrangement,
   threadTabs,
   WORKSPACE_PANES,
   type WorkspaceLayout,
+  type WorkspaceTab,
   workspaceTabId,
   workspaceTabsets,
   type WorkspaceThread,
@@ -33,6 +38,13 @@ import {
   type TabPlace,
   tabPlace,
 } from "@t3tools/client-runtime/workspace-tabs";
+import {
+  giveTabs,
+  guestTabIds,
+  guestThreads,
+  takeTabs,
+  type WindowPlace,
+} from "@t3tools/client-runtime/workspace-windows";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import {
@@ -47,49 +59,70 @@ import {
   selectThreadTerminalUiState,
   useTerminalUiStateStore,
 } from "./terminalUiStateStore";
-import { isThreadPoppedOut } from "./threadPopoutStore";
+import {
+  findThreadPopout,
+  revealPopout,
+  type ThreadPopout,
+  useThreadPopoutStore,
+  workingThreadPopout,
+} from "./threadPopoutStore";
 import {
   mainWorkspaceWindowId,
-  popoutWorkspaceWindowId,
   readClosedPlaces,
   readShownLayout,
+  readWindowLayout,
   saveArrangement,
   saveClosedPlace,
   saveRoomForTabPanes,
   saveWindowLayout,
+  saveWindowLayouts,
   useWorkspaceLayoutStore,
 } from "./workspaceLayoutStore";
 import {
   isDrawerTerminal,
+  pageInWindow,
   type PaneTabs,
   panelTabId,
   readPaneTabs,
   readShownPage,
+  workspaceSurface,
 } from "./workspaceSurfaces";
 
 // What the user can do with the tabs of a chat, wherever they are. The thread's stores say which tabs
-// are open, and the layout of the window that shows the chat says where each one is.
+// are open, and the layouts of the windows say where each one is: most in the window that shows the
+// chat, and some perhaps in other windows, as guests.
 
-/** The window that draws a thread's tabs. */
+/** The window that has a thread's chat. */
 export const tabWindowOf = (threadRef: ScopedThreadRef): string =>
-  isThreadPoppedOut(threadRef)
-    ? popoutWorkspaceWindowId(scopedThreadKey(threadRef))
-    : mainWorkspaceWindowId();
+  findThreadPopout(threadRef)?.key ?? mainWorkspaceWindowId();
+
+const readLayouts = () => useWorkspaceLayoutStore.getState().layouts;
+const isAnyDrawn = (): boolean => Object.keys(readLayouts()).length > 0;
+
+/** The windows that have tabs of a thread while its chat is not on screen there. */
+const guestWindowsOf = (threadRef: ScopedThreadRef): ReadonlyArray<string> =>
+  Object.entries(readLayouts()).flatMap(([windowId, layout]) =>
+    guestTabIds(layout, threadRef).length > 0 ? [windowId] : [],
+  );
+
+/** The window that has a tab of a thread. */
+export const windowOfSurface = (threadRef: ScopedThreadRef, surface: RightPanelSurface): string => {
+  const id = panelTabId(threadRef, surface);
+  const guest = guestWindowsOf(threadRef).find((windowId) =>
+    guestTabIds(readLayouts()[windowId]!, threadRef).includes(id),
+  );
+  return guest ?? tabWindowOf(threadRef);
+};
 
 /** The layout of the window that shows a thread's chat. Undefined before one has drawn it. */
 function layoutWith(threadRef: ScopedThreadRef): WorkspaceLayout | undefined {
-  const { layouts } = useWorkspaceLayoutStore.getState();
-  const tabId = workspaceTabId(threadRef);
-  const isDrawn = Object.values(layouts).some((layout) =>
-    chatPanes(layout).some(({ tab }) => tab?.id === tabId),
-  );
-  const layout = isDrawn ? layouts[tabWindowOf(threadRef)] : undefined;
+  const layout = readLayouts()[tabWindowOf(threadRef)];
   return layout !== undefined && chatPaneOf(layout, threadRef) !== undefined ? layout : undefined;
 }
 
-/** Whether the window that shows a chat has room for panes of tabs beside it. */
-const hasRoomForPanes = (threadRef: ScopedThreadRef): boolean =>
-  useWorkspaceLayoutStore.getState().withoutTabPanes[tabWindowOf(threadRef)] !== true;
+/** Whether a window has room for panes of tabs beside its chats. */
+const hasRoomForPanes = (windowId: string): boolean =>
+  useWorkspaceLayoutStore.getState().withoutTabPanes[windowId] !== true;
 
 /** The pixels a window's chats and their panes of tabs share, and those the panel and the drawer take. */
 export interface ChatsRoom {
@@ -105,16 +138,19 @@ export const saveChatsRoom = (windowId: string, room: ChatsRoom): void => {
 
 /** Whether every pane is usable in a layout that tabs were moved in. Unmeasured windows have room. */
 function fitsWindow(
+  windowId: string,
   threadRef: ScopedThreadRef,
   last: WorkspaceLayout,
   next: WorkspaceLayout,
 ): boolean {
-  const room = chatsRooms.get(tabWindowOf(threadRef));
+  const room = chatsRooms.get(windowId);
   if (room === undefined) return true;
   // The panel and the drawer close when their last tab leaves.
   const leaves = (paneId: string) =>
     tabIdsIn(last, threadRef, paneId).length > 0 && tabIdsIn(next, threadRef, paneId).length === 0;
-  return chatPanesFit(next, {
+  const isGuest = chatPaneOf(next, threadRef) === undefined;
+  // The panel takes the tabs of the chats beside it, and never a guest's.
+  return chatPanesFit(isGuest ? collapseTabPanes(next) : next, {
     width: room.width + (leaves(WORKSPACE_PANES.panel) ? room.panelWidth : 0),
     height: room.height + (leaves(WORKSPACE_PANES.terminal) ? room.drawerHeight : 0),
   });
@@ -122,8 +158,33 @@ function fitsWindow(
 
 /** The pane of tabs the user is in, by window. A chat is none, so what it opens goes to the panel. */
 const userPanes = new Map<string, { readonly threadKey: string; readonly paneId: string }>();
-const userWindowOf = (threadRef: ScopedThreadRef): string =>
-  isThreadPoppedOut(threadRef) ? scopedThreadKey(threadRef) : "main";
+
+/** The pane of a thread's tabs that the user is in, in the window they used last of those that have any. */
+function userPaneOf(
+  threadRef: ScopedThreadRef,
+): { readonly windowId: string; readonly paneId: string } | undefined {
+  const threadKey = scopedThreadKey(threadRef);
+  const windowIds = [tabWindowOf(threadRef), ...guestWindowsOf(threadRef)];
+  const working = workingWindowId();
+  return windowIds
+    .toSorted((left, right) => Number(right === working) - Number(left === working))
+    .flatMap((windowId) => {
+      const user = userPanes.get(windowId);
+      return user?.threadKey === threadKey ? [{ windowId, paneId: user.paneId }] : [];
+    })[0];
+}
+
+/** The window the user is in. */
+const workingWindowId = (): string => workingThreadPopout()?.key ?? mainWorkspaceWindowId();
+
+/** The pane of tabs the user is in, in a window, and the thread they are of, whose chat need not be there. */
+export function readUserTabPane(
+  windowId: string,
+): { readonly threadRef: ScopedThreadRef; readonly paneId: string } | undefined {
+  const user = userPanes.get(windowId);
+  const threadRef = user && parseScopedThreadKey(user.threadKey);
+  return user && threadRef ? { threadRef, paneId: user.paneId } : undefined;
+}
 
 const readPanel = (threadRef: ScopedThreadRef) =>
   selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
@@ -134,20 +195,20 @@ const readDrawer = (threadRef: ScopedThreadRef) =>
   );
 const terminalsOf = (threadRef: ScopedThreadRef) => drawerTerminalSurfaces(readDrawer(threadRef));
 
-/** A window's layout with what its chats have open now, or undefined where it does not show the chat. */
+/** A window's layout with what its chats and their guests have open now. */
 function readLayout(
-  threadRef: ScopedThreadRef,
-  /** Leaves out which tab the thread's stores used last, for when they only fell back to it. */
-  forgetsLastUsed = false,
+  windowId: string,
+  /** A thread of which it does not count which tab its stores used last, for when they fell back to it. */
+  forgetsLastUsed?: ScopedThreadRef,
 ): WorkspaceLayout | undefined {
-  const layout = layoutWith(threadRef);
+  const { focus, layouts } = useWorkspaceLayoutStore.getState();
+  const layout = layouts[windowId];
   if (layout === undefined) return undefined;
-  const { focus } = useWorkspaceLayoutStore.getState();
-  const chats = chatPanes(layout);
-  const focused = chats.find(({ id }) => id === focus[tabWindowOf(threadRef)]?.paneId) ?? chats[0];
-  const pageOf = (thread: WorkspaceThread) => {
-    const page = readShownPage(thread);
-    return forgetsLastUsed && workspaceTabId(thread) === workspaceTabId(threadRef)
+  const pageOf = (thread: WorkspaceThread, role: "chat" | "guest") => {
+    const page = pageInWindow(readShownPage(thread), windowId, role, layouts, (shown) =>
+      tabWindowOf(threadRefOf(shown)),
+    );
+    return forgetsLastUsed && workspaceTabId(thread) === workspaceTabId(forgetsLastUsed)
       ? {
           ...page,
           panel: { ...page.panel, selected: undefined },
@@ -155,31 +216,43 @@ function readLayout(
         }
       : page;
   };
-  const pages = chats.flatMap(({ id, tab }) =>
-    tab === undefined || id === focused?.id ? [] : [pageOf(tab.data)],
+  const focused = resolveWindowFocus(layout, focus[windowId]);
+  return showPageInLayout(
+    layout,
+    focused === undefined ? NO_THREAD_PAGE : pageOf(focused.thread, "chat"),
+    focused?.paneId,
+    chatPanes(layout).flatMap(({ id, tab }) =>
+      tab === undefined || id === focused?.paneId ? [] : [pageOf(tab.data, "chat")],
+    ),
+    guestThreads(layout).map((thread) => pageOf(thread, "guest")),
   );
-  return focused?.tab === undefined
-    ? undefined
-    : showPageInLayout(layout, pageOf(focused.tab.data), focused.id, pages);
 }
 
 /** Saves a layout, and tells the panel's store which tabs it has elsewhere. */
-function saveLayout(threadRef: ScopedThreadRef, layout: WorkspaceLayout): void {
-  saveWindowLayout(tabWindowOf(threadRef), layout);
+function saveLayout(threadRef: ScopedThreadRef, windowId: string, layout: WorkspaceLayout): void {
+  saveWindowLayout(windowId, layout);
   recordTabPlaces(threadRef);
 }
 
 /** Tells a thread's stores where its tabs are, and remembers that for the next time it opens. */
 export function recordTabPlaces(threadRef: ScopedThreadRef): void {
   const layout = layoutWith(threadRef);
-  if (layout === undefined) return;
+  if (layout === undefined && guestWindowsOf(threadRef).length === 0) return;
   const panel = panesOf(threadRef).find(({ paneId }) => paneId === WORKSPACE_PANES.panel);
   const inPanel = new Set(panel?.surfaces.map(({ id }) => id));
   useRightPanelStore.getState().setSurfacePlaces(threadRef, {
     away: readPanel(threadRef).surfaces.flatMap(({ id }) => (inPanel.has(id) ? [] : [id])),
     guests: terminalsOf(threadRef).flatMap(({ id }) => (inPanel.has(id) ? [id] : [])),
   });
-  saveArrangement(threadRef, threadArrangement(layout, readShownPage(threadRef)));
+  if (layout === undefined) return;
+  const page = pageInWindow(
+    readShownPage(threadRef),
+    tabWindowOf(threadRef),
+    "chat",
+    readLayouts(),
+    () => tabWindowOf(threadRef),
+  );
+  saveArrangement(threadRef, threadArrangement(layout, page));
 }
 
 /**
@@ -188,9 +261,14 @@ export function recordTabPlaces(threadRef: ScopedThreadRef): void {
  */
 export function followRoom(
   windowId: string,
-  threadRef: ScopedThreadRef,
+  /** The chat the user is in, if the window has one. */
+  threadRef: ScopedThreadRef | undefined,
   { hasRoom, opensPanel }: { readonly hasRoom: boolean; readonly opensPanel: boolean },
 ): void {
+  if (threadRef === undefined) {
+    saveRoomForTabPanes(windowId, hasRoom);
+    return;
+  }
   const inPanelOf = () =>
     panesOf(threadRef).find(({ paneId }) => paneId === WORKSPACE_PANES.panel)?.surfaces.length ?? 0;
   const before = inPanelOf();
@@ -222,9 +300,16 @@ export function leavesPanelClosed(
   return !readPanel(threadRef).isOpen || (isFolded && panelEmptiesInto(layout, threadRef));
 }
 
-/** The panes that have tabs of a chat, as they are on screen. */
-export const panesOf = (threadRef: ScopedThreadRef): ReadonlyArray<PaneTabs> =>
-  readPaneTabs(layoutWith(threadRef) && readShownLayout(tabWindowOf(threadRef)), threadRef);
+/** The panes that have tabs of a chat, as they are on screen, in every window. */
+export function panesOf(threadRef: ScopedThreadRef): ReadonlyArray<PaneTabs> {
+  const home = tabWindowOf(threadRef);
+  const guests = guestWindowsOf(threadRef).flatMap((windowId) => {
+    const layout = readShownLayout(windowId);
+    return layout === undefined ? [] : [{ windowId, layout }];
+  });
+  const layout = layoutWith(threadRef) && readShownLayout(home);
+  return readPaneTabs({ windowId: home, layout }, guests, threadRef);
+}
 
 /** The pane that has a tab of a chat. */
 export const paneOfSurface = (
@@ -270,7 +355,7 @@ export function reopenInPlace<Result>(
   }
 }
 
-type Target = TabPlace | { readonly paneId: string };
+type Target = (TabPlace | { readonly paneId: string }) & { readonly windowId: string };
 
 /** Where a tab that opens now goes, or undefined for the panel or the drawer. */
 function targetOf(
@@ -278,21 +363,30 @@ function targetOf(
   surface: RightPanelSurface,
   byUser: boolean,
 ): Target | undefined {
-  const layout = layoutWith(threadRef);
-  if (layout === undefined) return undefined;
-  if (!hasRoomForPanes(threadRef)) return undefined;
+  const layouts = readLayouts();
+  if (!isAnyDrawn()) return undefined;
+  const home = tabWindowOf(threadRef);
   const place =
     reopening || ONE_OF_A_KIND.has(surface.kind)
       ? readClosedPlaces(threadRef)[panelTabId(threadRef, surface)]
       : undefined;
-  if (place !== undefined) return place;
-  const user = userPanes.get(userWindowOf(threadRef));
-  return byUser &&
-    user !== undefined &&
-    user.threadKey === scopedThreadKey(threadRef) &&
+  if (place !== undefined) {
+    const windowId =
+      place.windowId !== undefined && layouts[place.windowId] !== undefined ? place.windowId : home;
+    const isGuests = windowId !== home;
+    if (isGuests || (layoutWith(threadRef) !== undefined && hasRoomForPanes(home))) {
+      return { ...place, windowId };
+    }
+    return undefined;
+  }
+  const user = byUser ? userPaneOf(threadRef) : undefined;
+  const layout = user && layouts[user.windowId];
+  return user !== undefined &&
+    layout !== undefined &&
+    hasRoomForPanes(user.windowId) &&
     user.paneId !== WORKSPACE_PANES.panel &&
     paneTakesTabsOf(layout, user.paneId, threadRef)
-    ? { paneId: user.paneId }
+    ? user
     : undefined;
 }
 
@@ -325,43 +419,137 @@ function followTabs(
     readonly isFound?: boolean;
   },
 ): void {
-  const last = layoutWith(threadRef);
-  if (last === undefined) return;
   const added = after.filter(({ id }) => !before.some((surface) => surface.id === id));
   const removed = before.filter(({ id }) => !after.some((surface) => surface.id === id));
-  if (added.length + removed.length === 0 && asked === undefined) return;
+  if ((added.length + removed.length === 0 && asked === undefined) || !isAnyDrawn()) return;
+  const home = tabWindowOf(threadRef);
+  const guestWindows = guestWindowsOf(threadRef);
+  const lastHome = layoutWith(threadRef);
+  if (lastHome === undefined && guestWindows.length === 0) return;
   const idOf = (surface: RightPanelSurface) => panelTabId(threadRef, surface);
+  const windowOf = (tabId: string) =>
+    guestWindows.find((windowId) =>
+      guestTabIds(readLayouts()[windowId]!, threadRef).includes(tabId),
+    );
+  swapGuestTabs(threadRef, added, removed);
   const closed = removed.find(({ id }) => id === lastUsed);
-  const closedIn = closed && paneOfTab(last, idOf(closed));
+  const closedIn = closed && panePlaceOf(threadRef, idOf(closed));
   // The stores fall back to any other tab. The one the user sees now is beside the closed one.
   const fellBack = closed !== undefined && asked === undefined;
-  let layout = readLayout(threadRef, fellBack || isFound);
-  if (layout === undefined) return;
   for (const surface of removed) {
     const id = idOf(surface);
-    const place = tabPlace(last, id);
-    saveClosedPlace(threadRef, id, place?.paneId === homeId ? undefined : place);
+    const windowId = windowOf(id);
+    const last = windowId === undefined ? lastHome : readLayouts()[windowId];
+    const place = last && tabPlace(last, id);
+    saveClosedPlace(
+      threadRef,
+      id,
+      place === undefined || (windowId === undefined && place.paneId === homeId)
+        ? undefined
+        : { ...place, windowId },
+    );
   }
-  for (const surface of added) {
-    const id = idOf(surface);
+  const targets = added.flatMap((surface) => {
     const target = targetOf(threadRef, surface, byUser);
-    if (target === undefined) continue;
-    layout =
-      ("index" in target
-        ? placeTabAt(layout, id, target)
-        : placeTabs(layout, [id], target.paneId)) ?? layout;
-    saveClosedPlace(threadRef, id, undefined);
-  }
+    return target === undefined || windowOf(idOf(surface)) !== undefined
+      ? []
+      : [{ id: idOf(surface), surface, target }];
+  });
   const askedFor = asked === undefined ? undefined : after.find(({ id }) => id === asked);
-  if (askedFor !== undefined) layout = selectTab(layout, idOf(askedFor)) ?? layout;
-  saveLayout(threadRef, layout);
-  settleHomes(threadRef, last, layout);
+  // Guests first, so that the chat's window does not take their tabs for its own.
+  for (const windowId of new Set([
+    ...guestWindows,
+    ...targets.map(({ target }) => target.windowId),
+  ])) {
+    if (windowId === home) continue;
+    let layout = readLayout(windowId, fellBack || isFound ? threadRef : undefined);
+    if (layout === undefined) continue;
+    for (const { id, surface, target } of targets) {
+      if (target.windowId !== windowId) continue;
+      const given = giveTabs(layout, [workspaceTab(threadRef, surface)], placeIn(target));
+      if (given === undefined) continue;
+      layout = given;
+      saveClosedPlace(threadRef, id, undefined);
+    }
+    if (askedFor !== undefined) layout = selectTab(layout, idOf(askedFor)) ?? layout;
+    saveWindowLayout(windowId, layout);
+  }
+  if (lastHome !== undefined) {
+    let layout = readLayout(home, fellBack || isFound ? threadRef : undefined) ?? lastHome;
+    for (const { id, target } of targets) {
+      if (target.windowId !== home) continue;
+      layout =
+        ("index" in target
+          ? placeTabAt(layout, id, target)
+          : placeTabs(layout, [id], target.paneId)) ?? layout;
+      saveClosedPlace(threadRef, id, undefined);
+    }
+    if (askedFor !== undefined) layout = selectTab(layout, idOf(askedFor)) ?? layout;
+    saveWindowLayout(home, layout);
+    settleHomes(threadRef, lastHome, layout);
+  }
+  recordTabPlaces(threadRef);
   if (!fellBack) return;
   const panes = panesOf(threadRef);
   const next =
-    panes.find(({ paneId }) => paneId === closedIn)?.selected ??
-    panes.find(({ paneId }) => paneId === WORKSPACE_PANES.panel)?.selected;
+    panes.find(
+      ({ paneId, windowId }) => paneId === closedIn?.paneId && windowId === closedIn.windowId,
+    )?.selected ?? panes.find(({ paneId }) => paneId === WORKSPACE_PANES.panel)?.selected;
   if (next) makeActive(threadRef, next);
+}
+
+const panePlaceOf = (
+  threadRef: ScopedThreadRef,
+  tabId: string,
+): { readonly windowId: string; readonly paneId: string } | undefined =>
+  Object.entries(readLayouts()).flatMap(([windowId, layout]) => {
+    const paneId = paneOfTab(layout, tabId);
+    const isItsWindow =
+      windowId === tabWindowOf(threadRef) || guestTabIds(layout, threadRef).includes(tabId);
+    return paneId === undefined || !isItsWindow ? [] : [{ windowId, paneId }];
+  })[0];
+
+const placeIn = (target: Target): WindowPlace => ({
+  paneId: target.paneId,
+  ...("index" in target ? { index: target.index } : {}),
+});
+
+const workspaceTab = (threadRef: ScopedThreadRef, surface: RightPanelSurface): WorkspaceTab => ({
+  id: panelTabId(threadRef, surface),
+  data: {
+    environmentId: threadRef.environmentId,
+    threadId: threadRef.threadId,
+    surface: workspaceSurface(surface),
+  },
+});
+
+/**
+ * Puts a tab that took the place of another where that one was, in a window without the chat: the next
+ * previewed file, or the page that a new browser tab opened. The chat's own window does this by itself.
+ */
+function swapGuestTabs(
+  threadRef: ScopedThreadRef,
+  added: ReadonlyArray<RightPanelSurface>,
+  removed: ReadonlyArray<RightPanelSurface>,
+): void {
+  for (const surface of removed) {
+    const last = workspaceTab(threadRef, surface);
+    const nexts = added.map((next) => workspaceTab(threadRef, next));
+    const [next, ...others] = nexts.filter((candidate) => replaces(candidate, last));
+    if (next === undefined || others.length > 0) continue;
+    for (const windowId of guestWindowsOf(threadRef)) {
+      const layout = readLayouts()[windowId]!;
+      if (!guestTabIds(layout, threadRef).includes(last.id)) continue;
+      saveWindowLayout(windowId, {
+        ...layout,
+        root: mapTabsets(layout.root, (tabset) => ({
+          ...tabset,
+          tabs: tabset.tabs.map((tab) => (tab.id === last.id ? next : tab)),
+          selectedId: tabset.selectedId === last.id ? next.id : tabset.selectedId,
+        })),
+      });
+    }
+  }
 }
 
 /** Opens the panel or the drawer when tabs come to it, and closes it when its last one leaves. */
@@ -476,14 +664,20 @@ function makeActive(threadRef: ScopedThreadRef, surface: RightPanelSurface): voi
   } else useRightPanelStore.getState().enterSurface(threadRef, surface.id);
 }
 
-/** Says that the user went to a pane of tabs, or with undefined to the chat. */
-export function enterPane(threadRef: ScopedThreadRef, paneId: string | undefined): void {
+/** Says that the user went to a pane of tabs in a window, or with undefined to the chat. */
+export function enterPane(
+  threadRef: ScopedThreadRef,
+  paneId: string | undefined,
+  windowId = tabWindowOf(threadRef),
+): void {
   if (paneId === undefined) {
-    userPanes.delete(userWindowOf(threadRef));
+    userPanes.delete(windowId);
     return;
   }
-  userPanes.set(userWindowOf(threadRef), { threadKey: scopedThreadKey(threadRef), paneId });
-  const selected = panesOf(threadRef).find((pane) => pane.paneId === paneId)?.selected;
+  userPanes.set(windowId, { threadKey: scopedThreadKey(threadRef), paneId });
+  const selected = panesOf(threadRef).find(
+    (pane) => pane.paneId === paneId && pane.windowId === windowId,
+  )?.selected;
   if (!selected) return;
   const active = activeSurfaceOnScreen(readPanel(threadRef));
   const isActive = isDrawerTerminal(threadRef, selected)
@@ -494,24 +688,36 @@ export function enterPane(threadRef: ScopedThreadRef, paneId: string | undefined
 }
 
 /** Whether a pane is the one that the shortcut for a new tab opens one in. */
-export function takesNewTabs(threadRef: ScopedThreadRef, paneId: string): boolean {
-  const user = userPanes.get(userWindowOf(threadRef));
-  const userPaneId = user?.threadKey === scopedThreadKey(threadRef) ? user.paneId : undefined;
-  return paneId === (userPaneId ?? WORKSPACE_PANES.panel);
+export function takesNewTabs(
+  threadRef: ScopedThreadRef,
+  paneId: string,
+  windowId: string,
+): boolean {
+  const user = userPaneOf(threadRef) ?? {
+    windowId: tabWindowOf(threadRef),
+    paneId: WORKSPACE_PANES.panel,
+  };
+  return paneId === user.paneId && windowId === user.windowId;
 }
 
 /** The tab the user is in, or undefined while they are in a chat or elsewhere. */
 export function readUserTab(
   threadRef: ScopedThreadRef,
-): { readonly paneId: string; readonly surface: RightPanelSurface } | undefined {
-  const user = userPanes.get(userWindowOf(threadRef));
-  if (user?.threadKey !== scopedThreadKey(threadRef)) return undefined;
+):
+  | { readonly windowId: string; readonly paneId: string; readonly surface: RightPanelSurface }
+  | undefined {
+  const user = userPaneOf(threadRef);
+  if (user === undefined) return undefined;
   const isClosed =
     user.paneId === WORKSPACE_PANES.panel
       ? !readPanel(threadRef).isOpen
       : user.paneId === WORKSPACE_PANES.terminal && !readDrawer(threadRef).terminalOpen;
-  const pane = panesOf(threadRef).find(({ paneId }) => paneId === user.paneId && !isClosed);
-  return pane?.selected ? { paneId: pane.paneId, surface: pane.selected } : undefined;
+  const pane = panesOf(threadRef).find(
+    ({ paneId, windowId }) => paneId === user.paneId && windowId === user.windowId && !isClosed,
+  );
+  return pane?.selected
+    ? { windowId: pane.windowId, paneId: pane.paneId, surface: pane.selected }
+    : undefined;
 }
 
 /** The tab the user was in last, if it is on screen. */
@@ -527,18 +733,21 @@ export const readLastTab = (threadRef: ScopedThreadRef): RightPanelSurface | und
 const stripSelections = new Map<string, () => boolean>();
 export function registerStripSelection(
   threadRef: ScopedThreadRef,
-  paneId: string,
+  { windowId, paneId }: Pick<PaneTabs, "windowId" | "paneId">,
   close: () => boolean,
 ): () => void {
-  const key = `${scopedThreadKey(threadRef)} ${paneId}`;
+  const key = `${scopedThreadKey(threadRef)} ${windowId} ${paneId}`;
   stripSelections.set(key, close);
   return () => {
     if (stripSelections.get(key) === close) stripSelections.delete(key);
   };
 }
 
-export const closeStripSelection = (threadRef: ScopedThreadRef, paneId: string): boolean =>
-  stripSelections.get(`${scopedThreadKey(threadRef)} ${paneId}`)?.() === true;
+export const closeStripSelection = (
+  threadRef: ScopedThreadRef,
+  { windowId, paneId }: Pick<PaneTabs, "windowId" | "paneId">,
+): boolean =>
+  stripSelections.get(`${scopedThreadKey(threadRef)} ${windowId} ${paneId}`)?.() === true;
 
 /** Shows a tab in its pane, which opens if it is the panel or the drawer. */
 export function showTab(threadRef: ScopedThreadRef, surface: RightPanelSurface): void {
@@ -551,48 +760,101 @@ export function showTab(threadRef: ScopedThreadRef, surface: RightPanelSurface):
     useTerminalUiStateStore.getState().setDrawerOpen(threadRef, true);
   }
   // Asking again for the tab that was used last changes no store, and another one may be in front.
-  const layout = readLayout(threadRef);
+  const windowId = windowOfSurface(threadRef, surface);
+  const layout = readLayout(windowId);
   const next = layout && selectTab(layout, panelTabId(threadRef, surface));
-  if (next !== undefined) saveLayout(threadRef, next);
+  if (next !== undefined) saveLayout(threadRef, windowId, next);
+  const popout = openPopoutOf(windowId);
+  if (popout !== undefined && workingWindowId() !== windowId) void revealPopout(popout);
 }
+
+const openPopoutOf = (windowId: string): ThreadPopout | undefined =>
+  useThreadPopoutStore.getState().popouts.find(({ key }) => key === windowId);
 
 /** Shows the chat again in a pane where one of its tabs is in front of it. */
 export function showChatInPane(threadRef: ScopedThreadRef): void {
-  const layout = readLayout(threadRef);
+  const windowId = tabWindowOf(threadRef);
+  const layout = readLayout(windowId);
   const next = layout && selectTab(layout, workspaceTabId(threadRef));
-  if (next !== undefined) saveLayout(threadRef, next);
+  if (next !== undefined) saveLayout(threadRef, windowId, next);
   enterPane(threadRef, undefined);
 }
 
-/** Where tabs can be moved to. */
+/** Where tabs can be moved to. Without a `windowId` it is a place of the window they are in. */
 export type TabMove =
-  | { readonly to: "pane"; readonly paneId: string; readonly index?: number }
-  | { readonly to: "edge"; readonly paneId: string; readonly edge: PaneEdge }
+  | {
+      readonly to: "pane";
+      readonly paneId: string;
+      readonly index?: number;
+      readonly windowId?: string;
+    }
+  | {
+      readonly to: "edge";
+      readonly paneId: string;
+      readonly edge: PaneEdge;
+      readonly windowId?: string;
+    }
   | { readonly to: "step"; readonly edge: PaneEdge }
-  | { readonly to: "place"; readonly step: 1 | -1 };
+  | { readonly to: "place"; readonly step: 1 | -1 }
+  /** To where the window has room for them, or to their own places where it has their chat. */
+  | { readonly to: "window"; readonly windowId: string };
 
-function movedLayout(
-  layout: WorkspaceLayout,
+/** The layouts that a move leaves, by window: one, or the one the tabs leave and the one they go to. */
+type MovedLayouts = Readonly<Record<string, WorkspaceLayout>>;
+
+const targetWindowOf = (move: TabMove): string | undefined =>
+  "windowId" in move ? move.windowId : undefined;
+
+function movedLayouts(
   threadRef: ScopedThreadRef,
   surfaces: ReadonlyArray<RightPanelSurface>,
   move: TabMove,
-): WorkspaceLayout | undefined {
+): MovedLayouts | undefined {
   const [first] = surfaces;
-  const moved = applyMove(layout, threadRef, surfaces, move);
-  if (moved === undefined || first === undefined) return moved;
-  const paneId = paneOfTab(moved, panelTabId(threadRef, first));
-  if (paneId !== undefined && isHomePaneId(paneId)) return moved;
-  // Without room for a pane more, every pane of tabs would go to the panel.
-  return hasRoomForPanes(threadRef) && fitsWindow(threadRef, layout, moved) ? moved : undefined;
+  if (first === undefined) return undefined;
+  const ids = surfaces.map((surface) => panelTabId(threadRef, surface));
+  const source = windowOfSurface(threadRef, first);
+  const target = targetWindowOf(move) ?? source;
+  const from = readLayout(source);
+  const into = target === source ? from : (readLayout(target) ?? readWindowLayout(target));
+  if (into === undefined) return undefined;
+  const isGuest = chatPaneOf(into, threadRef) === undefined;
+  const fits = (moved: WorkspaceLayout): boolean => {
+    const paneId = paneOfTab(moved, ids[0]!);
+    if (paneId === undefined || isHomePaneId(paneId)) return true;
+    // Without room for a pane more, every pane of a chat's tabs would go to the panel.
+    return (isGuest || hasRoomForPanes(target)) && fitsWindow(target, threadRef, into, moved);
+  };
+  if (target === source) {
+    const moved = applyMove(into, ids, move);
+    return moved !== undefined && fits(moved) ? { [target]: moved } : undefined;
+  }
+  // Of a chat that is not on screen anywhere, the stores alone say that it has these tabs.
+  const taken = from && takeTabs(from, ids);
+  const tabs = taken?.tabs ?? surfaces.map((surface) => workspaceTab(threadRef, surface));
+  const given = giveTabs(into, tabs, placeOf(move));
+  if (given === undefined) return undefined;
+  const hasRoom = fits(given);
+  if (!hasRoom && !isGuest) return undefined;
+  return {
+    ...(taken ? { [source]: taken.layout } : {}),
+    // No window is too small for a guest. It has all of one that cannot show it beside the others.
+    [target]: hasRoom ? given : maximizeChatPane(given, paneOfTab(given, ids[0]!)),
+  };
 }
+
+const placeOf = (move: TabMove): WindowPlace | undefined =>
+  move.to === "pane"
+    ? { paneId: move.paneId, index: move.index }
+    : move.to === "edge"
+      ? { paneId: move.paneId, edge: move.edge }
+      : undefined;
 
 function applyMove(
   layout: WorkspaceLayout,
-  threadRef: ScopedThreadRef,
-  surfaces: ReadonlyArray<RightPanelSurface>,
+  ids: ReadonlyArray<string>,
   move: TabMove,
 ): WorkspaceLayout | undefined {
-  const ids = surfaces.map((surface) => panelTabId(threadRef, surface));
   switch (move.to) {
     case "pane":
       return placeTabs(layout, ids, move.paneId, move.index);
@@ -602,18 +864,17 @@ function applyMove(
       return stepTabs(layout, ids, move.edge);
     case "place":
       return ids.length === 1 ? stepTabInPane(layout, ids[0]!, move.step) : undefined;
+    case "window":
+      return undefined;
   }
 }
 
 /** Whether a move would change anything, for menus that offer it. */
-export function canMoveTabs(
+export const canMoveTabs = (
   threadRef: ScopedThreadRef,
   surfaces: ReadonlyArray<RightPanelSurface>,
   move: TabMove,
-): boolean {
-  const layout = readLayout(threadRef);
-  return layout !== undefined && movedLayout(layout, threadRef, surfaces, move) !== undefined;
-}
+): boolean => movedLayouts(threadRef, surfaces, move) !== undefined;
 
 /** Moves tabs of one chat. The panel or the drawer opens for tabs that come to it. */
 export function moveTabs(
@@ -621,36 +882,63 @@ export function moveTabs(
   surfaces: ReadonlyArray<RightPanelSurface>,
   move: TabMove,
 ): boolean {
-  const layout = readLayout(threadRef);
-  const moved = layout && movedLayout(layout, threadRef, surfaces, move);
+  const moved = movedLayouts(threadRef, surfaces, move);
   const [first] = surfaces;
   if (moved === undefined || first === undefined) return false;
   const ids = surfaces.map((surface) => panelTabId(threadRef, surface));
-  const paneId = paneOfTab(moved, ids[0]!);
-  // A maximized pane would cover where the tab went.
-  const maximized = maximizedPane(moved);
-  const next =
-    maximized !== undefined && maximized !== paneId ? maximizeChatPane(moved, undefined) : moved;
+  const source = windowOfSurface(threadRef, first);
+  const target = targetWindowOf(move) ?? source;
+  const home = tabWindowOf(threadRef);
+  const lastHome = readLayout(home);
+  const paneId = paneOfTab(moved[target]!, ids[0]!);
   const panel = useRightPanelStore.getState();
-  if (paneId !== WORKSPACE_PANES.panel && readPanel(threadRef).maximized === true) {
+  if (
+    (paneId !== WORKSPACE_PANES.panel || target !== source) &&
+    readPanel(threadRef).maximized === true
+  ) {
     panel.setMaximized(threadRef, false);
   }
-  saveLayout(threadRef, next);
-  settleHomes(threadRef, layout, next, ids);
-  saveLayout(threadRef, readLayout(threadRef) ?? next);
+  saveWindowLayouts(
+    Object.fromEntries(
+      Object.entries(moved).map(([windowId, layout]) => {
+        // A maximized pane would cover where the tab went.
+        const maximized = windowId === target ? maximizedPane(layout) : undefined;
+        const isCovered = maximized !== undefined && maximized !== paneId;
+        return [windowId, { layout: isCovered ? maximizeChatPane(layout, undefined) : layout }];
+      }),
+    ),
+  );
+  recordTabPlaces(threadRef);
+  const nextHome = layoutWith(threadRef);
+  if (nextHome !== undefined) {
+    settleHomes(threadRef, lastHome, nextHome, target === home ? ids : []);
+    saveLayout(threadRef, home, readLayout(home) ?? nextHome);
+  }
   for (const surface of surfaces) {
     // Moving a previewed file keeps it, as moving it among the panel's tabs does.
     if (surface.kind === "file" && surface.tabMode === "preview") {
       panel.keepFile(threadRef, surface.relativePath);
     }
   }
-  if (paneId !== undefined) enterPane(threadRef, paneId);
+  if (source !== target && userPanes.get(source)?.threadKey === scopedThreadKey(threadRef)) {
+    userPanes.delete(source);
+  }
+  if (paneId !== undefined) enterPane(threadRef, paneId, target);
   return true;
 }
 
-/** Puts every tab of a chat back in the panel, and its terminals in the drawer. */
+/** Puts every tab of a chat back in the panel, and its terminals in the drawer, from every window. */
 export function resetTabs(threadRef: ScopedThreadRef): boolean {
-  const layout = readLayout(threadRef);
+  const home = tabWindowOf(threadRef);
+  if (layoutWith(threadRef) === undefined) return false;
+  const last = readLayout(home);
+  const away = guestWindowsOf(threadRef).flatMap((windowId) => {
+    const layout = readLayouts()[windowId]!;
+    const taken = takeTabs(layout, guestTabIds(layout, threadRef));
+    return taken === undefined ? [] : [[windowId, { layout: taken.layout }] as const];
+  });
+  saveWindowLayouts(Object.fromEntries(away));
+  const layout = readLayout(home);
   if (layout === undefined) return false;
   const idsOf = (surfaces: ReadonlyArray<RightPanelSurface>) =>
     surfaces.map((surface) => panelTabId(threadRef, surface));
@@ -663,24 +951,49 @@ export function resetTabs(threadRef: ScopedThreadRef): boolean {
     (arranged, [paneId, ids]) => placeTabs(arranged, ids, paneId) ?? arranged,
     layout,
   );
-  if (next === layout) return false;
-  saveLayout(threadRef, maximizeChatPane(next, undefined));
-  settleHomes(threadRef, layout, next);
+  if (next === last) return false;
+  saveLayout(threadRef, home, maximizeChatPane(next, undefined));
+  settleHomes(threadRef, last, next);
   return true;
+}
+
+/** Takes the tabs of a thread out of the windows that do not show its chat. */
+export function dropGuestTabs(threadRef: ScopedThreadRef): void {
+  for (const windowId of guestWindowsOf(threadRef)) {
+    const layout = readLayouts()[windowId]!;
+    const taken = takeTabs(layout, guestTabIds(layout, threadRef));
+    if (taken !== undefined) saveWindowLayout(windowId, taken.layout);
+  }
 }
 
 /** Whether any of a chat's tabs is not where it opens by itself. */
 export function readHasMovedTabs(threadRef: ScopedThreadRef): boolean {
-  const layout = readLayout(threadRef);
+  if (layoutWith(threadRef) === undefined) return false;
+  if (guestWindowsOf(threadRef).length > 0) return true;
+  const layout = readLayout(tabWindowOf(threadRef));
   return layout !== undefined && threadArrangement(layout, readShownPage(threadRef)) !== undefined;
 }
 
+/** Shows a pane of tabs where the window shows one pane at a time. */
+export function showTabPaneAlone(
+  threadRef: ScopedThreadRef,
+  { windowId, paneId }: Pick<PaneTabs, "windowId" | "paneId">,
+): void {
+  const layout = readLayout(windowId);
+  if (layout === undefined) return;
+  saveLayout(threadRef, windowId, maximizeChatPane(layout, paneId));
+  enterPane(threadRef, paneId, windowId);
+}
+
 /** Gives a pane of tabs all the room of the chats, or gives every pane its room back. */
-export function toggleTabPaneMaximized(threadRef: ScopedThreadRef, paneId: string): boolean {
-  const layout = readLayout(threadRef);
+export function toggleTabPaneMaximized(
+  threadRef: ScopedThreadRef,
+  { windowId, paneId }: Pick<PaneTabs, "windowId" | "paneId">,
+): boolean {
+  const layout = readLayout(windowId);
   if (layout === undefined || isHomePaneId(paneId)) return false;
   const isMaximized = maximizedPane(layout) !== undefined;
-  saveLayout(threadRef, maximizeChatPane(layout, isMaximized ? undefined : paneId));
+  saveLayout(threadRef, windowId, maximizeChatPane(layout, isMaximized ? undefined : paneId));
   return true;
 }
 

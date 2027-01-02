@@ -32,7 +32,15 @@ import {
 } from "../chatPanes";
 import { openCommandPalette } from "../commandPaletteBus";
 import { type CommandPaletteActionItem, ITEM_ICON_CLASS } from "./CommandPalette.logic";
-import { canRunTabMoveCommand, isTabMoveCommand, runTabMoveCommand } from "./workspace/tabMoves";
+import {
+  canRunTabMoveCommand,
+  isTabMoveCommand,
+  runTabMoveCommand,
+  canRunWindowMove,
+  runWindowMove,
+} from "./workspace/tabMoves";
+import { readUserPane } from "~/extraWindows";
+import { mainWorkspaceWindowId } from "~/workspaceLayoutStore";
 
 /** What the palette does with the window's chats. Read as it renders, which it does anew each time it opens. */
 export function chatPaneItems(
@@ -80,7 +88,13 @@ export function chatPaneItems(
         },
       ]
     : [];
-  const panes = [...splits, ...chatTabItems(gt), ...tabItems(gt), ...maximize];
+  const panes = [
+    ...splits,
+    ...chatTabItems(gt),
+    ...tabItems(gt),
+    ...maximize,
+    ...windowItems(gt, searchTerms),
+  ];
   if (!readIsSplit()) return panes;
   const moves = {
     left: { title: gt`Move pane left`, command: "pane.moveLeft" },
@@ -118,6 +132,30 @@ export function chatPaneItems(
       run: async () => void moveChat(edge),
     })),
   ];
+}
+
+/** The moves of the whole pane the user is in to other windows. */
+function windowItems(
+  gt: ReturnType<typeof useGT>,
+  searchTerms: ReadonlyArray<string>,
+): ReadonlyArray<CommandPaletteActionItem> {
+  const pane = readUserPane(mainWorkspaceWindowId());
+  if (pane === undefined) return [];
+  const titles = {
+    "new-window": { title: gt`Move pane to a new window`, command: "pane.moveToNewWindow" },
+    "next-window": { title: gt`Move pane to the next window`, command: "pane.moveToNextWindow" },
+  } as const;
+  return (["new-window", "next-window"] as const)
+    .filter((action) => canRunWindowMove(pane, action))
+    .map((action) => ({
+      kind: "action",
+      value: `action:pane-${action}`,
+      title: titles[action].title,
+      searchTerms: [...searchTerms, "move", "window"],
+      icon: <PanelsTopLeftIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: titles[action].command,
+      run: async () => void runWindowMove(pane, action),
+    }));
 }
 
 /** What the palette does with the chats of the pane the user is in, as tabs. */
@@ -199,6 +237,8 @@ function tabItems(gt: ReturnType<typeof useGT>): ReadonlyArray<CommandPaletteAct
     "tab.moveToDrawer": gt`Move tab to the terminal drawer`,
     "tab.moveToChat": gt`Move tab next to the chat's own tab`,
     "tab.resetPlaces": gt`Put all tabs back`,
+    "tab.moveToNewWindow": gt`Move tab to a new window`,
+    "tab.moveToNextWindow": gt`Move tab to the next window`,
   };
   return Object.keys(titles)
     .filter(isTabMoveCommand)
@@ -207,7 +247,7 @@ function tabItems(gt: ReturnType<typeof useGT>): ReadonlyArray<CommandPaletteAct
       kind: "action",
       value: `action:${command}`,
       title: titles[command],
-      searchTerms: ["tab", "move", "pane", "split", "panel", "terminal", "drawer"],
+      searchTerms: ["tab", "move", "pane", "split", "panel", "terminal", "drawer", "window"],
       icon: <PanelsTopLeftIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: command,
       run: async () => void runTabMoveCommand(threadRef, command),

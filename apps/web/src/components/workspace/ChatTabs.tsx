@@ -9,7 +9,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react";
 import { MessageSquareIcon, XIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import { use, useEffect, useRef } from "react";
+import { useEffect } from "react";
 
 import {
   closeChatTabOf,
@@ -28,12 +28,9 @@ import { showChatInPane } from "~/threadTabs";
 import { useUiStateStore } from "~/uiStateStore";
 
 import { resolveThreadLastVisitedAt, resolveThreadStatusPill } from "../Sidebar.logic";
-import { dropChatTab, endTabDrag, moveChatTabDrag } from "./tabDrag";
 import { chatTabMoveMenu, runChatTabMove, type TabMoveAction } from "./tabMoves";
-import { ShownLayoutContext } from "./workspaceWindowContext";
-
-/** How far a press moves before it drags the tab instead of clicking it. */
-const DRAG_THRESHOLD = 4;
+import { useTabDragSource } from "./useTabDragSource";
+import { useDrawnWindow } from "./workspaceWindowContext";
 
 /**
  * The chats of a chat pane as tabs. The one the pane shows is pressed while the chat itself is in front; the others wait, unmounted, and show when chosen.
@@ -46,7 +43,7 @@ export function ChatTabs({
   /** The pane shows the chat, not one of its other tabs. */
   readonly showsChat: boolean;
 }) {
-  const layout = use(ShownLayoutContext);
+  const layout = useDrawnWindow()?.layout;
   const panes = layout === undefined ? [] : chatPanes(layout);
   const pane = panes.find(({ id }) => id === paneId);
   if (pane === undefined) return null;
@@ -109,7 +106,11 @@ function ChatTab({
     if (removed && shell === null)
       closeChatTabOf(scopeThreadRef(tab.data.environmentId, tab.data.threadId));
   }, [removed, shell, tab.data.environmentId, tab.data.threadId]);
-  const press = useRef<{ readonly x: number; readonly y: number; dragging: boolean } | null>(null);
+  const dragSource = useTabDragSource(() => ({
+    moved: { kind: "chat", threadRef },
+    title,
+    count: 1,
+  }));
 
   const show = () => (shown ? showChatInPane(threadRef) : showChatTab(threadRef));
   const openMenu = async (event: React.MouseEvent) => {
@@ -182,34 +183,7 @@ function ChatTab({
         if (canClose) closeChatTabOf(threadRef);
       }}
       onContextMenu={(event) => void openMenu(event)}
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        press.current = { x: event.clientX, y: event.clientY, dragging: false };
-        event.currentTarget.setPointerCapture(event.pointerId);
-      }}
-      onPointerMove={(event) => {
-        const start = press.current;
-        if (start === null) return;
-        const moved = Math.hypot(event.clientX - start.x, event.clientY - start.y);
-        if (!start.dragging && moved < DRAG_THRESHOLD) return;
-        start.dragging = true;
-        const point = { x: event.clientX, y: event.clientY };
-        moveChatTabDrag(event.currentTarget.ownerDocument, point, title, threadRef);
-      }}
-      onPointerUp={(event) => {
-        const start = press.current;
-        press.current = null;
-        if (start?.dragging !== true) return;
-        event.preventDefault();
-        const point = { x: event.clientX, y: event.clientY };
-        dropChatTab(event.currentTarget.ownerDocument, point, threadRef);
-        // The click that follows a drag is not a press of the tab.
-        event.currentTarget.addEventListener("click", stopClick, { capture: true, once: true });
-      }}
-      onPointerCancel={() => {
-        press.current = null;
-        endTabDrag();
-      }}
+      {...dragSource}
     >
       {status === null ? (
         <MessageSquareIcon className="size-3 shrink-0" />
@@ -250,11 +224,6 @@ function ChatTab({
     </div>
   );
 }
-
-const stopClick = (event: Event) => {
-  event.stopPropagation();
-  event.preventDefault();
-};
 
 /** Closes every other chat of a thread's pane. */
 function closeOtherChatTabs(threadRef: ScopedThreadRef): void {

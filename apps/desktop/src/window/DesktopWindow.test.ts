@@ -1141,7 +1141,7 @@ describe("DesktopWindow", () => {
           frameName: "t3-thread-popout:1",
         } as Electron.HandlerDetails;
         assert.deepEqual(openHandler(popout), { action: "deny" });
-        yield* desktopWindow.allowThreadPopout("t3-thread-popout:1");
+        yield* desktopWindow.allowThreadPopout("t3-thread-popout:1", {});
         assert.deepEqual(openHandler({ ...popout, frameName: "other" }), { action: "deny" });
         const admitted = openHandler(popout);
         assert.strictEqual(admitted.action, "allow");
@@ -1149,9 +1149,13 @@ describe("DesktopWindow", () => {
         const options =
           admitted.action === "allow" ? admitted.overrideBrowserWindowOptions : undefined;
         assert.deepEqual(
-          [options?.width, options?.height, options?.titleBarStyle],
-          [1024, 800, "hiddenInset"],
+          [options?.width, options?.height, options?.titleBarStyle, options?.acceptFirstMouse],
+          [1024, 800, "hiddenInset", true],
         );
+        const opened = makeFakeBrowserWindow();
+        fakeWindow.webContentsListeners.get("did-create-window")?.(opened.window, {
+          frameName: popout.frameName,
+        });
         assert.deepEqual(openHandler(popout), { action: "deny" });
 
         const answerPermission = vi.mocked(
@@ -1395,6 +1399,57 @@ describe("DesktopWindow", () => {
         assert.deepEqual(position(open(4)), { x: 0, y: 81 });
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
+  );
+
+  it("moves a window back from a display that is gone or smaller", () => {
+    const left = { x: 0, y: 25, width: 1000, height: 775 };
+    const right = { x: 1000, y: 0, width: 800, height: 600 };
+    const place = (x: number, y: number, width = 400, height = 300) =>
+      DesktopWindow.boundsOnDisplay({ x, y, width, height }, [left, right]);
+    assert.deepEqual(place(1200, 100), { x: 1200, y: 100, width: 400, height: 300 });
+    assert.deepEqual(place(5000, 900), { x: 1400, y: 300, width: 400, height: 300 });
+    assert.deepEqual(place(-3000, -500), { x: 0, y: 25, width: 400, height: 300 });
+    assert.deepEqual(place(1100, 0, 2000, 2000), { x: 1000, y: 0, width: 800, height: 600 });
+  });
+
+  it.effect(
+    "leaves an extra window open for its page to take the tabs out, but not while quitting",
+    () =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount: yield* Ref.make(0),
+          mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        });
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          const state = yield* DesktopState.DesktopState;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+          const popout = makeFakeBrowserWindow();
+          const destroy = vi.fn();
+          Object.assign(popout.window, { destroy });
+          fakeWindow.webContentsListeners.get("did-create-window")?.(popout.window, {
+            frameName: "t3-thread-popout:1",
+          });
+          const close = () => {
+            const event = { preventDefault: vi.fn() };
+            popout.windowListeners.get("close")?.(event);
+            return event.preventDefault.mock.calls.length > 0;
+          };
+          assert.isTrue(close());
+          assert.deepEqual(fakeWindow.send.mock.lastCall, [
+            "desktop:thread-popout-event",
+            "t3-thread-popout:1",
+            { type: "close-requested" },
+          ]);
+          yield* desktopWindow.closeThreadPopout("t3-thread-popout:1");
+          assert.strictEqual(destroy.mock.calls.length, 1);
+          popout.windowListeners.get("closed")?.();
+          yield* Ref.set(state.quitting, true);
+          assert.isFalse(close());
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("handles the quit shortcut only from a focused Browser page", () =>

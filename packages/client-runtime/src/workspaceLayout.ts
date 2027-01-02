@@ -322,6 +322,9 @@ export const TAB_PANE = "tabs";
 export const isHomePaneId = (id: string): boolean =>
   id === WORKSPACE_PANES.panel || id === WORKSPACE_PANES.terminal;
 
+/** Whether a pane holds only tabs of a chat, which can be in another window. */
+export const isTabPaneId = (id: string): boolean => !isChatPaneId(id) && !isHomePaneId(id);
+
 /** A thread, in its environment. */
 export type WorkspaceThread = Pick<WorkspaceTabData, "environmentId" | "threadId">;
 
@@ -353,6 +356,13 @@ export interface ShownPage {
 /** A pane that is closed and has no tabs. */
 export const CLOSED_PANE: ShownPane = { surfaces: [], selected: undefined, open: false };
 
+/** The page of a window that has no chat, such as an extra window with only a thread's diff. */
+export const NO_THREAD_PAGE: ShownPage = {
+  thread: undefined,
+  panel: CLOSED_PANE,
+  terminal: CLOSED_PANE,
+};
+
 // A pane without tabs stays, so that opening it never moves the chat to another place in the tree.
 const homePane = (id: string): WorkspaceTabset => ({
   type: "tabset",
@@ -364,8 +374,8 @@ const homePane = (id: string): WorkspaceTabset => ({
 /** The split of the chats above the drawer. */
 export const CHAT_COLUMN = "chat-column";
 
-/** The chat above the terminal drawer, and the panel beside both. */
-const ONE_PAGE_LAYOUT: WorkspaceLayout = {
+/** The chat above the terminal drawer, and the panel beside both, without any tab. */
+export const ONE_PAGE_LAYOUT: WorkspaceLayout = {
   version: 1,
   root: {
     type: "split",
@@ -393,13 +403,18 @@ export function workspaceTabsets(
   return [...tabsetsOf(layout.root), ...(layout.floating ?? [])];
 }
 
-/** Every window has one column of its chats above the drawer, and a panel. */
-const isComplete = (layout: WorkspaceLayout): boolean => {
+/** Every window has one column of its chats and panes of tabs above the drawer, and a panel. */
+const isComplete = (layout: WorkspaceLayout): boolean =>
+  chatAreaOf(layout) !== undefined &&
+  tabsetsOf(layout.root).some(({ id }) => id === WORKSPACE_PANES.panel);
+
+/** The layout with a pane for a chat, which a window that only has other threads' tabs lacks. */
+const withChatPane = (layout: WorkspaceLayout): WorkspaceLayout => {
   const area = chatAreaOf(layout);
-  return (
-    area !== undefined &&
-    tabsetsOf(area).some(({ id }) => isChatPaneId(id)) &&
-    tabsetsOf(layout.root).some(({ id }) => id === WORKSPACE_PANES.panel)
+  if (area === undefined || tabsetsOf(area).some(({ id }) => isChatPaneId(id))) return layout;
+  return withChatArea(
+    layout,
+    besideNode(area, area.id, "left", homePane(WORKSPACE_PANES.chat), freeId(layout, "split")),
   );
 };
 
@@ -416,13 +431,14 @@ interface OpenPage {
   readonly lastUsed: ReadonlyArray<string>;
 }
 
-const threadOf = ({ environmentId, threadId }: WorkspaceTabData): WorkspaceThread => ({
+export const threadOf = ({ environmentId, threadId }: WorkspaceTabData): WorkspaceThread => ({
   environmentId,
   threadId,
 });
 
 /** Names the chat a tab belongs to, which is not the thread that a side chat's tab shows. */
-const ownerOf = ({ data }: Pick<WorkspaceTab, "data">): string => workspaceTabId(threadOf(data));
+export const ownerOf = ({ data }: Pick<WorkspaceTab, "data">): string =>
+  workspaceTabId(threadOf(data));
 
 export const isChatTab = ({ data }: Pick<WorkspaceTab, "data">): boolean =>
   data.surface === undefined;
@@ -478,7 +494,7 @@ function openPage({ thread, panel, terminal }: ShownPage, taken: Set<string>): O
 }
 
 /** Tabs of which one gives its place to the next: the file that is previewed, a new browser. */
-const replaces = (next: WorkspaceTab, last: WorkspaceTab): boolean => {
+export const replaces = (next: WorkspaceTab, last: WorkspaceTab): boolean => {
   const group = ({ data: { surface } }: WorkspaceTab) =>
     surface?.kind === "file" ? "files" : surface?.kind;
   const kind = group(next);
@@ -562,16 +578,19 @@ function selectTabOf(
 /**
  * The layout of a window whose focused chat is `page`. A thread with a tab is shown where it is, else
  * opens in the focused pane as a preview (`openChatIn`), its tabs where they last were. `others` are
- * the chats the other panes show. A closed panel or drawer collapses. Returns `layout` if unchanged.
+ * the chats the other panes show, and `guests` the threads whose chat is not in this window, with only
+ * their tabs that are. A closed panel or drawer collapses. Returns `layout` if unchanged.
  */
 export function showPageInLayout(
   layout: WorkspaceLayout | undefined,
   page: ShownPage,
   focusedPaneId?: string,
   others: ReadonlyArray<ShownPage> = [],
+  guests: ReadonlyArray<ShownPage> = [],
 ): WorkspaceLayout {
   const { thread, panel, terminal } = page;
-  const last = layout !== undefined && isComplete(layout) ? layout : ONE_PAGE_LAYOUT;
+  const complete = layout !== undefined && isComplete(layout) ? layout : ONE_PAGE_LAYOUT;
+  const last = thread === undefined ? complete : withChatPane(complete);
   const lastChats = chatPanes(last);
   const pageTabId = thread && workspaceTabId(thread);
   const focused =
@@ -600,11 +619,21 @@ export function showPageInLayout(
     if (owner === undefined || open.has(owner) || !chatIds.has(owner)) continue;
     open.set(owner, openPage(shown, taken));
   }
+  const guestThreads = guests.flatMap((shown) => {
+    const owner = shown.thread && workspaceTabId(shown.thread);
+    if (shown.thread === undefined || owner === undefined || open.has(owner)) return [];
+    if (chatIds.has(owner)) return [];
+    open.set(owner, openPage(shown, taken));
+    return [{ owner, thread: shown.thread }];
+  });
   const lastTabsets = workspaceTabsets(base);
   const placed = new Map(
     [...open].map(([owner, shown]) => [owner, placeOpenTabs(shown, owner, lastTabsets)]),
   );
 
+  const hasGuests = guestThreads.some(({ owner }) =>
+    [...(placed.get(owner) ?? [])].some(([id, tabs]) => isTabPaneId(id) && tabs.length > 0),
+  );
   const waiting = new Set<string>();
   const fill = <Tabset extends WorkspaceTabset | WorkspaceFloatingTabset>(
     tabset: Tabset,
@@ -630,13 +659,21 @@ export function showPageInLayout(
             },
           ];
     });
+    if (isTabPaneId(tabset.id)) {
+      for (const { owner, thread: guest } of guestThreads) {
+        const shown = open.get(owner);
+        const tabs = placed.get(owner)?.get(tabset.id) ?? [];
+        if (shown === undefined || tabs.length === 0) continue;
+        ofChats.push({ id: owner, tabs, selectedId: selectTabOf(shown, guest, tabset, tabs) });
+      }
+    }
     const pane = { [WORKSPACE_PANES.panel]: panel, [WORKSPACE_PANES.terminal]: terminal }[
       tabset.id
     ];
     const emptyChatPane =
       isChatPaneId(tabset.id) && chat === undefined
-        ? // The first chat pane stays when it is empty, but not beside other chats.
-          { keepWhenEmpty: tabset.id === focused?.id ? true : undefined }
+        ? // The first chat pane stays when it is empty, but not beside other chats or tabs.
+          { keepWhenEmpty: tabset.id === focused?.id && !hasGuests ? true : undefined }
         : {};
     if (isChatPaneId(tabset.id) && thread !== undefined) {
       // The chat the pane shows has its tabs beside it. The others wait as their own tabs.
@@ -675,7 +712,7 @@ export function showPageInLayout(
         ? WORKSPACE_PANES.panel
         : last.maximizedTabsetId === WORKSPACE_PANES.panel
           ? undefined
-          : stillMaximized(last, base, focused?.id, pageTabId),
+          : stillMaximized(last, base, focused, pageTabId),
   });
   return layout !== undefined && isSameWorkspaceLayout(next, layout) ? layout : next;
 }
@@ -684,14 +721,18 @@ export function showPageInLayout(
 function stillMaximized(
   last: WorkspaceLayout,
   base: WorkspaceLayout,
-  focusedPaneId: string | undefined,
+  focused: ChatPane | undefined,
   focusedTabId: string | undefined,
 ): string | undefined {
   const maximized = maximizedPane(last);
   if (maximized === undefined) return last.maximizedTabsetId;
   const pane = workspaceTabsets(base).find(({ id }) => id === maximized);
   const isOfChat = pane?.tabs.some((tab) => ownerOf(tab) === focusedTabId) === true;
-  return isOfChat ? maximized : focusedPaneId;
+  const chatStays = focused?.tab?.id === focusedTabId;
+  const isGuest =
+    isTabPaneId(maximized) &&
+    chatPanes(base).every(({ tab }) => !pane?.tabs.some((own) => ownerOf(own) === tab?.id));
+  return isOfChat || (chatStays && isGuest) ? maximized : focused?.id;
 }
 
 /** Puts the tabs of a chat that just came on screen where they last were. */
@@ -977,6 +1018,19 @@ export function resolveChatFocus(
     focused ??
     chats[0];
   return { paneId: pane?.id ?? WORKSPACE_PANES.chat, thread: linked };
+}
+
+/**
+ * As `resolveChatFocus`, for a window without a link of its own, which an extra desktop window is.
+ * Undefined where the window has no chat.
+ */
+export function resolveWindowFocus(
+  layout: WorkspaceLayout | undefined,
+  focus: Pick<ChatFocus, "paneId"> | undefined,
+): { readonly paneId: string; readonly thread: WorkspaceThread } | undefined {
+  const chats = layout === undefined || !isComplete(layout) ? [] : chatPanes(layout);
+  const pane = chats.find(({ id, tab }) => id === focus?.paneId && tab !== undefined) ?? chats[0];
+  return pane?.tab && { paneId: pane.id, thread: threadOf(pane.tab.data) };
 }
 
 /** A side of a pane, or of all chats. Left and right are sides of the screen. */
@@ -1361,8 +1415,8 @@ export function stepChatTab(
   return stepChatPane(layout, from.id, edge);
 }
 
-/** Moves a chat's pane to an edge of another. Undefined where nothing would change. */
-function moveChatPane(
+/** Moves a chat's pane, with all its chats, to an edge of another. Undefined where nothing would change. */
+export function moveChatPane(
   layout: WorkspaceLayout,
   paneId: string,
   targetPaneId: string,
@@ -1465,8 +1519,8 @@ export function keepChatPane(layout: WorkspaceLayout, paneId: string): Workspace
   );
 }
 
-/** The layout without a chat and every tab of it. */
-function withoutChat(layout: WorkspaceLayout, paneId: string): WorkspaceLayout {
+/** The layout without a chat's pane and every tab of the chat. It can be left without a chat. */
+export function withoutChat(layout: WorkspaceLayout, paneId: string): WorkspaceLayout {
   const chat = chatPanes(layout).find(({ id }) => id === paneId)?.tab;
   const without = <Tabset extends WorkspaceTabset | WorkspaceFloatingTabset>(
     tabset: Tabset,

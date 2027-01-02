@@ -7,6 +7,8 @@ outputs:
     value: ${{ steps.detect.outputs.desktop_launch }}
   desktop_browser:
     value: ${{ steps.detect.outputs.desktop_browser }}
+  desktop_windows:
+    value: ${{ steps.detect.outputs.desktop_windows }}
   test:
     value: ${{ steps.detect.outputs.test }}
   test_packages:

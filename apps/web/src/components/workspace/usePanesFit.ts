@@ -18,11 +18,12 @@ import { leavesPanelClosed, saveChatsRoom, threadRefOf } from "~/threadTabs";
  */
 export type PanesFit = "all" | "chats" | "one";
 
-export function useChatsFit(
+export function usePanesFit(
   windowId: string,
   root: HTMLElement | null,
   layout: WorkspaceLayout,
-  thread: WorkspaceThread,
+  /** The chat the user is in, whose panel it is. */
+  thread: WorkspaceThread | undefined,
 ): PanesFit {
   const [fit, setFit] = useState<PanesFit>("all");
   const measure = useStableCallback(() => {
@@ -40,7 +41,11 @@ export function useChatsFit(
     setFit(
       chatPanesFit(layout, {
         ...room,
-        width: width + (leavesPanelClosed(windowId, layout, threadRefOf(thread)) ? panelWidth : 0),
+        width:
+          width +
+          (thread === undefined || leavesPanelClosed(windowId, layout, threadRefOf(thread))
+            ? panelWidth
+            : 0),
       })
         ? "all"
         : chatPanesFit(collapseTabPanes(layout), room)

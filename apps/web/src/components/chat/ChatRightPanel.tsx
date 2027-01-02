@@ -5,7 +5,7 @@ import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize
 import type { ThreadRightPanelState } from "../../rightPanelStore";
 import { usePaneTabs } from "../../workspaceSurfaces";
 import { RightPanelSheet } from "../RightPanelSheet";
-import { TabsPlace, WorkspacePane } from "../workspace/WorkspaceWindow";
+import { TabsPlace, tabsPlace, WorkspacePane } from "../workspace/WorkspaceWindow";
 import { useWorkspaceWindow } from "../workspace/workspaceWindowContext";
 import { type ChatTabStripProps, PaneTabStrip } from "./ChatTabPanes";
 
@@ -45,7 +45,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     return (
       <WorkspacePane paneId="panel" window={workspaceWindow} className="contents">
         <PaneTabStrip {...tabs} mode="inline" maximized={props.maximized}>
-          <TabsPlace place={WORKSPACE_PANES.panel} />
+          <TabsPlace place={tabsPlace(pane)} />
         </PaneTabStrip>
       </WorkspacePane>
     );
@@ -57,7 +57,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       onClose={props.onCloseSheet}
     >
       <PaneTabStrip {...tabs} mode="sheet" layoutControls={props.layoutControls}>
-        <TabsPlace place={WORKSPACE_PANES.panel} />
+        <TabsPlace place={tabsPlace(pane)} />
         {props.sheetContent}
       </PaneTabStrip>
     </RightPanelSheet>

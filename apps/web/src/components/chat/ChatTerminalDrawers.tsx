@@ -4,7 +4,8 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
+import { chatPanes, WORKSPACE_PANES } from "@t3tools/client-runtime/workspace-layout";
+import { guestThreads } from "@t3tools/client-runtime/workspace-windows";
 import { type ReactNode, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -13,8 +14,7 @@ import type { TerminalContextSelection } from "../../lib/terminalContext";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import { useThreadRefs } from "../../state/entities";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
-import { useShownChats } from "../../workspaceLayoutStore";
-import { useThreadPopoutStore } from "../../threadPopoutStore";
+import { useWorkspaceLayoutStore } from "../../workspaceLayoutStore";
 import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
   reconcileMountedTerminalThreadIds,
@@ -82,12 +82,15 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
   );
   const [mountedTerminalThreadKeys, setMountedTerminalThreadKeys] = useState<string[]>([]);
   const inMainWindow = useOwnerWindow() === window;
-  // Another pane's chat mounts its own.
-  const chatsElsewhere = useShownChats()
-    .map(scopedThreadKey)
-    .filter((key) => key !== activeThreadKey);
-  const poppedOutThreadKeys = useThreadPopoutStore(
-    useShallow((state) => state.popouts.map((popout) => popout.key)),
+  // Another pane's chat mounts its own, as one does that has tabs in another window.
+  const layouts = useWorkspaceLayoutStore((state) => state.layouts);
+  const drawnElsewhere = new Set(
+    Object.values(layouts)
+      .flatMap((layout) => [
+        ...chatPanes(layout).flatMap(({ tab }) => (tab ? [tab.data] : [])),
+        ...guestThreads(layout),
+      ])
+      .map(scopedThreadKey),
   );
   const existingOpenTerminalThreadKeys = (() => {
     if (!inMainWindow) return [];
@@ -95,8 +98,7 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
     return openTerminalThreadKeys.filter(
       (nextThreadKey) =>
         existingThreadKeys.has(nextThreadKey) &&
-        !poppedOutThreadKeys.includes(nextThreadKey) &&
-        !chatsElsewhere.includes(nextThreadKey),
+        (nextThreadKey === activeThreadKey || !drawnElsewhere.has(nextThreadKey)),
     );
   })();
   const reconciledMountedTerminalThreadKeys = reconcileMountedTerminalThreadIds({

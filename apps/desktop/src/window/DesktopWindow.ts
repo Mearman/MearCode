@@ -13,7 +13,12 @@ import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
-import type { DesktopSnapShotEvent, DesktopStagePlacement } from "@t3tools/contracts/ipc";
+import type {
+  DesktopSnapShotEvent,
+  DesktopStagePlacement,
+  ThreadPopoutEvent,
+  ThreadPopoutPlace,
+} from "@t3tools/contracts/ipc";
 import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
@@ -35,6 +40,7 @@ import {
   QUIT_SHORTCUT_CHANNEL,
   SNAP_SHOT_EVENT_CHANNEL,
   SYSTEM_RESUME_CHANNEL,
+  THREAD_POPOUT_EVENT_CHANNEL,
   TRACKPAD_SCROLL_BEGIN_CHANNEL,
   TRACKPAD_SCROLL_END_CHANNEL,
   WINDOW_FULLSCREEN_STATE_CHANNEL,
@@ -113,6 +119,11 @@ const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
 // Wide enough for the right panel to sit beside the chat instead of opening as a sheet.
 const THREAD_POPOUT_SIZE = { width: 1080, height: 800 } as const;
 const THREAD_POPOUT_CASCADE_PX = 28;
+/** How far into its window the pointer is that let go of a tab outside of the others. */
+const POPOUT_POINTER_OFFSET = { x: 120, y: 24 } as const;
+/** How long a page has to take its tabs out of a window the user closes. One that hangs must not keep it. */
+const POPOUT_CLOSE_TIMEOUT_MS = 3_000;
+const POPOUT_MOVED_DELAY_MS = 250;
 const DEVELOPMENT_LOAD_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
 const RENDERER_RECOVERY_RELOAD_DELAY_MS = 500;
 const RENDERER_RECOVERY_MAX_ATTEMPTS = 3;
@@ -121,7 +132,7 @@ const DEVELOPMENT_RETRYABLE_LOAD_ERROR_CODES = new Set([-2, -7, -9, -102, -105, 
 
 type WindowTitleBarOptions = Pick<
   Electron.BrowserWindowConstructorOptions,
-  "titleBarOverlay" | "titleBarStyle" | "trafficLightPosition"
+  "acceptFirstMouse" | "titleBarOverlay" | "titleBarStyle" | "trafficLightPosition"
 >;
 
 type DesktopWindowRuntimeServices =
@@ -170,7 +181,9 @@ export class DesktopWindow extends Context.Service<
     // Electron zoom roles target focused guests; zoomMain must always target the app.
     readonly zoomMain: (direction: MainWindowZoomDirection) => Effect.Effect<void>;
     /** Lets the app's next `window.open("about:blank", name)` become a thread pop-out window. */
-    readonly allowThreadPopout: (name: string) => Effect.Effect<void>;
+    readonly allowThreadPopout: (name: string, place: ThreadPopoutPlace) => Effect.Effect<void>;
+    /** Closes a pop-out whose page has taken out what it drew. */
+    readonly closeThreadPopout: (name: string) => Effect.Effect<void>;
     readonly revealThreadPopout: (name: string) => Effect.Effect<boolean>;
     /** Lets the app's next `window.open("about:blank", name)` become a stage. */
     readonly allowStage: (name: string) => Effect.Effect<void>;
@@ -266,6 +279,47 @@ function normalBoundsOnWindowDisplay(
     width,
     height,
   };
+}
+
+/** Bounds moved onto a display, and made to fit it, for a display that is gone or smaller now. */
+export function boundsOnDisplay(
+  bounds: DisplayBounds,
+  workAreas: readonly DisplayBounds[],
+): DisplayBounds {
+  const distance = (area: DisplayBounds) =>
+    Math.hypot(
+      area.x + area.width / 2 - (bounds.x + bounds.width / 2),
+      area.y + area.height / 2 - (bounds.y + bounds.height / 2),
+    );
+  const nearest =
+    displayMatching(bounds, workAreas) ??
+    workAreas.toSorted((left, right) => distance(left) - distance(right))[0];
+  if (nearest === undefined) return bounds;
+  const width = Math.min(bounds.width, nearest.width);
+  const height = Math.min(bounds.height, nearest.height);
+  const within = (value: number, start: number, room: number) =>
+    Math.min(Math.max(value, start), start + room);
+  return {
+    x: within(bounds.x, nearest.x, nearest.width - width),
+    y: within(bounds.y, nearest.y, nearest.height - height),
+    width,
+    height,
+  };
+}
+
+/** Where a pop-out opens, if its page says: where it was, or with its tabs at the pointer. */
+function placedPopoutBounds(
+  place: ThreadPopoutPlace | undefined,
+  size: { readonly width: number; readonly height: number },
+): DisplayBounds | undefined {
+  const workAreas = Electron.screen.getAllDisplays().map(({ workArea }) => workArea);
+  if (place?.bounds !== undefined) return boundsOnDisplay(place.bounds, workAreas);
+  if (place?.atPointer !== true) return undefined;
+  const { x, y } = Electron.screen.getCursorScreenPoint();
+  return boundsOnDisplay(
+    { x: x - POPOUT_POINTER_OFFSET.x, y: y - POPOUT_POINTER_OFFSET.y, ...size },
+    workAreas,
+  );
 }
 
 // Every pop-out opens at the same default place, where it would hide the one before it.
@@ -516,6 +570,8 @@ function getWindowTitleBarOptions(
   if (platform === "darwin") {
     return {
       titleBarStyle: "hiddenInset",
+      // Tabs are in the title bar. In a window behind another, a press on one would otherwise drag the window.
+      acceptFirstMouse: true,
       trafficLightPosition: {
         x: 16,
         y: WORKSPACE_TOPBAR_HEIGHT / 2 - MACOS_WINDOW_BUTTON_RADIUS,
@@ -604,7 +660,7 @@ export const make = Effect.gen(function* () {
   let remoteRequestHeaderOwner: Electron.BrowserWindow | null = null;
   // A thread pop-out is an empty window the main renderer draws into, so it shares that page's
   // process and state. One IPC call from the app's top frame buys one window with that name.
-  const allowedThreadPopoutNames = new Set<string>();
+  const allowedThreadPopouts = new Map<string, ThreadPopoutPlace>();
   const threadPopouts = new Map<string, Electron.BrowserWindow>();
   const allowedStageNames = new Set<string>();
   let stages: Stages | undefined;
@@ -1002,15 +1058,18 @@ export const make = Effect.gen(function* () {
           },
         };
       }
-      if (details.url !== "about:blank" || !allowedThreadPopoutNames.delete(details.frameName)) {
-        return openWebLink(details);
-      }
+      const place = allowedThreadPopouts.get(details.frameName);
+      if (details.url !== "about:blank" || place === undefined) return openWebLink(details);
       const { workAreaSize } = Electron.screen.getDisplayMatching(window.getBounds());
+      const size = {
+        width: Math.min(THREAD_POPOUT_SIZE.width, workAreaSize.width),
+        height: Math.min(THREAD_POPOUT_SIZE.height, workAreaSize.height),
+      };
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
-          width: Math.min(THREAD_POPOUT_SIZE.width, workAreaSize.width),
-          height: Math.min(THREAD_POPOUT_SIZE.height, workAreaSize.height),
+          ...size,
+          ...placedPopoutBounds(place, size),
           minWidth: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.width,
           minHeight: DesktopAppSettings.MIN_MAIN_WINDOW_SIZE.height,
           autoHideMenuBar: true,
@@ -1085,7 +1144,11 @@ export const make = Effect.gen(function* () {
       workingPopout = null;
     });
     window.webContents.on("did-create-window", (popout, { frameName }) => {
-      if (threadPopouts.size > 0 && !popout.isFullScreen()) {
+      const place = allowedThreadPopouts.get(frameName);
+      allowedThreadPopouts.delete(frameName);
+      const isPlaced = place?.bounds !== undefined || place?.atPointer === true;
+      if (place?.isMaximized) popout.maximize();
+      if (!isPlaced && threadPopouts.size > 0 && !popout.isFullScreen()) {
         const bounds = popout.getBounds();
         const cascaded = cascadedPopoutBounds(
           bounds,
@@ -1131,19 +1194,49 @@ export const make = Effect.gen(function* () {
           }
         });
       }
-      if (environment.platform === "win32") {
-        const readPopoutState = makeWindowStateReader(popout, null);
-        readPopoutState();
-        popout.on("resize", readPopoutState);
-        popout.on("move", readPopoutState);
-        popout.on("maximize", readPopoutState);
-        popout.on("unmaximize", readPopoutState);
-        returnToDisplayAfterRestore(popout, readPopoutState);
-      }
+      const tellPage = (event: ThreadPopoutEvent) => {
+        if (!window.isDestroyed()) {
+          window.webContents.send(THREAD_POPOUT_EVENT_CHANNEL, frameName, event);
+        }
+      };
+      const readPopoutState = makeWindowStateReader(popout, null);
+      let movedTimer: ReturnType<typeof setTimeout> | undefined;
+      const tellMoved = () => {
+        const state = readPopoutState();
+        if (state === null) return;
+        clearTimeout(movedTimer);
+        // oxlint-disable-next-line effecttsgo/global-timers -- a window's own events run outside any fiber
+        movedTimer = setTimeout(
+          () => tellPage({ type: "moved", bounds: state.bounds, isMaximized: state.isMaximized }),
+          POPOUT_MOVED_DELAY_MS,
+        );
+      };
+      tellMoved();
+      popout.on("resize", tellMoved);
+      popout.on("move", tellMoved);
+      popout.on("maximize", tellMoved);
+      popout.on("unmaximize", tellMoved);
+      if (environment.platform === "win32") returnToDisplayAfterRestore(popout, readPopoutState);
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
+      let isSessionEnding = false;
+      popout.on("session-end", () => {
+        isSessionEnding = true;
+      });
+      popout.on("close", (event) => {
+        // Its tabs stay in it while the app quits, and it opens again with the app.
+        const isQuitting = isSessionEnding || runSync(Ref.get(desktopState.quitting));
+        if (isQuitting || window.isDestroyed()) return;
+        event.preventDefault();
+        tellPage({ type: "close-requested" });
+        // oxlint-disable-next-line effecttsgo/global-timers -- a window's own events run outside any fiber
+        closeTimer ??= setTimeout(() => popout.destroy(), POPOUT_CLOSE_TIMEOUT_MS);
+      });
       const altMenuTap = installWindowInputHandlers(popout.webContents, () => popout);
       if (altMenuTap) popout.on("blur", altMenuTap.reset);
       installDrawnDocument(popout.webContents);
       popout.once("closed", () => {
+        clearTimeout(movedTimer);
+        clearTimeout(closeTimer);
         threadPopouts.delete(frameName);
         windowStages.evacuate(popout);
         if (workingPopout === popout) workingPopout = null;
@@ -1793,10 +1886,13 @@ export const make = Effect.gen(function* () {
       }
       yield* zoomWindow(window.value, direction);
     }),
-    allowThreadPopout: Effect.fn("desktop.window.allowThreadPopout")(function* (name) {
+    allowThreadPopout: Effect.fn("desktop.window.allowThreadPopout")(function* (name, place) {
       yield* Effect.sync(() => {
-        allowedThreadPopoutNames.add(name);
+        allowedThreadPopouts.set(name, place);
       });
+    }),
+    closeThreadPopout: Effect.fn("desktop.window.closeThreadPopout")(function* (name) {
+      yield* Effect.sync(() => threadPopouts.get(name)?.destroy());
     }),
     revealThreadPopout: Effect.fn("desktop.window.revealThreadPopout")(function* (name) {
       const popout = threadPopouts.get(name);

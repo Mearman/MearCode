@@ -16,7 +16,7 @@ import { useKnownTerminalSessions, useTerminalDrawerSessions } from "../state/te
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { usePaneTabs } from "../workspaceSurfaces";
 import { type TerminalTab, useTerminalTabActions } from "./terminal/useTerminalTabActions";
-import { WorkspaceTab } from "./workspace/WorkspaceWindow";
+import { tabsPlace, WorkspaceTab } from "./workspace/WorkspaceWindow";
 import { resolveTerminalWorktreePath } from "./ChatView.logic";
 
 const ThreadTerminalDrawer = lazyPanel(() => import("./ThreadTerminalDrawer"));
@@ -253,13 +253,17 @@ export function ThreadTerminals({
   readonly panelVisible: boolean;
 }) {
   const panes = usePaneTabs(threadRef);
-  const tabs = panes.flatMap(({ paneId, selected }) => {
+  const tabs = panes.flatMap(({ windowId, paneId, selected }) => {
     if (selected?.kind !== "terminal") return [];
     const isDrawer = paneId === WORKSPACE_PANES.terminal;
     const isPanel = paneId === WORKSPACE_PANES.panel;
     if (isDrawer ? !drawerMounted : !panelMounted && isPanel) return [];
     return (
-      <WorkspaceTab key={selected.id} place={isDrawer ? drawerPlace(threadRef) : paneId}>
+      <WorkspaceTab
+        key={selected.id}
+        windowId={windowId}
+        place={isDrawer ? drawerPlace(threadRef) : tabsPlace({ windowId, paneId })}
+      >
         <PersistentTerminalTab
           {...props}
           threadRef={threadRef}

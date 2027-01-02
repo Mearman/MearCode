@@ -7,6 +7,7 @@ import type {
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
+  ThreadPopoutEvent,
 } from "@t3tools/contracts/ipc";
 import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
@@ -164,7 +165,20 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   flushLocalStorage: () => ipcRenderer.invoke(IpcChannels.FLUSH_LOCAL_STORAGE_CHANNEL),
   revealWindow: () => ipcRenderer.invoke(IpcChannels.REVEAL_WINDOW_CHANNEL),
-  allowThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.ALLOW_THREAD_POPOUT_CHANNEL, name),
+  allowThreadPopout: (name, place = {}) =>
+    ipcRenderer.invoke(IpcChannels.ALLOW_THREAD_POPOUT_CHANNEL, { name, place }),
+  closeThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.CLOSE_THREAD_POPOUT_CHANNEL, name),
+  onThreadPopoutEvent: (listener) => {
+    const wrappedListener = (
+      _event: Electron.IpcRendererEvent,
+      name: string,
+      popoutEvent: ThreadPopoutEvent,
+    ) => listener(name, popoutEvent);
+    ipcRenderer.on(IpcChannels.THREAD_POPOUT_EVENT_CHANNEL, wrappedListener);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.THREAD_POPOUT_EVENT_CHANNEL, wrappedListener);
+    };
+  },
   revealThreadPopout: (name) => ipcRenderer.invoke(IpcChannels.REVEAL_THREAD_POPOUT_CHANNEL, name),
   stages: {
     allow: (name) => ipcRenderer.invoke(IpcChannels.ALLOW_STAGE_CHANNEL, name),

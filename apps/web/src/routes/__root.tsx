@@ -55,6 +55,7 @@ import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
 import { isElectron } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
+import { WorkspaceHostSlot } from "../components/workspaceHostSlot";
 import {
   deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKeyFromPath,
@@ -246,8 +247,10 @@ function RootRouteBranch() {
       {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
       <AppSidebarLayout showSidebar={!isWelcome}>
         <Outlet />
+        {/* After the pages, which have the place for what it draws. */}
+        <WorkspaceHostSlot />
       </AppSidebarLayout>
-      {/* Beside the layout, so a pop-out does not read the main window's sidebar state. */}
+      {/* Beside the layout, so its windows do not read the main window's sidebar state. */}
       <ThreadPopoutHost />
     </CommandPalette>
   );

@@ -1,8 +1,5 @@
-import {
-  scopedThreadKey,
-  scopeProjectRef,
-  scopeThreadRef,
-} from "@t3tools/client-runtime/environment";
+import { listExtraWindow } from "../../../test/extraWindow";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   DesktopBridge,
@@ -36,7 +33,7 @@ import {
   resolveSnapShotDeliveryTarget,
   SnapShotCoordinator,
 } from "./SnapShotCoordinator";
-import { type ThreadPopout, useThreadPopoutStore } from "../../threadPopoutStore";
+import { useThreadPopoutStore } from "../../threadPopoutStore";
 import {
   beginSnapShotAnimation,
   dismissAllSnapShotAnimations,
@@ -352,22 +349,12 @@ describe("snapshot destination ownership", () => {
       routeDraftId: null,
       routeThreadRef: mainThread,
     });
-    const key = scopedThreadKey(poppedOutThread);
-    const popout: ThreadPopout = {
-      key,
-      name: "t3-thread-popout:1",
-      threadRef: poppedOutThread,
+    using listed = listExtraWindow(poppedOutThread, {
       window,
       chat: document.createElement("div"),
       popups: document.createElement("div"),
-      ChatView: () => null,
-      LinkedThread: () => document.createElement("div") as never,
-      stopMirroringStyles: () => undefined,
-    };
-    useThreadPopoutStore.setState({ popouts: [popout], workingKey: key });
-    using _popouts = {
-      [Symbol.dispose]: () => useThreadPopoutStore.setState({ popouts: [], workingKey: null }),
-    };
+    });
+    useThreadPopoutStore.setState({ workingKey: listed.popout.key });
     const capture = {
       id: "12345678-1234-1234-1234-123456789abe" as DesktopSnapShotId,
       name: "popout.png",

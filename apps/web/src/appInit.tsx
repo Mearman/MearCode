@@ -37,6 +37,7 @@ import {
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "./branding";
 import { resolveServerBackedAppDisplayName, resolveWindowTitle } from "./branding.logic";
 import { isElectron } from "./env";
+import { installFollowingResizeObserver } from "./lib/followingResizeObserver";
 import { navigateHistory, skipEmbeddedPages } from "./navigationHistory";
 import { registerMenuAction } from "./shortcuts/dispatcher";
 import {
@@ -317,6 +318,8 @@ export function startAppServices(): AppRouter {
   registerMenuAction("navigation.forward", () => navigateHistory("forward"));
 
   if (isElectron) {
+    // Before anything observes an element that can later be in another window.
+    installFollowingResizeObserver(window);
     syncDocumentElectronPlatformClasses(navigator.platform);
     syncDocumentWindowControlsOverlayClass();
   }

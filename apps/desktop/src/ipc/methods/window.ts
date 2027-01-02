@@ -10,6 +10,7 @@ import {
   PickFolderOptionsSchema,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   SystemSettingsPaneSchema,
+  ThreadPopoutPlace,
   type DesktopEnvironmentBootstrap,
   type PickedThemeFile,
 } from "@t3tools/contracts/ipc";
@@ -673,10 +674,19 @@ export const flushLocalStorage = DesktopIpc.makeIpcMethod({
 
 export const allowThreadPopout = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.ALLOW_THREAD_POPOUT_CHANNEL,
+  payload: Schema.Struct({ name: Schema.String, place: ThreadPopoutPlace }),
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.allowThreadPopout")(function* ({ name, place }) {
+    yield* (yield* DesktopWindow.DesktopWindow).allowThreadPopout(name, place);
+  }),
+});
+
+export const closeThreadPopout = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.CLOSE_THREAD_POPOUT_CHANNEL,
   payload: Schema.String,
   result: Schema.Void,
-  handler: Effect.fn("desktop.ipc.window.allowThreadPopout")(function* (name) {
-    yield* (yield* DesktopWindow.DesktopWindow).allowThreadPopout(name);
+  handler: Effect.fn("desktop.ipc.window.closeThreadPopout")(function* (name) {
+    yield* (yield* DesktopWindow.DesktopWindow).closeThreadPopout(name);
   }),
 });
 

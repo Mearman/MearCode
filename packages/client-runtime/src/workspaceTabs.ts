@@ -2,6 +2,7 @@ import {
   besideNode,
   chatAreaOf,
   chatPaneOf,
+  chatPanes,
   comesFirst,
   freeId,
   isChatPaneId,
@@ -9,6 +10,7 @@ import {
   isHomePaneId,
   mapTabsets,
   moveDivider,
+  ownerOf,
   type PaneEdge,
   paneAt,
   shownTabId,
@@ -61,15 +63,19 @@ export function tabPanes(
   );
 }
 
-/** Whether a pane takes a chat's tabs: the panel, the drawer, the chat's own pane and its tab panes. */
+/**
+ * Whether a pane takes a chat's tabs: the chat's own pane, its tab panes, and the panel and the drawer.
+ * Those two show the tabs of chats in the window only, so they take none of a chat in another one.
+ */
 export function paneTakesTabsOf(
   layout: WorkspaceLayout,
   paneId: string,
   thread: WorkspaceThread,
 ): boolean {
+  const chat = chatPaneOf(layout, thread);
   return (
-    isHomePaneId(paneId) ||
-    chatPaneOf(layout, thread)?.id === paneId ||
+    (isHomePaneId(paneId) && chat !== undefined) ||
+    chat?.id === paneId ||
     tabPanes(layout, thread).some(({ id }) => id === paneId)
   );
 }
@@ -253,8 +259,12 @@ export function stepTabs(
       ? placeTabs(layout, tabIds, beside)
       : splitTabs(layout, tabIds, beside, edge);
   }
-  if (edge === "right") return placeTabs(layout, tabIds, WORKSPACE_PANES.panel);
-  if (edge === "bottom") return placeTabs(layout, tabIds, WORKSPACE_PANES.terminal);
+  if (chat !== undefined && edge === "right") {
+    return placeTabs(layout, tabIds, WORKSPACE_PANES.panel);
+  }
+  if (chat !== undefined && edge === "bottom") {
+    return placeTabs(layout, tabIds, WORKSPACE_PANES.terminal);
+  }
   return splitTabs(layout, tabIds, from, edge);
 }
 
@@ -359,11 +369,17 @@ export function placeTabAt(
   return find(next.root) ?? next;
 }
 
-/** Every tab beside the chats in the panel, for a window that has no room for more than the chats. */
+/**
+ * Every tab beside the chats in the panel, for a window that has no room for more than the chats. The
+ * tabs of a chat in another window stay in their panes, since the panel does not show them.
+ */
 export function collapseTabPanes(layout: WorkspaceLayout): WorkspaceLayout {
+  const chats = new Set(chatPanes(layout).map(({ tab }) => tab?.id));
   const panes = new Set(
     tabsetsOf(layout.root).flatMap(({ id, tabs }) =>
-      !isHomePaneId(id) && tabs.some((tab) => !isChatTab(tab)) ? [id] : [],
+      !isHomePaneId(id) && tabs.some((tab) => !isChatTab(tab) && chats.has(ownerOf(tab)))
+        ? [id]
+        : [],
     ),
   );
   if (panes.size === 0) return layout;

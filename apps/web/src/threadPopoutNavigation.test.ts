@@ -1,4 +1,4 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { listExtraWindow } from "../test/extraWindow";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
@@ -7,12 +7,11 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { createElement, Fragment } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { __setClientSettingsForTests } from "./hooks/useSettings";
 import { installThreadPopoutNavigation } from "./threadPopoutNavigation";
-import { type ThreadPopout, useThreadPopoutStore } from "./threadPopoutStore";
+import { useThreadPopoutStore } from "./threadPopoutStore";
 
 const threadRef = {
   environmentId: EnvironmentId.make("home"),
@@ -25,21 +24,10 @@ beforeEach(() => {
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   reveal.mockReset().mockResolvedValue(true);
   vi.stubGlobal("window", { desktopBridge: { revealThreadPopout: reveal } });
-  useThreadPopoutStore.setState({
-    popouts: [
-      {
-        key: scopedThreadKey(threadRef),
-        name: "detached-window",
-        threadRef,
-        // Route tests only read the window’s closed flag, without mounting its portal.
-        window: { closed: false } as Window,
-        chat: {} as HTMLElement,
-        popups: {} as HTMLElement,
-        ChatView: () => null,
-        LinkedThread: () => createElement(Fragment),
-        stopMirroringStyles: () => {},
-      } satisfies ThreadPopout,
-    ],
+  listExtraWindow(threadRef, {
+    name: "detached-window",
+    // Route tests only read the window’s closed flag, without mounting its portal.
+    window: { closed: false } as Window,
   });
 });
 

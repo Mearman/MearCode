@@ -1,10 +1,11 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { listExtraWindow } from "../../test/extraWindow";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { beforeEach, expect, it } from "vite-plus/test";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { type ThreadPopout, useThreadPopoutStore } from "../threadPopoutStore";
+import { useThreadPopoutStore } from "../threadPopoutStore";
 import { revealThreadTerminal } from "./revealThreadTerminal";
 
 const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("settled-thread"));
@@ -95,8 +96,7 @@ it("uncovers the drawer in a pop-out and keeps its side chat tab", () => {
   panels.openThread(threadRef, ThreadId.make("side-chat"));
   panels.setMaximized(threadRef, true);
   const stored = panelState();
-  const popout = { key: scopedThreadKey(threadRef), threadRef, window: {} } as ThreadPopout;
-  useThreadPopoutStore.setState({ popouts: [popout] });
+  using _window = listExtraWindow(threadRef);
 
   revealThreadTerminal(threadRef, "drawer-terminal", { sheetLayout: true });
 

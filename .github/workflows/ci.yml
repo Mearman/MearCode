@@ -29,6 +29,7 @@ jobs:
       build: ${{ steps.detect.outputs.build }}
       desktop_launch: ${{ steps.detect.outputs.desktop_launch }}
       desktop_browser: ${{ steps.detect.outputs.desktop_browser }}
+      desktop_windows: ${{ steps.detect.outputs.desktop_windows }}
       test: ${{ steps.detect.outputs.test }}
       test_packages: ${{ steps.detect.outputs.test_packages }}
       test_web: ${{ steps.detect.outputs.test_web }}
@@ -292,7 +293,7 @@ jobs:
             # A mirror host mid-sync can serve an index that does not match its InRelease
             # ("Mirror sync in progress?"). A later try usually reaches a synced host.
             { update || { sleep 10 && update; } || { sleep 10 && update; }; } &&
-              sudo apt-get install -y libsecret-1-dev pkg-config xvfb openbox
+              sudo apt-get install -y libsecret-1-dev pkg-config xvfb openbox xdotool
             echo "$?" > "$RUNNER_TEMP/apt-status"
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
@@ -368,6 +369,7 @@ jobs:
         env:
           RUN_DESKTOP_LAUNCH: ${{ needs.changes.outputs.desktop_launch }}
           RUN_DESKTOP_BROWSER: ${{ needs.changes.outputs.desktop_browser }}
+          RUN_DESKTOP_WINDOWS: ${{ needs.changes.outputs.desktop_windows }}
           RUN_WEB_BOOT: ${{ needs.changes.outputs.test_web }}
         run: |
           log_dir=$(mktemp -d)
@@ -416,6 +418,19 @@ jobs:
                   --app apps/desktop --artifacts-dir "$RUNNER_TEMP/desktop-browser-check"'
             ) > "$log_dir/desktop-browser" 2>&1 &
             started desktop-browser "Use a browser tab in two windows of the built desktop app"
+          fi
+
+          if [ "$RUN_DESKTOP_WINDOWS" != "false" ]; then
+            (
+              electron=$(node -p "require('./apps/desktop/node_modules/electron')")
+              export electron
+              # shellcheck disable=SC2016 -- expanded by the shell that xvfb-run starts
+              timeout -k 10 4m xvfb-run -a -s "-screen 0 2400x1400x24" bash -c '
+                openbox & sleep 1
+                node scripts/smoke-desktop-windows.ts --executable "$electron" \
+                  --app apps/desktop --artifacts-dir "$RUNNER_TEMP/desktop-windows-check"'
+            ) > "$log_dir/desktop-windows" 2>&1 &
+            started desktop-windows "Drag tabs between the windows of the built desktop app"
           fi
 
           # Browser tests run source modules; this boots the production chunk graph. The desktop
@@ -471,6 +486,7 @@ jobs:
           path: |
             ${{ runner.temp }}/desktop-launch-check
             ${{ runner.temp }}/desktop-browser-check
+            ${{ runner.temp }}/desktop-windows-check
           if-no-files-found: ignore
 
   # Everything except `t3` (apps/server) and the web app, which has its own job
@@ -1312,7 +1328,7 @@ jobs:
           # not needed. Gates are keyed by job name, except merged Build and the
           # macOS lint.
           echo "$RESULTS" | jq -e '.changes.outputs as $gates
-            | {build: ["build", "desktop_launch", "desktop_browser"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
+            | {build: ["build", "desktop_launch", "desktop_browser", "desktop_windows"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
             | all(to_entries[];
                 .value.result == "success"
                 or (.value.result == "skipped"

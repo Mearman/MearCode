@@ -127,17 +127,20 @@ const familyRow = (families: OwnerFamilies, ref: ScopedThreadRef) =>
 
 export function ReopenClosedViewShortcut({
   popoutThreadRef,
+  windowId,
 }: {
+  /** The thread an extra window is about, and the window. Without them it is the main window's. */
   readonly popoutThreadRef?: ScopedThreadRef;
+  readonly windowId?: string;
 }) {
   const view = useOwnerWindow();
   const popoutKey = popoutThreadRef && scopedThreadKey(popoutThreadRef);
   const belongsToWindow = (entry: ClosedViewEntry) =>
     popoutKey === undefined ||
-    // Browsers and chat tabs open in the main window.
-    (entry.kind !== "browser" &&
-      entry.kind !== "chat" &&
-      scopedThreadKey(entry.threadRef) === popoutKey);
+    (entry.kind === "chat"
+      ? entry.windowId === windowId
+      : // Browsers open in the main window.
+        entry.kind !== "browser" && scopedThreadKey(entry.threadRef) === popoutKey);
   const hasClosedView = () => useClosedViewStore.getState().entries.some(belongsToWindow);
   const m = useMessages();
   const gt = useGT();

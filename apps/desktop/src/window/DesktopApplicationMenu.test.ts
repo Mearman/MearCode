@@ -112,6 +112,7 @@ const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>
     dispatchMenuAction: (action) => Deferred.succeed(selectedAction, action).pipe(Effect.asVoid),
     dispatchSnapShotEvent: () => Effect.void,
     allowThreadPopout: () => Effect.void,
+    closeThreadPopout: () => Effect.void,
     revealThreadPopout: () => Effect.succeed(false),
     allowStage: () => Effect.die("unexpected allowStage"),
     placeStage: () => Effect.die("unexpected placeStage"),

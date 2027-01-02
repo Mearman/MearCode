@@ -17,6 +17,8 @@ declare module "vite-plus/test/browser" {
     pointerUp: () => Promise<void>;
     /** Defined in vite.config.ts. Turns the wheel where the mouse is. */
     pointerWheel: (deltaY: number) => Promise<void>;
+    /** Defined in vite.config.ts. Gives the window with a name another size. */
+    resizeWindow: (name: string, width: number, height: number) => Promise<void>;
     /** Defined in vite.config.ts. Drags from a point of one window to a point of another. */
     dragBetweenWindows: (from: WindowPoint, to: WindowPoint) => Promise<void>;
   }

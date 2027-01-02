@@ -5,6 +5,7 @@
   "exports": {
     "./workspace-layout": "./src/workspaceLayout.ts",
     "./workspace-tabs": "./src/workspaceTabs.ts",
+    "./workspace-windows": "./src/workspaceWindows.ts",
     "./open-chats": "./src/openChats.ts",
     "./panel-tabs": "./src/panelTabs.ts",
     "./state/agent-outputs": "./src/state/agentOutputs.ts",

@@ -98,6 +98,18 @@ it("moves a stage between windows and takes it out of one that closes", () => {
   expect(page.view()?.parent).toBe(parking);
 });
 
+it("parks a stage outside of the window but for a pixel, so a drag does not find it", () => {
+  const { popout, stages, open } = setup();
+  const page = open("page");
+  stages.place("page", at(null));
+  stages.place("page", { ...at(null), aside: true, shown: null });
+  expect(page.view()?.bounds).toEqual({ x: -151, y: -74, width: 152, height: 75 });
+
+  stages.place("page", at("popout"));
+  stages.evacuate(popout.window);
+  expect(page.view()?.bounds).toEqual({ x: -150, y: -74, width: 151, height: 75 });
+});
+
 it("stacks a window's stages by their order, whichever was placed last", () => {
   const { main, stages, open } = setup();
   const toasts = open("toasts");

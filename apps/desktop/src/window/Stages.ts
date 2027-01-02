@@ -16,6 +16,18 @@ interface Stage {
 }
 
 /**
+ * Where a parked view goes in its clip: its last pixel shows, and the rest is outside of the window.
+ * Chromium looks past the clip for what a drag is over, so a view that reached into the window would
+ * take the drops meant for the page.
+ */
+const parkedBounds = (width: number, height: number): Electron.Rectangle => ({
+  x: 1 - width,
+  y: 1 - height,
+  width,
+  height,
+});
+
+/**
  * The native views of one app window, as `DesktopStageBridge` describes them. A parked one is
  * clipped to one pixel, because Chromium stops drawing a view that is in no window or is hidden,
  * and screenshots, recording and picture in picture all read pages that are out of sight.
@@ -78,7 +90,7 @@ export function makeStages(
     stage.aside = false;
     stage.wantsKeyboard = false;
     const { width, height } = stage.view.getBounds();
-    stage.view.setBounds({ x: 0, y: 0, width, height });
+    stage.view.setBounds(parkedBounds(width, height));
   };
 
   const stack = (window: Electron.BrowserWindow) => {
@@ -131,20 +143,23 @@ export function makeStages(
             : popout(shown.popout);
       // The pop-out closed while the page still drew into it.
       if (window === undefined || window.isDestroyed()) return park(stage);
-      const x = Math.round((shown?.x ?? 0) * zoom);
-      const y = Math.round((shown?.y ?? 0) * zoom);
       setParent(stage, window, shown === null ? clipIn(window) : window.contentView);
       stage.order = shown?.order ?? null;
       stage.aside = shown === null && aside;
       if (shown === null && !aside) stage.wantsKeyboard = false;
+      if (shown === null) {
+        stage.view.setBounds(parkedBounds(Math.round(width * zoom), Math.round(height * zoom)));
+        return;
+      }
       // Round the far edges, not the lengths, so a stage ends where its neighbour starts.
+      const x = Math.round(shown.x * zoom);
+      const y = Math.round(shown.y * zoom);
       stage.view.setBounds({
         x,
         y,
-        width: Math.round(((shown?.x ?? 0) + width) * zoom) - x,
-        height: Math.round(((shown?.y ?? 0) + height) * zoom) - y,
+        width: Math.round((shown.x + width) * zoom) - x,
+        height: Math.round((shown.y + height) * zoom) - y,
       });
-      if (shown === null) return;
       keepKeyboard(window);
       stack(window);
       if (!stage.wantsKeyboard) return;

@@ -147,6 +147,8 @@ interface ChatShortcutsInput {
   readonly branchToolbarRef: { readonly current: BranchToolbarHandle | null };
   readonly closeThreadFind: () => void;
   readonly commands: ChatShortcutCommands;
+  /** Whether a command is for a tab of another chat that the user is in. */
+  readonly isForOtherTab?: (command: KeybindingCommand) => boolean;
   /** Handles commands not in `commands`, such as project scripts. */
   readonly fallback: (command: KeybindingCommand) => ChatShortcutHandler | undefined;
 }
@@ -289,6 +291,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
     });
     if (!command || (inSideChatPane && !SIDE_CHAT_PANE_COMMANDS.has(command))) return;
     if (isRightPanelShortcutBlockedByContextMenu(command)) return;
+    if (input.isForOtherTab?.(command)) return;
     if (
       (COMPOSER_SHORTCUT_COMMANDS.has(command) || command === "composer.cycleHost") &&
       isComposerBehindModal(doc, { embedded: false })
