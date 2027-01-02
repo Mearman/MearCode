@@ -222,6 +222,28 @@ it("drags a chat from one extra window to another", async () => {
   expect(windowOfMoved(chat(one))).toBe(other);
 });
 
+it("keeps the caret in a chat's draft when it moves, and when a tab opens beside it", async () => {
+  await using app = await openTwoChats();
+  const { one, two } = app;
+  await act(() => useRightPanelStore.getState().open(one, "files"));
+  const files: MovedTabs = { kind: "tabs", threadRef: one, surfaces: panelOf(one).surfaces };
+  const editor = editorOf(MAIN);
+  await userEvent.click(editor);
+  await userEvent.keyboard("draft{ArrowLeft}{ArrowLeft}");
+  const other = await openWindowWith(chat(two));
+  for (const [moved, to] of [
+    [files, other],
+    [files, MAIN],
+    [chat(two), MAIN],
+  ] as const) {
+    await act(() => expect(moveTo(moved, to)).toBe(true));
+    await vi.waitFor(() => expect(windowOfMoved(moved)).toBe(to));
+  }
+  await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+  await userEvent.keyboard("x");
+  await vi.waitFor(() => expect(editor.textContent).toBe("draxft"));
+});
+
 it("opens the menus, questions and toasts of a moved chat in the window it is in", async () => {
   await using app = await openTwoChats();
   const { one, two } = app;

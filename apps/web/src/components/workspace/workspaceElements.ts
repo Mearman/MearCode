@@ -56,7 +56,8 @@ const movesKeepState = (parent: HTMLElement): parent is StateKeepingParent =>
 
 /** What an element loses while it has no box, as in `parking`, or out of the page. */
 interface KeptState {
-  /** Set for an element that changes document, which takes the selection in it away. */
+  readonly leftDocument: boolean;
+  /** The page's selection, which an element loses with every move. */
   readonly selection: Pick<
     Selection,
     "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset"
@@ -92,8 +93,9 @@ function keepState(element: HTMLElement, leavesDocument: boolean) {
   });
   const { activeElement } = element.ownerDocument;
   const focused = element.contains(activeElement) ? activeElement : null;
-  const selection = leavesDocument ? element.ownerDocument.getSelection() : null;
+  const selection = element.ownerDocument.getSelection();
   keptStates.set(element, {
+    leftDocument: leavesDocument,
     scrolled,
     focused,
     selection:
@@ -121,7 +123,7 @@ function restoreState(element: HTMLElement) {
     node.scrollTop = atEnd ? node.scrollHeight : top;
     node.scrollLeft = left;
   }
-  const { focused, selection, range } = kept;
+  const { focused, leftDocument, selection, range } = kept;
   if (
     focused !== null &&
     focused !== element.ownerDocument.activeElement &&
@@ -130,6 +132,11 @@ function restoreState(element: HTMLElement) {
     focused.focus({ preventScroll: true });
   }
   if (range !== null && isTextField(focused)) focused.setSelectionRange(...range);
+  const { activeElement, body } = element.ownerDocument;
+  const focusIsElsewhere =
+    activeElement !== null && activeElement !== body && !element.contains(activeElement);
+  // The user may have gone on to another field of the page while the element had no place in it.
+  if (focusIsElsewhere && !leftDocument) return;
   const { anchorNode, anchorOffset, focusNode, focusOffset } = selection ?? {};
   if (anchorNode && focusNode && element.contains(anchorNode) && element.contains(focusNode)) {
     element.ownerDocument
