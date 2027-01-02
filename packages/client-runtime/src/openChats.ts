@@ -1,6 +1,8 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 
+import { type Destination, defineDestination } from "./activation.ts";
+
 import type { EnvironmentThreadShell } from "./state/models.ts";
 import { selectTab } from "./workspaceTabs.ts";
 import { filterSearchableThreads } from "./state/threadSearch.ts";
@@ -200,6 +202,23 @@ export function openChatWithIntent(
   }
   const layout = openChatTabBehind(open.layout, paneId, thread);
   return { open: layout === undefined ? open : { ...open, layout }, show: false };
+}
+
+/**
+ * A thread on a mobile client. `show` is what a plain tap does, and also runs where the thread is
+ * wanted focused or there are no chats to keep.
+ */
+export function chatDestination(
+  store: { readonly get: () => OpenChats; readonly set: (open: OpenChats) => void },
+  thread: WorkspaceThread,
+  show: () => void,
+): Destination {
+  const openAs = (intent: "background" | "beside") => () => {
+    const opened = openChatWithIntent(store.get(), thread, intent);
+    store.set(opened.open);
+    if (opened.show) show();
+  };
+  return defineDestination({ open: show, background: openAs("background"), beside: openAs("beside") });
 }
 
 /**

@@ -85,6 +85,29 @@ export const openIntentOf = (intent: ActivationIntent): OpenIntent | undefined =
     ? intent
     : undefined;
 
+/** The modifiers a native client reports as held during a touch, as bits. */
+export const PRESS_MODIFIER_BITS = { meta: 1, ctrl: 2, shift: 4, alt: 8 } as const;
+
+/**
+ * Where a tap or pointer click on a native client asks to open. Android takes Meta as well as Ctrl
+ * for mod, as its keyboards and composer do.
+ */
+export function resolvePressIntent(bits: number, os: "ios" | "android"): OpenIntent {
+  const held = (bit: number) => (bits & bit) !== 0;
+  const meta = held(PRESS_MODIFIER_BITS.meta);
+  const intent = resolveActivation(
+    {
+      source: "press",
+      metaKey: meta,
+      ctrlKey: held(PRESS_MODIFIER_BITS.ctrl) || (os === "android" && meta),
+      shiftKey: held(PRESS_MODIFIER_BITS.shift),
+      altKey: held(PRESS_MODIFIER_BITS.alt),
+    },
+    { platform: os === "ios" ? "mac" : "other" },
+  );
+  return openIntentOf(intent) ?? "open";
+}
+
 /** Opens something where asked. The intent is required, so no caller opens without saying where. */
 export type Destination = (intent: OpenIntent) => void;
 

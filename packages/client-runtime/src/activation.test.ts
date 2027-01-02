@@ -6,8 +6,7 @@ import {
   type ActivationIntent,
   defineDestination,
   openIntentOf,
-  resolveActivation,
-} from "./activation.ts";
+  resolveActivation, PRESS_MODIFIER_BITS, resolvePressIntent } from "./activation.ts";
 
 const FLAGS = [false, true];
 
@@ -86,5 +85,19 @@ describe("defineDestination", () => {
     expect(openIntentOf("toggle-selection")).toBeUndefined();
     expect(openIntentOf("ignore")).toBeUndefined();
     expect(openIntentOf("beside")).toBe("beside");
+  });
+});
+
+describe("resolvePressIntent", () => {
+  const { meta, ctrl, shift, alt } = PRESS_MODIFIER_BITS;
+  it("takes Cmd on iOS and Ctrl or Meta on Android as mod", () => {
+    expect(resolvePressIntent(0, "ios")).toBe("open");
+    expect(resolvePressIntent(meta, "ios")).toBe("background");
+    expect(resolvePressIntent(meta | shift, "ios")).toBe("beside");
+    // Ctrl is the context menu on Apple platforms, never mod.
+    expect(resolvePressIntent(ctrl, "ios")).toBe("open");
+    expect(resolvePressIntent(shift | alt, "ios")).toBe("open");
+    expect(resolvePressIntent(ctrl, "android")).toBe("background");
+    expect(resolvePressIntent(meta | shift, "android")).toBe("beside");
   });
 });

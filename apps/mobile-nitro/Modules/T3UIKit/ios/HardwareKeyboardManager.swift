@@ -137,7 +137,7 @@ final class T3JumpModifierMonitor {
     .keyboard1, .keyboard2, .keyboard3, .keyboard4, .keyboard5, .keyboard6, .keyboard7,
     .keyboard8, .keyboard9,
   ]
-  private static let installSendEventHook: Void = {
+  static let installSendEventHook: Void = {
     guard
       let original = class_getInstanceMethod(
         UIApplication.self, #selector(UIApplication.sendEvent(_:))),
@@ -198,9 +198,39 @@ final class T3JumpModifierMonitor {
   }
 }
 
+/// The modifiers held during the latest touch, which a press handler in JavaScript reads. Bits as in
+/// client-runtime's PRESS_MODIFIER_BITS.
+final class T3PressModifiers {
+  /// A press is handled as its touch ends; anything later, such as a VoiceOver activation, has none.
+  private static let lifetime: TimeInterval = 1
+  private static let lock = NSLock()
+  private static var bits = 0
+  private static var recordedAt: TimeInterval = 0
+
+  static func record(_ flags: UIKeyModifierFlags) {
+    var next = 0
+    if flags.contains(.command) { next |= 1 }
+    if flags.contains(.control) { next |= 2 }
+    if flags.contains(.shift) { next |= 4 }
+    if flags.contains(.alternate) { next |= 8 }
+    lock.lock()
+    defer { lock.unlock() }
+    bits = next
+    recordedAt = ProcessInfo.processInfo.systemUptime
+  }
+
+  static func current() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return ProcessInfo.processInfo.systemUptime - recordedAt < lifetime ? bits : 0
+  }
+}
+
 extension UIApplication {
   /// Swapped with `sendEvent(_:)`, so this call runs the original.
   @objc fileprivate func t3JumpModifierSendEvent(_ event: UIEvent) {
+    // Before the original, which is what delivers the press.
+    if event.type == .touches { T3PressModifiers.record(event.modifierFlags) }
     t3JumpModifierSendEvent(event)
     if let presses = event as? UIPressesEvent { T3JumpModifierMonitor.observe(presses) }
   }

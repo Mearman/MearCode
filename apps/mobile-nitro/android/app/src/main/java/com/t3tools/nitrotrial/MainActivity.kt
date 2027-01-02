@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import androidx.core.view.WindowCompat
 import com.margelo.nitro.app.t3platform.HybridT3Platform
@@ -47,6 +48,11 @@ class MainActivity : NitroActivity() {
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     if (HybridT3UIKit.handleHardwareKeyEvent(event)) return true
     return super.dispatchKeyEvent(event)
+  }
+
+  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+    HybridT3UIKit.recordPress(event)
+    return super.dispatchTouchEvent(event)
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {

@@ -539,6 +539,10 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     }
   }
 
+  func pressModifiers() throws -> Double {
+    Double(T3PressModifiers.current())
+  }
+
   func setHardwareKeyboardCommands(
     enabledCommands: [String], onCommand: (any Callback<(String), Void>)?
   ) throws {

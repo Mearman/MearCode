@@ -350,6 +350,12 @@ export declare class T3UIKit extends HybridObject {
   waitForScrollIdle(): Promise<void>;
 
   /**
+   * The modifiers held during the latest touch, as client-runtime's PRESS_MODIFIER_BITS; 0 once the
+   * press it belongs to is past.
+   */
+  pressModifiers(): number;
+
+  /**
    * Configures global hardware keyboard shortcuts (`commandPalette`, `newTask`, `focusSearch`,
    * `back`, `files`, `terminal`, `review`, `copyThreadReference`, `toggleSidebar`, `toggleInspector`, `cycleHost`, `arrangeThreads`,
    * `splitPane`, `nextPane`, `previousPane`, `closePane`, `nextPanel`, `closePanel`, `reopenPanel`,

@@ -27,6 +27,7 @@ import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -154,6 +155,11 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
           if (handleHardwareKeyEvent(event)) return true
           return super.dispatchKeyEvent(event)
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+          recordPress(event)
+          return super.dispatchTouchEvent(event)
         }
       }
       val root = LinearLayout(activity).apply {
@@ -1430,6 +1436,11 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     }
   }
 
+  override fun pressModifiers(): Double {
+    val (bits, recordedAt) = latestPress
+    return if (SystemClock.uptimeMillis() - recordedAt < PRESS_LIFETIME_MS) bits.toDouble() else 0.0
+  }
+
   override fun reducesMotion(): Boolean = !ValueAnimator.areAnimatorsEnabled()
 
   override fun isListScrolling(): Boolean = ListScrollActivity.isScrolling
@@ -1639,6 +1650,20 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       private set
 
     private var jumpModifierReported = false
+
+    // A press is handled as its touch ends; anything later, such as a TalkBack activation, has none.
+    private const val PRESS_LIFETIME_MS = 1000L
+    @Volatile private var latestPress = 0 to 0L
+
+    /** Keeps the modifiers of a touch for [pressModifiers], as client-runtime's PRESS_MODIFIER_BITS. */
+    fun recordPress(event: MotionEvent) {
+      var bits = 0
+      if (event.metaState and KeyEvent.META_META_ON != 0) bits = bits or 1
+      if (event.metaState and KeyEvent.META_CTRL_ON != 0) bits = bits or 2
+      if (event.metaState and KeyEvent.META_SHIFT_ON != 0) bits = bits or 4
+      if (event.metaState and KeyEvent.META_ALT_ON != 0) bits = bits or 8
+      latestPress = bits to SystemClock.uptimeMillis()
+    }
 
     fun handleHardwareKeyEvent(event: KeyEvent): Boolean {
       trackJumpModifier(event)
