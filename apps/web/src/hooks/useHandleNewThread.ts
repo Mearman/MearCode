@@ -123,7 +123,7 @@ export function createNewThreadHandler(router: AnyRouter) {
        * never the project's ordinary draft, and an ordinary call never opens or changes it.
        */
       group?: ThreadGroup;
-      /** Where the draft shows. Anything but "open" leaves the user on what they were. */
+      /** Where the draft shows: in place by default, as a tab behind, or focused in a split. */
       intent?: OpenIntent | undefined;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {

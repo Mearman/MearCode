@@ -3,6 +3,8 @@ import {
   type ActivationIntent,
   isModifiedActivation,
   openIntentOf,
+  defineDestination,
+  type OpenIntent,
 } from "@t3tools/client-runtime/activation";
 import { activationIntentOf } from "~/activation/activation";
 import { threadDestination } from "~/activation/destinations";
@@ -710,12 +712,15 @@ function OpenCommandPaletteDialog(props: {
     }
     return true;
   };
+  // The chord on the control that opened the project picker.
+  const carriedIntent =
+    props.openIntent?.kind === "new-thread-in" ? props.openIntent.intent : undefined;
   const openProjectNewThread = (projectRef: ScopedProjectRef) => {
     const group =
       addProjectDraftId === null
         ? undefined
         : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
-    return group ? handleNewThread(projectRef, { group }) : handleNewThread(projectRef);
+    return handleNewThread(projectRef, { ...(group ? { group } : {}), intent: carriedIntent });
   };
   const openSyncedProject = async (
     projectRef: ScopedProjectRef,
@@ -1114,7 +1119,18 @@ function OpenCommandPaletteDialog(props: {
       locationByEnvironmentId: projectEnvironmentLocationById,
       pin: projectPin,
       runProject: async (project) => {
-        await handleNewThread(scopeProjectRef(project.environmentId, project.id));
+        await handleNewThread(scopeProjectRef(project.environmentId, project.id), {
+          intent: carriedIntent,
+        });
+      },
+      destinationOf: (project) => {
+        const start = (intent: OpenIntent) =>
+          void handleNewThread(scopeProjectRef(project.environmentId, project.id), { intent });
+        return defineDestination({
+          open: () => start("open"),
+          background: () => start("background"),
+          beside: () => start("beside"),
+        });
       },
       noProject:
         scratchTargetEnvironmentId === null

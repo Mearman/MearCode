@@ -4033,9 +4033,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroups.length,
   );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
-    const intent = event && openIntentOf(activationIntentOf(event));
+    const asked = event && openIntentOf(activationIntentOf(event));
+    const intent = asked === "open" ? undefined : asked;
+    // Shift alone picks the current project. With the platform modifier it asks for a split.
+    const currentProjectShift = (event?.shiftKey ?? false) && intent !== "beside";
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
-      shiftKey: event?.shiftKey ?? false,
+      shiftKey: currentProjectShift,
       scopedProjectGroups:
         hasEnvironmentFilter && scopeGroups.length === 1
           ? scopeGroups
@@ -4049,7 +4052,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       void handleNewThread(readNewThreadProjectRef(scopedProjectRef), { intent });
       return;
     }
-    if (event?.shiftKey || canReuseCurrentProject) {
+    if (currentProjectShift || canReuseCurrentProject) {
       if (isMobile) setOpenMobile(false);
       // With no current or open project, such as when every project is archived, pick one.
       void startNewThreadFromContext({
@@ -4058,12 +4061,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         defaultProjectRef: newThreadContext.defaultProjectRef,
         handleNewThread: (ref) => handleNewThread(readNewThreadProjectRef(ref), { intent }),
       }).then((started) => {
-        if (!started) openCommandPalette({ open: "new-thread-in" });
+        if (!started) openCommandPalette({ open: "new-thread-in", intent });
       });
       return;
     }
     if (isMobile) setOpenMobile(false);
-    openCommandPalette({ open: "new-thread-in" });
+    openCommandPalette({ open: "new-thread-in", intent });
   };
 
   const newThreadShortcutLabel =

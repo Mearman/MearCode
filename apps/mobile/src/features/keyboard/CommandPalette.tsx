@@ -800,7 +800,6 @@ export function CommandPalette(props: PaletteMode & { readonly onClose: () => vo
       appAtomRegistry.get(openChatsAtom),
       { environmentId: thread.environmentId, threadId: thread.id },
       intent,
-      width,
     );
     appAtomRegistry.set(openChatsAtom, opened.open);
     if (opened.show) runResult(item);

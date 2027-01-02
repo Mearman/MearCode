@@ -3,7 +3,6 @@ import {
   openChatWithIntent,
   threadsToOpenBeside,
 } from "@t3tools/client-runtime/open-chats";
-import { Dimensions } from "react-native";
 import type { ChatPane } from "@t3tools/client-runtime/workspace-layout";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
@@ -833,7 +832,6 @@ function OpenCommandPaletteContent({ picker }: { readonly picker: ThreadPicker |
       appAtomRegistry.get(openChatsAtom),
       { environmentId: thread.environmentId, threadId: thread.id },
       intent,
-      Dimensions.get("window").width,
     );
     appAtomRegistry.set(openChatsAtom, opened.open);
     if (opened.show) runResult(item);

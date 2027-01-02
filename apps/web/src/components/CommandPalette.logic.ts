@@ -1,4 +1,4 @@
-import type { Destination } from "@t3tools/client-runtime/activation";
+import type { Destination, OpenIntent } from "@t3tools/client-runtime/activation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import {
@@ -95,7 +95,8 @@ export interface WorkspaceFolderPickerTarget {
 }
 
 export type CommandPaletteOpenIntent =
-  | { readonly kind: "new-thread-in" | "change-theme" }
+  | { readonly kind: "change-theme" }
+  | { readonly kind: "new-thread-in"; readonly intent?: OpenIntent | undefined }
   /** Picks the thread for a new pane at this edge of the chat the user is in, or a new tab. */
   | { readonly kind: "beside"; readonly edge: ChatPlace }
   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
@@ -130,7 +131,7 @@ export type CommandPaletteUiAction =
       readonly linkedThreads?: CommandPaletteLinkedThreads;
     }
   | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
-  | { readonly _tag: "OpenNewThreadIn" }
+  | { readonly _tag: "OpenNewThreadIn"; readonly intent?: OpenIntent | undefined }
   | { readonly _tag: "OpenBeside"; readonly edge: ChatPlace }
   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
   | { readonly _tag: "OpenChangeTheme" }
@@ -198,7 +199,7 @@ export function reduceCommandPaletteUiState(
     case "OpenWorkspaceFolder":
       return openWithIntent({ kind: "change-workspace-folder", target: action.target });
     case "OpenNewThreadIn":
-      return openWithIntent({ kind: "new-thread-in" });
+      return openWithIntent({ kind: "new-thread-in", intent: action.intent });
     case "OpenBeside":
       return openWithIntent({ kind: "beside", edge: action.edge });
     case "OpenChangeTheme":
@@ -432,6 +433,7 @@ export function buildProjectActionItems(input: {
   valuePrefix: string;
   icon: (project: CommandPaletteProject) => ReactNode;
   runProject: (project: CommandPaletteProject) => Promise<void>;
+  destinationOf?: ((project: CommandPaletteProject) => Destination) | undefined;
   searchTerms?: (project: CommandPaletteProject) => ReadonlyArray<string>;
   renderDescription?: (project: CommandPaletteProject) => ReactNode;
   shortcutCommand?: KeybindingCommand;
@@ -455,6 +457,7 @@ export function buildProjectActionItems(input: {
       icon: input.icon(project),
       ...(input.shortcutCommand !== undefined ? { shortcutCommand: input.shortcutCommand } : {}),
       ...(pin ? { pin } : {}),
+      ...(input.destinationOf ? { destination: input.destinationOf(project) } : {}),
       run: async () => {
         await input.runProject(project);
       },

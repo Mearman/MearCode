@@ -13,6 +13,7 @@ import {
   NO_OPEN_CHATS,
   nextOpenChat,
   openChatBeside,
+  openChatWithIntent,
   type OpenChats,
   keepOpenChat,
   openOpenChatTab,
@@ -216,4 +217,27 @@ it("reads the chats a tablet saved before chat tabs, and opens a thread in the r
   expect(opened.chats[0]?.chats).toHaveLength(1);
   // A tab opens beside it.
   expect(show(openOpenChatTab(opened.open, chat("e")), "e").chats[0]?.chats).toHaveLength(2);
+});
+
+it("opens a thread behind the shown chat, and leaves one already open where it is", () => {
+  const { open } = show(NO_OPEN_CHATS, "a");
+  const behind = openChatWithIntent(open, chat("b"), "background");
+
+  expect(behind.show).toBe(false);
+  const shown = show(behind.open, "a");
+  expect(shown.names).toEqual(["a"]);
+  expect(shown.chats[0]?.chats.map(({ data }) => data.threadId)).toEqual(["a", "b"]);
+  expect(openChatWithIntent(shown.open, chat("b"), "background")).toEqual({
+    open: shown.open,
+    show: false,
+  });
+});
+
+it("opens a thread focused beside the shown chat", () => {
+  const { open } = show(NO_OPEN_CHATS, "a");
+  const beside = openChatWithIntent(open, chat("b"), "beside");
+
+  expect(beside.show).toBe(true);
+  expect(show(beside.open, "b").besideName).toEqual(["a", "left"]);
+  expect(openChatWithIntent(NO_OPEN_CHATS, chat("b"), "background").show).toBe(true);
 });

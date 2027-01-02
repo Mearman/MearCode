@@ -83,8 +83,6 @@ export interface ShownChats {
   readonly canOpenPane: boolean;
 }
 
-const fitsChatsAcross = (width: number): boolean => width >= 2 * MIN_MOBILE_CHAT_WIDTH;
-
 /** The chats of a window whose route names `linked`, drawn in this many points. */
 export function showOpenChats(
   open: OpenChats,
@@ -100,7 +98,7 @@ export function showOpenChats(
     paneId,
   );
   const chats = chatPanes(layout);
-  const fitsAcross = fitsChatsAcross(width);
+  const fitsAcross = width >= 2 * MIN_MOBILE_CHAT_WIDTH;
   const fitsDown = width >= MIN_MOBILE_CHAT_WIDTH && height >= 2 * MIN_CHAT_HEIGHT;
   const roomAt = [
     ...(fitsAcross ? (["right"] as const) : []),
@@ -183,19 +181,22 @@ export function openChatTabBehind(
 
 /**
  * Opens a thread behind or beside the chat the route names. `show` is true when the route must go to
- * the thread as well: there are no chats to keep, or the window is too narrow to draw two.
+ * the thread as well: it is wanted focused, or there are no chats to keep. With as many panes as
+ * there can be, a thread asked for beside takes a tab.
  */
 export function openChatWithIntent(
   open: OpenChats,
   thread: WorkspaceThread,
   intent: "background" | "beside",
-  width: number,
 ): { readonly open: OpenChats; readonly show: boolean } {
   const paneId = open.focus?.paneId;
   if (open.layout === undefined || paneId === undefined) return { open, show: true };
   if (intent === "beside") {
-    const next = openChatBeside(open, thread, "right");
-    return { open: next, show: next === open || !fitsChatsAcross(width) };
+    const hasRoom = chatPanes(open.layout).length < MAX_CHAT_PANES;
+    return {
+      open: hasRoom ? openChatBeside(open, thread, "right") : openOpenChatTab(open, thread),
+      show: true,
+    };
   }
   const layout = openChatTabBehind(open.layout, paneId, thread);
   return { open: layout === undefined ? open : { ...open, layout }, show: false };

@@ -1,3 +1,4 @@
+import type { Destination } from "@t3tools/client-runtime/activation";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
@@ -36,6 +37,8 @@ interface ProjectItemsInput {
   readonly locationByEnvironmentId: ReadonlyMap<EnvironmentId, CommandPaletteProjectLocation>;
   readonly runProject: (project: CommandPaletteProject) => Promise<void>;
   readonly pin?: (project: CommandPaletteProject) => CommandPaletteItemPin | null;
+  /** What a held modifier asks of a project row, where picking it starts a thread. */
+  readonly destinationOf?: (project: CommandPaletteProject) => Destination;
 }
 
 /** A grouped project shows a nested checkout's icon when its own has none, as the sidebar does. */
@@ -151,6 +154,7 @@ export function buildNewThreadInProjectItems(
     ),
     icon: projectFaviconIcon(input),
     runProject: input.runProject,
+    destinationOf: input.destinationOf,
     ...(input.pin ? { pin: input.pin } : {}),
   });
   if (input.noProject === null) return items;
