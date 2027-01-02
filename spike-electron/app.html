@@ -1,0 +1,15 @@
+<!doctype html><title>app</title>
+<style>body{margin:0;background:#00ff00;font:16px sans-serif;overflow:hidden}header{height:40px;background:#00aa00}#over{position:fixed;left:100px;top:100px;width:100px;height:60px;background:#ffff00;z-index:99;display:none}webview{position:fixed;display:flex;left:40px;top:60px;width:400px;height:300px}</style>
+<header><input id=url value=url></header><div id=over></div>
+<script>
+window.log = [];
+for (const t of ["pointerdown", "keydown", "focus", "blur"]) addEventListener(t, (e) => log.push({ t, key: e.key, active: document.activeElement?.id || document.activeElement?.nodeName }));
+window.record = async () => {
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+  const track = stream.getVideoTracks()[0]; const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+  window.recording = { frames: 0, sizes: new Set(), ended: false, stop: () => track.stop() };
+  track.onended = () => { recording.ended = true; };
+  (async () => { for (;;) { const { value, done } = await reader.read(); if (done) return; recording.frames++; recording.sizes.add(`${value.displayWidth}x${value.displayHeight}`); value.close(); } })();
+  return true;
+};
+</script>
