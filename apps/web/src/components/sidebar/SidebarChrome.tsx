@@ -55,6 +55,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -193,7 +194,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
       )}
       onClick={(event) => {
         // Modified clicks open another tab or window.
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        if (isModifiedActivation(event)) return;
         // Home would replace itself with this same draft, leaving a duplicate Back stop.
         if (isHomeDraftOpen(router)) event.preventDefault();
       }}

@@ -1,4 +1,4 @@
-import { asksForSplit } from "~/activation/activation";
+import { activationIntentOf, asksForSplit } from "~/activation/activation";
 import { splitShownSurface } from "~/activation/destinations";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -118,7 +118,7 @@ function ThreadServersList(props: ThreadServersPanelProps) {
     if (event.button > 1) return;
     const split = asksForSplit(event);
     // Like links: modified and middle clicks go to the system browser, and mod with Shift to a split here.
-    if (!split && (event.metaKey || event.ctrlKey || event.button === 1)) {
+    if (!split && activationIntentOf(event) === "background") {
       event.preventDefault();
       // This machine's browser reaches another environment's loopback only through a forward.
       // Starting a forward runs the probe; only a confirmed local environment opens directly.

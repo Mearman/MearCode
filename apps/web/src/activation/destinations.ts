@@ -26,6 +26,7 @@ import {
   saveWindowLayout,
   useWorkspaceLayoutStore,
 } from "../workspaceLayoutStore";
+import { answerOnce } from "./modifiedNavigation";
 
 /** The main window's chats and the pane the user is in, or undefined before it has any. */
 function readFocusedPane() {
@@ -65,12 +66,18 @@ export function openThreadInSplit(threadRef: ScopedThreadRef): void {
 export const threadLinkHandlers = (threadRef: ScopedThreadRef) =>
   activationHandlers(threadDestination(threadRef, { open: () => {} }));
 
+/** As `defineDestination`, with what its openers navigate to left to them. */
+const defineWebDestination: typeof defineDestination = (openers) => {
+  const destination = defineDestination(openers);
+  return (intent) => answerOnce(() => destination(intent));
+};
+
 /** A thread or draft: `open` is what a plain click on this item already does. */
 export function threadDestination(
   threadRef: ScopedThreadRef,
   openers: { readonly open: () => void; readonly window?: (() => void) | undefined },
 ): Destination {
-  return defineDestination({
+  return defineWebDestination({
     ...openers,
     background: () => openThreadInBackgroundTab(threadRef),
     beside: () => openThreadInSplit(threadRef),
@@ -117,7 +124,7 @@ function openSurfaceInSplit(threadRef: ScopedThreadRef, open: () => void): void 
 
 /** A panel tab of `threadRef`'s, such as a file, a pull request or a browser page. */
 export function surfaceDestination(threadRef: ScopedThreadRef, open: () => void): Destination {
-  return defineDestination({
+  return defineWebDestination({
     open,
     background: () => openSurfaceInBackground(threadRef, open),
     beside: () => openSurfaceInSplit(threadRef, open),

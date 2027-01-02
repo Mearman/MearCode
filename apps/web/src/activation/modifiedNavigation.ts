@@ -34,6 +34,31 @@ const heldIntent = (event: MouseEvent) => {
   return intent === "background" || intent === "beside" ? intent : undefined;
 };
 
+let click: MouseEvent | undefined;
+let answering = false;
+
+/** Runs a destination's opener, so the navigation it does is not answered a second time. */
+export function answerOnce(open: () => void): void {
+  const before = answering;
+  answering = true;
+  try {
+    open();
+  } finally {
+    answering = before;
+  }
+}
+
+/**
+ * Where the click being dispatched asks to open, if it holds a modifier no handler has answered.
+ * Work that awaits before it shows something reads this first: afterwards the click is past.
+ */
+export function heldNavigationIntent(): "background" | "beside" | undefined {
+  // Only while the click is still being dispatched is what follows its doing, and a handler that
+  // already answered the modifier has prevented the default.
+  if (answering || !click || click.eventPhase === 0 || click.defaultPrevented) return undefined;
+  return heldIntent(click);
+}
+
 const pathnameOf = (path: string): string => path.split(/[?#]/u)[0] ?? path;
 
 /**
@@ -44,8 +69,6 @@ const pathnameOf = (path: string): string => path.split(/[?#]/u)[0] ?? path;
 export function installModifiedNavigation(router: NavigationRouter, host: ModifiedNavigationHost) {
   const { history } = router;
   const push = history.push.bind(history);
-  let click: MouseEvent | undefined;
-  let opening = false;
 
   const threadAt = (pathname: string): ThreadRouteTarget | null => {
     const match = router.matchRoutes(pathname, {}).at(-1);
@@ -54,28 +77,16 @@ export function installModifiedNavigation(router: NavigationRouter, host: Modifi
       : null;
   };
 
+  // A split navigates to the chat it focuses, which must not be answered a second time.
   const openThread = (
     target: ThreadRouteTarget,
     intent: "background" | "beside",
     open: () => void,
-  ) => {
-    // A split navigates to the chat it focuses, which must not be answered a second time.
-    opening = true;
-    try {
-      host.threadDestination(target, open)(intent);
-    } finally {
-      opening = false;
-    }
-  };
+  ) => answerOnce(() => host.threadDestination(target, open)(intent));
 
   history.push = (path, ...rest) => {
     const go = () => push(path, ...rest);
-    // Only while the click is still being dispatched is this navigation its doing. A handler that
-    // already answered the modifier has prevented the default.
-    const intent =
-      !opening && click && click.eventPhase !== 0 && !click.defaultPrevented
-        ? heldIntent(click)
-        : undefined;
+    const intent = heldNavigationIntent();
     const pathname = pathnameOf(path);
     // A change within the page shown is a toggle or a filter, which has no second way to open.
     if (intent === undefined || pathname === history.location.pathname) return go();

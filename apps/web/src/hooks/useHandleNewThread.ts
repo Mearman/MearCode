@@ -62,6 +62,7 @@ import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { heldNavigationIntent } from "../activation/modifiedNavigation";
 
 export const LAST_USED_PROJECT_STORAGE_KEY = "t3code:last-used-project:v1";
 export const lastUsedProjectKeySchema = Schema.NullOr(Schema.String);
@@ -127,6 +128,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       intent?: OpenIntent | undefined;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
+    // Read before anything is awaited, while the click that asked is still being dispatched.
+    const intent = options?.intent ?? heldNavigationIntent() ?? "open";
     const projects = readProjects();
     const projectGroupingSettings = selectProjectGroupingSettings(getClientSettings());
     // Read at call time; status pushes replace the config map and would recreate every sidebar handler.
@@ -155,7 +158,6 @@ export function createNewThreadHandler(router: AnyRouter) {
       setPrompt(draftId, options.prompt);
     };
     const showDraft = async (draftId: DraftId) => {
-      const intent = options?.intent ?? "open";
       if (intent !== "open") return openDraftDestination(draftId, () => {})(intent);
       await router.navigate({
         to: "/draft/$draftId",
