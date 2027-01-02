@@ -1,5 +1,5 @@
 // A standalone script with no Effect runtime: it drives the built app and prints progress.
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-date
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers
 
 // Opens a browser tab in the built desktop app, moves its thread to a window of its own and back, and uses what a browser tab offers in each place: automation, annotation, find, screenshots, recording, picture in picture, passkeys, and the app's own menus and toasts over the page. A browser tab is a native view, so none of this can be seen from the app's page alone.
 import * as NodeFS from "node:fs";

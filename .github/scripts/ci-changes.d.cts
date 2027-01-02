@@ -17,6 +17,7 @@ export function decide(
     build: boolean;
     desktop_launch: boolean;
     desktop_browser: boolean;
+    desktop_windows: boolean;
     test: boolean;
     test_packages: string;
     test_web: boolean;

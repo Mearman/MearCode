@@ -119,22 +119,42 @@ A window can have several chats. Each is a full `ChatView` in a pane of its own.
 - A chat tab without `kept` is a preview, which `showPageInLayout` replaces with the next thread opened
   in its pane. Layouts saved before chat tabs have previews only, so threads open as they did.
 
-## Thread pop-out windows
+## Extra desktop windows
 
-[ThreadPopoutHost](../../apps/web/src/components/ThreadPopoutHost.tsx) portals a thread into an
-empty desktop window. Keep one React tree so connections, drafts and pending sends stay shared.
-Leave a placeholder in the main window. Each thread gets one editor, terminal view and panel.
-Keep main-window background throttling off while a pop-out is open. Otherwise Chromium can
-freeze every pop-out when the main page is covered. Browsers offer no equivalent control.
+An extra window (a pop-out, in names from when it held one thread) is an empty desktop window this page
+draws into, so connections, drafts and pending sends stay shared. Keep main-window background throttling
+off while one is open. Otherwise Chromium can freeze them all when the main page is covered. Browsers
+offer no equivalent control.
 
-- Pin a pop-out to its thread. Side chats leave panels to their parent. Pop-outs hide but retain
+- [WorkspaceHost](../../apps/web/src/components/WorkspaceHost.tsx) draws the chats of every window in one
+  React list, beside the pages. A chat or tab that changes window keeps its key and its element, and only
+  the element moves. Drawn by the window it is in, it would mount again.
+- Everything around it has to follow without changing the tree: `WindowScope` has the same providers for
+  every window, with other values. What a part binds to its document by itself, it has to bind again when
+  `useOwnerWindow()` changes, as the editor and the terminal do. `ResizeObserver` follows by itself.
+- A chat is in one window. Its other tabs can be in windows without it, as guests in panes of their own:
+  the panel and the drawer show only tabs of chats in their window. `guestThreads()` names them. Their
+  chat's `ChatView` draws them, with `tabsOnly` while the chat itself is not on screen.
+- The layouts say where everything is. `tabWindowOf()` and `isThreadPoppedOut()` read them, and a move
+  saves both layouts in one step with `saveWindowLayouts`.
+- The main window keeps a place for its last chat when that goes to another window, with a way back.
+- [`extraWindows.ts`](../../apps/web/src/extraWindows.ts) opens, closes and restores windows. Closing one
+  empties its layout, and the native window goes once nothing is drawn in it. The main process asks the
+  page before it closes a window, except while the app quits, which leaves the window to open again.
+- A mouse drags tabs with the browser's own drag, since pointer events end at the edge of a window, and
+  native Wayland tells no window where it is. Touch and pen drags cannot leave their window.
+
+A linked environment's thread has a window without a layout, which
+[ThreadPopoutHost](../../apps/web/src/components/ThreadPopoutHost.tsx) draws.
+
+- Side chats leave panels to their parent. Pop-outs hide but retain
   tabs for other conversations. Check `isThreadPoppedOut()` before opening such a tab and open
   the conversation's own page when hidden.
 - Call [`resolveThreadOpenRoute(threadRef, thread, fromPopout)`](../../apps/web/src/lib/sideChatPane.ts)
   with the click origin. Focus can change. The helper checks which windows are open. Side chats
   open as tabs unless the parent is popped out or a pop-out links to a side chat with its own window.
   With **Focus popped-out threads** on, the main window also goes straight to the popped-out side chat.
-- The URL belongs to the main window. A pop-out's router raises the destination window, falling
+- The URL belongs to the main window. An extra window's router raises the destination window, falling
   back to the main one. Keep local quotes in `threadPopoutStore`. From either origin,
   `openAssistantCitation` sends a quote to its thread's window without navigating the source.
 
@@ -163,7 +183,7 @@ The code runs in one window and the nodes live in another, so:
   use `DialogWindow` to stay in the window that opened them and cancel when it closes.
   Each window hosts its own confirmation queue. A terminal close passes its window explicitly
   because focus can move while the app reads settings.
-- `openThreadPopout` loads `ChatView` before it lists the window, and the host mounts it without
+- `openPopout` loads the chat before it lists the window, and the host mounts it without
   `Suspense`. React can delay committing a suspended tree, and
   Tiptap destroys an editor that is not committed right after its first render. A lazy chat
   crashed the composer on the first pop-out of each launch.

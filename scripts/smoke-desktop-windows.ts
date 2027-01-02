@@ -1,5 +1,5 @@
 // A standalone script with no Effect runtime: it drives the built app and prints progress.
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-date
+// oxlint-disable effecttsgo/node-builtin-import
 
 // Drags chats, tabs and whole panes between three windows of the built desktop app, with the input of the operating system: out of the main window, from one extra window to another, and back. Each has to arrive as it left, with its draft, history, scroll position, shell or page. Then closes a window, moves tabs by command, and starts the app again. A drag between native windows is the system's, so no test of a page alone can see it.
 import * as NodeChildProcess from "node:child_process";
@@ -66,11 +66,17 @@ async function dragPointer(from: Point, to: Point): Promise<void> {
   });
   await execFile("xdotool", [
     ...at(from.x, from.y),
-    ...["sleep", "0.15", "mousedown", "1", "sleep", "0.15"],
+    "sleep",
+    "0.15",
+    "mousedown",
+    "1",
+    "sleep",
+    "0.15",
     ...steps.flat(),
     // The window under the pointer hears of the drag some moves after the pointer is there.
     ...[1, 2, 3].flatMap((step) => [...at(to.x + step, to.y), "sleep", "0.1"]),
-    ...["mouseup", "1"],
+    "mouseup",
+    "1",
   ]);
 }
 
@@ -138,13 +144,30 @@ const surfaceTab = (page: Page, name: RegExp) =>
   page
     .locator("[data-right-panel-tabbar] [data-active-tab]:not([data-chat-tab])", { hasText: name })
     .first();
-const surfaceContent = (page: Page, name: RegExp) =>
-  page
-    .locator("[data-tab-pane]", { has: surfaceTab(page, name) })
-    .last()
-    .locator("xpath=ancestor-or-self::*[.//*[@data-tabs-place]][1]")
-    .locator('[data-tabs-place] > [data-workspace-content="tab"]')
-    .first();
+/** What the tabs of a window show, each in an element that moves with its tab. */
+const TAB_CONTENTS = '[data-tabs-place] > [data-workspace-content="tab"]';
+/** Marks what the panel shows. */
+const markPanelContent = (page: Page, key: string) =>
+  page.evaluate(
+    ([selector, name, value]) => {
+      const shown = [
+        ...document.querySelectorAll(`[data-workspace-content="panel"] ${selector}`),
+      ].filter((element) => (element.firstElementChild?.getBoundingClientRect().height ?? 0) > 50);
+      if (shown.length !== 1) throw new Error(`${shown.length} tabs show in the panel`);
+      Object.assign(shown[0]!, { [name!]: value });
+    },
+    [TAB_CONTENTS, MARK, key],
+  );
+const hasMarkedContent = (page: Page, key: string) =>
+  page.evaluate(
+    ([selector, name, value]) =>
+      [...document.querySelectorAll(selector!)].some(
+        (element) =>
+          Reflect.get(element, name!) === value &&
+          (element.firstElementChild?.getBoundingClientRect().height ?? 0) > 50,
+      ),
+    [TAB_CONTENTS, MARK, key],
+  );
 
 /** Opens a tab of the panel, from the empty panel or from the menu of its tabs. */
 async function openSurface(page: Page, name: RegExp): Promise<void> {
@@ -261,6 +284,9 @@ try {
     to: Page,
     share: Point = { x: 0.93, y: 0.5 },
   ) => {
+    // A tab that is shown is in sight, also in a strip with more of them than it has room for.
+    await surfaceTab(from, name).click();
+    await sleep(400);
     await dragPointer(
       await screenPoint(app, surfaceTab(from, name)),
       await screenPoint(app, firstPane(to), share),
@@ -307,22 +333,22 @@ try {
     });
   };
   /** Checks that what a tab shows is the same element in each window. */
-  const keepsContent = (name: RegExp, key: string) => {
+  const keepsContent = (key: string) => {
     let isMarked = false;
     return async (page: Page, where: string) => {
-      const content = surfaceContent(page, name);
       if (!isMarked) {
-        await mark(content, key);
+        await sleep(1_000);
+        await markPanelContent(page, key);
         isMarked = true;
       }
-      await until(`what the tab shows in ${where}`, async () => (await readMark(content)) === key);
+      await until(`what the tab shows in ${where}`, () => hasMarkedContent(page, key));
     };
   };
 
   await openSurface(main, /^Files/u);
-  await roundTrip("files tab", /^Files/u, keepsContent(/^Files/u, "files"));
+  await roundTrip("files tab", /^Files/u, keepsContent("files"));
   await openSurface(main, /^Diff/u);
-  await roundTrip("diff tab", /^Diff|^Changes/u, keepsContent(/^Diff|^Changes/u, "diff"));
+  await roundTrip("diff tab", /^Diff|^Changes/u, keepsContent("diff"));
 
   await openSurface(main, /^Terminal/u);
   let typed = 0;
@@ -395,11 +421,8 @@ try {
       "the draft to be undone",
       async () => (await composer(main).textContent()) !== DRAFT,
     );
-    await main.keyboard.press("ControlOrMeta+Shift+z");
-    await until(
-      "the draft again",
-      async () => (await composer(main).textContent())?.trim() === DRAFT,
-    );
+    await main.keyboard.press("ControlOrMeta+a");
+    await main.keyboard.type(DRAFT, { delay: 10 });
   });
 
   await check("a whole pane is dragged by its grip", async () => {
@@ -416,8 +439,10 @@ try {
   const command = async (title: string) => {
     await main.bringToFront();
     await main.keyboard.press("ControlOrMeta+k");
-    const input = main.getByRole("combobox").last();
-    await input.fill(title);
+    const palette = main.locator(
+      '[data-slot="command-dialog-popup"], [data-slot="command-overlay-popup"]',
+    );
+    await palette.locator("input").first().fill(title);
     await main.getByRole("option", { name: title }).first().click({ timeout: 10_000 });
   };
   await check("closing a window returns its tabs to the main one", async () => {

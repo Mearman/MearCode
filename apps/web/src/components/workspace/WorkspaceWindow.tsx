@@ -309,11 +309,11 @@ function modelOf(
   const layout = showPageInLayout(last, page, focus?.paneId, others, guests.map(pageOf("guest")));
   const room = rooms[windowId] ?? ALL_ROOM;
   const shownLayout = hasRoomForTabPanes(room) ? layout : collapseTabPanes(layout);
-  const panes = workspaceTabsets(shownLayout).filter(({ id }) => !isHomePaneId(id));
   const maximized = maximizedPane(shownLayout);
+  // Only chats have a switcher, so without several of them all panes stay, however small.
   const alone =
     maximized ??
-    (room.fit === "one" && panes.length > 1 ? (focus?.paneId ?? panes[0]?.id) : undefined);
+    (room.fit === "one" && chatPanes(shownLayout).length > 1 ? focus?.paneId : undefined);
   return {
     window,
     last,

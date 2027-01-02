@@ -110,6 +110,20 @@ Choose **Resume** in an empty composer after reset. If the provider gives a rese
 - **Delegated work** can wait up to five minutes for a known quota reset. For longer waits, the parent receives the limit and reset time. Settling or archiving the parent prevents automatic retries of its local subagents. A **Resume at reset** choice on the child still applies. Cancel a task you’ve replaced so it stays stopped.
 - **Workflow steps** follow the workflow’s retry policy. You can still choose **Resume at reset** on a specific step.
 
+## Use several windows
+
+In the desktop app, threads, tabs and whole panes can be in windows of their own, on any display.
+
+- **Drag** a tab out of the window and let go to open it in a new one, or drop it on another window of the app: on a strip, in a pane, or at a pane's edge. It works between any two windows, in both directions.
+- **A thread alone in its pane**, which has no tab, and **a whole pane** with all its tabs are dragged by the dotted grip at the start of the title bar or strip.
+- **From the menu**: **Move tab** in a tab's menu lists the other windows and **To a new window**. Clicking the grip, or pressing `Enter` on it, lists them for the pane. The command palette has the same moves, and `tab.moveToNewWindow`, `tab.moveToNextWindow`, `pane.moveToNewWindow` and `pane.moveToNextWindow` can be given [shortcuts](./keybindings.md).
+
+What you move keeps its state: a draft with its undo history, scroll positions, a terminal with its selection, and a browser tab with its page, history and what you typed. Rendered HTML, document previews and app frames load again.
+
+A tab can be in a window without its thread's chat, and stays there when the main window goes to another thread. Opening a thread that has its chat in another window goes to that window.
+
+Closing a window returns its tabs to the main one. Windows that are open when you quit open again with the app, where they were, or on a display that is there.
+
 ## Side chats
 
 On web or desktop send `/side <question>` or `/btw <question>`, or select reply text and choose **Ask in side chat**. The side chat shares the parent's folder, permissions and starting context. Find it under **Side chats** in thread details or above the mobile composer. Choose **Add to chat** to bring back results. Deleting or archiving the parent also affects its side chats.
@@ -120,7 +134,6 @@ Side chats and [subagents](./subagents.md) open beside the thread. Cmd/Ctrl-clic
 
 - A link to a side chat opens it in its parent’s panel when the parent is popped out, or as its own page otherwise. Choosing a thread above the one you are in from the title bar or **Lineage** opens its own view. The title bar shows the chain of parents, and right-clicking a name there opens that thread's menu.
 - Opening an already popped-out thread brings its window forward, including when it is minimised, and keeps the main window where it is. Turn off **Settings → Chat → Opening threads → Focus popped-out threads** to see the placeholder in the main window when selecting the thread there. If the window cannot come forward, use **Bring back here** on the placeholder.
-- A pop-out has the thread’s details, terminal, and right panel. Files, diffs, pull requests, browser tabs, and commands you open or run there stay in that window. It has no thread list.
+- A pop-out has the thread’s details, terminal, and right panel. Files, diffs, pull requests, browser tabs, and commands you open or run there stay in that window. It has no thread list. It can hold [more than one thread](#use-several-windows).
 - To bring a thread back, choose **Return to main window** from the pop-out's title menu, or **Bring back here** in the main window. Closing the pop-out also returns the thread, and leaves the main window where it is. Running turns and open terminals continue, and side chat tabs come back with the thread.
-- Browser tabs move with the thread in both directions. A page keeps its history, scroll position and what you typed.
 - In a desktop pop-out, a side chat opens in that window. **Ask in side chat** also works on your own messages and an HTML preview.
