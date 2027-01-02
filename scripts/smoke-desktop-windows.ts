@@ -21,6 +21,8 @@ import {
 /** The folder of the project in the fixture database. */
 const WORKSPACE = "/tmp/t3-launch-check-workspace";
 const DRAFT = "a draft that changes window";
+/** The caret is inside the draft, where no browser puts it by itself. */
+const CARET_FROM_END = 5;
 const PAGE = `<!doctype html><title>Movable page</title>
 <body style="height: 3000px; background: #fde68a; font: 16px sans-serif">
 <input id="name" aria-label="Name" style="margin: 40px 20px">
@@ -69,6 +71,10 @@ async function dragPointer(from: Point, to: Point): Promise<void> {
     "1",
     "sleep",
     "0.15",
+    // A drag ends at once if the pointer leaves the window while the drag still starts.
+    ...at(from.x + 5, from.y),
+    "sleep",
+    "0.3",
     ...steps.flat(),
     // The window under the pointer hears of the drag some moves after the pointer is there.
     ...[1, 2, 3].flatMap((step) => [...at(to.x + step, to.y), "sleep", "0.1"]),
@@ -263,11 +269,23 @@ try {
   await composer(main).click();
   await main.keyboard.type(DRAFT, { delay: 10 });
   await mark(composer(main), "draft");
+  for (let step = 0; step < CARET_FROM_END; step++) await main.keyboard.press("ArrowLeft");
   await screenshot("1-before");
 
   const expectDraft = async (page: Page) => {
     await until("the draft's editor", async () => (await readMark(composer(page))) === "draft");
     expectEqual((await composer(page).textContent())?.trim(), DRAFT, "the draft");
+    await until("the draft's caret", () =>
+      composer(page).evaluate((editor, offset) => {
+        const selection = editor.ownerDocument.getSelection();
+        return (
+          selection !== null &&
+          editor.contains(editor.ownerDocument.activeElement) &&
+          editor.contains(selection.focusNode) &&
+          selection.focusOffset === offset
+        );
+      }, DRAFT.length - CARET_FROM_END),
+    );
   };
   const expectWindows = (count: number) =>
     until(`${count} extra windows`, async () => {
@@ -440,15 +458,21 @@ try {
     await main.keyboard.type(DRAFT, { delay: 10 });
   });
 
-  await check("a whole pane is dragged by its grip", async () => {
+  const dragPane = async (from: Page, to: Page, share: number) => {
     await dragPointer(
-      await screenPoint(app, main.locator("[data-pane-grip]").first()),
-      await screenPoint(app, firstPane(third!), { x: 0.06, y: 0.5 }),
+      await screenPoint(app, from.locator("[data-pane-grip]").first()),
+      await screenPoint(app, firstPane(to), { x: share, y: 0.5 }),
     );
-    await chatTab(third!, THREAD_TITLE).waitFor({ timeout: 15_000 });
-    await chatTab(third!, "New thread").waitFor({ timeout: 15_000 });
+    await chatTab(to, THREAD_TITLE).waitFor({ timeout: 15_000 });
+    await chatTab(to, "New thread").waitFor({ timeout: 15_000 });
     await sleep(500);
+  };
+  await check("a whole pane is dragged by its grip, to an extra window and back", async () => {
+    await dragPane(main, third!, 0.06);
     await screenshot("6-pane-in-third-window");
+    await dragPane(third!, main, 0.5);
+    // The files tab belongs to a chat of the pane, and goes home with it.
+    await expectWindows(0);
   });
 
   const command = async (title: string) => {
@@ -460,8 +484,12 @@ try {
     await palette.locator("input").first().fill(title);
     await main.getByRole("option", { name: title }).first().click({ timeout: 10_000 });
   };
-  await check("closing a window returns its tabs to the main one", async () => {
-    await (await app.browserWindow(third!)).evaluate((window) => window.close());
+  await check("a command moves a pane, and closing its window returns the tabs", async () => {
+    await command("Move pane to a new window");
+    [third] = (await expectWindows(1)) as [Page];
+    await chatTab(third, THREAD_TITLE).waitFor({ timeout: 15_000 });
+    await chatTab(third, "New thread").waitFor({ timeout: 15_000 });
+    await (await app.browserWindow(third)).evaluate((window) => window.close());
     await until("the window to close", async () => (await windowsOfTabs(app, main)).length === 0);
     await chatTab(main, THREAD_TITLE).waitFor({ timeout: 15_000 });
     await chatTab(main, "New thread").waitFor({ timeout: 15_000 });
@@ -469,7 +497,7 @@ try {
   });
   await check("a command moves a tab to a new window", async () => {
     await chatTab(main, "New thread").click();
-    await expectDraft(main).catch(() => {});
+    await until("the draft", async () => (await composer(main).textContent())?.trim() === DRAFT);
     await command("Move tab to a new window");
     [second] = (await expectWindows(1)) as [Page];
     await until("the draft", async () => (await composer(second).textContent())?.trim() === DRAFT);

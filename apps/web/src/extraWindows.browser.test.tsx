@@ -440,6 +440,32 @@ it("moves a whole pane, and opens the windows again that were open", async () =>
   expect(chatTab(one, other)).not.toBeNull();
 });
 
+it("drags a whole pane to a window with another pane, and back to the place the main one keeps", async () => {
+  await using app = await openTwoChats();
+  const { one, two, three } = app;
+  await act(() => useRightPanelStore.getState().open(three, "files"));
+  const files: MovedTabs = { kind: "tabs", threadRef: three, surfaces: panelOf(three).surfaces };
+  // Not of a chat in the pane, which would take them along and the window with them.
+  const other = await openWindowWith(files);
+  const gripOf = (windowId: string) =>
+    viewOf(windowId)
+      .document.querySelector("[data-chat-tab]")!
+      .closest("[data-tabset-id]")!
+      .querySelector("[data-pane-grip]")!;
+  const filesPane = () =>
+    viewOf(other).document.querySelector("[data-workspace-window] [data-tabset-id^=tabs]")!;
+  for (const [from, to, target] of [
+    [MAIN, other, filesPane],
+    [other, MAIN, () => paneIn(MAIN)],
+  ] as const) {
+    await commands.dragBetweenWindows(pointAt(gripOf(from)), pointAt(target()));
+    await vi.waitFor(() => expect(windowOfMoved(chat(one))).toBe(to));
+    expect(windowOfMoved(chat(two))).toBe(to);
+    await vi.waitFor(() => expect(chatTab(two, to)).not.toBeNull());
+  }
+  expect(windowOfMoved(files)).toBe(other);
+});
+
 it("ends the drag of a tab that leaves its window, whose own strip never hears of the drop", async () => {
   await using app = await openTwoChats();
   const { one, two } = app;
