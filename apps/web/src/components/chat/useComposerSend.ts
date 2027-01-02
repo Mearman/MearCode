@@ -2022,9 +2022,12 @@ export function useComposerSend(input: ComposerSendInput) {
               description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
               actionProps: {
                 children: m(msg("Open draft")),
-                ...activationHandlers((intent) => openDraftDestination(draftId, () =>
-              void navigate({ to: "/draft/$draftId", params: { draftId } }),
-            )(intent)),
+                ...activationHandlers((intent) =>
+                  openDraftDestination(
+                    draftId,
+                    () => void navigate({ to: "/draft/$draftId", params: { draftId } }),
+                  )(intent),
+                ),
               },
             }),
           );
@@ -2060,9 +2063,12 @@ export function useComposerSend(input: ComposerSendInput) {
           timeout: 0,
           actionProps: {
             children: m(msg("Open draft")),
-            ...activationHandlers((intent) => openDraftDestination(draftId, () =>
-              void navigate({ to: "/draft/$draftId", params: { draftId } }),
-            )(intent)),
+            ...activationHandlers((intent) =>
+              openDraftDestination(
+                draftId,
+                () => void navigate({ to: "/draft/$draftId", params: { draftId } }),
+              )(intent),
+            ),
           },
         }),
       });
