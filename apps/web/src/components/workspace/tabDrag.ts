@@ -1,38 +1,55 @@
-import type { PaneEdge } from "@t3tools/client-runtime/workspace-layout";
 import {
-  isHomePaneId,
   isChatPaneId,
+  isHomePaneId,
+  type PaneEdge,
   workspaceTabId,
 } from "@t3tools/client-runtime/workspace-layout";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { WindowPlace } from "@t3tools/client-runtime/workspace-windows";
 import { useSyncExternalStore } from "react";
 
 import { type DropRect, dropRect } from "~/components/chat/threadContextDrag";
-import type { RightPanelSurface } from "~/rightPanelStore";
-import { canMoveChatTab, type ChatTabMove, moveChatTab, readChatTabPlace } from "~/chatPanes";
-import { canMoveTabs, moveTabs, paneOfSurface, type TabMove } from "~/threadTabs";
+import { canMoveTo, type MovedTabs, moveTo, windowOfMoved } from "~/extraWindows";
+import { threadPopoutsSupported, useThreadPopoutStore } from "~/threadPopoutStore";
+import { paneOfSurface } from "~/threadTabs";
+import { mainWorkspaceWindowId } from "~/workspaceLayoutStore";
+import { readChatTabPlace } from "~/chatPanes";
 
-// Dragging tabs out of the strip they are in. Within it `@dnd-kit` sorts them.
+import { openNewWindow } from "./tabMoves";
+
+// Dragging tabs out of the strip they are in. Within it `@dnd-kit` sorts them. A mouse drags them as the
+// browser drags any element, which reaches every window of the app, on every system. A finger or a pen
+// does not leave its window that way, and moves them by its own events.
 
 /** How much of a pane, from each side, takes a dropped tab to that side. */
 const EDGE_SHARE = 0.3;
 /** How far from its strip a tab still sorts, so that a shaky hand does not pull it out. */
 const STRIP_SLOP = 10;
 
-interface TabDrop<Move = TabMove> {
-  readonly move: Move;
+interface TabDrop {
+  readonly windowId: string;
+  /** Undefined for where the window has room. */
+  readonly place: WindowPlace | undefined;
   readonly rect: DropRect;
   /** The tab goes between others, at a line, and not in place of a part of a pane. */
   readonly isLine: boolean;
 }
 
-interface TabDrag {
+export interface DraggedTabs {
+  readonly moved: MovedTabs;
+  readonly title: string;
+  readonly count: number;
+  /** The strip that sorts the tabs itself while they are over it. */
+  readonly strip?: Element | null | undefined;
+}
+
+interface TabDrag extends Pick<DraggedTabs, "title" | "count"> {
+  /** The document of the window the pointer is over. */
   readonly document: Document;
   readonly x: number;
   readonly y: number;
-  readonly title: string;
-  readonly count: number;
-  readonly drop: TabDrop<TabMove | ChatTabMove> | null;
+  /** The system draws what is dragged at the pointer, also outside of the windows. */
+  readonly isNative: boolean;
+  readonly drop: TabDrop | null;
 }
 
 let drag: TabDrag | null = null;
@@ -41,9 +58,9 @@ const listeners = new Set<() => void>();
 function setDrag(next: TabDrag | null) {
   if (drag === next) return;
   // A page in a frame would take the pointer, and the drop with it. The browser pages of every
-  // window read the mark of this page's own document.
+  // window read the mark of this page's own document, which the other windows copy.
   for (const marked of new Set([document, (next ?? drag)?.document])) {
-    marked?.documentElement.toggleAttribute("data-workspace-tab-drag", next !== null);
+    marked?.documentElement.toggleAttribute("data-workspace-tab-drag", isMarked || next !== null);
   }
   drag = next;
   for (const listener of listeners) listener();
@@ -62,6 +79,7 @@ export function useTabDrag(): TabDrag | null {
 
 const TAB_PANE_SELECTOR = "[data-tab-pane]";
 const STRIP_SELECTOR = "[data-right-panel-tabbar]";
+const CHAT_TAB_SELECTOR = "[data-chat-tab]";
 
 /** Whether a point is at the strip a tab is dragged from, where the strip itself sorts it. */
 export function isAtStrip(strip: Element | null | undefined, point: Point): boolean {
@@ -80,50 +98,78 @@ interface Point {
   readonly y: number;
 }
 
-/** Where the tabs would go, if they were let go at a point. Null where no pane takes them. */
-function findTabDrop(
-  document: Document,
-  point: Point,
-  threadRef: ScopedThreadRef,
-  surfaces: ReadonlyArray<RightPanelSurface>,
-): TabDrop | null {
+const windowIdOf = (document: Document): string =>
+  useThreadPopoutStore.getState().popouts.find(({ window }) => window.document === document)?.key ??
+  mainWorkspaceWindowId();
+
+/** Whether the tabs are chats, which go among other chats, and not a chat's tabs. */
+const isOfChats = (moved: MovedTabs): boolean =>
+  moved.kind === "chat" || (moved.kind === "pane" && isChatPaneId(moved.paneId));
+
+/** The pane that has the tabs now, if it is in this window. */
+function paneOfMoved(moved: MovedTabs, windowId: string): string | undefined {
+  if (windowOfMoved(moved) !== windowId) return undefined;
+  if (moved.kind === "pane") return moved.paneId;
+  if (moved.kind === "chat") return readChatTabPlace(moved.threadRef)?.paneId;
+  const [first] = moved.surfaces;
+  return first && paneOfSurface(moved.threadRef, first.id)?.paneId;
+}
+
+/** Where the tabs would go, if they were let go at a point of a window. Null where nothing takes them. */
+function findDrop(document: Document, point: Point, moved: MovedTabs): TabDrop | null {
+  const windowId = windowIdOf(document);
   const at = document.elementFromPoint(point.x, point.y);
-  const [first] = surfaces;
-  if (!at || first === undefined) return null;
-  const allowed = (drop: TabDrop): TabDrop | null =>
-    canMoveTabs(threadRef, surfaces, drop.move) ? drop : null;
+  if (!at) return null;
+  const isAway = windowOfMoved(moved) !== windowId;
+  return (
+    dropOnPane(windowId, at, point, moved) ??
+    (isAway ? dropOnWindow(windowId, document, moved) : null)
+  );
+}
+
+function dropOnPane(windowId: string, at: Element, point: Point, moved: MovedTabs): TabDrop | null {
+  const allowed = (place: WindowPlace, rect: DropRect, isLine = false): TabDrop | null =>
+    canMoveTo(moved, windowId, place) ? { windowId, place, rect, isLine } : null;
+  const ofChats = isOfChats(moved);
   const pane = at.closest<HTMLElement>(TAB_PANE_SELECTOR);
   const strip = at.closest<HTMLElement>(STRIP_SELECTOR);
   const tabPaneId = pane?.dataset["tabPane"];
-  if (pane && strip && tabPaneId !== undefined) {
-    const line = lineIn(strip, point);
-    return allowed({
-      move: { to: "pane", paneId: tabPaneId, index: line.index },
-      rect: line.rect,
-      isLine: true,
-    });
+  if (pane && strip && tabPaneId !== undefined && (!ofChats || isChatPaneId(tabPaneId))) {
+    const line = lineIn(strip, point, ofChats ? moved : undefined);
+    return allowed({ paneId: tabPaneId, index: line.index }, line.rect, true);
   }
   const frame = at.closest<HTMLElement>("[data-tabset-id]");
-  const paneId = tabPaneId ?? frame?.dataset["tabsetId"];
+  const paneId = (ofChats ? undefined : tabPaneId) ?? frame?.dataset["tabsetId"];
   if (paneId === undefined) return null;
-  const rect = (isHomePaneId(paneId) ? pane : (frame ?? pane))?.getBoundingClientRect();
+  const isHome = isHomePaneId(paneId);
+  const rect = (isHome ? pane : (frame ?? pane))?.getBoundingClientRect();
   if (rect === undefined) return null;
   const into = (): TabDrop | null =>
-    paneOfSurface(threadRef, first.id)?.paneId === paneId
-      ? null
-      : allowed({ move: { to: "pane", paneId }, rect: dropRect(rect, "center"), isLine: false });
-  if (isHomePaneId(paneId)) return into();
-  const moveTo = (edge: PaneEdge) => ({ to: "edge", paneId, edge }) as const;
-  const beside = (edge: PaneEdge): TabDrop => ({
-    move: moveTo(edge),
-    rect: dropRect(rect, edge),
-    isLine: false,
-  });
+    paneOfMoved(moved, windowId) === paneId ? null : allowed({ paneId }, dropRect(rect, "center"));
+  if (isHome) return into();
   const edges = edgesByDistance(point, rect);
-  const nearest = edges.find(({ edge }) => canMoveTabs(threadRef, surfaces, moveTo(edge)));
+  const nearest = edges.find(({ edge }) => canMoveTo(moved, windowId, { paneId, edge }));
+  const beside = (edge: PaneEdge) => allowed({ paneId, edge }, dropRect(rect, edge));
   if (nearest !== undefined && nearest.distance < EDGE_SHARE) return beside(nearest.edge);
-  // Another chat does not take the tab in its pane, only next to it.
-  return into() ?? (nearest === undefined || !isChatPaneId(paneId) ? null : beside(nearest.edge));
+  // A pane of other tabs does not take them, only next to it.
+  const isOther = isChatPaneId(paneId) !== ofChats || !ofChats;
+  return into() ?? (nearest === undefined || !isOther ? null : beside(nearest.edge));
+}
+
+/** For a place of another window that is no pane for them: where that window has room. */
+function dropOnWindow(windowId: string, document: Document, moved: MovedTabs): TabDrop | null {
+  if (!canMoveTo(moved, windowId)) return null;
+  const panes = [
+    ...document.querySelectorAll<HTMLElement>("[data-workspace-window] [data-tabset-id]"),
+  ].filter(({ dataset }) => !isHomePaneId(dataset["tabsetId"] ?? ""));
+  const chat = panes.find(({ dataset }) => isChatPaneId(dataset["tabsetId"] ?? ""));
+  // As `giveChat` and `giveTabs` have it: a chat goes among the others, and tabs beside the last pane.
+  const ofChats = isOfChats(moved);
+  const pane = ofChats ? (chat ?? panes[0]) : panes.at(-1);
+  const edge =
+    pane === undefined || (ofChats && pane === chat) ? "center" : ofChats ? "left" : "right";
+  const rect = dropRect((pane ?? document.body).getBoundingClientRect(), edge);
+  return { windowId, place: undefined, rect, isLine: false };
 }
 
 function edgesByDistance(point: Point, pane: DOMRect) {
@@ -139,63 +185,25 @@ function edgesByDistance(point: Point, pane: DOMRect) {
   ).toSorted((left, right) => left.distance - right.distance);
 }
 
-/** The place between the tabs of a strip that is nearest to a point. */
-function lineIn(strip: HTMLElement, point: Point): { index: number; rect: DropRect } {
-  const tabs = Array.from(strip.querySelectorAll("[data-active-tab]"), (tab) =>
-    tab.getBoundingClientRect(),
-  );
-  const index = tabs.filter(({ left, width }) => point.x > left + width / 2).length;
-  const bar = strip.getBoundingClientRect();
-  const next = tabs[index];
-  const last = tabs[index - 1];
-  const left = next ? next.left - 2 : last ? last.right + 1 : bar.left + 8;
-  return { index, rect: { left, top: bar.top + 4, width: 2, height: bar.height - 8 } };
-}
-
-export function moveTabDrag(
-  document: Document,
-  point: Point,
-  label: { readonly title: string; readonly count: number },
-  threadRef: ScopedThreadRef,
-  surfaces: ReadonlyArray<RightPanelSurface>,
-): void {
-  setDrag({
-    document,
-    ...point,
-    ...label,
-    drop: findTabDrop(document, point, threadRef, surfaces),
-  });
-}
-
-export const endTabDrag = (): void => setDrag(null);
-
-/** Moves the tabs to where they were let go. Says whether a pane took them. */
-export function dropTabs(
-  document: Document,
-  point: Point,
-  threadRef: ScopedThreadRef,
-  surfaces: ReadonlyArray<RightPanelSurface>,
-): boolean {
-  const drop = findTabDrop(document, point, threadRef, surfaces);
-  endTabDrag();
-  return drop !== null && moveTabs(threadRef, surfaces, drop.move);
-}
-
-// A chat's own tab goes among the chats of a pane, into a pane, or to an edge of one.
-
-const CHAT_TAB_SELECTOR = "[data-chat-tab]";
-
-/** The place between the chats of a strip that is nearest to a point, and its index without the dragged one. */
-function chatLineIn(
+/**
+ * The place between the tabs of a strip that is nearest to a point. For `chats` it is among the chats there,
+ * and its index leaves the dragged one out.
+ */
+function lineIn(
   strip: HTMLElement,
   point: Point,
-  threadRef: ScopedThreadRef,
+  chats: MovedTabs | undefined,
 ): { index: number; rect: DropRect } {
-  const draggedId = workspaceTabId(threadRef);
-  const tabs = Array.from(strip.querySelectorAll<HTMLElement>(CHAT_TAB_SELECTOR), (tab) => ({
-    isDragged: tab.dataset["chatTab"] === draggedId,
-    rect: tab.getBoundingClientRect(),
-  }));
+  const draggedId = chats?.kind === "chat" ? workspaceTabId(chats.threadRef) : undefined;
+  const tabs = Array.from(
+    strip.querySelectorAll<HTMLElement>(
+      chats === undefined ? `[data-active-tab]:not(${CHAT_TAB_SELECTOR})` : CHAT_TAB_SELECTOR,
+    ),
+    (tab) => ({
+      isDragged: draggedId !== undefined && tab.dataset["chatTab"] === draggedId,
+      rect: tab.getBoundingClientRect(),
+    }),
+  );
   const before = tabs.filter(({ rect }) => point.x > rect.left + rect.width / 2);
   const bar = strip.getBoundingClientRect();
   const next = tabs[before.length]?.rect;
@@ -207,64 +215,125 @@ function chatLineIn(
   };
 }
 
-function findChatTabDrop(
+/** Draws where the tabs would go at a point, unless their own strip sorts them there. Says whether it does not. */
+export function moveTabDrag(
   document: Document,
   point: Point,
-  threadRef: ScopedThreadRef,
-): TabDrop<ChatTabMove> | null {
-  const at = document.elementFromPoint(point.x, point.y);
-  if (!at) return null;
-  const allowed = (drop: TabDrop<ChatTabMove>): TabDrop<ChatTabMove> | null =>
-    canMoveChatTab(threadRef, drop.move) ? drop : null;
-  const strip = at.closest<HTMLElement>(STRIP_SELECTOR);
-  const stripPaneId = strip?.closest<HTMLElement>(TAB_PANE_SELECTOR)?.dataset["tabPane"];
-  if (strip && stripPaneId !== undefined && isChatPaneId(stripPaneId)) {
-    const line = chatLineIn(strip, point, threadRef);
-    return allowed({
-      move: { to: "pane", paneId: stripPaneId, index: line.index },
-      rect: line.rect,
-      isLine: true,
-    });
+  { moved, title, count, strip }: DraggedTabs,
+  isNative = false,
+): boolean {
+  if (strip?.ownerDocument === document && isAtStrip(strip, point)) {
+    setDrag(null);
+    return false;
   }
-  const frame = at.closest<HTMLElement>("[data-tabset-id]");
-  const paneId = frame?.dataset["tabsetId"];
-  if (frame === null || paneId === undefined || isHomePaneId(paneId)) return null;
-  const rect = frame.getBoundingClientRect();
-  const edge = edgesByDistance(point, rect).find(
-    (candidate) =>
-      candidate.distance < EDGE_SHARE &&
-      canMoveChatTab(threadRef, { to: "edge", paneId, edge: candidate.edge }),
-  );
-  if (edge !== undefined) {
-    return {
-      move: { to: "edge", paneId, edge: edge.edge },
-      rect: dropRect(rect, edge.edge),
-      isLine: false,
-    };
-  }
-  // Only a chat pane takes a chat as a tab, and not the one it is in already.
-  if (!isChatPaneId(paneId) || readChatTabPlace(threadRef)?.paneId === paneId) return null;
-  return allowed({ move: { to: "pane", paneId }, rect: dropRect(rect, "center"), isLine: false });
+  setDrag({ document, ...point, title, count, isNative, drop: findDrop(document, point, moved) });
+  return true;
 }
 
-export function moveChatTabDrag(
-  document: Document,
-  point: Point,
-  title: string,
-  threadRef: ScopedThreadRef,
-): void {
-  setDrag({
-    document,
-    ...point,
-    title,
-    count: 1,
-    drop: findChatTabDrop(document, point, threadRef),
+export const endTabDrag = (): void => setDrag(null);
+
+/** Moves the tabs to where they were let go. Says whether anything took them. */
+export function dropTabs(document: Document, point: Point, { moved }: DraggedTabs): boolean {
+  const drop = findDrop(document, point, moved);
+  endTabDrag();
+  return drop !== null && moveTo(moved, drop.windowId, drop.place);
+}
+
+// The browser's own drags.
+
+/** Names the drag for what else listens to drags, such as a composer that takes files. */
+const TAB_DRAG_TYPE = "application/x-mearcode-tab";
+
+interface NativeDrag extends DraggedTabs {
+  /** The window the pointer is over, or null outside of the app's windows. */
+  over: Document | null;
+  wasDropped: boolean;
+}
+let native: NativeDrag | null = null;
+/** A frame has to let go of the pointer before it is over it, so the mark is there from the start. */
+let isMarked = false;
+
+/** A label that the system draws at the pointer. It is a picture from then on. */
+function setDragLabel(event: DragEvent, { title, count }: DraggedTabs): void {
+  const source = event.target as Element;
+  const label = source.ownerDocument.body.appendChild(source.ownerDocument.createElement("div"));
+  label.className =
+    "pointer-events-none fixed -left-[9999px] top-0 max-w-64 truncate rounded-md border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground";
+  label.textContent = count > 1 ? `${title} +${count - 1}` : title;
+  event.dataTransfer?.setDragImage(label, -12, -12);
+  setTimeout(() => label.remove());
+}
+
+/** Starts a drag of tabs with the mouse, for the `dragstart` of what shows them. */
+export function startNativeTabDrag(event: DragEvent, dragged: DraggedTabs): void {
+  const { dataTransfer } = event;
+  const source = (event.target as Element).ownerDocument;
+  if (dataTransfer === null) return;
+  event.stopPropagation();
+  dataTransfer.effectAllowed = "move";
+  dataTransfer.setData(TAB_DRAG_TYPE, "");
+  setDragLabel(event, dragged);
+  const started: NativeDrag = { ...dragged, over: source, wasDropped: false };
+  native = started;
+  // Chromium ends a drag whose start changes what is under the pointer.
+  setTimeout(() => {
+    if (native !== started) return;
+    isMarked = true;
+    document.documentElement.toggleAttribute("data-workspace-tab-drag", true);
+  });
+  source.addEventListener("dragend", () => endNativeTabDrag(started), {
+    capture: true,
+    once: true,
   });
 }
 
-/** Moves a chat's tab to where it was let go. Says whether a pane took it. */
-export function dropChatTab(document: Document, point: Point, threadRef: ScopedThreadRef): boolean {
-  const drop = findChatTabDrop(document, point, threadRef);
+function endNativeTabDrag(ended: NativeDrag): void {
+  if (native !== ended) return;
+  native = null;
+  isMarked = false;
+  document.documentElement.toggleAttribute("data-workspace-tab-drag", false);
   endTabDrag();
-  return drop !== null && moveChatTab(threadRef, drop.move);
+  // Let go outside of every window. A drag that is cancelled there looks the same.
+  if (!ended.wasDropped && ended.over === null && threadPopoutsSupported) {
+    void openNewWindow(ended.moved, { atPointer: true });
+  }
+}
+
+/** Has a window take tabs that are dragged over it, until the returned function is called. */
+export function takeTabDrops(view: Window): () => void {
+  const { document } = view;
+  const pointOf = ({ clientX, clientY }: DragEvent): Point => ({ x: clientX, y: clientY });
+  const onDragOver = (event: DragEvent) => {
+    if (native === null) return;
+    native.over = document;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    moveTabDrag(document, pointOf(event), native, true);
+  };
+  const onDragLeave = (event: DragEvent) => {
+    // Null when the pointer leaves the window, and not for another element in it.
+    if (native === null || event.relatedTarget !== null) return;
+    if (native.over === document) native.over = null;
+    if (drag?.document === document) endTabDrag();
+  };
+  const onDrop = (event: DragEvent) => {
+    if (native === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    native.over = document;
+    const point = pointOf(event);
+    if (native.strip?.ownerDocument === document && isAtStrip(native.strip, point)) return;
+    native.wasDropped = dropTabs(document, point, native);
+  };
+  const events = [
+    ["dragenter", onDragOver],
+    ["dragover", onDragOver],
+    ["dragleave", onDragLeave],
+    ["drop", onDrop],
+  ] as const;
+  for (const [type, listener] of events) document.addEventListener(type, listener, true);
+  return () => {
+    for (const [type, listener] of events) document.removeEventListener(type, listener, true);
+  };
 }

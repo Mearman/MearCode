@@ -2,7 +2,13 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import {
   chatPaneOf,
+  chatPanes,
   chatTabs,
+  isChatPaneId,
+  maximizeChatPane,
+  moveChatPane,
+  openChatTab,
+  type WorkspaceLayout,
   workspaceTabId,
   workspaceTabsets,
 } from "@t3tools/client-runtime/workspace-layout";
@@ -23,7 +29,16 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadPopoutPlace } from "@t3tools/contracts/ipc";
 
-import { goToChatPane, moveChatToWindow, showChatTab } from "./chatPanes";
+import {
+  canMoveChatTab,
+  goToChatPane,
+  readChatTabPlace,
+  readFocusedChat,
+  moveChatTab,
+  moveChatToWindow,
+  raiseWindow,
+  showChatTab,
+} from "./chatPanes";
 import type { RightPanelSurface } from "./rightPanelStore";
 import {
   cancelOpeningPopouts,
@@ -38,8 +53,10 @@ import {
   useThreadPopoutStore,
 } from "./threadPopoutStore";
 import {
+  canMoveTabs,
   moveTabs,
   panesOf,
+  readUserTabPane,
   showTab,
   tabWindowOf,
   threadRefOf,
@@ -56,7 +73,7 @@ import {
   saveWindowLayouts,
   useWorkspaceLayoutStore,
 } from "./workspaceLayoutStore";
-import { panelTabId } from "./workspaceSurfaces";
+import { type PaneTabs, panelTabId } from "./workspaceSurfaces";
 
 // The extra windows of the desktop app. Each holds tabs as the main one does, in a layout of its own,
 // and closes with its last one.
@@ -106,6 +123,15 @@ const groupOf = ({
   return layout && paneGroup(layout, paneId, threadRef);
 };
 
+/** The pane the user is in, in a window: of tabs, or that of the chat. */
+export function readUserPane(windowId: string): Extract<MovedTabs, { kind: "pane" }> | undefined {
+  const tabs = readUserTabPane(windowId);
+  if (tabs !== undefined) return { kind: "pane", windowId, ...tabs };
+  const threadRef = readFocusedChat(windowId);
+  const place = threadRef && readChatTabPlace(threadRef);
+  return place && { kind: "pane", windowId, paneId: place.paneId, threadRef };
+}
+
 /** The window that has what a move takes. */
 export function windowOfMoved(moved: MovedTabs): string {
   if (moved.kind === "pane") return moved.windowId;
@@ -114,6 +140,12 @@ export function windowOfMoved(moved: MovedTabs): string {
     ? tabWindowOf(moved.threadRef)
     : windowOfSurface(moved.threadRef, first);
 }
+
+/** Whether there is anything to move. */
+export const hasTabs = (moved: MovedTabs): boolean =>
+  moved.kind === "pane"
+    ? groupOf(moved) !== undefined
+    : moved.kind === "chat" || moved.surfaces.length > 0;
 
 /** Whether a move takes all that an extra window has, which then may as well stay as it is. */
 export function isWholeWindow(moved: MovedTabs): boolean {
@@ -159,11 +191,10 @@ function movePane(
   if (group === undefined) return false;
   if (group.kind === "tabs") {
     const threadRef = threadRefOf(group.thread);
-    const pane = panesOf(threadRef).find(
-      ({ windowId, paneId }) => windowId === moved.windowId && paneId === moved.paneId,
-    );
+    const pane = tabsOfPane(moved, threadRef);
     if (!pane || !moveTabs(threadRef, pane.surfaces, placedMove(targetId, place))) return false;
     if (pane.selected !== null) showTab(threadRef, pane.selected);
+    raiseWindow(targetId);
     return true;
   }
   const shown = threadRefOf(group.shown);
@@ -184,25 +215,80 @@ function movePane(
   return true;
 }
 
-/** Moves tabs to a window that is open, by default to where it has room for them. */
-export function moveToWindow(moved: MovedTabs, targetId: string, place?: WindowPlace): boolean {
+/** The layout after a pane with chats moved within its window: to an edge of another, or into it. */
+function paneMovedWithin(
+  moved: Extract<MovedTabs, { kind: "pane" }>,
+  place: WindowPlace,
+): WorkspaceLayout | undefined {
+  const layout = readWindowLayout(moved.windowId);
+  const group = groupOf(moved);
+  if (layout === undefined || group?.kind !== "chats" || place.paneId === moved.paneId) {
+    return undefined;
+  }
+  if ("edge" in place) return moveChatPane(layout, moved.paneId, place.paneId, place.edge);
+  if (!isChatPaneId(place.paneId)) return undefined;
+  const chatsThere = (last: WorkspaceLayout) =>
+    chatPanes(last).find(({ id }) => id === place.paneId)?.chats.length;
+  return group.chats.reduce<WorkspaceLayout>(
+    (last, thread) => openChatTab(last, place.paneId, thread, chatsThere(last)) ?? last,
+    layout,
+  );
+}
+
+const tabsOfPane = (
+  moved: Extract<MovedTabs, { kind: "pane" }>,
+  threadRef: ScopedThreadRef,
+): PaneTabs | undefined =>
+  panesOf(threadRef).find(
+    ({ windowId, paneId }) => windowId === moved.windowId && paneId === moved.paneId,
+  );
+
+/** Whether a window would take tabs at a place, or without one where it has room for them. */
+export function canMoveTo(moved: MovedTabs, targetId: string, place?: WindowPlace): boolean {
+  if (moved.kind === "chat") return canMoveChatTab(moved.threadRef, placedMove(targetId, place));
+  if (moved.kind === "tabs") {
+    return canMoveTabs(moved.threadRef, moved.surfaces, placedMove(targetId, place));
+  }
+  const group = groupOf(moved);
+  if (group === undefined) return false;
+  if (group.kind === "chats") {
+    return targetId === moved.windowId
+      ? place !== undefined && paneMovedWithin(moved, place) !== undefined
+      : canMoveChatTab(threadRefOf(group.shown), placedMove(targetId, place));
+  }
+  const threadRef = threadRefOf(group.thread);
+  const pane = tabsOfPane(moved, threadRef);
+  return pane !== undefined && canMoveTabs(threadRef, pane.surfaces, placedMove(targetId, place));
+}
+
+/** Moves tabs to a place of an open window, or without one to where it has room for them. */
+export function moveTo(moved: MovedTabs, targetId: string, place?: WindowPlace): boolean {
   switch (moved.kind) {
     case "chat":
-      return moveChatToWindow(moved.threadRef, targetId, place);
+      return moveChatTab(moved.threadRef, placedMove(targetId, place));
     case "tabs":
-      return moveTabs(moved.threadRef, moved.surfaces, placedMove(targetId, place));
-    case "pane":
-      return movePane(moved, targetId, place);
+      if (!moveTabs(moved.threadRef, moved.surfaces, placedMove(targetId, place))) return false;
+      raiseWindow(targetId);
+      return true;
+    case "pane": {
+      if (targetId !== moved.windowId || groupOf(moved)?.kind !== "chats") {
+        return movePane(moved, targetId, place);
+      }
+      const next = place && paneMovedWithin(moved, place);
+      if (next === undefined) return false;
+      saveWindowLayout(targetId, maximizeChatPane(next, undefined));
+      return true;
+    }
   }
 }
 
 /**
- * Opens a window with tabs that leave theirs for it, `at` a point of the screen if they were let go there.
- * They stay where they are until the window is ready. False when it could not be made.
+ * Opens a window with tabs that leave theirs for it. They stay where they are until the window is ready.
+ * False when it could not be made.
  */
 export async function moveToNewWindow(
   moved: MovedTabs,
-  at?: ThreadPopoutPlace["at"],
+  place?: ThreadPopoutPlace,
 ): Promise<boolean> {
   // The EPUB preview page has no host, and its links never open a window.
   if (loadContent === undefined) return false;
@@ -211,12 +297,12 @@ export async function moveToNewWindow(
   let isMoved = false;
   const popout = await openPopout({
     key,
-    place: at === undefined ? undefined : { at },
+    place,
     load: loadContent,
     show: () => {
       saveWindowLayout(key, EMPTY_WINDOW_LAYOUT);
       saveExtraWindow(key, {});
-      isMoved = moveToWindow(moved, key);
+      isMoved = moveTo(moved, key);
     },
   });
   // The tabs closed while the window opened.

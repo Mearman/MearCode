@@ -18,6 +18,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { type MarkdownFileLinkMeta, normalizeMarkdownLinkHrefKey } from "~/markdown-links";
 import { serverEnvironment } from "~/state/server";
 import { FileMarkdownPreview, fileMarkdownBaseDir } from "./FileMarkdownPreview";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import { countLineBreaks } from "./fullFileText";
 import { findMarkdownFragment, type MarkdownPiece } from "./markdownPieces";
@@ -198,11 +199,11 @@ function copyEnclosedMarkdown(event: ClipboardEvent, container: HTMLElement, mar
 // LegendList unmounts rows that leave its draw distance, which moves the start of a selection
 // dragged past them. Keep the selected rows, and every row between them, mounted.
 function useSelectedRowIndices(container: HTMLElement | null) {
+  const ownerDocument = useOwnerWindow().document;
   const [span, setSpan] = useState<readonly [number, number] | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to document selectionchange to track which rows a native selection covers
   useEffect(() => {
     if (!container) return;
-    const { ownerDocument } = container;
     const update = () => {
       const selection = ownerDocument.getSelection();
       const range =
@@ -232,7 +233,7 @@ function useSelectedRowIndices(container: HTMLElement | null) {
       ownerDocument.removeEventListener("selectionchange", update);
       setSpan(null);
     };
-  }, [container]);
+  }, [container, ownerDocument]);
   return span ? Array.from({ length: span[1] - span[0] + 1 }, (_, i) => span[0] + i) : undefined;
 }
 
@@ -252,6 +253,7 @@ export function ChunkedMarkdown(props: {
     | undefined;
 }) {
   const { text, pieces } = props;
+  const view = useOwnerWindow();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const selectedRows = useSelectedRowIndices(container);
@@ -353,7 +355,7 @@ export function ChunkedMarkdown(props: {
         setContainer(node);
         if (!node) return;
         // Native Select All selects the whole page, so the copy event fires outside the preview.
-        const { ownerDocument } = node;
+        const ownerDocument = view.document;
         const copyWholeFile = (event: ClipboardEvent) => copyEnclosedMarkdown(event, node, text);
         ownerDocument.addEventListener("copy", copyWholeFile);
         return () => ownerDocument.removeEventListener("copy", copyWholeFile);

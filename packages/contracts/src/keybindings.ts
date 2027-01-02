@@ -68,6 +68,8 @@ const PANE_KEYBINDING_COMMANDS = [
   "pane.openTab",
   "pane.nextTab",
   "pane.previousTab",
+  "pane.moveToNewWindow",
+  "pane.moveToNextWindow",
   "tab.keepOpen",
   "tab.moveEarlier",
   "tab.moveLater",
@@ -81,6 +83,8 @@ const PANE_KEYBINDING_COMMANDS = [
   "tab.moveToDrawer",
   "tab.moveToChat",
   "tab.resetPlaces",
+  "tab.moveToNewWindow",
+  "tab.moveToNextWindow",
 ] as const;
 
 const MODEL_PICKER_KEYBINDING_COMMANDS = [

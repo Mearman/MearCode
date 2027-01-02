@@ -86,13 +86,21 @@ const windowOf = (threadRef: ScopedThreadRef | undefined): string =>
 
 const isMain = (windowId: string): boolean => windowId === mainWorkspaceWindowId();
 
+const popoutOf = (windowId: string) =>
+  useThreadPopoutStore.getState().popouts.find(({ key }) => key === windowId);
+
+/** Brings the window to the front that the user goes to, unless they are in it. */
+export function raiseWindow(windowId: string): void {
+  const popout = popoutOf(windowId);
+  if (workingThreadPopout() === popout) return;
+  if (popout !== undefined) void revealPopout(popout);
+  else void window.desktopBridge?.revealWindow();
+}
+
 /** Puts the keyboard in the composer of the chat the user goes to, and its window in front. */
 function focusComposer(windowId: string): void {
-  const popout = useThreadPopoutStore.getState().popouts.find(({ key }) => key === windowId);
-  requestWorkspaceFocus({ area: "composer" }, popout?.window.document);
-  if (popout !== undefined) {
-    if (workingThreadPopout() !== popout) void revealPopout(popout);
-  } else if (workingThreadPopout() !== undefined) void window.desktopBridge?.revealWindow();
+  requestWorkspaceFocus({ area: "composer" }, popoutOf(windowId)?.window.document);
+  raiseWindow(windowId);
 }
 
 function readChats(windowId = mainWorkspaceWindowId()): Chats | undefined {

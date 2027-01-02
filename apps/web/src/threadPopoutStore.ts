@@ -10,6 +10,7 @@ import { isElectron } from "./env";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { readAppliedThemeCss, subscribeThemeCss } from "./themeCss";
 import { keyboardDocument, visibleWindow } from "./lib/stageWindow";
+import { installFollowingResizeObserver } from "./lib/followingResizeObserver";
 import { trackPenPresses } from "./lib/pressPointer";
 import { useWorkspaceLayoutStore } from "./workspaceLayoutStore";
 
@@ -355,6 +356,8 @@ function suppressPrimaryPaste(event: MouseEvent): void {
 /** Makes an empty window ready for this page to draw into. Returns what stops the style copy. */
 export function prepareDrawnWindow(child: Window): () => void {
   makeNodesWithThisDocument(child.document);
+  installFollowingResizeObserver(window);
+  installFollowingResizeObserver(child as typeof window);
   trackPenPresses(child.document);
   trackInputWindow(child);
   if (window.desktopBridge?.getPrimaryPasteEnabled?.() === false) {

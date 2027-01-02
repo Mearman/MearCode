@@ -15,12 +15,21 @@ import {
 } from "../chatPanes";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
+import { runWindowMove } from "../components/workspace/tabMoves";
+import { readUserPane } from "../extraWindows";
+import { mainWorkspaceWindowId } from "../workspaceLayoutStore";
 import { type CommandHandlers, registerCommands, registerMenuAction } from "./dispatcher";
 
 const splitChat = (edge: PaneEdge) => {
   openCommandPalette({ open: "beside", edge });
   return true;
 };
+
+/** Moves the pane the user is in, with all its tabs, to another window. */
+function movePane(action: "new-window" | "next-window", ofWindow?: string): boolean {
+  const moved = readUserPane(ofWindow ?? mainWorkspaceWindowId());
+  return moved !== undefined && runWindowMove(moved, action);
+}
 
 /** What the keyboard does with the chats of a window, by default the main one. */
 const WINDOW_COMMANDS = {
@@ -34,6 +43,8 @@ const WINDOW_COMMANDS = {
   "pane.moveDown": (windowId?: string) => moveChat("bottom", undefined, windowId),
   "pane.nextTab": (windowId?: string) => goToNextChatTab(1, windowId),
   "pane.previousTab": (windowId?: string) => goToNextChatTab(-1, windowId),
+  "pane.moveToNewWindow": (windowId?: string) => movePane("new-window", windowId),
+  "pane.moveToNextWindow": (windowId?: string) => movePane("next-window", windowId),
   "tab.keepOpen": (windowId?: string) => keepChatTabOf(readFocusedChat(windowId)),
 } satisfies Partial<Record<KeybindingCommand, (windowId?: string) => boolean>>;
 

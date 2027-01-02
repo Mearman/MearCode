@@ -175,9 +175,14 @@ function userPaneOf(
 /** The window the user is in. */
 const workingWindowId = (): string => workingThreadPopout()?.key ?? mainWorkspaceWindowId();
 
-/** The thread whose tabs the user is in, in a window, which need not have its chat. */
-export const userTabThread = (windowId: string): string | undefined =>
-  userPanes.get(windowId)?.threadKey;
+/** The pane of tabs the user is in, in a window, and the thread they are of, whose chat need not be there. */
+export function readUserTabPane(
+  windowId: string,
+): { readonly threadRef: ScopedThreadRef; readonly paneId: string } | undefined {
+  const user = userPanes.get(windowId);
+  const threadRef = user && parseScopedThreadKey(user.threadKey);
+  return user && threadRef ? { threadRef, paneId: user.paneId } : undefined;
+}
 
 const readPanel = (threadRef: ScopedThreadRef) =>
   selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);

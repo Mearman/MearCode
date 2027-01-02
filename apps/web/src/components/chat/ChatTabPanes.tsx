@@ -28,6 +28,7 @@ import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { paneCorners } from "../workspace/ChatPane";
+import { PaneGrip } from "../workspace/PaneGrip";
 import { TabsPlace, tabsPlace, WorkspaceTab, WorkspaceTabPane } from "../workspace/WorkspaceWindow";
 import { ChatTabs } from "../workspace/ChatTabs";
 import { DrawnWindowsContext, useWorkspaceWindow } from "../workspace/workspaceWindowContext";
@@ -76,7 +77,7 @@ export function PaneTabStrip({
 }: ChatTabStripProps &
   PaneStripProps & { readonly pane: PaneTabs; readonly corners?: PaneCorners }) {
   const previewState = useThreadPreviewState(threadRef);
-  const { paneId, surfaces, selected } = pane;
+  const { windowId, paneId, surfaces, selected } = pane;
   const close = props.onCloseSelectedSurfaces;
   const indexOf = (surfaceId: string) => surfaces.findIndex(({ id }) => id === surfaceId);
   return (
@@ -89,10 +90,23 @@ export function PaneTabStrip({
       }
       pane={{
         threadRef,
-        windowId: pane.windowId,
+        windowId,
         paneId,
         ...(corners ? { corners } : {}),
       }}
+      leadingTab={
+        <>
+          {surfaces.length === 0 && !props.leadingTab ? null : (
+            <PaneGrip
+              windowId={windowId}
+              paneId={paneId}
+              threadRef={threadRef}
+              count={Math.max(surfaces.length, 1)}
+            />
+          )}
+          {props.leadingTab}
+        </>
+      }
       surfaces={surfaces}
       activeSurfaceId={selected?.id ?? null}
       previewSessions={previewState.sessions}

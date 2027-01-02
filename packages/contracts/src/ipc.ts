@@ -1214,7 +1214,7 @@ export type DesktopThreadNotificationEvent =
       >;
     };
 
-/** Where a thread pop-out opens: where it was, or under the pointer. It is moved onto a display. */
+/** Where a thread pop-out opens: where it was, or at the pointer. It is moved onto a display. */
 export const ThreadPopoutPlace = Schema.Struct({
   bounds: Schema.optional(
     Schema.Struct({
@@ -1225,8 +1225,8 @@ export const ThreadPopoutPlace = Schema.Struct({
     }),
   ),
   isMaximized: Schema.optional(Schema.Boolean),
-  /** The point of the screen a tab was let go at. */
-  at: Schema.optional(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
+  /** For a tab that was let go outside of every window. */
+  atPointer: Schema.optional(Schema.Boolean),
 });
 export type ThreadPopoutPlace = typeof ThreadPopoutPlace.Type;
 

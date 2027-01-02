@@ -33,6 +33,7 @@ import { PortalContainerContext } from "./ui/portal-container";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
 import { provideWorkspaceHost } from "./workspaceHostSlot";
 import { mainWorkspaceElements, mainWorkspaceMount } from "./workspace/mainWorkspace";
+import { takeTabDrops } from "./workspace/tabDrag";
 import { createWorkspaceElements, type WorkspaceElements } from "./workspace/workspaceElements";
 import { type WorkspaceWindowProps, WorkspaceWindows } from "./workspace/WorkspaceWindow";
 
@@ -80,6 +81,8 @@ function WorkspaceHost() {
       closeAllThreadPopouts();
     };
   }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- has the main window take tabs dragged to it from any other, also while it shows a page without chats
+  useEffect(() => takeTabDrops(window), []);
   const main: ReadonlyArray<WorkspaceWindowProps> =
     linkedRef === null
       ? []
@@ -163,6 +166,8 @@ function ExtraWindow({
   const panelAnimations = usePanelAnimationSettings();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the window's key scopes and area focus, and stops them when it closes
   useEffect(() => startPopoutWindow(view, windowId), [view, windowId]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- has the native window take tabs dragged to it from any other
+  useEffect(() => takeTabDrops(view), [view]);
   return createPortal(
     <div
       className="flex h-dvh min-h-0 flex-col bg-background text-foreground"

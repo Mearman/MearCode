@@ -1,6 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
+import { takeTabDrops } from "../src/components/workspace/tabDrag";
 import { createWorkspaceElements } from "../src/components/workspace/workspaceElements";
 import { WorkspaceWindows } from "../src/components/workspace/WorkspaceWindow";
 
@@ -19,6 +20,7 @@ export function WorkspaceWindow({
     mount.className = "contents";
     return { mount, elements: createWorkspaceElements(document) };
   });
+  useEffect(() => takeTabDrops(window), []);
   return (
     <>
       <div className="contents" ref={(host) => void host?.append(parts.mount)} />

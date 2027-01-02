@@ -6,6 +6,8 @@ import { isPressMove } from "../lib/pressPointer";
 
 type Options = {
   distance: number;
+  /** A mouse drags the element as the browser does, which `NativeDragSensor` follows. */
+  ignoreMouse?: boolean;
   /** The handle is `touch-none`: the browser never scrolls with a finger that starts there. */
   touchNone?: boolean;
   /**
@@ -31,8 +33,10 @@ export class SidebarPointerSensor {
   static activators = [
     {
       eventName: "onPointerDown" as const,
-      handler: ({ nativeEvent }: ReactPointerEvent) =>
-        nativeEvent.isPrimary && nativeEvent.button === 0,
+      handler: ({ nativeEvent }: ReactPointerEvent, { ignoreMouse }: Options) =>
+        nativeEvent.isPrimary &&
+        nativeEvent.button === 0 &&
+        !(ignoreMouse && nativeEvent.pointerType === "mouse"),
     },
   ];
   autoScrollEnabled = true;

@@ -497,11 +497,13 @@ import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { observeResize } from "~/lib/observeResize";
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
+import { isForOtherTab, useGuestTabShortcuts } from "./chat/useGuestTabShortcuts";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { closeChatTabOf, readOtherChatsOf } from "../chatPanes";
 import { closeThreadPopout } from "../threadPopoutStore";
 import { closeStripSelection, readUserTab } from "../threadTabs";
 import { isTabMoveCommand } from "./workspace/tabMoves";
+import { ChatPaneGrip } from "./workspace/PaneGrip";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import {
   ChatTabContents,
@@ -3470,14 +3472,14 @@ export default function ChatView(props: ChatViewProps) {
     setTerminalUiLaunchContext(null);
   }
 
-  const getShortcutContext = (target?: EventTarget | null) => {
-    // Each window has its own focus: a thread pop-out's terminal and panel are in its window.
-    const activeElement = ownerDocument.activeElement;
+  // Each window has its own focus: a thread pop-out's terminal and panel are in its window.
+  const getShortcutContext = (target?: EventTarget | null, inDocument = ownerDocument) => {
+    const activeElement = inDocument.activeElement;
     const eventTarget = target === undefined ? activeElement : target;
     return {
-      terminalFocus: getTerminalFocusOwner(ownerDocument) !== null,
+      terminalFocus: getTerminalFocusOwner(inDocument) !== null,
       terminalOpen: Boolean(terminalUiState.terminalOpen),
-      previewFocus: isPreviewFocused(ownerDocument),
+      previewFocus: isPreviewFocused(inDocument),
       previewOpen: previewPanelOpen,
       rightPanelOpen,
       editableFocus: isEditableFocused(eventTarget),
@@ -3540,6 +3542,16 @@ export default function ChatView(props: ChatViewProps) {
   };
   const closeActivePartStable = useStableCallback(closeActivePart);
 
+  useGuestTabShortcuts({
+    threadRef: embedded ? null : activeThreadRef,
+    keybindings,
+    getShortcutContext,
+    commands: {
+      ...terminalShortcuts,
+      ...rightPanelShortcuts,
+      "rightPanel.close": ({ event }) => (event.repeat ? undefined : closeActivePart()),
+    },
+  });
   const findStepRef = useChatShortcuts({
     enabled: activeThreadId !== null && !backgroundThread,
     embedded,
@@ -3620,6 +3632,8 @@ export default function ChatView(props: ChatViewProps) {
         if (!event.repeat && composerRef.current?.requestStop() !== true) void onInterruptStable();
       },
     },
+    isForOtherTab: (command) =>
+      !embedded && isForOtherTab(command, panes?.windowId, activeThreadKey),
     fallback: (command) => {
       const scriptId = projectScriptIdFromCommand(command);
       if (!scriptId || !activeProject || !canOperateTerminal) return undefined;
@@ -3633,6 +3647,12 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(() => {
     if (embedded || backgroundThread) return;
     return onWindowMenuAction(view, (action) => {
+      if (
+        (action === "rightPanel.close" || isTabMoveCommand(action)) &&
+        isForOtherTab(action, panes?.windowId, activeThreadKey)
+      ) {
+        return;
+      }
       if (action === "terminal.toggle") toggleTerminalVisibilityStable();
       else if (action === "rightPanel.toggle") toggleRightPanelStable();
       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
@@ -3646,6 +3666,8 @@ export default function ChatView(props: ChatViewProps) {
     embedded,
     backgroundThread,
     view,
+    panes?.windowId,
+    activeThreadKey,
     toggleTerminalVisibilityStable,
     toggleRightPanelStable,
     toggleRightPanelMaximizedStable,
@@ -4495,6 +4517,7 @@ export default function ChatView(props: ChatViewProps) {
                   <AgentOutputs thread={activeThreadRef} />
                 </div>
               ) : null}
+              <ChatPaneGrip />
               <ChatHeader
                 activeThreadEnvironmentId={activeThread.environmentId}
                 activeThreadId={activeThread.id}

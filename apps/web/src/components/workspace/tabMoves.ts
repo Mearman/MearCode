@@ -3,12 +3,14 @@ import {
   isHomePaneId,
   paneWithChat,
   type PaneEdge,
+  resolveWindowFocus,
   WORKSPACE_PANES,
 } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { ContextMenuItem, ThreadPopoutPlace } from "@t3tools/contracts/ipc";
 import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
-import type { useGT } from "gt-react";
+import { guestThreads } from "@t3tools/client-runtime/workspace-windows";
+import { getMessages, msg, type useGT } from "gt-react";
 
 import { canMoveChatTab, type ChatTabMove, moveChatTab, readChatTabPlace } from "~/chatPanes";
 import type { RightPanelSurface } from "~/rightPanelStore";
@@ -22,8 +24,27 @@ import {
   resetTabs,
   type TabMove,
   tabWindowOf,
+  threadRefOf,
 } from "~/threadTabs";
-import { readShownLayout } from "~/workspaceLayoutStore";
+import { toastManager } from "~/components/ui/toast";
+import {
+  canMoveTo,
+  hasTabs,
+  isWholeWindow,
+  type MovedTabs,
+  moveTo,
+  moveToNewWindow,
+  otherWindows,
+  windowOfMoved,
+} from "~/extraWindows";
+import { readThreadShell } from "~/state/entities";
+import { threadPopoutsSupported } from "~/threadPopoutStore";
+import {
+  mainWorkspaceWindowId,
+  readShownLayout,
+  readWindowLayout,
+  useWorkspaceLayoutStore,
+} from "~/workspaceLayoutStore";
 
 /** The moves a menu, the command palette and shortcuts offer for what a drag of a tab can do. */
 const TAB_MOVES = [
@@ -40,7 +61,9 @@ const TAB_MOVES = [
   "to-chat",
   "reset",
 ] as const;
-export type TabMoveAction = "move" | (typeof TAB_MOVES)[number];
+/** The moves to other windows, which the desktop app has: a new one, the next, or one by its id. */
+type WindowMove = "new-window" | "next-window" | `window:${string}`;
+export type TabMoveAction = "move" | (typeof TAB_MOVES)[number] | WindowMove;
 
 /** The command of each move. A tab that has the focus is moved, or else the one used last. */
 export const TAB_MOVE_COMMANDS = {
@@ -56,6 +79,8 @@ export const TAB_MOVE_COMMANDS = {
   "tab.moveToDrawer": "to-drawer",
   "tab.moveToChat": "to-chat",
   "tab.resetPlaces": "reset",
+  "tab.moveToNewWindow": "new-window",
+  "tab.moveToNextWindow": "next-window",
 } as const satisfies Partial<Record<KeybindingCommand, TabMoveAction>>;
 export type TabMoveCommand = keyof typeof TAB_MOVE_COMMANDS;
 
@@ -66,23 +91,21 @@ export const isTabMoveCommand = (command: string): command is TabMoveCommand =>
 const readTabToMove = (threadRef: ScopedThreadRef): RightPanelSurface | undefined =>
   readUserTab(threadRef)?.surface ?? readLastTab(threadRef);
 
+/** In a chat that shares its pane with others, or that changes window, the chat's own tab is the one in use. */
+const movesChat = (threadRef: ScopedThreadRef, action: TabMoveAction): boolean =>
+  readUserTab(threadRef) === undefined && (isWindowMove(action) || readSharesPane(threadRef));
+
 /** Whether a tab move command would change anything now, for the palette to offer it. */
 export function canRunTabMoveCommand(threadRef: ScopedThreadRef, command: TabMoveCommand): boolean {
   const action = TAB_MOVE_COMMANDS[command];
-  if (readUserTab(threadRef) === undefined && readSharesPane(threadRef)) {
-    const move = chatTabMoveOf(threadRef, action);
-    return move !== undefined && canMoveChatTab(threadRef, move);
-  }
+  if (movesChat(threadRef, action)) return canRunChatTabMove(threadRef, action);
   const surface = readTabToMove(threadRef);
   return canRunTabMove(threadRef, surface === undefined ? [] : [surface], action);
 }
 
 export function runTabMoveCommand(threadRef: ScopedThreadRef, command: TabMoveCommand): boolean {
   const action = TAB_MOVE_COMMANDS[command];
-  // In a chat that shares its pane with other chats, the chat's own tab is the one in use.
-  if (readUserTab(threadRef) === undefined && readSharesPane(threadRef)) {
-    return runChatTabMove(threadRef, action);
-  }
+  if (movesChat(threadRef, action)) return runChatTabMove(threadRef, action);
   const surface = readTabToMove(threadRef);
   return (
     (surface !== undefined || action === "reset") &&
@@ -133,11 +156,85 @@ function moveOf(
   }
 }
 
+const isWindowMove = (action: TabMoveAction): action is WindowMove =>
+  action === "new-window" || action === "next-window" || action.startsWith("window:");
+
+/** The window after the one that has the tabs, around the end. */
+function nextWindowOf(moved: MovedTabs): string | undefined {
+  const from = windowOfMoved(moved);
+  const all = otherWindows("");
+  return [...all.slice(all.indexOf(from) + 1), ...all].find((windowId) => windowId !== from);
+}
+
+const windowIdOf = (moved: MovedTabs, action: Exclude<WindowMove, "new-window">) =>
+  action === "next-window" ? nextWindowOf(moved) : action.slice("window:".length);
+
+export function canRunWindowMove(moved: MovedTabs, action: WindowMove): boolean {
+  if (!threadPopoutsSupported) return false;
+  if (action === "new-window") return hasTabs(moved) && !isWholeWindow(moved);
+  const windowId = windowIdOf(moved, action);
+  return windowId !== undefined && canMoveTo(moved, windowId);
+}
+
+export function runWindowMove(moved: MovedTabs, action: WindowMove): boolean {
+  if (!canRunWindowMove(moved, action)) return false;
+  if (action === "new-window") {
+    void openNewWindow(moved);
+    return true;
+  }
+  const windowId = windowIdOf(moved, action);
+  return windowId !== undefined && moveTo(moved, windowId);
+}
+
+/** Opens a window for tabs that leave theirs. A failure leaves them where they are and says so. */
+export async function openNewWindow(moved: MovedTabs, place?: ThreadPopoutPlace): Promise<void> {
+  const opened = await moveToNewWindow(moved, place).catch(() => false);
+  if (opened) return;
+  const m = await getMessages();
+  toastManager.add({ type: "error", title: m(msg("Could not open the window")) });
+}
+
+/** The name of a window, which is that of the thread it is about. */
+function windowTitle(windowId: string): string | undefined {
+  const layout = readWindowLayout(windowId);
+  const thread =
+    layout &&
+    (resolveWindowFocus(layout, useWorkspaceLayoutStore.getState().focus[windowId])?.thread ??
+      guestThreads(layout)[0]);
+  return thread && readThreadShell(threadRefOf(thread))?.title;
+}
+
+/** The moves to other windows that tabs can make, for a menu. */
+export function windowMoveMenu(
+  moved: MovedTabs,
+  gt: ReturnType<typeof useGT>,
+): ReadonlyArray<ContextMenuItem<WindowMove>> {
+  const items: ReadonlyArray<ContextMenuItem<WindowMove>> = [
+    { id: "new-window", label: gt`To a new window` },
+    ...otherWindows(windowOfMoved(moved)).map((windowId) => {
+      const title = windowTitle(windowId);
+      return {
+        id: `window:${windowId}` as const,
+        label:
+          windowId === mainWorkspaceWindowId()
+            ? gt`To the main window`
+            : title === undefined
+              ? gt`To another window`
+              : gt`To the window “${{ title }}”`,
+      };
+    }),
+  ];
+  return items
+    .filter(({ id }) => canRunWindowMove(moved, id))
+    .map((item, index) => ({ ...item, separatorBefore: index === 0 }));
+}
+
 function canRunTabMove(
   threadRef: ScopedThreadRef,
   surfaces: ReadonlyArray<RightPanelSurface>,
   action: TabMoveAction,
 ): boolean {
+  if (isWindowMove(action)) return canRunWindowMove({ kind: "tabs", threadRef, surfaces }, action);
   if (action === "reset") return readHasMovedTabs(threadRef);
   const move = moveOf(threadRef, surfaces, action);
   return move !== undefined && canMoveTabs(threadRef, surfaces, move);
@@ -148,6 +245,7 @@ export function runTabMove(
   surfaces: ReadonlyArray<RightPanelSurface>,
   action: TabMoveAction,
 ): boolean {
+  if (isWindowMove(action)) return runWindowMove({ kind: "tabs", threadRef, surfaces }, action);
   if (action === "reset") return resetTabs(threadRef);
   const move = moveOf(threadRef, surfaces, action);
   return move !== undefined && moveTabs(threadRef, surfaces, move);
@@ -175,11 +273,12 @@ export function tabMoveMenu(
   gt: ReturnType<typeof useGT>,
 ): ReadonlyArray<ContextMenuItem<TabMoveAction>> {
   const labels = moveLabels(gt);
-  return TAB_MOVES.flatMap((id) =>
+  const inWindow = TAB_MOVES.flatMap((id) =>
     canRunTabMove(threadRef, surfaces, id)
       ? [{ id, label: labels[id], separatorBefore: id === "split-right" || id === "reset" }]
       : [],
   );
+  return [...inWindow, ...windowMoveMenu({ kind: "tabs", threadRef, surfaces }, gt)];
 }
 
 /** The moves a chat's own tab takes: among the chats of its pane, to the panes beside it, or out. */
@@ -213,7 +312,14 @@ function chatTabMoveOf(threadRef: ScopedThreadRef, action: TabMoveAction): ChatT
   }
 }
 
+function canRunChatTabMove(threadRef: ScopedThreadRef, action: TabMoveAction): boolean {
+  if (isWindowMove(action)) return canRunWindowMove({ kind: "chat", threadRef }, action);
+  const move = chatTabMoveOf(threadRef, action);
+  return move !== undefined && canMoveChatTab(threadRef, move);
+}
+
 export function runChatTabMove(threadRef: ScopedThreadRef, action: TabMoveAction): boolean {
+  if (isWindowMove(action)) return runWindowMove({ kind: "chat", threadRef }, action);
   const move = chatTabMoveOf(threadRef, action);
   return move !== undefined && moveChatTab(threadRef, move);
 }
@@ -224,12 +330,12 @@ export function chatTabMoveMenu(
   gt: ReturnType<typeof useGT>,
 ): ReadonlyArray<ContextMenuItem<TabMoveAction>> {
   const labels = moveLabels(gt);
-  return CHAT_TAB_MOVES.flatMap((id) => {
-    const move = chatTabMoveOf(threadRef, id);
-    return move !== undefined && canMoveChatTab(threadRef, move)
+  const inWindow = CHAT_TAB_MOVES.flatMap((id) =>
+    canRunChatTabMove(threadRef, id)
       ? [{ id, label: labels[id], separatorBefore: id === "split-right" }]
-      : [];
-  });
+      : [],
+  );
+  return [...inWindow, ...windowMoveMenu({ kind: "chat", threadRef }, gt)];
 }
 
 /** Whether a thread's chat shares its pane in the main window with other chats. */

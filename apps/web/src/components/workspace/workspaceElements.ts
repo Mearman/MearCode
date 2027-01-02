@@ -1,3 +1,4 @@
+import { followResizeObservers } from "~/lib/followingResizeObserver";
 import { isHTMLElementOfAnyWindow } from "~/lib/ownerWindow";
 
 /** Names the element with the tabs of a pane, which styles look for. */
@@ -151,7 +152,13 @@ function moveInto(parent: HTMLElement, element: HTMLElement, before: Node | null
   } else {
     parent.insertBefore(element, before);
   }
+  if (leavesDocument) followResizeObservers(withElementsIn(element));
   if (parent.isConnected && !parent.hidden) restoreState(element);
+}
+
+function* withElementsIn(element: HTMLElement): Generator<Element> {
+  yield element;
+  yield* elementsIn(element);
 }
 
 // The tabs of every window, since a tab can go from one to another.

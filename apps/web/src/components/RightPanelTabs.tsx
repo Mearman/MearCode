@@ -126,7 +126,15 @@ import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { textDirection } from "~/textDirection";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { takesNewTabs } from "~/threadTabs";
-import { dropTabs, endTabDrag, isAtStrip, moveTabDrag } from "./workspace/tabDrag";
+import { NativeDragSensor } from "./workspace/NativeDragSensor";
+import {
+  type DraggedTabs,
+  dropTabs,
+  endTabDrag,
+  isAtStrip,
+  moveTabDrag,
+  startNativeTabDrag,
+} from "./workspace/tabDrag";
 import { runTabMove, type TabMoveAction, tabMoveMenu } from "./workspace/tabMoves";
 
 export interface RightPanelTabsHandle {
@@ -1049,32 +1057,51 @@ function SortableTabList(props: {
     isOut.current = false;
     endTabDrag();
   });
-  // Within the strip the tabs are sorted. Out of it a tab goes to another pane.
+  const movingIdsOf = (activeId: string) =>
+    props.selectedIds.includes(activeId) ? props.selectedIds : [activeId];
+  const readDragged = (surfaces: readonly RightPanelSurface[]): DraggedTabs | null => {
+    const [first] = surfaces;
+    return pane === undefined || first === undefined
+      ? null
+      : {
+          moved: { kind: "tabs", threadRef: pane.threadRef, surfaces },
+          title: props.titleOf(first),
+          count: surfaces.length,
+          strip: tabListRef.current,
+        };
+  };
+  // Within the strip the tabs are sorted. Out of it a tab goes to another pane or window.
   const onDragOut = useStableCallback((point: { x: number; y: number }) => {
     const strip = tabListRef.current;
-    const [first] = dragged.current;
-    isOut.current = pane !== undefined && first !== undefined && !isAtStrip(strip, point);
-    if (!isOut.current || !pane || !first || !strip) {
-      endTabDrag();
-      return false;
-    }
-    const label = { title: props.titleOf(first), count: dragged.current.length };
-    moveTabDrag(strip.ownerDocument, point, label, pane.threadRef, dragged.current);
-    return true;
+    const moving = readDragged(dragged.current);
+    isOut.current =
+      strip !== null && moving !== null && moveTabDrag(strip.ownerDocument, point, moving);
+    return isOut.current;
   });
   const onDropOut = useStableCallback((point: { x: number; y: number }) => {
     const strip = tabListRef.current;
-    if (!isOut.current || !pane || !strip) return false;
-    dropTabs(strip.ownerDocument, point, pane.threadRef, dragged.current);
+    const moving = readDragged(dragged.current);
+    if (!isOut.current || moving === null || !strip) return false;
+    dropTabs(strip.ownerDocument, point, moving);
     return true;
   });
+  const onNativeStart = useStableCallback((event: DragEvent, active: { id: string | number }) => {
+    const ids = movingIdsOf(String(active.id));
+    const moving = readDragged(props.surfaces.filter(({ id }) => ids.includes(id)));
+    if (moving !== null) startNativeTabDrag(event, moving);
+  });
+  const isAtList = useStableCallback((point: { x: number; y: number }) =>
+    isAtStrip(tabListRef.current, point),
+  );
   const sensors = useSensors(
     useSensor(SidebarPointerSensor, {
       ...TAB_SENSOR_OPTIONS,
+      ignoreMouse: pane !== undefined,
       onMove: onDragOut,
       onDrop: onDropOut,
       onFinish: finishDrag,
     }),
+    useSensor(NativeDragSensor, { onNativeStart, isAtList, onFinish: finishDrag }),
   );
   const mounted = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the document-level pointer sensor can finish after this list unmounts
@@ -1094,7 +1121,7 @@ function SortableTabList(props: {
     if (!mounted.current || !over) return;
     const activeId = String(active.id);
     const targetId = String(over.id);
-    const movingIds = selectedIds.includes(activeId) ? selectedIds : [activeId];
+    const movingIds = movingIdsOf(activeId);
     if (!movingIds.includes(targetId)) onMove?.(movingIds, targetId);
   };
   return (
@@ -1104,7 +1131,7 @@ function SortableTabList(props: {
       modifiers={TAB_DRAG_MODIFIERS}
       onDragStart={({ active }) => {
         const activeId = String(active.id);
-        const movingIds = selectedIds.includes(activeId) ? selectedIds : [activeId];
+        const movingIds = movingIdsOf(activeId);
         dragged.current = props.surfaces.filter(({ id }) => movingIds.includes(id));
         if (mounted.current && !selectedIds.includes(activeId)) props.onClearSelection();
       }}
@@ -1138,6 +1165,8 @@ function RightPanelTab(
   props: RightPanelTabHandlers & {
     surface: RightPanelSurface;
     dragDisabled: boolean;
+    /** The mouse drags it out of the strip, also to other windows. */
+    nativeDrag: boolean;
     active: boolean;
     selected: boolean;
     tabListRef: RefObject<HTMLDivElement | null>;
@@ -1344,6 +1373,7 @@ function RightPanelTab(
       onAuxClick={(event) => onAuxClick(event, surface)}
       onContextMenu={(event) => onContextMenu(event, surface)}
       {...listeners}
+      draggable={props.nativeDrag && !props.dragDisabled}
       onKeyDown={openContextMenuFromKeyboard}
       ref={setNodeRef}
       style={{ transform: translation, transition }}
@@ -1869,6 +1899,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                     key={surface.id}
                     surface={surface}
                     dragDisabled={!props.onMoveSurfaces || renamingDevice === surface.id}
+                    nativeDrag={props.pane !== undefined}
                     active={surface.id === props.activeSurfaceId}
                     selected={selectedIds.includes(surface.id)}
                     tabListRef={tabListRef}

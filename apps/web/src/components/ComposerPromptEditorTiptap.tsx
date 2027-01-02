@@ -177,6 +177,8 @@ import {
   ComposerContextRecordsContext,
 } from "./composerContextPresentation";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import { rebindEditor } from "~/lib/rebindEditor";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { ComposerCodeBlockNodeView } from "./chat/ComposerCodeBlockNodeView";
 import {
   findAssistantCitationOccurrence,
@@ -2317,10 +2319,16 @@ function ComposerPromptEditorTiptapInner(
   };
   const onClipboardPasteCaptureStable = useStableCallback(onClipboardPasteCapture);
 
+  const shownIn = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pauses native caret blinking after 15s idle in the focused editor DOM
   useEffect(() => {
     if (editor) return installSteadyIdleCaret(editor);
-  }, [editor]);
+  }, [editor, shownIn]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the editor listens to its document by itself, so it has to hear that it is in another window
+  useLayoutEffect(() => {
+    if (editor && !editor.isDestroyed) rebindEditor(editor.view, shownIn.document);
+  }, [editor, shownIn]);
 
   const resumeEditingFocusRef = useRef(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- preserves native selection focus across temporarily making the editor read-only for dictation

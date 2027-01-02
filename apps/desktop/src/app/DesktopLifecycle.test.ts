@@ -105,6 +105,7 @@ function layerDesktopWindow(
     dispatchSnapShotEvent: () => Effect.void,
     zoomMain: () => Effect.void,
     allowThreadPopout: () => Effect.void,
+    closeThreadPopout: () => Effect.void,
     revealThreadPopout: () => Effect.succeed(false),
     allowStage: () => Effect.die("unexpected allowStage"),
     placeStage: () => Effect.die("unexpected placeStage"),

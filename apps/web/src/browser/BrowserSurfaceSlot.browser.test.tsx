@@ -199,7 +199,11 @@ it("steps aside in every window while a tab is dragged in any", async () => {
   for (const from of [document, popoutDocument]) {
     await vi.waitFor(() => expect(isCovered()).toEqual([false, false]));
     await act(async () =>
-      moveTabDrag(from, { x: 5, y: 5 }, { title: "Tab", count: 1 }, thread, []),
+      moveTabDrag(
+        from,
+        { x: 5, y: 5 },
+        { title: "Tab", count: 1, moved: { kind: "chat", threadRef: thread } },
+      ),
     );
     await vi.waitFor(() => expect(isCovered()).toEqual([true, true]));
     await act(async () => endTabDrag());

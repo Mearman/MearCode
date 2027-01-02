@@ -1415,8 +1415,8 @@ export function stepChatTab(
   return stepChatPane(layout, from.id, edge);
 }
 
-/** Moves a chat's pane to an edge of another. Undefined where nothing would change. */
-function moveChatPane(
+/** Moves a chat's pane, with all its chats, to an edge of another. Undefined where nothing would change. */
+export function moveChatPane(
   layout: WorkspaceLayout,
   paneId: string,
   targetPaneId: string,
