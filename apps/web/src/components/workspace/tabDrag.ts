@@ -245,8 +245,8 @@ export function dropTabs(document: Document, point: Point, { moved }: DraggedTab
 const TAB_DRAG_TYPE = "application/x-mearcode-tab";
 
 interface NativeDrag extends DraggedTabs {
-  /** Where the pointer is, or null outside of the app's windows. */
-  over: { readonly document: Document; readonly point: Point } | null;
+  /** The window the pointer is over, or null outside of the app's windows. */
+  over: Document | null;
   /** Hears that the drag is over, and whether the tabs were let go where their own strip sorts them. */
   readonly onEnd: (isInStrip: boolean) => void;
 }
@@ -278,8 +278,7 @@ export function startNativeTabDrag(
   dataTransfer.effectAllowed = "move";
   dataTransfer.setData(TAB_DRAG_TYPE, "");
   setDragLabel(event, dragged);
-  const point = { x: event.clientX, y: event.clientY };
-  const started: NativeDrag = { ...dragged, over: { document: source, point }, onEnd };
+  const started: NativeDrag = { ...dragged, over: source, onEnd };
   native = started;
   // Chromium ends a drag whose start changes what is under the pointer.
   setTimeout(() => {
@@ -289,30 +288,16 @@ export function startNativeTabDrag(
   });
   source.addEventListener(
     "dragend",
-    (ended) => {
-      const { over } = started;
-      // Windows says this before the `drop` of what a window accepted.
-      if (over !== null && ended.dataTransfer?.dropEffect === "move") {
-        dropNativeTabDrag(started, over);
-        return;
-      }
+    () => {
+      const isOutside = started.over === null;
       if (!endNativeTabDrag(started, false)) return;
       // Let go outside of every window. A drag that is cancelled there looks the same.
-      if (over === null && threadPopoutsSupported) {
+      if (isOutside && threadPopoutsSupported) {
         void openNewWindow(started.moved, { atPointer: true });
       }
     },
     { capture: true, once: true },
   );
-}
-
-/** Ends a drag where the tabs were let go, unless it has ended. */
-function dropNativeTabDrag(
-  dropped: NativeDrag,
-  { document, point }: NonNullable<NativeDrag["over"]>,
-): void {
-  const isInStrip = dropped.strip?.ownerDocument === document && isAtStrip(dropped.strip, point);
-  if (endNativeTabDrag(dropped, isInStrip) && !isInStrip) dropTabs(document, point, dropped);
 }
 
 /** Says whether the drag was still on. */
@@ -332,7 +317,7 @@ export function takeTabDrops(view: Window): () => void {
   const pointOf = ({ clientX, clientY }: DragEvent): Point => ({ x: clientX, y: clientY });
   const onDragOver = (event: DragEvent) => {
     if (native === null) return;
-    native.over = { document, point: pointOf(event) };
+    native.over = document;
     event.preventDefault();
     event.stopPropagation();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
@@ -341,15 +326,19 @@ export function takeTabDrops(view: Window): () => void {
   const onDragLeave = (event: DragEvent) => {
     // Null when the pointer leaves the window, and not for another element in it.
     if (native === null || event.relatedTarget !== null) return;
-    if (native.over?.document === document) native.over = null;
+    if (native.over === document) native.over = null;
     if (drag?.document === document) endTabDrag();
   };
   const onDrop = (event: DragEvent) => {
     if (native === null) return;
     event.preventDefault();
     event.stopPropagation();
+    const dropped = native;
+    const point = pointOf(event);
+    const isInStrip = dropped.strip?.ownerDocument === document && isAtStrip(dropped.strip, point);
     // Here, since a tab that leaves its window takes the `dragend` with it that its document would hear.
-    dropNativeTabDrag(native, { document, point: pointOf(event) });
+    endNativeTabDrag(dropped, isInStrip);
+    if (!isInStrip) dropTabs(document, point, dropped);
   };
   const events = [
     ["dragenter", onDragOver],

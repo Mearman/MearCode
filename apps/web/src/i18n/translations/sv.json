@@ -12434,6 +12434,7 @@
   "c328e5b92e7bd0c9": "Rutåtgärder",
   "901cfa74c3211bb0": "Close other panes",
   "92abdc99323a1907": ["Byt ruta, ", ["index"], " av ", ["total"]],
+  "3b86d42e30b82ebd": ["Flikar för ", ["title"]],
   "93e96639faa4ad2e": "Flytta rutan",
   "b2c6f105f248ea5d": "Dra för att flytta den här rutan, även till ett annat fönster. Klicka för en meny.",
   "406de2f10fe66c44": "Det gick inte att öppna fönstret",

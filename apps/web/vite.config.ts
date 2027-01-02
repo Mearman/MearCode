@@ -219,6 +219,16 @@ const browserTestProject = {
         pointerWheel: async ({ page }, deltaY: number) => {
           await page.mouse.wheel(0, deltaY);
         },
+        // The size a person gives a window, which a page cannot change in a headless browser.
+        resizeWindow: async ({ context }, name: string, width: number, height: number) => {
+          for (const page of context.pages()) {
+            if ((await page.evaluate(() => window.name)) === name) {
+              await page.setViewportSize({ width, height });
+              return;
+            }
+          }
+          throw new Error(`No window is named ${name}`);
+        },
         // Playwright's mouse drags within one page. This takes the drag the browser starts in one
         // window and continues it in another, as the operating system does.
         dragBetweenWindows: async ({ context, page }, from: WindowPoint, to: WindowPoint) => {

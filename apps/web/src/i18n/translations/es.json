@@ -12688,6 +12688,7 @@
   "c328e5b92e7bd0c9": "Acciones de la división",
   "901cfa74c3211bb0": "Close other panes",
   "92abdc99323a1907": ["Cambiar de división, ", ["index"], " de ", ["total"]],
+  "3b86d42e30b82ebd": ["Pestañas de ", ["title"]],
   "93e96639faa4ad2e": "Mover la división",
   "b2c6f105f248ea5d": "Arrastra para mover esta división, también a otra ventana. Haz clic para abrir un menú.",
   "406de2f10fe66c44": "No se pudo abrir la ventana",

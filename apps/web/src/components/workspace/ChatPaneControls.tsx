@@ -1,5 +1,10 @@
-import { workspaceTabId } from "@t3tools/client-runtime/workspace-layout";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  isChatPaneId,
+  isHomePaneId,
+  workspaceTabId,
+  workspaceTabsets,
+  type WorkspaceTabData,
+} from "@t3tools/client-runtime/workspace-layout";
 import { useGT } from "gt-react";
 import {
   ChevronsUpDownIcon,
@@ -22,6 +27,7 @@ import {
 import { openCommandPalette } from "~/commandPaletteBus";
 import { useQuietThreadShell } from "~/state/entities";
 import { textDirection } from "~/textDirection";
+import { showTabPaneAlone, threadRefOf } from "~/threadTabs";
 
 import { Button } from "../ui/button";
 import {
@@ -34,7 +40,11 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { useWorkspaceWindow, type WorkspaceWindowValue } from "./workspaceWindowContext";
+import {
+  useDrawnWindow,
+  useWorkspaceWindow,
+  type WorkspaceWindowValue,
+} from "./workspaceWindowContext";
 
 /** The buttons at the end of a chat's header in a window that shows several. */
 export function ChatPaneControls() {
@@ -126,12 +136,18 @@ function ChatPaneMenu({
   );
 }
 
-/** Goes between the chats where the window shows one at a time. */
+/** Goes between the panes where the window shows one at a time. */
 function ChatSwitcher({ workspaceWindow }: { readonly workspaceWindow: WorkspaceWindowValue }) {
   const gt = useGT();
   const { windowId, chat } = workspaceWindow;
   const panes = useChatPanes(windowId);
+  const layout = useDrawnWindow()?.layout;
+  const tabPanes = (layout === undefined ? [] : workspaceTabsets(layout)).flatMap(
+    ({ id, tabs: [tab] }) =>
+      tab === undefined || isChatPaneId(id) || isHomePaneId(id) ? [] : [{ id, thread: tab.data }],
+  );
   const index = panes.findIndex(({ id }) => id === chat.paneId) + 1;
+  const total = panes.length + tabPanes.length;
   return (
     <Menu>
       <MenuTrigger
@@ -139,17 +155,21 @@ function ChatSwitcher({ workspaceWindow }: { readonly workspaceWindow: Workspace
           <Button
             variant="ghost-muted"
             size="xs"
-            aria-label={gt`Switch pane, ${{ index }} of ${{ total: panes.length }}`}
+            aria-label={gt`Switch pane, ${{ index }} of ${{ total }}`}
           />
         }
       >
-        {index}/{panes.length}
+        {index}/{total}
         <ChevronsUpDownIcon />
       </MenuTrigger>
       <MenuPopup align="end" data-chat-pane-controls>
         <MenuRadioGroup
           value={chat.paneId}
-          onValueChange={(paneId: string) => goToChatPane(paneId, { windowId, takeFocus: true })}
+          onValueChange={(paneId: string) => {
+            const tabs = tabPanes.find(({ id }) => id === paneId);
+            if (tabs === undefined) goToChatPane(paneId, { windowId, takeFocus: true });
+            else showTabPaneAlone(threadRefOf(tabs.thread), { windowId, paneId });
+          }}
         >
           {panes.map(({ id, tab }) =>
             tab === undefined ? null : (
@@ -158,6 +178,11 @@ function ChatSwitcher({ workspaceWindow }: { readonly workspaceWindow: Workspace
               </MenuRadioItem>
             ),
           )}
+          {tabPanes.map(({ id, thread }) => (
+            <MenuRadioItem key={id} value={id}>
+              <ChatTitle {...thread} ofTabs />
+            </MenuRadioItem>
+          ))}
         </MenuRadioGroup>
       </MenuPopup>
     </Menu>
@@ -165,18 +190,15 @@ function ChatSwitcher({ workspaceWindow }: { readonly workspaceWindow: Workspace
 }
 
 function ChatTitle({
-  environmentId,
-  threadId,
-}: {
-  readonly environmentId: Parameters<typeof scopeThreadRef>[0];
-  readonly threadId: Parameters<typeof scopeThreadRef>[1];
-}) {
+  ofTabs = false,
+  ...thread
+}: WorkspaceTabData & { /** For a pane of its other tabs. */ readonly ofTabs?: boolean }) {
   const gt = useGT();
-  const shell = useQuietThreadShell(scopeThreadRef(environmentId, threadId));
+  const shell = useQuietThreadShell(threadRefOf(thread));
   const title = shell?.title || gt`New thread`;
   return (
     <span className="max-w-64 truncate" dir={textDirection(title)}>
-      {title}
+      {ofTabs ? gt`Tabs of ${{ title }}` : title}
     </span>
   );
 }

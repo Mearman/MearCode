@@ -148,7 +148,9 @@ function fitsWindow(
   // The panel and the drawer close when their last tab leaves.
   const leaves = (paneId: string) =>
     tabIdsIn(last, threadRef, paneId).length > 0 && tabIdsIn(next, threadRef, paneId).length === 0;
-  return chatPanesFit(next, {
+  const isGuest = chatPaneOf(next, threadRef) === undefined;
+  // The panel takes the tabs of the chats beside it, and never a guest's.
+  return chatPanesFit(isGuest ? collapseTabPanes(next) : next, {
     width: room.width + (leaves(WORKSPACE_PANES.panel) ? room.panelWidth : 0),
     height: room.height + (leaves(WORKSPACE_PANES.terminal) ? room.drawerHeight : 0),
   });
@@ -816,11 +818,12 @@ function movedLayouts(
   const from = readLayout(source);
   const into = target === source ? from : (readLayout(target) ?? readWindowLayout(target));
   if (into === undefined) return undefined;
+  const isGuest = chatPaneOf(into, threadRef) === undefined;
   const fits = (moved: WorkspaceLayout): boolean => {
     const paneId = paneOfTab(moved, ids[0]!);
     if (paneId === undefined || isHomePaneId(paneId)) return true;
-    // Without room for a pane more, every pane of tabs would go to the panel.
-    return hasRoomForPanes(target) && fitsWindow(target, threadRef, into, moved);
+    // Without room for a pane more, every pane of a chat's tabs would go to the panel.
+    return (isGuest || hasRoomForPanes(target)) && fitsWindow(target, threadRef, into, moved);
   };
   if (target === source) {
     const moved = applyMove(into, ids, move);
@@ -830,8 +833,14 @@ function movedLayouts(
   const taken = from && takeTabs(from, ids);
   const tabs = taken?.tabs ?? surfaces.map((surface) => workspaceTab(threadRef, surface));
   const given = giveTabs(into, tabs, placeOf(move));
-  if (given === undefined || !fits(given)) return undefined;
-  return { ...(taken ? { [source]: taken.layout } : {}), [target]: given };
+  if (given === undefined) return undefined;
+  const hasRoom = fits(given);
+  if (!hasRoom && !isGuest) return undefined;
+  return {
+    ...(taken ? { [source]: taken.layout } : {}),
+    // No window is too small for a guest. It has all of one that cannot show it beside the others.
+    [target]: hasRoom ? given : maximizeChatPane(given, paneOfTab(given, ids[0]!)),
+  };
 }
 
 const placeOf = (move: TabMove): WindowPlace | undefined =>
@@ -963,6 +972,17 @@ export function readHasMovedTabs(threadRef: ScopedThreadRef): boolean {
   if (guestWindowsOf(threadRef).length > 0) return true;
   const layout = readLayout(tabWindowOf(threadRef));
   return layout !== undefined && threadArrangement(layout, readShownPage(threadRef)) !== undefined;
+}
+
+/** Shows a pane of tabs where the window shows one pane at a time. */
+export function showTabPaneAlone(
+  threadRef: ScopedThreadRef,
+  { windowId, paneId }: Pick<PaneTabs, "windowId" | "paneId">,
+): void {
+  const layout = readLayout(windowId);
+  if (layout === undefined) return;
+  saveLayout(threadRef, windowId, maximizeChatPane(layout, paneId));
+  enterPane(threadRef, paneId, windowId);
 }
 
 /** Gives a pane of tabs all the room of the chats, or gives every pane its room back. */

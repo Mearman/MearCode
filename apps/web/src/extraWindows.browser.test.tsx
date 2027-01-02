@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -12,6 +12,7 @@ import {
   ENVIRONMENT_ID,
   type FakeDriver,
   installFakeEnvironment,
+  PROJECT_ID,
   threadWithHistory,
 } from "../test/fakeEnvironment";
 import { openApp } from "../test/openApp";
@@ -30,6 +31,7 @@ import {
   restoreExtraWindows,
   windowOfMoved,
 } from "./extraWindows";
+import { linkedThreadSurface } from "./linkedThreadSurface";
 import { type RightPanelSurface, useRightPanelStore } from "./rightPanelStore";
 import { useThreadPopoutStore } from "./threadPopoutStore";
 import { panesOf } from "./threadTabs";
@@ -73,6 +75,8 @@ const handleOf = (threadRef: ScopedThreadRef, windowId: string) =>
   viewOf(windowId).document.querySelector("[data-chat-header] [data-pane-grip]")!;
 const editorOf = (windowId: string) =>
   viewOf(windowId).document.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+const panelOf = ({ environmentId, threadId }: ScopedThreadRef) =>
+  useRightPanelStore.getState().byThreadKey[`${environmentId}:${threadId}`]!;
 const textIn = (windowId: string) => viewOf(windowId).document.body.textContent;
 
 /** The app with two threads as tabs of one pane, the second one shown. */
@@ -171,20 +175,63 @@ it("drags a chat from the main window to another, to a third and back, with all 
   expect(editor.textContent).toBe("");
 });
 
-const SURFACES: ReadonlyArray<RightPanelSurface> = [
-  { id: "diff", kind: "diff" },
-  { id: "files", kind: "files" },
-  { id: "file:src/index.ts", kind: "file", relativePath: "src/index.ts" },
-  { id: "subagents", kind: "subagents" },
-  { id: "pull-requests", kind: "pull-requests" },
-] as ReadonlyArray<RightPanelSurface>;
+/** One tab of each kind, but a terminal, which draws in its own place and has tests of its own. */
+const surfacesOf = (beside: ThreadId) =>
+  ({
+    preview: { id: "browser:new", kind: "preview", resourceId: null },
+    device: { id: "device", kind: "device" },
+    diff: { id: "diff", kind: "diff" },
+    files: { id: "files", kind: "files" },
+    file: {
+      id: "file:src/index.ts",
+      kind: "file",
+      relativePath: "src/index.ts",
+      revealLine: null,
+      revealRequestId: 0,
+    },
+    "pull-request": {
+      id: "pull-request:one",
+      kind: "pull-request",
+      projectId: PROJECT_ID,
+      repository: "octo/repository",
+      number: 1,
+    },
+    "pull-requests": { id: "pull-requests", kind: "pull-requests" },
+    subagents: { id: "subagents", kind: "subagents" },
+    issue: {
+      id: "issue:one",
+      kind: "issue",
+      projectId: PROJECT_ID,
+      tracker: "github",
+      scope: "octo/repository",
+      key: "1",
+    },
+    thread: { id: `thread:${beside}`, kind: "thread", threadId: beside },
+    "linked-thread": linkedThreadSurface({
+      viaEnvironmentId: ENVIRONMENT_ID,
+      environmentId: EnvironmentId.make("linked"),
+      threadId: beside,
+      label: "Linked",
+      title: null,
+    }),
+    "workflow-run": {
+      id: "workflow-run:one",
+      kind: "workflow-run",
+      environmentId: ENVIRONMENT_ID,
+      runId: "one",
+      title: "Run",
+    },
+  }) satisfies Record<Exclude<RightPanelSurface["kind"], "terminal">, RightPanelSurface>;
 
-it("moves each tab of a chat to a window without the chat, where it stays mounted", async () => {
+it("moves each kind of tab to a window without the chat, where it stays mounted", async () => {
   await using app = await openTwoChats();
-  const { one, two } = app;
+  const { one, two, three } = app;
   const panel = useRightPanelStore.getState();
+  await act(() => panel.open(one, "diff"));
   const other = await openWindowWith(chat(one));
-  for (const surface of SURFACES) {
+  const ofOne = panelOf(one).surfaces;
+  const third = await openWindowWith({ kind: "tabs", threadRef: one, surfaces: ofOne });
+  for (const surface of Object.values(surfacesOf(three.threadId))) {
     await act(() => {
       useRightPanelStore.setState((state) => ({
         byThreadKey: {
@@ -212,11 +259,10 @@ it("moves each tab of a chat to a window without the chat, where it stays mounte
     const content = await contentOf(MAIN);
     await act(() => expect(moveTo(tabs, other)).toBe(true));
     expect(await contentOf(other)).toBe(content);
-    const third = await openWindowWith(tabs);
+    await act(() => expect(moveTo(tabs, third)).toBe(true));
     expect(await contentOf(third)).toBe(content);
     await act(() => expect(moveTo(tabs, MAIN)).toBe(true));
     expect(await contentOf(MAIN)).toBe(content);
-    await vi.waitFor(() => expect(popouts().map(({ key }) => key)).toEqual([other]));
   }
 });
 
@@ -224,8 +270,7 @@ it("keeps a tab in its window when its chat opens another thread, and returns it
   await using app = await openTwoChats();
   const { one, two } = app;
   await act(() => useRightPanelStore.getState().open(two, "files"));
-  const files =
-    useRightPanelStore.getState().byThreadKey[`${two.environmentId}:${two.threadId}`]!.surfaces[0]!;
+  const files = panelOf(two).surfaces[0]!;
   const other = await openWindowWith({ kind: "tabs", threadRef: two, surfaces: [files] });
   const content = await vi.waitFor(() => {
     const found = viewOf(other).document.querySelector('[data-workspace-content="tab"]');
@@ -282,7 +327,7 @@ it("moves a whole pane, and opens the windows again that were open", async () =>
 
 it("ends the drag of a tab that leaves its window, whose own strip never hears of the drop", async () => {
   await using app = await openTwoChats();
-  const { one, two } = app;
+  const { one, two, three } = app;
   const panel = useRightPanelStore.getState();
   await act(() => panel.open(two, "files"));
   await act(() => panel.open(two, "pull-requests"));
@@ -306,32 +351,28 @@ it("ends the drag of a tab that leaves its window, whose own strip never hears o
   await vi.waitFor(() => expect(tabs()).toHaveLength(0));
 });
 
-it("moves a tab when the drag ends before its drop arrives, as on Windows", async () => {
+it("takes a tab of another thread in a window with no room beside its chat", async () => {
   await using app = await openTwoChats();
   const { one, two } = app;
+  await act(() => useRightPanelStore.getState().open(two, "files"));
   const other = await openWindowWith(chat(one));
-  const view = viewOf(other) as Window & typeof globalThis;
-  const source = handleOf(two, MAIN);
-  const start = source.getBoundingClientRect();
-  const target = paneIn(other);
-  const rect = target.getBoundingClientRect();
-  const dataTransfer = new DataTransfer();
-  // One that no drag made ignores its setter.
-  Object.defineProperty(dataTransfer, "dropEffect", { value: "none", writable: true });
-  const at = (x: number, y: number) => ({
-    clientX: x,
-    clientY: y,
-    dataTransfer,
-    bubbles: true,
-    cancelable: true,
-  });
-  const over = at(rect.left + rect.width / 2, rect.top + rect.height / 2);
-  await act(() => void source.dispatchEvent(new DragEvent("dragstart", at(start.left + 5, 5))));
-  await act(() => void target.dispatchEvent(new view.DragEvent("dragover", over)));
-  await act(() => void source.dispatchEvent(new DragEvent("dragend", at(0, 0))));
-  await vi.waitFor(() => expect(windowOfMoved(chat(two))).toBe(other));
-  const { layouts } = useWorkspaceLayoutStore.getState();
-  await act(() => void target.dispatchEvent(new view.DragEvent("drop", over)));
-  expect(useWorkspaceLayoutStore.getState().layouts).toBe(layouts);
-  expect(popouts().map(({ key }) => key)).toEqual([other]);
+  const view = viewOf(other);
+  await act(() => commands.resizeWindow(view.name, 450, 420));
+  const files = panelOf(two).surfaces[0]!;
+  const tabs: MovedTabs = { kind: "tabs", threadRef: two, surfaces: [files] };
+  await act(() => expect(moveTo(tabs, other)).toBe(true));
+  const button = (name: string) =>
+    [...view.document.querySelectorAll<HTMLElement>(`button[aria-label="${name}"]`)].find((found) =>
+      found.checkVisibility(),
+    );
+  const content = () =>
+    view.document.querySelector<HTMLElement>('[data-tab-pane^="tabs"]')?.offsetWidth;
+  await vi.waitFor(() => expect(content()).toBe(view.innerWidth));
+  await act(() => button("Show all panes")!.click());
+  await vi.waitFor(() => expect(content()).toBeLessThan(view.innerWidth));
+  expect(textIn(other)).toContain(`Answer 39 for ${one.threadId}.`);
+  await act(() => expect(moveTo(tabs, MAIN)).toBe(true));
+  await vi.waitFor(() =>
+    expect(panesOf(two).some(({ windowId }) => windowId === other)).toBe(false),
+  );
 });

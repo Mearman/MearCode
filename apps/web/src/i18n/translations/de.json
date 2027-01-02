@@ -12941,6 +12941,7 @@
   "c328e5b92e7bd0c9": "Bereichsaktionen",
   "901cfa74c3211bb0": "Close other panes",
   "92abdc99323a1907": ["Bereich wechseln, ", ["index"], " von ", ["total"]],
+  "3b86d42e30b82ebd": ["Tabs von ", ["title"]],
   "93e96639faa4ad2e": "Bereich verschieben",
   "b2c6f105f248ea5d": "Ziehen, um diesen Bereich zu verschieben, auch in ein anderes Fenster. Klicken für ein Menü.",
   "406de2f10fe66c44": "Das Fenster konnte nicht geöffnet werden",

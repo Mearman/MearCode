@@ -122,6 +122,8 @@ What you move keeps its state: a draft with its undo history, scroll positions, 
 
 A tab can be in a window without its thread's chat, and stays there when the main window goes to another thread. Opening a thread that has its chat in another window goes to that window.
 
+In a window with no room for both, a tab from another thread covers the chat. **Show all panes** shows them side by side again, and the switcher in the chat's title bar goes from one to the other.
+
 Closing a window returns its tabs to the main one. Windows that are open when you quit open again with the app, where they were, or on a display that is there.
 
 ## Side chats

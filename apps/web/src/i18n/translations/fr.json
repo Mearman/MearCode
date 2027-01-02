@@ -12751,6 +12751,7 @@
   "c328e5b92e7bd0c9": "Actions du volet",
   "901cfa74c3211bb0": "Close other panes",
   "92abdc99323a1907": ["Changer de volet, ", ["index"], " sur ", ["total"]],
+  "3b86d42e30b82ebd": ["Onglets de ", ["title"]],
   "93e96639faa4ad2e": "Déplacer le volet",
   "b2c6f105f248ea5d": "Faites glisser pour déplacer ce volet, y compris dans une autre fenêtre. Cliquez pour ouvrir un menu.",
   "406de2f10fe66c44": "Impossible d’ouvrir la fenêtre",
