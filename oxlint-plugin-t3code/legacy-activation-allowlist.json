@@ -47,7 +47,6 @@
   "apps/web/src/components/CommandPaletteThreadItems.tsx",
   "apps/web/src/components/ComposerPromptEditorTiptap.tsx",
   "apps/web/src/components/DevReplayHost.tsx",
-  "apps/web/src/components/DiffPanel.tsx",
   "apps/web/src/components/GitHubStarPrompt.tsx",
   "apps/web/src/components/HistorySwipeNavigation.tsx",
   "apps/web/src/components/RightPanelTabs.tsx",
