@@ -8,7 +8,11 @@ Download `MearCode-<version>-android.apk` from [GitHub Releases](https://github.
 
 Open the downloaded APK and allow the browser or file manager to install it if Android prompts. The app appears as **MearCode** and can be installed alongside the upstream T3 Code app. To update MearCode, download the newer APK and open it over the existing installation.
 
-The APK signing key is public, so the signature does not prove where an APK came from. Install MearCode APKs only from this repository's [GitHub Releases](https://github.com/Mearman/MearCode/releases). Follow [Remote access](./remote-access.md) to connect to your host.
+If Android refuses the update, the installed copy may be an older MearCode signed with a different key. Uninstall it, then install the new APK. Uninstalling deletes the app's saved connections, so connect to your hosts again afterwards. This is needed once.
+
+To check that an APK is MearCode's, run `apksigner verify --print-certs` from the Android SDK on it. The signing certificate's SHA-256 digest is `c7ce3846209e0f40725462539b39bfd73bea900421a87b515acd2bb409822ce0`.
+
+Follow [Remote access](./remote-access.md) to connect to your host.
 
 ## Command line
 

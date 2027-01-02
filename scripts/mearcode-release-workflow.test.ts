@@ -25,6 +25,7 @@ const Workflow = Schema.Struct({
           Schema.Struct({
             name: Schema.optional(Schema.String),
             run: Schema.optional(Schema.String),
+            env: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
           }),
         ),
       ),
@@ -170,4 +171,73 @@ it.each([
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
+});
+
+const privateCertificate = "c7ce3846209e0f40725462539b39bfd73bea900421a87b515acd2bb409822ce0";
+const debugCertificate = "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c";
+const androidStep = (name: string) => {
+  const step = android.jobs.build?.steps?.find((candidate) => candidate.name === name);
+  if (step?.run === undefined) throw new Error(`The Android build has no script "${name}".`);
+  return { run: step.run, env: step.env };
+};
+
+it.each([
+  ["true", "true", 0],
+  ["false", "true", 1],
+  ["true", "false", 1],
+])("needs the keystore (%s) and its password (%s) to build an APK", (keystore, password, code) => {
+  const { run } = androidStep("Require the signing key");
+  const result = NodeChildProcess.spawnSync("bash", ["-c", run], {
+    env: { HAS_KEYSTORE: keystore, HAS_PASSWORD: password },
+  });
+  expect(result.status).toBe(code);
+});
+
+it.each([
+  ["its own key", privateCertificate, 0],
+  ["any other key", debugCertificate, 1],
+])("decides whether to publish an APK signed with %s", (_name, certificate, code) => {
+  const { run, env } = androidStep("Check the APK identity and stage the file");
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "mearcode-android-signer-"));
+  try {
+    const tools = NodePath.join(root, "build-tools/1.0.0");
+    NodeFS.mkdirSync(tools, { recursive: true });
+    const tool = (name: string, output: string) =>
+      NodeFS.writeFileSync(NodePath.join(tools, name), `#!/bin/sh\ncat <<'END'\n${output}\nEND\n`, {
+        mode: 0o755,
+      });
+    tool(
+      "aapt2",
+      "package: name='uk.mearman.mearcode' versionCode='1002004' versionName='1.2.3'\napplication-label:'MearCode'",
+    );
+    tool("apksigner", `Signer #1 certificate SHA-256 digest: ${certificate}`);
+    const apk = NodePath.join(root, "app-release.apk");
+    NodeFS.writeFileSync(apk, "apk");
+    const result = NodeChildProcess.spawnSync("bash", ["-c", run], {
+      env: {
+        PATH: process.env.PATH,
+        ANDROID_HOME: root,
+        RUNNER_TEMP: root,
+        APK: apk,
+        ASSET: "MearCode-1.2.3-android.apk",
+        CERTIFICATE_SHA256: String(env?.CERTIFICATE_SHA256),
+        VERSION: "1.2.3",
+        VERSION_CODE: "1002004",
+      },
+    });
+    expect(result.status).toBe(code);
+    const staged = NodePath.join(root, "android-assets/MearCode-1.2.3-android.apk");
+    expect(NodeFS.existsSync(staged)).toBe(code === 0);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("tells people the certificate fingerprint that the Android job checks", () => {
+  const guide = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "../docs/user/install.md"),
+    "utf8",
+  );
+  const { env } = androidStep("Check the APK identity and stage the file");
+  expect(guide).toContain(`\`${String(env?.CERTIFICATE_SHA256)}\``);
 });
