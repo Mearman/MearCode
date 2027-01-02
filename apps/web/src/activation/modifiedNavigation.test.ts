@@ -86,7 +86,9 @@ describe("installModifiedNavigation", () => {
       claimClick(event);
       history.push("/env/other");
     });
-    expect(push).toHaveBeenCalledTimes(1);
+    // Both went where they were going: a view of the same run, and a click that selects.
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(openTab).toHaveBeenCalledTimes(1);
   });
 
   it("leaves plain clicks, later navigations and changes within a page alone", () => {
