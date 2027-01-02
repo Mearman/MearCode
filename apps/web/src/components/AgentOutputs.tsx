@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { threadDestination } from "~/activation/destinations";
+import { activationHandlers } from "~/activation/activation";
 import {
   agentOutputWebLink,
   agentOutputsMcpSettings,
@@ -104,11 +106,15 @@ export function AgentOutputs({
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => {
-                      setOpen(false);
-                      jumpToAgentOutput(output);
-                      openThread?.(output.ref);
-                    }}
+                    {...activationHandlers(
+                      threadDestination(output.ref, {
+                        open: () => {
+                          setOpen(false);
+                          jumpToAgentOutput(output);
+                          openThread?.(output.ref);
+                        },
+                      }),
+                    )}
                   >{gt`Go to source`}</Button>
                   {states[output.key] !== "done" ? (
                     <Button

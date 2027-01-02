@@ -1,4 +1,5 @@
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
+import { threadLinkHandlers } from "~/activation/destinations";
 import { workEntryIconName } from "@t3tools/client-runtime/work-log/entry-icon";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
@@ -223,6 +224,7 @@ export function ThreadReadLabel({
       {...linkProps}
       to="/$environmentId/$threadId"
       params={{ environmentId: label.environmentId, threadId: label.threadId }}
+      {...threadLinkHandlers(scopeThreadRef(label.environmentId, label.threadId))}
     />
   );
   return (

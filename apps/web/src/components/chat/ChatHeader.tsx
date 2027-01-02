@@ -1,4 +1,6 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { threadDestination } from "~/activation/destinations";
+import { activationHandlers } from "~/activation/activation";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { contextMenuSourceOf } from "~/contextMenuSource";
@@ -379,7 +381,11 @@ export const ChatHeader = memo(function ChatHeader({
                     <button
                       type="button"
                       aria-label={gt`Open ancestor thread: ${{ title: ancestor.title }}`}
-                      onClick={() => onOpenAncestor?.(ancestor.ref)}
+                      {...activationHandlers(
+                        threadDestination(ancestor.ref, {
+                          open: () => onOpenAncestor?.(ancestor.ref),
+                        }),
+                      )}
                       className="inline-flex min-w-0 max-w-32 cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       data-abandons-rename
                     />

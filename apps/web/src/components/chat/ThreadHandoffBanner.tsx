@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { threadDestination } from "~/activation/destinations";
+import { activationHandlers } from "~/activation/activation";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { environmentTurnedOff } from "@t3tools/client-runtime/state/connections";
 import {
@@ -194,21 +196,27 @@ export function useThreadHandoffBannerItem(
           <Button
             size="xs"
             variant="ghost"
-            onClick={() =>
-              // Without a connection to that machine, this one reads the thread over its link.
-              void (connected.includes(handoff.environmentId)
-                ? navigate({
-                    to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(there),
-                  })
-                : navigate({
-                    to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
-                    params: linkedThreadRouteParams({
-                      viaEnvironmentId: shell.environmentId,
-                      ...there,
+            // Without a connection to that machine, this one reads the thread over its link.
+            {...(connected.includes(handoff.environmentId)
+              ? activationHandlers(
+                  threadDestination(there, {
+                    open: () =>
+                      void navigate({
+                        to: "/$environmentId/$threadId",
+                        params: buildThreadRouteParams(there),
+                      }),
+                  }),
+                )
+              : {
+                  onClick: () =>
+                    void navigate({
+                      to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
+                      params: linkedThreadRouteParams({
+                        viaEnvironmentId: shell.environmentId,
+                        ...there,
+                      }),
                     }),
-                  }))
-            }
+                })}
           >
             {gt`Open on ${{ machine }}`}
             <ArrowUpRightIcon />

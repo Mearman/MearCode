@@ -12,6 +12,7 @@ import { selectTab } from "@t3tools/client-runtime/workspace-tabs";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { openChatBeside, openChatInNewTab } from "../chatPanes";
+import { activationHandlers } from "./activation";
 import { closeThreadPopout, isThreadPoppedOut } from "../threadPopoutStore";
 import {
   mainWorkspaceWindowId,
@@ -56,6 +57,10 @@ export function openThreadInSplit(threadRef: ScopedThreadRef): void {
   }
   openChatBeside(threadRef, "right");
 }
+
+/** The handlers of a link to a thread, whose own click still opens it in place. */
+export const threadLinkHandlers = (threadRef: ScopedThreadRef) =>
+  activationHandlers(threadDestination(threadRef, { open: () => {} }));
 
 /** A thread or draft: `open` is what a plain click on this item already does. */
 export function threadDestination(

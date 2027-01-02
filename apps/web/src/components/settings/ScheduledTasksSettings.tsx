@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { threadLinkHandlers } from "~/activation/destinations";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
@@ -1164,7 +1165,12 @@ function ScheduledTaskThreadLink({
     dir: textDirection(title),
   };
   return open === "direct" ? (
-    <Link to="/$environmentId/$threadId" params={buildThreadRouteParams(ref)} {...linkProps}>
+    <Link
+      to="/$environmentId/$threadId"
+      params={buildThreadRouteParams(ref)}
+      {...linkProps}
+      {...threadLinkHandlers(ref)}
+    >
       {title}
     </Link>
   ) : (
