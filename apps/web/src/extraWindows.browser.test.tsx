@@ -209,14 +209,17 @@ it("drags a chat to another window and back, with its draft, history, keyboard a
 
 it("drags a chat from one extra window to another", async () => {
   await using app = await openTwoChats(SCROLLING);
-  const { one, two } = app;
+  const { one, two, three } = app;
   const { drag, expectIn } = await scrolledChat(two);
-  const other = await openWindowWith(chat(two));
+  // It keeps a chat, since a window closes with its last one and would take the drag's mouse with it.
+  const other = await openWindowWith(chat(one));
+  await act(() => expect(moveTo(chat(two), other)).toBe(true));
   await expectIn(other);
-  const last = await openWindowWith(chat(one));
+  await act(() => openChatInNewTab(three));
+  const last = await openWindowWith(chat(three));
   await drag(other, last);
   await expectIn(last);
-  await vi.waitFor(() => expect(popouts().map(({ key }) => key)).toEqual([last]));
+  expect(windowOfMoved(chat(one))).toBe(other);
 });
 
 it("opens the menus, questions and toasts of a moved chat in the window it is in", async () => {
