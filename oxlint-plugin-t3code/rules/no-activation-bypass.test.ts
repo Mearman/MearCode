@@ -1,11 +1,12 @@
-import * as NodeFS from "node:fs";
-import * as NodeURL from "node:url";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import legacyAllowlist from "../legacy-activation-allowlist.json" with { type: "json" };
 import { createOxlintRuleHarness } from "../test/utils.ts";
 
-const ROOT = NodeURL.fileURLToPath(new URL("../../", import.meta.url));
 const TRIGGERS =
   /\.(?:metaKey|ctrlKey)\b|\b(?:openChatBeside|openChatInNewTab|openExternal|openLinkedThreadRead|openSideThread|openThreadInNewWindow|popOutThread)\(|window\.open\(|\b(?:navigate|push)\(|<Link\b|destination\(/iu;
 
@@ -42,11 +43,18 @@ describe("t3code/no-activation-bypass", () => {
 });
 
 describe("the legacy activation allowlist", () => {
-  it("names only files that still have something to migrate", () => {
-    const stale = legacyAllowlist.filter((file) => {
-      const path = `${ROOT}${file}`;
-      return !NodeFS.existsSync(path) || !TRIGGERS.test(NodeFS.readFileSync(path, "utf8"));
-    });
-    assert.deepStrictEqual(stale, []);
-  });
+  it.effect("names only files that still have something to migrate", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* path.fromFileUrl(new URL("../../", import.meta.url));
+      const stale = yield* Effect.filter(legacyAllowlist, (file) =>
+        fs.readFileString(path.join(root, file)).pipe(
+          Effect.map((source) => !TRIGGERS.test(source)),
+          Effect.orElseSucceed(() => true),
+        ),
+      );
+      assert.deepStrictEqual(stale, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
