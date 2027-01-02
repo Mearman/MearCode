@@ -3,6 +3,13 @@ import type { McpServerVariable, ResolvedMcpServer } from "@t3tools/contracts/ag
 // `${NAME}` and `${NAME:-default}` as in Claude Code's .mcp.json, and `${env:NAME}` as in Cursor's.
 export const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
 
+// Only a plain reference, alone or after an auth scheme: a fallback (`${TOKEN:-sk-...}`) or other
+// text beside it can hold the secret itself.
+const PLAIN_REFERENCE = /^(?:(?:Bearer|Basic|Token) )?\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
+
+/** Whether a value only names an environment variable, so it is no secret to keep from a reader. */
+export const isPlainEnvironmentReference = (value: string) => PLAIN_REFERENCE.test(value);
+
 const serverValues = (server: ResolvedMcpServer): ReadonlyArray<string> =>
   server.transport.type === "stdio"
     ? [

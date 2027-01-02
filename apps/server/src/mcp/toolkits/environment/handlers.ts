@@ -22,6 +22,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { isPlainEnvironmentReference } from "../../mcpEnvironmentReferences.ts";
 import { assertNotLinked } from "../../linkOrigin.ts";
 import { assertFullAccess, readCaller, settingsFailure, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
@@ -56,6 +57,17 @@ export function preferences(settings: ServerSettings) {
 }
 type McpServerEntry = McpServerConfig | McpServerProjectOverride;
 
+/**
+ * Whether a saved value is one an agent must not read: anything but empty or a reference to an
+ * environment variable. The `sensitive` flag is not enough, as a value saved as plain text (by
+ * hand, or by a client that never set it) is just as much a login.
+ */
+const isHidden = (secret: { readonly value: string; readonly sensitive: boolean }) =>
+  secret.sensitive || (secret.value !== "" && !isPlainEnvironmentReference(secret.value));
+
+const viewValue = (secret: { readonly value: string; readonly sensitive: boolean }) =>
+  isHidden(secret) ? { stored: secret.value !== "" } : secret.value;
+
 /** MCP servers as `t3_mcp_servers_read` shows them: a secret only as `{ stored }`. */
 function mcpServersView(settings: ServerSettings, projectId: ProjectId | undefined) {
   const servers: { readonly [name: string]: McpServerEntry } =
@@ -63,12 +75,7 @@ function mcpServersView(settings: ServerSettings, projectId: ProjectId | undefin
       ? settings.mcpServers
       : (settings.projectSettingsOverrides[projectId]?.mcpServers ?? {});
   const values = (variables: ReadonlyArray<McpServerVariable>) =>
-    Object.fromEntries(
-      variables.map((variable) => [
-        variable.name,
-        variable.sensitive ? { stored: variable.value !== "" } : variable.value,
-      ]),
-    );
+    Object.fromEntries(variables.map((variable) => [variable.name, viewValue(variable)]));
   return {
     servers: Object.fromEntries(
       Object.entries(servers).map(([name, { enabled, transport }]) => [
@@ -94,11 +101,7 @@ function mcpServersView(settings: ServerSettings, projectId: ProjectId | undefin
                         clientId: transport.oauth.clientId,
                         ...(transport.oauth.clientSecret === undefined
                           ? {}
-                          : {
-                              clientSecret: transport.oauth.clientSecret.sensitive
-                                ? { stored: transport.oauth.clientSecret.value !== "" }
-                                : transport.oauth.clientSecret.value,
-                            }),
+                          : { clientSecret: viewValue(transport.oauth.clientSecret) }),
                       },
                     }),
               },
@@ -123,6 +126,16 @@ interface McpServerInput {
 }
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+/**
+ * A variable sent back as `{ stored }`, so its saved value stays. A sensitive one is already in the
+ * secret store and is kept by name. One saved as plain text is carried over by value, as an empty
+ * marker would erase it, and moves to the secret store with the save.
+ */
+const keepStored = (previous: { readonly value: string; readonly sensitive: boolean }) =>
+  previous.sensitive
+    ? { value: "", sensitive: true, valueRedacted: true }
+    : { value: previous.value, sensitive: true };
 
 const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function* (
   server: McpServerInput,
@@ -151,9 +164,10 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   const transport = existing?.transport;
   const sameTransport =
     transport !== undefined && (server.command !== undefined) === (transport.type === "stdio");
-  const stored = new Set(
+  const stored = new Map(
     (!sameTransport ? [] : transport.type === "stdio" ? transport.env : transport.headers).flatMap(
-      (variable) => (variable.sensitive && variable.value !== "" ? [variable.name] : []),
+      (variable) =>
+        isHidden(variable) && variable.value !== "" ? [[variable.name, variable] as const] : [],
     ),
   );
   // Checked before any secretRef is used: each one is good for a single save.
@@ -169,10 +183,13 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
   const oauthSecret = server.oauth?.clientSecret;
   const storedOAuthSecret =
     transport?.type === "http" &&
-    transport.oauth?.clientSecret?.sensitive === true &&
-    transport.oauth.clientSecret.value !== "";
+    transport.oauth?.clientSecret !== undefined &&
+    isHidden(transport.oauth.clientSecret) &&
+    transport.oauth.clientSecret.value !== ""
+      ? transport.oauth.clientSecret
+      : undefined;
   if (oauthSecret !== undefined && typeof oauthSecret !== "string") {
-    if ("stored" in oauthSecret && !storedOAuthSecret) {
+    if ("stored" in oauthSecret && storedOAuthSecret === undefined) {
       return yield* invalid("No OAuth client secret is stored for this server.");
     }
     if ("secretRef" in oauthSecret && projectId === undefined) {
@@ -184,9 +201,15 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
     entries,
     ([name, value]): Effect.Effect<McpServerVariable, OrchestratorMcpFailure> =>
       typeof value === "string"
-        ? Effect.succeed({ name, value, sensitive: false })
+        ? // A header is a login unless it only names an environment variable; env values stay
+          // as written, and the read view hides them.
+          Effect.succeed({
+            name,
+            value,
+            sensitive: server.command === undefined && isHidden({ value, sensitive: false }),
+          })
         : "stored" in value
-          ? Effect.succeed({ name, value: "", sensitive: true, valueRedacted: true })
+          ? Effect.succeed({ name, ...keepStored(stored.get(name)!) })
           : secretRequests.consume({ ref: value.secretRef, projectId: projectId! }).pipe(
               Effect.mapError((error) => invalid(error.message)),
               Effect.map((secret) => ({
@@ -200,9 +223,9 @@ const mcpServerConfig = Effect.fn("EnvironmentToolkit.mcpServerConfig")(function
     oauthSecret === undefined
       ? undefined
       : typeof oauthSecret === "string"
-        ? { value: oauthSecret, sensitive: false }
+        ? { value: oauthSecret, sensitive: isHidden({ value: oauthSecret, sensitive: false }) }
         : "stored" in oauthSecret
-          ? { value: "", sensitive: true, valueRedacted: true }
+          ? keepStored(storedOAuthSecret!)
           : yield* secretRequests
               .consume({ ref: oauthSecret.secretRef, projectId: projectId! })
               .pipe(
