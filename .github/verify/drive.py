@@ -40,6 +40,18 @@ def axe(*args: str) -> str:
     return sh("axe", *args, "--udid", udid)
 
 
+def describe_ui() -> object:
+    # A slow runner can miss AXe's own deadline for the first reads.
+    for turn in range(6):
+        try:
+            return json.loads(axe("describe-ui"))
+        except (RuntimeError, subprocess.TimeoutExpired):
+            if turn == 5:
+                raise
+            time.sleep(15)
+    raise AssertionError("unreachable")
+
+
 def nodes() -> list[dict[str, object]]:
     found: list[dict[str, object]] = []
 
@@ -51,7 +63,7 @@ def nodes() -> list[dict[str, object]]:
             found.append(node)
             walk(node.get("children", []))
 
-    walk(json.loads(axe("describe-ui")))
+    walk(describe_ui())
     return found
 
 
@@ -160,13 +172,27 @@ def cli(*args: str) -> str:
 
 def start_backend() -> None:
     background(["node", "scripts/dev-runner.ts", "dev:server", "--home-dir", ".t3"], "server.log", env={"T3CODE_PORT_OFFSET": "0"})
-    reachable(SERVER, 240)
+    try:
+        reachable(SERVER, 900)
+    except RuntimeError:
+        lines = (TMP / "server.log").read_text(errors="replace").splitlines()
+        note("server log:\n" + "\n".join(line[:300] for line in lines[-40:] if not re.search(r"(?i)token|pair", line)))
+        raise
     demo = TMP / "demo"
     demo.mkdir()
     sh("git", "-C", str(demo), "init", "-q", "-b", "main")
     (demo / "README.md").write_text("# Demo\n")
     sh("git", "-C", str(demo), "add", "README.md")
     sh("git", "-C", str(demo), "-c", "user.name=Demo", "-c", "user.email=demo@example.com", "commit", "-qm", "chore: demo")
+    # The CLI finds the server by its runtime record, which appears a while after the port answers.
+    for turn in range(40):
+        try:
+            cli("project", "add", str(demo))
+            break
+        except RuntimeError:
+            if turn == 39:
+                raise
+            time.sleep(6)
     for name, model in THREADS.items():
         attempt(f"seed-{name}", lambda: cli("thread", "start", str(demo), f"{name} thread", "--title", f"{name} thread", "--provider", "devReplay", "--model", model, "--local"))
         time.sleep(4)
@@ -259,6 +285,13 @@ def boot(pattern: str, metro: str) -> None:
     udid = device(pattern)
     sh("xcrun", "simctl", "boot", udid, check=False)
     sh("xcrun", "simctl", "bootstatus", udid, "-b", timeout=600)
+    # AXe must not read accessibility before the displays exist, or it stops working until a reboot.
+    end = time.time() + 600
+    while subprocess.run(["axe", "displays", "--udid", udid], capture_output=True, timeout=120).returncode != 0:
+        if time.time() > end:
+            raise RuntimeError("the simulator never reported a display")
+        time.sleep(5)
+    time.sleep(90)
     apps = sorted((Path.home() / ".cache/t3code/native-clients/artifacts/ios").rglob("*.app"), key=lambda p: p.stat().st_mtime)
     app = [p for p in apps if p.name == ("T3CodeDev.app" if APP == "expo" else "ReactNitro.app")][-1]
     sh("xcrun", "simctl", "install", udid, str(app), timeout=600)
