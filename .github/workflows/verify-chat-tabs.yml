@@ -1,0 +1,66 @@
+# Throwaway: runs only on a verification branch and never merges.
+name: Verify chat tabs
+on:
+  push:
+    branches: [chore/verify-chat-tabs]
+permissions:
+  contents: read
+concurrency: { group: verify-chat-tabs, cancel-in-progress: true }
+jobs:
+  ios:
+    name: iOS ${{ matrix.app }}
+    runs-on: xcode-27
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: { app: [expo, nitro] }
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+      T3_NATIVE_CLIENT_BUILD: local
+      T3_NATIVE_CLIENT_CACHE: "off"
+      T3_NATIVE_CLIENT_VERBOSE: "1"
+      APP: ${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+      - name: Setup Bun
+        if: matrix.app == 'nitro'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: false
+          install-args: --filter=@t3tools/${{ matrix.app == 'nitro' && 'mobile-nitro' || 'mobile' }}... --filter=@t3tools/scripts... --filter=t3...
+      - name: Restore built app
+        id: app
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/t3code/native-clients/artifacts
+          key: verify-app-v1-${{ matrix.app }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/app.config.ts', 'apps/mobile/modules/**', 'apps/mobile-nitro/ios/**', 'apps/mobile-nitro/Modules/**') }}
+      - name: Build the simulator app
+        run: node scripts/mobile-native-client.ts ensure ios --prepare --app "$APP" > "$RUNNER_TEMP/build.log" 2>&1 || { tail -150 "$RUNNER_TEMP/build.log"; exit 1; }
+      - name: Save built app
+        if: steps.app.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/t3code/native-clients/artifacts
+          key: ${{ steps.app.outputs.cache-primary-key }}
+      - name: Install AXe
+        run: |
+          brew tap cameroncooke/axe
+          if brew commands | grep -qx trust; then brew trust --formula cameroncooke/axe/axe; fi
+          brew install cameroncooke/axe/axe
+      - name: Drive the simulator
+        timeout-minutes: 60
+        run: python3 .github/verify/drive.py "$APP"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-${{ matrix.app }}
+          path: verify-out/
+          if-no-files-found: warn
+          retention-days: 7
