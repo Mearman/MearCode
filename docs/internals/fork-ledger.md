@@ -124,6 +124,13 @@ An agent in one thread can show the question another thread is waiting on, with 
 - Paths: `apps/server/src/orchestration-v2/relayedQuestions.ts`, `apps/server/src/peer/remoteQuestion.ts`, `apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.ts`, `**/RelayedQuestions.tsx`, `**/relayed-questions.ts`, `**/relayedQuestions.ts`, `**/WaitingRequestCards.tsx`, `packages/client-runtime/src/state/pendingRequests.ts`, `packages/shared/src/waitingCards.ts`
 - Refs: introduced in `68fa0e1a11`; main pull requests [#435](https://github.com/Mearman/MearCode/pull/435), [#489](https://github.com/Mearman/MearCode/pull/489)
 
+### Every answer says who gave it
+
+The server stamps each answer to a question with its author and ignores any author a client sends. An agent's answer is stored and delivered as an agent's message, never as the person's, and a held question's agent is told when the answer was not the person's where its provider has room for that. Clients name who answered, and show an answer stored without an author as unknown. See [Requests and items](exchange-items.md#who-answered).
+
+- Paths: `packages/contracts/src/assistantCitations.ts`, `packages/client-runtime/src/work-log/userInput.ts`, `apps/server/src/orchestration-v2/RuntimeRequestService.ts`, `apps/server/src/mcp/linkOrigin.test.ts`
+- Refs: introduced in [#622](https://github.com/Mearman/MearCode/pull/622)
+
 ### Agent outputs
 
 Agents declare what they delivered (`declare_output`), and Outputs in a thread, and beside the thread list across connected threads, lists results newest first with read and done marks. A stock T3 Code server gets the same through `mearcode outputs-mcp`. See [Agent outputs](../user/agent-outputs.md). <!-- product-name: keep -->
