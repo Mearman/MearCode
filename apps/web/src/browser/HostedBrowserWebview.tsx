@@ -185,6 +185,8 @@ export function HostedBrowserWebview(props: {
   const crashRecoveryRef = useRef<WebviewCrashRecoveryState>(INITIAL_WEBVIEW_CRASH_RECOVERY_STATE);
   /** Page of a destroyed guest, until another one registers. */
   const lostUrlRef = useRef<string | null>(null);
+  // A crashed guest is replaced before it is destroyed, and the session may not have its address yet.
+  const guestUrlRef = useRef<string | null>(null);
   /** A config reload keeps the element and its guest, so this outlives the effect below. */
   const registeredWebviewRef = useRef<ElectronWebview | null>(null);
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
@@ -248,7 +250,7 @@ export function HostedBrowserWebview(props: {
   const shown = active || pictureInPicture;
   const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
-    setRecoverySrc(lostUrlRef.current ?? initialUrl ?? initialSrc);
+    setRecoverySrc(lostUrlRef.current ?? guestUrlRef.current ?? initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);
   });
 
@@ -323,7 +325,10 @@ export function HostedBrowserWebview(props: {
       if (changedTabId !== runtimeTabId) return;
       if (state.webContentsId !== null) {
         // The reply to registerWebview can arrive after the guest is gone; these events are in order.
-        if (state.webContentsId !== guestId || registeredWebviewRef.current === webview) return;
+        if (state.webContentsId !== guestId) return;
+        // A new guest is idle until its first load, which must not forget the page to restore.
+        if (state.navStatus.kind !== "Idle") guestUrlRef.current = state.navStatus.url;
+        if (registeredWebviewRef.current === webview) return;
         registeredWebviewRef.current = webview;
         lostUrlRef.current = null;
         return;

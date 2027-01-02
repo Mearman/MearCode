@@ -130,14 +130,31 @@ async function crashAndRecover(app: ElectronApplication, origin: string): Promis
     ({ webContents }, id) => webContents.fromId(id)?.forcefullyCrashRenderer(),
     held.id,
   );
-  await until(
-    `a new page at ${held.page.url}`,
-    async () => {
-      const tab = await readTab(app, origin);
-      return tab && tab.id !== held.id && tab.page.url === held.page.url && tab.bounds;
-    },
-    30_000,
-  );
+  try {
+    await until(
+      `a new page at ${held.page.url}`,
+      async () => {
+        const tab = await readTab(app, origin);
+        return tab && tab.id !== held.id && tab.page.url === held.page.url && tab.bounds;
+      },
+      30_000,
+    );
+  } catch (error) {
+    const guests = await app.evaluate(({ webContents }) =>
+      webContents
+        .getAllWebContents()
+        .filter((contents) => contents.getType() === "webview")
+        .map((contents) => ({
+          id: contents.id,
+          url: contents.getURL(),
+          crashed: contents.isCrashed(),
+        })),
+    );
+    throw new Error(
+      `${error instanceof Error ? error.message : error} Crashed ${held.id}, now ${NodeUtil.inspect(guests)}`,
+      { cause: error },
+    );
+  }
 }
 
 /** What the screen shows, for the pictures a person reviews. */
