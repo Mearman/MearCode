@@ -20,9 +20,6 @@ import {
 
 /** The folder of the project in the fixture database. */
 const WORKSPACE = "/tmp/t3-launch-check-workspace";
-const MAIN_BOUNDS = { x: 0, y: 0, width: 1240, height: 860 };
-const SECOND_BOUNDS = { x: 1260, y: 0, width: 1100, height: 640 };
-const THIRD_BOUNDS = { x: 1260, y: 680, width: 1100, height: 640 };
 const DRAFT = "a draft that changes window";
 const PAGE = `<!doctype html><title>Movable page</title>
 <body style="height: 3000px; background: #fde68a; font: 16px sans-serif">
@@ -95,6 +92,19 @@ async function screenPoint(
   return { x: window.x + box.x + box.width * share.x, y: window.y + box.y + box.height * share.y };
 }
 
+/** A place on the screen, by shares of what a display has free. */
+const placeOn = (
+  area: Electron.Rectangle,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+) => ({
+  x: Math.round(area.x + area.width * left),
+  y: Math.round(area.y + area.height * top),
+  width: Math.round(area.width * (right - left)),
+  height: Math.round(area.height * (bottom - top)),
+});
 const setBounds = async (app: ElectronApplication, page: Page, bounds: Electron.Rectangle) =>
   (await app.browserWindow(page)).evaluate((window, next) => window.setBounds(next), bounds);
 
@@ -237,7 +247,10 @@ try {
   let { app, window: main } = first;
   const thread = (page: Page) => page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
   await thread(main).waitFor({ timeout: STEP_TIMEOUT_MS });
-  await setBounds(app, main, MAIN_BOUNDS);
+  const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea);
+  const SECOND_BOUNDS = placeOn(area, 0.53, 0, 0.99, 0.47);
+  const THIRD_BOUNDS = placeOn(area, 0.53, 0.51, 0.99, 0.98);
+  await setBounds(app, main, placeOn(area, 0, 0, 0.52, 0.7));
 
   // Two chats as tabs of one pane: the thread, and a new one with a draft.
   await thread(main).click({ button: "middle" });
@@ -364,7 +377,7 @@ try {
     const file = NodePath.join(WORKSPACE, `typed-${typed}`);
     await sleep(typed === 1 ? 2_500 : 500);
     await canvas.click();
-    await page.keyboard.type(`touch ${file}\n`, { delay: 15 });
+    await page.keyboard.type(`echo 1 > ${file.replaceAll("\\", "/")}\n`, { delay: 15 });
     await until(`the shell to hear keys in ${where}`, async () => NodeFS.existsSync(file));
   });
 
@@ -463,7 +476,7 @@ try {
   });
 
   await check("the windows open again with the app, on a display that is there", async () => {
-    await setBounds(app, second, { x: 1300, y: 100, width: 900, height: 700 });
+    await setBounds(app, second, placeOn(area, 0.55, 0.1, 0.95, 0.6));
     await sleep(1_000);
     const before = await contentOf(app, second);
     await app.close();
