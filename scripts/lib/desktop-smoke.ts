@@ -1,6 +1,7 @@
 // For standalone scripts with no Effect runtime, which drive the built desktop app and print progress.
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-date
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
@@ -41,6 +42,21 @@ export function expectEqual(actual: unknown, expected: unknown, what: string): v
     throw new Error(`${what}: ${NodeUtil.inspect(actual)}, not ${NodeUtil.inspect(expected)}`);
   }
 }
+
+/** A port no other program listens on. Apps that start together and each look for one pick the same. */
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const server = NodeNet.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() =>
+        address === null || typeof address === "string"
+          ? reject(new Error("The system gave no port."))
+          : resolve(address.port),
+      );
+    });
+  });
 
 export interface SmokeRun {
   readonly artifactsDir: string;
@@ -113,6 +129,7 @@ export function startSmokeRun(
           XDG_CONFIG_HOME: NodePath.join(home, ".config"),
           XDG_DATA_HOME: NodePath.join(home, ".local/share"),
           T3CODE_HOME: t3Home,
+          T3CODE_PORT: String(await freePort()),
           T3CODE_TELEMETRY_ENABLED: "false",
           T3CODE_DISABLE_AUTO_UPDATE: "true",
         },

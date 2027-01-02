@@ -146,17 +146,17 @@ const surfaceTab = (page: Page, name: RegExp) =>
     .first();
 /** What the tabs of a window show, each in an element that moves with its tab. */
 const TAB_CONTENTS = '[data-tabs-place] > [data-workspace-content="tab"]';
-/** Marks what the panel shows. */
-const markPanelContent = (page: Page, key: string) =>
+/** Marks what the tab shows that was opened last, which has no mark yet or took over the last one's. */
+const markContent = (page: Page, key: string) =>
   page.evaluate(
     ([selector, name, value]) => {
-      const shown = [
-        ...document.querySelectorAll(`[data-workspace-content="panel"] ${selector}`),
-      ].filter((element) =>
+      const shown = [...document.querySelectorAll(selector!)].filter((element) =>
         [...element.querySelectorAll("*")].some((part) => part.clientHeight > 50),
       );
-      if (shown.length !== 1) throw new Error(`${shown.length} tabs show in the panel`);
-      Object.assign(shown[0]!, { [name!]: value });
+      const opened = shown.find((element) => !Reflect.has(element, name!)) ?? shown.at(-1);
+      if (opened === undefined) return false;
+      Object.assign(opened, { [name!]: value });
+      return true;
     },
     [TAB_CONTENTS, MARK, key],
   );
@@ -340,7 +340,7 @@ try {
     return async (page: Page, where: string) => {
       if (!isMarked) {
         await sleep(1_000);
-        await markPanelContent(page, key);
+        await until("the tab's content", () => markContent(page, key));
         isMarked = true;
       }
       await until(`what the tab shows in ${where}`, () => hasMarkedContent(page, key));
