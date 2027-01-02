@@ -56,11 +56,7 @@ export function handleMarkdownFragmentClick(
   event: ReactMouseEvent<HTMLAnchorElement>,
   href: string,
 ) {
-  if (
-    event.defaultPrevented ||
-    event.button !== 0 ||
-    isModifiedActivation(event)
-  ) {
+  if (event.defaultPrevented || event.button !== 0 || isModifiedActivation(event)) {
     return;
   }
 

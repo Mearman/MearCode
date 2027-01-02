@@ -139,15 +139,17 @@ export function useNewProject() {
       return null;
     });
     if (project === null) return true;
-    await navigateWithIntent(intent, () => openProject(projectRef, project)).catch((error: unknown) => {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: m(msg("Failed to open project")),
-          description: errorMessage(error, m),
-        }),
-      );
-    });
+    await navigateWithIntent(intent, () => openProject(projectRef, project)).catch(
+      (error: unknown) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: m(msg("Failed to open project")),
+            description: errorMessage(error, m),
+          }),
+        );
+      },
+    );
     return true;
   };
 }

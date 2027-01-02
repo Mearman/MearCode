@@ -3,9 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
 import { useNavigation } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  threadsToOpenBeside,
-} from "@t3tools/client-runtime/open-chats";
+import { threadsToOpenBeside } from "@t3tools/client-runtime/open-chats";
 import type { ChatPane } from "@t3tools/client-runtime/workspace-layout";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {

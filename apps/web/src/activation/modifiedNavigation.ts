@@ -23,7 +23,10 @@ export interface ModifiedNavigationHost {
 
 interface NavigationRouter {
   readonly history: NavigationHistory;
-  readonly matchRoutes: (pathname: string, search: object) => ReadonlyArray<{
+  readonly matchRoutes: (
+    pathname: string,
+    search: object,
+  ) => ReadonlyArray<{
     readonly routeId: string;
     readonly params: Record<string, string | undefined>;
   }>;

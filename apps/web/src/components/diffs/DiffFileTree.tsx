@@ -313,11 +313,7 @@ export function DiffFileTree({
         model={model}
         aria-label={ariaLabel}
         onClickCapture={(event) => {
-          if (
-            event.defaultPrevented ||
-            event.button !== 0 ||
-            isModifiedActivation(event)
-          ) {
+          if (event.defaultPrevented || event.button !== 0 || isModifiedActivation(event)) {
             return;
           }
           // Pierre emits no change for its sole selected row; read before the click to avoid double reveals.

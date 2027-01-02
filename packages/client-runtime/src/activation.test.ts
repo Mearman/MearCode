@@ -6,7 +6,10 @@ import {
   type ActivationIntent,
   defineDestination,
   openIntentOf,
-  resolveActivation, PRESS_MODIFIER_BITS, resolvePressIntent } from "./activation.ts";
+  resolveActivation,
+  PRESS_MODIFIER_BITS,
+  resolvePressIntent,
+} from "./activation.ts";
 
 const FLAGS = [false, true];
 

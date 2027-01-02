@@ -49,7 +49,10 @@ export const isModifiedActivation = (
     readonly altKey?: boolean | undefined;
   },
 ): boolean =>
-  modifiers.metaKey || modifiers.ctrlKey || modifiers.shiftKey === true || modifiers.altKey === true;
+  modifiers.metaKey ||
+  modifiers.ctrlKey ||
+  modifiers.shiftKey === true ||
+  modifiers.altKey === true;
 
 export function resolveActivation(
   input: ActivationInput,

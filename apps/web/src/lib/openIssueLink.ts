@@ -38,7 +38,7 @@ export function useOpenIssueLink(
   return (event, targetUrl, targetEnvironmentId, trackers) => {
     // Shift and Alt keep their browser meaning (new window, download), as on commit links.
     const split = asksForSplit(event);
-    if (!split && (isModifiedActivation(event))) return false;
+    if (!split && isModifiedActivation(event)) return false;
     const resolvedPanelRef = panelRef ?? threadRef;
     // A list page's panel ref is a placeholder, not an environment; the link names its own.
     const environmentId = threadRef?.environmentId ?? targetEnvironmentId;

@@ -1,6 +1,4 @@
-import {
-  threadsToOpenBeside,
-} from "@t3tools/client-runtime/open-chats";
+import { threadsToOpenBeside } from "@t3tools/client-runtime/open-chats";
 import type { ChatPane } from "@t3tools/client-runtime/workspace-layout";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";

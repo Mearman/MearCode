@@ -5,7 +5,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 // The palette's chords are declared in native code, where the activation lint rule cannot see them.
 const read = (file: string) =>
-  NodeFS.readFileSync(NodeURL.fileURLToPath(new URL(`../../../../${file}`, import.meta.url)), "utf8");
+  NodeFS.readFileSync(
+    NodeURL.fileURLToPath(new URL(`../../../../${file}`, import.meta.url)),
+    "utf8",
+  );
 
 describe("the command palette's native submit chords", () => {
   it.each([

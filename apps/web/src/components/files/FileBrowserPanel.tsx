@@ -327,7 +327,9 @@ export default function FileBrowserPanel({
           return;
         }
         if (clicked === "open-in-split" && threadRef) {
-          surfaceDestination(threadRef, () => onOpenFile(panelPath(relativePath), "kept"))("beside");
+          surfaceDestination(threadRef, () => onOpenFile(panelPath(relativePath), "kept"))(
+            "beside",
+          );
           return;
         }
         if (clicked === "open-preview") {

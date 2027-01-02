@@ -1,7 +1,11 @@
 import { AgentOutputs } from "./AgentOutputs";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isScopedSelectAllEvent } from "../lib/selectAll";
-import { type OpenIntent, openIntentOf, isModifiedActivation } from "@t3tools/client-runtime/activation";
+import {
+  type OpenIntent,
+  openIntentOf,
+  isModifiedActivation,
+} from "@t3tools/client-runtime/activation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";

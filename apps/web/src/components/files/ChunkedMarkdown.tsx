@@ -309,11 +309,7 @@ export function ChunkedMarkdown(props: {
   };
 
   const handleFragmentClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      isModifiedActivation(event)
-    ) {
+    if (event.defaultPrevented || event.button !== 0 || isModifiedActivation(event)) {
       return;
     }
     const target = event.target;

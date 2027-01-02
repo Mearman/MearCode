@@ -218,7 +218,11 @@ export function chatDestination(
     store.set(opened.open);
     if (opened.show) show();
   };
-  return defineDestination({ open: show, background: openAs("background"), beside: openAs("beside") });
+  return defineDestination({
+    open: show,
+    background: openAs("background"),
+    beside: openAs("beside"),
+  });
 }
 
 /**

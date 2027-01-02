@@ -104,12 +104,7 @@ export function installSidebarTree(root: HTMLElement) {
       contextMenuRow = row;
       return;
     }
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      isModifiedActivation(event)
-    )
-      return;
+    if (event.defaultPrevented || event.isComposing || isModifiedActivation(event)) return;
     if (!(row instanceof HTMLElement) || !row.matches(ROW)) return;
     const rows = visibleRows();
     const index = rows.indexOf(row);
