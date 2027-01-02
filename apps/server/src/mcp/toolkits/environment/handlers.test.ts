@@ -430,8 +430,8 @@ it.effect("t3_mcp_servers_read never shows a plain-text secret, at either scope"
     const project = (yield* read({ projectId })).at(-1)?.result;
     expectNoPlainSecret(environment);
     expectNoPlainSecret(project);
-    expect(environment).toEqual({ servers: redactedPlainServers });
-    expect(project).toEqual({ servers: redactedPlainServers });
+    expect(environment).toEqual({ servers: redactedPlainServers, nextCursor: null });
+    expect(project).toEqual({ servers: redactedPlainServers, nextCursor: null });
   }).pipe(
     Effect.provide(
       layerEnvironment({
