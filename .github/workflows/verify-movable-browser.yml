@@ -1,0 +1,86 @@
+# Throwaway: runs only on a verification branch and never merges.
+name: Verify movable browser
+on:
+  push:
+    branches: [chore/verify-browser-view-host]
+permissions:
+  contents: read
+concurrency: { group: verify-before, cancel-in-progress: true }
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    outputs: { check: "${{ steps.t.outputs.check }}", unit: "${{ steps.t.outputs.unit }}", web: "${{ steps.t.outputs.web }}", app: "${{ steps.t.outputs.app }}" }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { persist-credentials: false, sparse-checkout: verify-targets }
+      - id: t
+        run: cat verify-targets >> "$GITHUB_OUTPUT"
+  check:
+    needs: targets
+    if: needs.targets.outputs.check != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+      - &setup
+        uses: ./.github/actions/setup-ci-deps
+        with: { save-pnpm-store: false }
+      - run: vp run --filter @t3tools/desktop ensure:electron
+      - run: vp run check ${{ needs.targets.outputs.check }}
+  unit:
+    needs: targets
+    if: needs.targets.outputs.unit != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup
+      - run: vp run --filter @t3tools/desktop ensure:electron
+      - run: vp test run ${{ needs.targets.outputs.unit }}
+  web:
+    needs: targets
+    if: needs.targets.outputs.web != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup
+      - run: node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium
+      - run: cd apps/web && vp test run ${{ needs.targets.outputs.web }}
+  app:
+    needs: targets
+    if: needs.targets.outputs.app != ''
+    strategy:
+      fail-fast: false
+      matrix: { os: "${{ fromJSON(needs.targets.outputs.app || '[]') }}" }
+    name: app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env: { T3CODE_DESKTOP_PRODUCT_NAME: MearCode }
+    defaults: { run: { shell: bash } }
+    steps:
+      - *checkout
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq libsecret-1-dev pkg-config xvfb xdotool openbox imagemagick
+      - *setup
+      - run: vp run --filter @t3tools/desktop ensure:electron
+      - run: vp run build:desktop
+      - if: runner.os == 'Linux'
+        run: |
+          electron=$(node -p "require('./apps/desktop/node_modules/electron')")
+          timeout -k 10 8m xvfb-run -a -s "-screen 0 1440x1000x24" bash -c "openbox & sleep 1; node scripts/smoke-desktop-browser.ts --executable '$electron' --app apps/desktop --artifacts-dir '$RUNNER_TEMP/browser-check'"
+      - if: runner.os != 'Linux'
+        run: |
+          electron=$(node -p "require('./apps/desktop/node_modules/electron')")
+          node scripts/smoke-desktop-browser.ts --executable "$electron" --app apps/desktop --artifacts-dir "$RUNNER_TEMP/browser-check"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "browser-check-${{ matrix.os }}", path: "${{ runner.temp }}/browser-check", if-no-files-found: ignore, retention-days: 5 }
