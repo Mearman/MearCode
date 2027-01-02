@@ -6,6 +6,8 @@ To free a default shortcut, choose **Unassign** from its row menu (**Reset to de
 
 > Note: `mod` means `Cmd` on macOS and `Ctrl` on Windows and Linux.
 
+On web and desktop, holding `mod` while you click a thread, or while you press `Enter` on it, opens it in a background tab. `mod+shift` opens it in a split. See [Thread sidebar](./thread-sidebar.md#open-threads-in-new-windows-and-select-several).
+
 ## Keyboard focus
 
 On web and desktop, `F6` and `Shift+F6` cycle workspace or Settings areas. Add `mod` if your browser takes F6. Use arrows to browse, `Enter` to open, `Tab` for actions, `F2` to rename and `Shift+F10` for the menu.

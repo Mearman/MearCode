@@ -139,7 +139,10 @@ export function MarkdownThreadLink(props: {
     };
     // Shift asks for a window of its own, as on every thread link.
     const openInWindow = (event: MouseEvent | KeyboardEvent) => {
-      if (activationIntentOf(event, { shiftOpensWindow: true }) !== "window") return false;
+      const intent = activationIntentOf(event, { shiftOpensWindow: true });
+      // A linked thread cannot be a chat tab, so with no panel to hold it a window keeps you here.
+      const keepsPlace = panelRef === null && (intent === "background" || intent === "beside");
+      if (intent !== "window" && !keepsPlace) return false;
       event.preventDefault();
       const { href } = router.buildLocation({
         to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
@@ -196,11 +199,20 @@ export function MarkdownThreadLink(props: {
     />
   );
   const { messageId } = props.link;
+  const jumpToMessage = () => {
+    if (messageId !== undefined) requestThreadMessageJump(scopedThreadKey(ref), messageId);
+  };
   return messageId === undefined ? (
     chip
   ) : (
     // The chip opens the thread; this asks its timeline for the message as well.
-    <span onClickCapture={() => requestThreadMessageJump(scopedThreadKey(ref), messageId)}>
+    <span
+      onClickCapture={jumpToMessage}
+      onAuxClickCapture={jumpToMessage}
+      onKeyDownCapture={(event) => {
+        if (event.key === "Enter") jumpToMessage();
+      }}
+    >
       {chip}
     </span>
   );

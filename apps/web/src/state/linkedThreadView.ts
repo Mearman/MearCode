@@ -1,4 +1,5 @@
 import { useAtom, useAtomSet, useAtomValue } from "@effect/atom-react";
+import { threadDestination } from "../activation/destinations";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
@@ -93,10 +94,12 @@ export function useLinkedThreadOpener(
         });
         return;
       }
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.threadId)),
-      });
+      const ref = scopeThreadRef(thread.environmentId, thread.threadId);
+      if (intent === "background" || intent === "beside") {
+        threadDestination(ref, { open: () => {} })(intent);
+        return;
+      }
+      void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
     },
   };
 }
