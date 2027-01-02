@@ -29,12 +29,11 @@ vi.hoisted(() => {
     getPreviewConfig: () =>
       Promise.resolve({ partition: "persist:test", webPreferences: "", preloadUrl: null }),
   });
-  Object.assign(window, {
-    desktopBridge: answering({ preview, getWindowZoomFactor: () => 1 }),
-  });
+  Object.assign(window, { desktopBridge: answering({ preview }) });
 });
 
 import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
+import { browserSurfaceElementId } from "~/browser/browserSurfaceStore";
 import { HostedBrowserWebview } from "~/browser/HostedBrowserWebview";
 import { type RightPanelSurface, useRightPanelStore } from "~/rightPanelStore";
 import { webGhosttyHost } from "~/terminal/ghostty/host";
@@ -51,7 +50,6 @@ import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import savedByLastBuild from "../../../test/fixtures/tabs-before-panes.json";
 import { act, render } from "../../../test/render";
-import { stageBridge } from "../../../test/stageBridge";
 import {
   TabsPlace,
   WorkspacePane,
@@ -60,8 +58,6 @@ import {
   WorkspaceWindow,
 } from "./WorkspaceWindow";
 import { useWorkspaceWindow } from "./workspaceWindowContext";
-
-Object.assign(window.desktopBridge!, { stages: stageBridge });
 
 const threadRef = scopeThreadRef(EnvironmentId.make("machine"), ThreadId.make("panes"));
 const PAGE = "page";
@@ -203,8 +199,8 @@ async function openWindow(windowId = mainWorkspaceWindowId(), children: ReactNod
     return found!;
   });
   const webview = await vi.waitFor(() => {
-    const found = pageStage()?.contentDocument?.querySelector("webview");
-    expect(found).toBeTruthy();
+    const found = document.querySelector("webview");
+    expect(found).not.toBeNull();
     return found!;
   });
   const resources = stack.move();
@@ -221,19 +217,17 @@ async function openWindow(windowId = mainWorkspaceWindowId(), children: ReactNod
   };
 }
 
-const pageStage = () => document.querySelector<HTMLIFrameElement>("[data-test-stage]");
-
 /** The pane an element is drawn in; one that a split made has an id from the Workspace. */
 const paneOf = (element: Element) =>
   element.closest("[data-tabset]")?.getAttribute("data-tabset-id");
 
-/** The page is in a view of its own, which has to lie over its tab's slot. */
+/** The page is drawn in a layer of its own, which has to lie over its tab's slot. */
 const expectPageOverSlot = (inPane: (pane: string | null | undefined) => boolean) =>
   vi.waitFor(() => {
     const slot = document.querySelector("[data-browser-surface-slot]")!;
     expect(inPane(paneOf(slot))).toBe(true);
     const { x, y, width, height } = slot.getBoundingClientRect();
-    const layer = pageStage()!.getBoundingClientRect();
+    const layer = document.getElementById(browserSurfaceElementId(PAGE))!.getBoundingClientRect();
     expect(Math.min(width, height)).toBeGreaterThan(50);
     expect([layer.x, layer.y].map(Math.round)).toEqual([x, y].map(Math.round));
   });
@@ -244,11 +238,12 @@ it("keeps a terminal and a browser page when their tabs split off and move", asy
   const frame = document.querySelector("iframe")!;
   Object.assign(frame.contentWindow!, { loadedOnce: true });
   // Electron ends the page of a webview that leaves the document.
+  const layer = document.getElementById(browserSurfaceElementId(PAGE))!;
   const removed: Node[] = [];
   const observer = new MutationObserver((records) => {
     for (const record of records) removed.push(...record.removedNodes);
   });
-  observer.observe(pageStage()!.contentDocument!, { childList: true, subtree: true });
+  observer.observe(layer, { childList: true, subtree: true });
 
   await move(TERMINAL, toEdge("right"));
   await expectPageOverSlot((pane) => pane === "panel");
@@ -269,7 +264,7 @@ it("keeps a terminal and a browser page when their tabs split off and move", asy
   await expectPageOverSlot((pane) => pane === "chat");
 
   expect([...document.querySelectorAll("canvas")]).toEqual([canvas]);
-  expect([...pageStage()!.contentDocument!.querySelectorAll("webview")]).toEqual([webview]);
+  expect([...document.querySelectorAll("webview")]).toEqual([webview]);
   observer.takeRecords().forEach((record) => removed.push(...record.removedNodes));
   observer.disconnect();
   expect(removed.filter((node) => node.contains(webview))).toEqual([]);

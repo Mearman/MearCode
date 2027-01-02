@@ -1204,8 +1204,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     > [data-panel]:has(> div > [data-tabset-id="panel"]) {
     flex: 1 1 0px !important;
   }
-  /* A frame would take a dragged tab's pointer, and its drop. A browser page steps aside instead. */
-  [data-workspace-tab-drag] iframe {
+  /* A frame would take a dragged tab's pointer, and its drop. */
+  [data-workspace-tab-drag] :is(iframe, webview) {
     pointer-events: none !important;
   }
 

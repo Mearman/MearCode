@@ -27,7 +27,6 @@ import {
 } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isKeyForDialog } from "../lib/openModal";
-import { onWindowMenuAction } from "../browser/windowMenuAction";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
@@ -382,12 +381,12 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
     };
 
     window.addEventListener("keydown", onKeyDown, true);
-    const unsubscribe = onWindowMenuAction(window, (action) => {
+    const unsubscribe = window.desktopBridge?.onMenuAction((action) => {
       if (action === "sidebar.toggle") toggleSidebar();
     });
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
-      unsubscribe();
+      unsubscribe?.();
     };
   }, [keybindings, router, showSidebar, toggleSidebar, usagePageOpen]);
 

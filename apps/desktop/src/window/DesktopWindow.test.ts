@@ -15,9 +15,6 @@ import { vi } from "vite-plus/test";
 
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
-  View: (await import("./fakeViews.testing.ts")).FakeView,
-  WebContentsView: (await import("./fakeViews.testing.ts")).FakeWebContentsView,
-  BrowserWindow: { fromWebContents: vi.fn(() => null) },
   session: {
     fromPartition: vi.fn(() => ({
       getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/1.2.3"),
@@ -58,7 +55,6 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { QUIT_SHORTCUT_CHANNEL, SNAP_SHOT_EVENT_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
-import { FakeView, makeFakeStageContents, stageOptions } from "./fakeViews.testing.ts";
 import { QUIT_HOLD_DURATION_MS } from "./QuitHold.ts";
 import {
   PASSKEY_BRIDGE_ARGUMENT,
@@ -156,7 +152,6 @@ function makeFakeBrowserWindow() {
     setWindowButtonPosition: vi.fn(),
     show: vi.fn(),
     unmaximize: vi.fn(),
-    contentView: new FakeView(),
     webContents,
   };
 
@@ -191,22 +186,6 @@ function makeFakeBrowserWindow() {
     windowListeners,
   };
 }
-
-/** Opens a stage as the app's page does, and returns what the main process installed on it. */
-const openStage = Effect.fnUntraced(function* (window: Electron.BrowserWindow) {
-  const desktopWindow = yield* DesktopWindow.DesktopWindow;
-  const openHandler = vi.mocked(window.webContents.setWindowOpenHandler).mock.lastCall?.[0];
-  const request = { url: "about:blank", frameName: "t3-stage:1" } as Electron.HandlerDetails;
-  assert.deepEqual(openHandler?.(request), { action: "deny" });
-  yield* desktopWindow.allowStage("t3-stage:1");
-  const admitted = openHandler?.(request);
-  const contents = makeFakeStageContents();
-  if (admitted?.action !== "allow" || !admitted.createWindow) {
-    return yield* Effect.die("the stage was not admitted");
-  }
-  admitted.createWindow(stageOptions(contents));
-  return contents;
-});
 
 const layerDesktopClientSettings = Layer.mock(DesktopClientSettings.DesktopClientSettings)({
   get: Effect.succeedNone,
@@ -1024,14 +1003,12 @@ describe("DesktopWindow", () => {
           const desktopWindow = yield* DesktopWindow.DesktopWindow;
           yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
 
-          // The app's own page holds no guest: one there could not move to another window.
-          const refuse = vi.fn();
-          fakeWindow.webContentsListeners.get("will-attach-webview")?.({ preventDefault: refuse });
-          assert.equal(refuse.mock.calls.length, 1);
-
-          const stage = yield* openStage(fakeWindow.window);
+          const willAttachWebview = fakeWindow.webContentsListeners.get("will-attach-webview");
+          if (!willAttachWebview) {
+            return yield* Effect.die("will-attach-webview listener was not registered");
+          }
           const webPreferences: Electron.WebPreferences = { preload: "/repo/elsewhere/other.cjs" };
-          stage.emit("will-attach-webview", { preventDefault: () => {} }, webPreferences, {
+          willAttachWebview({ preventDefault: () => {} }, webPreferences, {
             partition: "persist:t3code-preview-test",
           });
 
@@ -1410,7 +1387,10 @@ describe("DesktopWindow", () => {
         const desktopWindow = yield* DesktopWindow.DesktopWindow;
         yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
 
-        const stage = yield* openStage(fakeWindow.window);
+        const didAttachWebview = fakeWindow.webContentsListeners.get("did-attach-webview");
+        if (!didAttachWebview) {
+          return yield* Effect.die("did-attach-webview listener was not registered");
+        }
         const guestListeners = new Map<string, (...args: readonly unknown[]) => void>();
         let focused = false;
         const guest = {
@@ -1420,7 +1400,7 @@ describe("DesktopWindow", () => {
             guestListeners.set(eventName, listener);
           },
         };
-        stage.emit("did-attach-webview", {}, guest);
+        didAttachWebview({}, guest);
         const guestBeforeInput = guestListeners.get("before-input-event");
         if (!guestBeforeInput) {
           return yield* Effect.die("guest before-input-event listener was not registered");

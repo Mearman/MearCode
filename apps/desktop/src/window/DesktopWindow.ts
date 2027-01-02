@@ -13,7 +13,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
-import type { DesktopSnapShotEvent, DesktopStagePlacement } from "@t3tools/contracts/ipc";
+import type { DesktopSnapShotEvent } from "@t3tools/contracts/ipc";
 import type { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 
@@ -57,7 +57,6 @@ import { makeAltMenuTap } from "./AltMenuTap.ts";
 import { linuxTrayHostAvailable } from "./LinuxTrayHost.ts";
 import { watchMacKeyHold } from "./MacKeyHold.ts";
 import { makeStrayMacMouseMoveCheck } from "./StrayMacMouseMove.ts";
-import { makeStages, type Stages } from "./Stages.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
@@ -172,12 +171,6 @@ export class DesktopWindow extends Context.Service<
     /** Lets the app's next `window.open("about:blank", name)` become a thread pop-out window. */
     readonly allowThreadPopout: (name: string) => Effect.Effect<void>;
     readonly revealThreadPopout: (name: string) => Effect.Effect<boolean>;
-    /** Lets the app's next `window.open("about:blank", name)` become a stage. */
-    readonly allowStage: (name: string) => Effect.Effect<void>;
-    readonly placeStage: (name: string, placement: DesktopStagePlacement) => Effect.Effect<void>;
-    readonly enterStage: (name: string, tab?: "forward" | "backward") => Effect.Effect<void>;
-    readonly leaveStage: (name: string) => Effect.Effect<void>;
-    readonly captureStage: (name: string) => Effect.Effect<Uint8Array | null>;
     /** The open thread pop-out window that was admitted under `name`. */
     readonly threadPopout: (name: string) => Effect.Effect<Option.Option<Electron.BrowserWindow>>;
     /** The thread pop-out the user last worked in, unless that was the main window. */
@@ -606,8 +599,6 @@ export const make = Effect.gen(function* () {
   // process and state. One IPC call from the app's top frame buys one window with that name.
   const allowedThreadPopoutNames = new Set<string>();
   const threadPopouts = new Map<string, Electron.BrowserWindow>();
-  const allowedStageNames = new Set<string>();
-  let stages: Stages | undefined;
   // The same rule as `workingKey` in the page's threadPopoutStore, which picks a capture's thread.
   let workingPopout: Electron.BrowserWindow | null = null;
   const workingThreadPopout = Effect.sync(() =>
@@ -648,7 +639,6 @@ export const make = Effect.gen(function* () {
       popout.webContents.setZoomLevel(webContents.getZoomLevel());
       if (environment.platform === "darwin") syncMacosWindowButtons(popout);
     }
-    stages?.setZoomLevel(webContents.getZoomLevel());
     // App zoom propagates to guests; restore each preview's own zoom.
     yield* previewManager.reapplyZoom();
   });
@@ -809,18 +799,13 @@ export const make = Effect.gen(function* () {
       yield* electronWindow.destroyAll;
       return Option.none();
     }
-    const windowStages = makeStages(window, (name) => threadPopouts.get(name), Electron);
-    stages = windowStages;
-    // A browser page lives in a stage. Electron would end one here when it moved.
-    window.webContents.on("will-attach-webview", (event) => event.preventDefault());
-    const secureGuest = (
-      event: Electron.Event,
-      webPreferences: Electron.WebPreferences,
-      params: Record<string, string>,
-    ): void => {
+    window.webContents.on("dom-ready", () => {
+      void trackHostComposition(window.webContents).catch(() => {});
+    });
+    window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
       if (
-        typeof params["partition"] !== "string" ||
-        !previewManager.isBrowserPartition(params["partition"])
+        typeof params.partition !== "string" ||
+        !previewManager.isBrowserPartition(params.partition)
       ) {
         event.preventDefault();
         return;
@@ -847,11 +832,11 @@ export const make = Effect.gen(function* () {
           PRIMARY_PASTE_DISABLED_ARGUMENT,
         ];
       }
-    };
+    });
 
     const contextMenuContents = new WeakSet<Electron.WebContents>();
     const installContextMenu = (
-      currentOwner: () => Electron.BrowserWindow,
+      ownerWindow: Electron.BrowserWindow,
       contents: Electron.WebContents,
       isBrowserContents = false,
     ): void => {
@@ -859,9 +844,7 @@ export const make = Effect.gen(function* () {
       contextMenuContents.add(contents);
       contents.on("context-menu", (event, params) => {
         event.preventDefault();
-        if (contents.isDestroyed()) return;
-        const ownerWindow = currentOwner();
-        if (ownerWindow.isDestroyed()) return;
+        if (contents.isDestroyed() || ownerWindow.isDestroyed()) return;
         // Right-clicking a guest may leave native editing roles targeting the host renderer.
         contents.focus();
 
@@ -970,10 +953,14 @@ export const make = Effect.gen(function* () {
         );
       });
       contents.on("did-create-window", (popup) => {
-        installContextMenu(() => popup, popup.webContents, isBrowserContents);
+        installContextMenu(popup, popup.webContents, isBrowserContents);
       });
     };
-    installContextMenu(() => window, window.webContents);
+    installContextMenu(window, window.webContents);
+    window.webContents.on("did-attach-webview", (_event, contents) => {
+      installContextMenu(window, contents, true);
+      void runPromise(previewManager.prepareWebview(contents));
+    });
 
     // Popups from every frame in this window arrive here without a caller, so only web links
     // pass. The app opens editors and other applications over IPC.
@@ -984,24 +971,6 @@ export const make = Effect.gen(function* () {
       return { action: "deny" } as const;
     };
     window.webContents.setWindowOpenHandler((details) => {
-      if (details.url === "about:blank" && allowedStageNames.delete(details.frameName)) {
-        return {
-          action: "allow",
-          createWindow: (options) => {
-            const contents = windowStages.adopt(details.frameName, options);
-            installStage(contents);
-            return contents;
-          },
-          overrideBrowserWindowOptions: {
-            webPreferences: {
-              webviewTag: true,
-              // A guest's fullscreen reaches the page that embeds it, which here is the stage.
-              disableHtmlFullscreenWindowResize: true,
-              backgroundThrottling: false,
-            },
-          },
-        };
-      }
       if (details.url !== "about:blank" || !allowedThreadPopoutNames.delete(details.frameName)) {
         return openWebLink(details);
       }
@@ -1140,66 +1109,35 @@ export const make = Effect.gen(function* () {
         popout.on("unmaximize", readPopoutState);
         returnToDisplayAfterRestore(popout, readPopoutState);
       }
-      const altMenuTap = installWindowInputHandlers(popout.webContents, () => popout);
-      if (altMenuTap) popout.on("blur", altMenuTap.reset);
-      installDrawnDocument(popout.webContents);
+      popout.webContents.setWindowOpenHandler(openWebLink);
+      installWindowInputHandlers(popout);
+      if (isWsl) WslImagePaste.trackWslImagePaste(popout.webContents);
+      // The document must stay the empty one the app draws into.
+      popout.webContents.on("will-navigate", (event, url) => {
+        event.preventDefault();
+        if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
+          void runPromise(electronShell.openExternal(url));
+        }
+      });
       popout.once("closed", () => {
         threadPopouts.delete(frameName);
-        windowStages.evacuate(popout);
         if (workingPopout === popout) workingPopout = null;
         if (threadPopouts.size === 0 && !window.isDestroyed()) {
           holdBackgroundThrottlingOff(window.webContents, "thread-popouts", false);
         }
       });
     });
-    // A pop-out or stage is empty once the page that draws it reloads, crashes or closes.
-    const closeDrawnDocuments = () => {
+    // A pop-out is empty once the page that draws it reloads, crashes or closes.
+    const closeThreadPopouts = () => {
       for (const popout of threadPopouts.values()) popout.destroy();
-      windowStages.closeAll();
     };
     // A committed load replaces the page. A link that `will-navigate` cancels does not.
-    window.webContents.on("did-navigate", closeDrawnDocuments);
-    /** The document must stay the empty one the app draws into. */
-    function installDrawnDocument(contents: Electron.WebContents): void {
-      contents.setWindowOpenHandler(openWebLink);
-      if (isWsl) WslImagePaste.trackWslImagePaste(contents);
-      contents.on("will-navigate", (event, url) => {
-        event.preventDefault();
-        if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
-          void runPromise(electronShell.openExternal(url));
-        }
-      });
-    }
-    function installStage(contents: Electron.WebContents): void {
-      const currentWindow = () => Electron.BrowserWindow.fromWebContents(contents) ?? window;
-      contents.setZoomLevel(window.webContents.getZoomLevel());
-      contents.on("zoom-changed", (_event, direction) => {
-        if (window.isDestroyed()) return;
-        runFork(zoomWindow(window, direction));
-      });
-      installDrawnDocument(contents);
-      installContextMenu(currentWindow, contents);
-      const altMenuTap = installWindowInputHandlers(contents, currentWindow);
-      if (altMenuTap) contents.on("blur", altMenuTap.reset);
-      contents.on("will-attach-webview", secureGuest);
-      contents.once("did-attach-webview", () => {
-        void trackHostComposition(contents).catch(() => {});
-      });
-      contents.on("did-attach-webview", (_event, guest) => {
-        installContextMenu(currentWindow, guest, true);
-        installGuestKeys(guest, altMenuTap);
-        void runPromise(previewManager.prepareWebview(guest));
-      });
-    }
-    function installWindowInputHandlers(
-      contents: Electron.WebContents,
-      currentWindow: () => Electron.BrowserWindow,
-    ) {
+    window.webContents.on("did-navigate", closeThreadPopouts);
+    function installWindowInputHandlers(targetWindow: Electron.BrowserWindow) {
       const altMenuTap =
         environment.platform === "darwin"
           ? undefined
           : makeAltMenuTap(() => {
-              const targetWindow = currentWindow();
               if (window.isDestroyed() || targetWindow.isDestroyed()) return;
               Electron.Menu.getApplicationMenu()?.popup({
                 window: targetWindow,
@@ -1210,10 +1148,12 @@ export const make = Effect.gen(function* () {
                     : WORKSPACE_TOPBAR_HEIGHT,
               });
             });
-      contents.on("before-input-event", (event, input) => {
+      if (altMenuTap) {
+        targetWindow.on("blur", altMenuTap.reset);
+      }
+      targetWindow.webContents.on("before-input-event", (event, input) => {
         quitShortcutHandler(event, input);
-        const targetWindow = currentWindow();
-        if (contents.isDestroyed() || targetWindow.isDestroyed()) return;
+        if (targetWindow.isDestroyed()) return;
         altMenuTap?.onKey(input);
         // The advertised exit key takes priority over a custom binding while fullscreen.
         if (
@@ -1235,7 +1175,7 @@ export const make = Effect.gen(function* () {
           !input.alt &&
           !input.shift &&
           input.key.toLowerCase() === "w";
-        contents.setIgnoreMenuShortcuts(isCloseShortcut);
+        targetWindow.webContents.setIgnoreMenuShortcuts(isCloseShortcut);
         // A held Cmd/Ctrl+W closes one tab or terminal, not each one behind it.
         if (input.type === "keyDown" && input.isAutoRepeat && isCloseShortcut) {
           event.preventDefault();
@@ -1245,12 +1185,12 @@ export const make = Effect.gen(function* () {
         const isStrayMove = makeStrayMacMouseMoveCheck(() =>
           Electron.screen.getCursorScreenPoint(),
         );
-        contents.on("before-mouse-event", (event, input) => {
+        targetWindow.webContents.on("before-mouse-event", (event, input) => {
           if (isStrayMove(input)) event.preventDefault();
         });
       }
-      contents.on("input-event", (_event, input) => {
-        if (contents.isDestroyed()) return;
+      targetWindow.webContents.on("input-event", (_event, input) => {
+        if (targetWindow.isDestroyed()) return;
         if (input.type === "mouseDown" || input.type === "mouseWheel") altMenuTap?.disarm();
         if (window.isDestroyed()) return;
         if (input.type === "gestureScrollBegin") {
@@ -1261,13 +1201,9 @@ export const make = Effect.gen(function* () {
       });
       return altMenuTap;
     }
-    const altMenuTap = installWindowInputHandlers(window.webContents, () => window);
-    if (altMenuTap) window.on("blur", altMenuTap.reset);
+    const altMenuTap = installWindowInputHandlers(window);
     // A focused Browser page receives the keys instead of the app page.
-    function installGuestKeys(
-      contents: Electron.WebContents,
-      stageMenuTap: ReturnType<typeof makeAltMenuTap> | undefined,
-    ): void {
+    window.webContents.on("did-attach-webview", (_event, contents) => {
       contents.on("before-input-event", (inputEvent, input) => {
         // Agent input reaches unfocused pages too; only a page holding keyboard focus counts.
         if (window.isDestroyed() || !contents.isFocused() || contents.focusedFrame === null) {
@@ -1275,14 +1211,14 @@ export const make = Effect.gen(function* () {
         }
         quitShortcutHandler(inputEvent, input);
         if (window.isDestroyed()) return;
-        stageMenuTap?.onKey(input);
+        altMenuTap?.onKey(input);
       });
-      if (stageMenuTap) {
+      if (altMenuTap) {
         contents.on("input-event", (_inputEvent, input) => {
-          if (input.type === "mouseDown" || input.type === "mouseWheel") stageMenuTap.disarm();
+          if (input.type === "mouseDown" || input.type === "mouseWheel") altMenuTap.disarm();
         });
       }
-    }
+    });
     // Ctrl+wheel bypasses menus; guest contents emit their own zoom-changed event.
     window.webContents.on("zoom-changed", (_event, direction) => {
       if (window.isDestroyed()) return;
@@ -1455,7 +1391,7 @@ export const make = Effect.gen(function* () {
       },
     );
     window.webContents.on("render-process-gone", (_event, details) => {
-      closeDrawnDocuments();
+      closeThreadPopouts();
       const recoverable =
         details.reason === "crashed" ||
         details.reason === "oom" ||
@@ -1550,7 +1486,7 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
-      closeDrawnDocuments();
+      closeThreadPopouts();
       if (!backendHasStarted) mainClosedDuringStartup = true;
       clearDevelopmentLoadRetry();
       clearBoundsPersist();
@@ -1822,23 +1758,6 @@ export const make = Effect.gen(function* () {
       }).pipe(
         Effect.timeoutOrElse({ duration: "250 millis", orElse: () => Effect.succeed(false) }),
       );
-    }),
-    allowStage: Effect.fn("desktop.window.allowStage")(function* (name) {
-      yield* Effect.sync(() => {
-        allowedStageNames.add(name);
-      });
-    }),
-    placeStage: Effect.fnUntraced(function* (name, placement) {
-      yield* Effect.sync(() => stages?.place(name, placement));
-    }),
-    enterStage: Effect.fn("desktop.window.enterStage")(function* (name, tab) {
-      yield* Effect.sync(() => stages?.enter(name, tab));
-    }),
-    leaveStage: Effect.fn("desktop.window.leaveStage")(function* (name) {
-      yield* Effect.sync(() => stages?.leave(name));
-    }),
-    captureStage: Effect.fn("desktop.window.captureStage")(function* (name) {
-      return yield* Effect.promise(async () => (await stages?.capture(name)) ?? null);
     }),
     threadPopout: Effect.fn("desktop.window.threadPopout")(function* (name) {
       const popout = yield* Effect.sync(() => threadPopouts.get(name));

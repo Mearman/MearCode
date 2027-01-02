@@ -98,7 +98,7 @@ const {
 } = vi.hoisted(() => ({
   /** The Leave/Stay box; 0 is Leave. */
   showMessageBoxSync: vi.fn((_options: Electron.MessageBoxSyncOptions) => 0),
-  browserWindowConstructor: Object.assign(vi.fn(), { fromWebContents: vi.fn() }),
+  browserWindowConstructor: vi.fn(),
   clipboardItemConstructor: vi.fn(),
   createFromPath: vi.fn((): { readonly isEmpty: () => boolean; readonly toPNG: () => Buffer } => ({
     isEmpty: () => false,
@@ -285,20 +285,6 @@ const makeTestHostWebContents = (): TestHostWebContents => {
   };
 };
 
-/** The window whose page draws the app, showing every guest. */
-const showApp = (
-  manager: PreviewManager.PreviewManager["Service"],
-  contents: object = makeTestHostWebContents(),
-) => {
-  const window = {
-    isDestroyed: () => false,
-    once: vi.fn(),
-    webContents: Object.assign(contents, { setBackgroundThrottling: vi.fn() }),
-  };
-  browserWindowConstructor.fromWebContents.mockReturnValue(window);
-  return manager.setMainWindow(window as never);
-};
-
 const makeTestPreviewWebContents = (
   capturePage: () => Promise<TestCapturedPreviewImage>,
   id = 42,
@@ -387,7 +373,6 @@ const setupRecordingRaceTabs = (manager: PreviewManager.PreviewManager["Service"
       getSize: () => ({ width: 1280, height: 720 }),
     }));
     const host = makeTestHostWebContents();
-    yield* showApp(manager, host);
     const destroyedIds = new Set<number>();
     const makeWebContents = (id: number) =>
       Object.assign(makeTestPreviewWebContents(capturePage, id, host), {
@@ -614,7 +599,9 @@ describe("PreviewManager", () => {
           Effect.gen(function* () {
             const preview = makeFaviconWebContents();
             const send = vi.fn();
-            yield* showApp(manager, { isDestroyed: () => false, send });
+            Object.assign(preview.webContents, {
+              hostWebContents: { isDestroyed: () => false, send },
+            });
             fromId.mockReturnValue(preview.webContents);
             yield* manager.createTab("tab_alt_graph");
             yield* manager.registerWebview("tab_alt_graph", 42);
@@ -829,7 +816,6 @@ describe("PreviewManager", () => {
         const send = vi.fn();
         const focus = vi.fn();
         const host = { isDestroyed: () => false, send, focus };
-        yield* showApp(manager, host);
         const older = makeFaviconWebContents({ id: 42 });
         const newer = makeFaviconWebContents({ id: 43 });
         for (const tab of [older, newer]) Object.assign(tab.webContents, { hostWebContents: host });
@@ -877,22 +863,14 @@ describe("PreviewManager", () => {
         const preventDefault = vi.fn();
         beforeInput({ preventDefault } as never, { ...key, key: "T", shift: true } as never);
         expect(preventDefault).toHaveBeenCalledOnce();
-        expect(send).toHaveBeenCalledExactlyOnceWith(
-          "desktop:menu-action",
-          "view.reopenClosed",
-          expect.any(String),
-        );
+        expect(send).toHaveBeenCalledExactlyOnceWith("desktop:menu-action", "view.reopenClosed");
 
         yield* manager.setForwardedShortcuts([
           { command: "preview.focusUrl", shortcut: parseKeybindingShortcut("mod+l")! },
         ]);
         beforeInput({ preventDefault } as never, { ...key, key: "l", shift: false } as never);
         expect(focus).toHaveBeenCalledOnce();
-        expect(send).toHaveBeenLastCalledWith(
-          "desktop:menu-action",
-          "preview.focusUrl",
-          expect.any(String),
-        );
+        expect(send).toHaveBeenLastCalledWith("desktop:menu-action", "preview.focusUrl");
         expect(focus.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[1]!);
         beforeInput(
           { preventDefault } as never,
@@ -907,11 +885,7 @@ describe("PreviewManager", () => {
         ]);
         beforeInput({ preventDefault } as never, { ...key, key: "C", shift: true } as never);
         expect(focus).toHaveBeenCalledOnce();
-        expect(send).toHaveBeenLastCalledWith(
-          "desktop:menu-action",
-          "thread.copyReference",
-          expect.any(String),
-        );
+        expect(send).toHaveBeenLastCalledWith("desktop:menu-action", "thread.copyReference");
         expect(focus.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]!);
         send.mockClear();
         yield* manager.setForwardedShortcuts([{ command: "view.reopenClosed", shortcut }]);
@@ -945,8 +919,11 @@ describe("PreviewManager", () => {
             const preview = makeFaviconWebContents();
             const send = vi.fn();
             const mainFrame = { processId: 1, routingId: 1 };
-            Object.assign(preview.webContents, { mainFrame, focusedFrame: mainFrame });
-            yield* showApp(manager, { isDestroyed: () => false, send });
+            Object.assign(preview.webContents, {
+              hostWebContents: { isDestroyed: () => false, send },
+              mainFrame,
+              focusedFrame: mainFrame,
+            });
             fromId.mockReturnValue(preview.webContents);
             yield* manager.createTab("tab_page_find");
             yield* manager.registerWebview("tab_page_find", 42);
@@ -1002,11 +979,7 @@ describe("PreviewManager", () => {
                 altKey: false,
               },
             );
-            expect(send).toHaveBeenCalledExactlyOnceWith(
-              "desktop:menu-action",
-              "preview.find",
-              expect.any(String),
-            );
+            expect(send).toHaveBeenCalledExactlyOnceWith("desktop:menu-action", "preview.find");
 
             Object.assign(preview.webContents, { focusedFrame: { processId: 1, routingId: 2 } });
             beforeInput(
@@ -1656,7 +1629,6 @@ describe("PreviewManager", () => {
         }),
       );
       const manager = yield* PreviewManager.PreviewManager;
-      yield* showApp(manager);
       yield* manager.createTab("tab_1", { serverTab });
       yield* manager.registerWebview("tab_1", 42);
       expect(yield* nextType).toBe("attached");
@@ -1939,7 +1911,6 @@ describe("PreviewManager", () => {
         const firstSendCommand = vi.fn(async () => undefined);
         const secondSendCommand = vi.fn(async () => undefined);
         const host = makeTestHostWebContents();
-        yield* showApp(manager, host);
         const makeWebContents = (
           id: number,
           capturePage: typeof firstCapturePage,
@@ -2052,7 +2023,6 @@ describe("PreviewManager", () => {
             return contents.ipc;
           };
           fromId.mockReturnValue(contents);
-          yield* showApp(manager);
           yield* manager.createTab("tab_human");
           yield* manager.registerWebview("tab_human", 42);
           yield* manager.startRecording("tab_human", {
@@ -2170,7 +2140,6 @@ describe("PreviewManager", () => {
           },
         );
         fromId.mockReturnValue(contents as never);
-        yield* showApp(manager);
         yield* manager.createTab("tab_recording_input");
         yield* manager.registerWebview("tab_recording_input", 42);
         const received: DesktopPreviewRecordingInputEvent[] = [];
