@@ -21,9 +21,9 @@ cask "mearcode-app" do
   on_linux do
     arch arm: "arm64", intel: "x86_64"
 
-    version "0.44.8"
-    sha256 arm64_linux:  "de7e9aca9c9bd4ba3e2e33b5fc4fff7c4c209de3a7ef9c109e92ffd44f188dfd",
-           x86_64_linux: "e492688f016229ece356b8f3243d8dd3677fd5895b96841a144a27a35d5f6a04"
+    version "0.44.9"
+    sha256 arm64_linux:  "e73f1c692d3d98393c198ed5e40380e37e05574cb21f5592769650a87767cc92",
+           x86_64_linux: "f461fc89d24f08fc1e6ed9571482ed5f0a6344436992933411ab1b12d9ce8409"
 
     url "https://github.com/Mearman/MearCode/releases/download/v#{version}/MearCode-#{arch}.AppImage"
 
