@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import type { Stage } from "./stage";
+
 export interface BrowserSurfaceRect {
   readonly x: number;
   readonly y: number;
@@ -8,7 +10,11 @@ export interface BrowserSurfaceRect {
 }
 
 export interface BrowserSurfacePresentation {
+  /** The window whose slot shows the page. `rect` is in its pixels. */
+  readonly window: Window | null;
   readonly rect: BrowserSurfaceRect | null;
+  /** Something of that window is over the page, so a picture stands in for it. */
+  readonly covered: boolean;
   readonly visible: boolean;
   readonly zIndex: number;
   readonly content: BrowserSurfaceContentPresentation | null;
@@ -32,6 +38,9 @@ export interface BrowserSurfaceContentPresentation {
 interface BrowserSurfaceStoreState {
   readonly activityByTabId: Record<string, number>;
   readonly byTabId: Record<string, BrowserSurfacePresentation>;
+  readonly stageByTabId: Record<string, Stage>;
+  /** What a page showed when something covered it, as an object URL. */
+  readonly stillByTabId: Record<string, string>;
   readonly acquireActivity: (tabId: string) => () => void;
   readonly claim: (tabId: string, owner: symbol, fitSourceContent: boolean) => void;
   readonly present: (
@@ -41,7 +50,11 @@ interface BrowserSurfaceStoreState {
     visible: boolean,
     cornerRadius: number,
     zIndex: number,
+    window: Window | null,
+    covered: boolean,
   ) => void;
+  readonly setStage: (tabId: string, stage: Stage | null) => void;
+  readonly setStill: (tabId: string, still: string | null) => void;
   readonly presentContent: (tabId: string, content: BrowserSurfaceContentPresentation) => void;
   readonly release: (tabId: string, owner: symbol) => void;
 }
@@ -52,13 +65,11 @@ export interface BrowserSurfaceLease {
     visible: boolean,
     cornerRadius?: number,
     zIndex?: number,
+    window?: Window | null,
+    covered?: boolean,
   ) => boolean;
   readonly release: () => void;
 }
-
-/** DOM id of a tab's fixed webview layer, so a slot can claim it with aria-owns. */
-export const browserSurfaceElementId = (tabId: string): string =>
-  `browser-surface-${encodeURIComponent(tabId)}`;
 
 export function resolveBrowserSurfacePanelRect(
   byTabId: Readonly<Record<string, BrowserSurfacePresentation>>,
@@ -75,9 +86,24 @@ const rectEquals = (left: BrowserSurfaceRect | null, right: BrowserSurfaceRect):
   left.width === right.width &&
   left.height === right.height;
 
+function withEntry<Value>(
+  record: Record<string, Value>,
+  key: string,
+  value: Value | null,
+): Record<string, Value> {
+  const { [key]: _previous, ...rest } = record;
+  return value === null ? rest : { ...rest, [key]: value };
+}
+
 export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) => ({
   activityByTabId: {},
   byTabId: {},
+  stageByTabId: {},
+  stillByTabId: {},
+  setStage: (tabId, stage) =>
+    set((state) => ({ stageByTabId: withEntry(state.stageByTabId, tabId, stage) })),
+  setStill: (tabId, still) =>
+    set((state) => ({ stillByTabId: withEntry(state.stillByTabId, tabId, still) })),
   acquireActivity: (tabId) => {
     let released = false;
     set((state) => ({
@@ -106,7 +132,9 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
         byTabId: {
           ...state.byTabId,
           [tabId]: {
+            window: current?.window ?? null,
             rect: current?.rect ?? null,
+            covered: false,
             visible: false,
             zIndex: current?.zIndex ?? 30,
             content: current?.content ?? null,
@@ -119,7 +147,7 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
         },
       };
     }),
-  present: (tabId, owner, rect, visible, cornerRadius, zIndex) =>
+  present: (tabId, owner, rect, visible, cornerRadius, zIndex, window, covered) =>
     set((state) => {
       const current = state.byTabId[tabId];
       if (current?.owner !== owner) return state;
@@ -128,6 +156,8 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
         current.visible === visible &&
         current.cornerRadius === cornerRadius &&
         current.zIndex === zIndex &&
+        current.window === window &&
+        current.covered === covered &&
         rectEquals(current.rect, rect)
       ) {
         return state;
@@ -135,7 +165,16 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
       return {
         byTabId: {
           ...state.byTabId,
-          [tabId]: { ...current, rect, visible, cornerRadius, zIndex, updatedAt: Date.now() },
+          [tabId]: {
+            ...current,
+            window,
+            rect,
+            covered,
+            visible,
+            cornerRadius,
+            zIndex,
+            updatedAt: Date.now(),
+          },
         },
       };
     }),
@@ -147,7 +186,9 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
           byTabId: {
             ...state.byTabId,
             [tabId]: {
+              window: null,
               rect: null,
+              covered: false,
               visible: false,
               zIndex: 30,
               content,
@@ -220,10 +261,12 @@ export function acquireBrowserSurface(
   useBrowserSurfaceStore.getState().claim(tabId, owner, fitSourceContent);
 
   return {
-    present: (rect, visible, cornerRadius = 0, zIndex = 30) => {
+    present: (rect, visible, cornerRadius = 0, zIndex = 30, shownIn = null, covered = false) => {
       if (released) return false;
       if (useBrowserSurfaceStore.getState().byTabId[tabId]?.owner !== owner) return false;
-      useBrowserSurfaceStore.getState().present(tabId, owner, rect, visible, cornerRadius, zIndex);
+      useBrowserSurfaceStore
+        .getState()
+        .present(tabId, owner, rect, visible, cornerRadius, zIndex, shownIn, covered);
       return true;
     },
     release: () => {

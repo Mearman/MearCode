@@ -1263,7 +1263,6 @@ export function shouldRefocusComposerOnWindowFocus(
     activeElement.tagName === "TEXTAREA" ||
     activeElement.tagName === "SELECT" ||
     activeElement.tagName === "IFRAME" ||
-    activeElement.tagName === "WEBVIEW" ||
     activeElement.isContentEditable === true ||
     activeElement.getAttribute("role") === "textbox" ||
     // The file editor's caret is in a shadow root, so only its host is the active element.

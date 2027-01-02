@@ -120,7 +120,7 @@ Side chats and [subagents](./subagents.md) open beside the thread. Cmd/Ctrl-clic
 
 - A link to a side chat opens it in its parent’s panel when the parent is popped out, or as its own page otherwise. Choosing a thread above the one you are in from the title bar or **Lineage** opens its own view. The title bar shows the chain of parents, and right-clicking a name there opens that thread's menu.
 - Opening an already popped-out thread brings its window forward, including when it is minimised, and keeps the main window where it is. Turn off **Settings → Chat → Opening threads → Focus popped-out threads** to see the placeholder in the main window when selecting the thread there. If the window cannot come forward, use **Bring back here** on the placeholder.
-- A pop-out has the thread’s details, terminal, and right panel. Files, diffs, pull requests, and commands you open or run there stay in that window. It has no thread list.
+- A pop-out has the thread’s details, terminal, and right panel. Files, diffs, pull requests, browser tabs, and commands you open or run there stay in that window. It has no thread list.
 - To bring a thread back, choose **Return to main window** from the pop-out's title menu, or **Bring back here** in the main window. Closing the pop-out also returns the thread, and leaves the main window where it is. Running turns and open terminals continue, and side chat tabs come back with the thread.
-- A browser tab that the desktop app hosts stays in the main window. Its tab in the pop-out offers **Return to main window to view browser**.
+- Browser tabs move with the thread in both directions. A page keeps its history, scroll position and what you typed.
 - In a desktop pop-out, a side chat opens in that window. **Ask in side chat** also works on your own messages and an HTML preview.

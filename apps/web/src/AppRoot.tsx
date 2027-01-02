@@ -18,6 +18,7 @@ import { appAtomRegistry } from "./rpc/atomRegistry";
 import { ElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { QuitHoldOverlay } from "./components/QuitHoldOverlay";
 import { Alert, AlertTitle } from "./components/ui/alert";
+import { WindowOverlay } from "./components/ui/window-overlay";
 import { Kbd } from "./components/ui/kbd";
 import { isMacPlatform } from "./lib/utils";
 import { I18nProvider } from "./i18n/I18nProvider";
@@ -52,16 +53,8 @@ function FullscreenExitHint() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listen for native window fullscreen transitions.
   useEffect(() => {
     let timer: number | undefined;
-    const onGuestExit = () => onFullscreenChange(true);
-    const reset = () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("fullscreenchange", onGuestExit);
-    };
     const onFullscreenChange = (fullscreen: boolean) => {
-      reset();
-      if (fullscreen && document.fullscreenElement?.tagName === "WEBVIEW") {
-        document.addEventListener("fullscreenchange", onGuestExit);
-      }
+      window.clearTimeout(timer);
       const show = fullscreen && !document.fullscreenElement;
       setVisible(show);
       if (show) timer = window.setTimeout(() => setVisible(false), 3000);
@@ -70,28 +63,30 @@ function FullscreenExitHint() {
     const unsubscribe = bridge?.onWindowFullscreenStateChange?.(onFullscreenChange);
     if (bridge?.getWindowFullscreenState?.()) onFullscreenChange(true);
     return () => {
-      reset();
+      window.clearTimeout(timer);
       unsubscribe?.();
     };
   }, []);
 
   if (!visible) return null;
   return (
-    <div
-      popover="manual"
-      ref={(hint) => hint?.showPopover()}
-      className="pointer-events-none fixed inset-x-0 top-16 bottom-auto mx-auto overflow-visible border-0 bg-transparent p-0"
-    >
-      <Alert role="status" surface="glass">
-        <AlertTitle>
-          {gt`Exit full screen`} <Kbd>F11</Kbd>
-        </AlertTitle>
-      </Alert>
-    </div>
+    <WindowOverlay>
+      <div
+        popover="manual"
+        ref={(hint) => hint?.showPopover()}
+        className="pointer-events-none fixed inset-x-0 top-16 bottom-auto mx-auto overflow-visible border-0 bg-transparent p-0"
+      >
+        <Alert role="status" surface="glass">
+          <AlertTitle>
+            {gt`Exit full screen`} <Kbd>F11</Kbd>
+          </AlertTitle>
+        </Alert>
+      </div>
+    </WindowOverlay>
   );
 }
 
-// Keep webviews outside the router but inside its atom registry so route changes preserve them.
+// Keep browser pages outside the router but inside its atom registry so route changes preserve them.
 export function AppRoot({ router }: { readonly router: AppRouter }) {
   return (
     <I18nProvider>
