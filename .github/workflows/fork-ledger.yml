@@ -1,0 +1,41 @@
+name: Fork ledger
+
+# Fails when docs/internals/fork-ledger.md stops naming every path that differs from upstream, and when a pull request adds a file without changing the ledger or saying "Ledger: none (<reason>)". .github/scripts/fork-ledger.cjs holds the rules. It is a workflow of its own so that editing a description, which is how a pull request gains that line, reruns only this check.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ledger-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ledger:
+    name: Fork ledger
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Every commit, without file contents: the check compares trees, and needs the merge base with the upstream branch and the history a cited commit has to be part of.
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            /.github/scripts/fork-ledger.cjs
+            /docs/internals/fork-ledger.md
+          sparse-checkout-cone-mode: false
+
+      - name: Check the ledger
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          args=(--upstream origin/upstream)
+          if [ -n "$BASE_SHA" ]; then args+=(--base "$BASE_SHA"); fi
+          node .github/scripts/fork-ledger.cjs "${args[@]}"
