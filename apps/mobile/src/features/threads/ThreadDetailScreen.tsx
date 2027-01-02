@@ -1945,6 +1945,7 @@ function ThreadDetailBody(
     contentSideInsets: deriveContentSideInsets(nativeMetrics),
     layoutVariant,
     usesAutomaticContentInsets: props.usesAutomaticContentInsets,
+    startsBelowBar: props.selectedThreadDetailRef !== null,
     onHeaderMaterialVisibilityChange: props.onHeaderMaterialVisibilityChange,
     onIsAtEndChange: setIsAtEnd,
     skills: selectedProviderSkills,
@@ -1965,7 +1966,9 @@ function ThreadDetailBody(
     <View className="flex-1" onLayout={handleScreenLayout}>
       <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
       {props.selectedThreadDetailRef ? (
-        <AgentOutputs thread={props.selectedThreadDetailRef} />
+        <View style={{ paddingTop: navigationHeaderHeight }}>
+          <AgentOutputs thread={props.selectedThreadDetailRef} />
+        </View>
       ) : null}
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {props.draftMode ? (

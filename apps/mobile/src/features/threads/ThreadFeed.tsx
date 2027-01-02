@@ -550,6 +550,8 @@ export interface ThreadFeedProps {
   readonly contentSideInsets?: { readonly left: number; readonly right: number };
   readonly layoutVariant?: LayoutVariant;
   readonly usesAutomaticContentInsets?: boolean;
+  /** Something above the feed already clears the iOS bar, so the feed leaves no room for it. */
+  readonly startsBelowBar?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onIsAtEndChange?: (isAtEnd: boolean) => void;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
@@ -3977,8 +3979,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const userBubbleMaxWidth = contentWidth * 0.85;
   const markdownContentWidth = Math.max(0, contentWidth - ASSISTANT_ROW_HORIZONTAL_PADDING * 2);
   const reviewCommentBubbleWidth = Math.min(Math.max(280, contentWidth * 0.85), contentWidth);
-  const barInset = useBarInset();
-  const columnTopInset = useContentTopInset();
+  const measuredBarInset = useBarInset();
+  const measuredTopInset = useContentTopInset();
+  const barInset = props.startsBelowBar ? 0 : measuredBarInset;
+  const columnTopInset = props.startsBelowBar ? 0 : measuredTopInset;
   const bottomContentInset = props.contentBottomInset ?? 18;
   const usesNativeAutomaticInsets =
     props.usesAutomaticContentInsets === true && Platform.OS === "ios";

@@ -1076,9 +1076,24 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const topSpacer = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
 
+  const outputs = (
+    <AgentOutputs
+      openThread={(ref) => {
+        const thread = appAtomRegistry
+          .get(environmentThreadShells.threadShellsAtom)
+          .find(
+            (thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId,
+          );
+        if (thread) selectThread(thread);
+      }}
+    />
+  );
+
   const listHeader = (
     <>
       {topSpacer}
+      {/* The iOS list runs under its bar, so only its content starts below it. */}
+      {Platform.OS === "ios" ? outputs : null}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -1169,16 +1184,7 @@ export function HomeScreen(props: HomeScreenProps) {
 
   return (
     <View className={containerClassName}>
-      <AgentOutputs
-        openThread={(ref) => {
-          const thread = appAtomRegistry
-            .get(environmentThreadShells.threadShellsAtom)
-            .find(
-              (thread) => thread.environmentId === ref.environmentId && thread.id === ref.threadId,
-            );
-          if (thread) selectThread(thread);
-        }}
-      />
+      {Platform.OS === "ios" ? null : outputs}
       <ScreenContent surface="screen">
         <View
           ref={bindContainer}
