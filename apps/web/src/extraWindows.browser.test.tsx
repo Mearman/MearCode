@@ -19,7 +19,9 @@ import { openApp } from "../test/openApp";
 import { act } from "../test/render";
 import { pagePoint } from "../test/workspaceTabs";
 import { openChatInNewTab } from "./chatPanes";
+import { toastManager } from "./components/ui/toast";
 import { readComposerDraftPrompt } from "./composerDraftStore";
+import { requestConfirmDialog } from "./confirmDialog";
 import {
   canMoveTo,
   closeAllThreadPopouts,
@@ -33,7 +35,7 @@ import {
 } from "./extraWindows";
 import { linkedThreadSurface } from "./linkedThreadSurface";
 import { type RightPanelSurface, useRightPanelStore } from "./rightPanelStore";
-import { useThreadPopoutStore } from "./threadPopoutStore";
+import { markWorkingWindow, useThreadPopoutStore } from "./threadPopoutStore";
 import { panesOf } from "./threadTabs";
 import { mainWorkspaceWindowId, useWorkspaceLayoutStore } from "./workspaceLayoutStore";
 
@@ -80,10 +82,12 @@ const panelOf = ({ environmentId, threadId }: ScopedThreadRef) =>
 const textIn = (windowId: string) => viewOf(windowId).document.body.textContent;
 
 /** The app with two threads as tabs of one pane, the second one shown. */
-async function openTwoChats() {
+async function openTwoChats(turns = 1) {
   await using stack = new AsyncDisposableStack();
   await page.viewport(1400, 900);
-  const threads = ["one", "two", "three"].map((name) => threadWithHistory(`windows-${name}`, 40));
+  const threads = ["one", "two", "three"].map((name) =>
+    threadWithHistory(`windows-${name}`, turns),
+  );
   const [one, two, three] = threads.map(({ id }) => refOf(id)) as [
     ScopedThreadRef,
     ScopedThreadRef,
@@ -95,10 +99,10 @@ async function openTwoChats() {
     await act(() => closeAllThreadPopouts());
     useRightPanelStore.setState({ byThreadKey: {} });
   });
-  await expect.element(page.getByText(`Answer 39 for ${one.threadId}.`)).toBeVisible();
+  await expect.element(page.getByText(`Answer ${turns - 1} for ${one.threadId}.`)).toBeVisible();
   await act(() => openChatInNewTab(one));
   await act(() => openChatInNewTab(two));
-  await expect.element(page.getByText(`Answer 39 for ${two.threadId}.`)).toBeVisible();
+  await expect.element(page.getByText(`Answer ${turns - 1} for ${two.threadId}.`)).toBeVisible();
   const resources = stack.move();
   // Also after a timeout, which does not end the test that would dispose of them.
   onTestFinished(() => resources.disposeAsync());
@@ -112,77 +116,153 @@ async function openWindowWith(moved: MovedTabs): Promise<string> {
   return popouts().at(-1)!.key;
 }
 
-it("closes a window with its last tab, and shows the chats a window has left", async () => {
+it("returns the chats of a closed window behind the one the user is in", async () => {
   await using app = await openTwoChats();
-  const { one, two, three } = app;
-  await act(() => openChatInNewTab(three));
+  const { one, two } = app;
   const other = await openWindowWith(chat(one));
-  const third = await openWindowWith(chat(two));
-  await act(() => expect(moveTo(chat(two), other)).toBe(true));
-  await vi.waitFor(() => expect(popouts().map(({ key }) => key)).toEqual([other]));
-  expect(third).not.toBe(other);
-  await openWindowWith(chat(one));
-  await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 39 for ${two.threadId}.`));
+  await act(() => closeExtraWindow(popouts()[0]!));
+  await vi.waitFor(() => expect(popouts()).toEqual([]));
+  expect(chatTab(one, MAIN)).not.toBeNull();
+  await expect.element(page.getByText(`Answer 0 for ${two.threadId}.`)).toBeVisible();
+  expect(useWorkspaceLayoutStore.getState().windows[other]).toBeUndefined();
 });
 
-it("drags a chat from the main window to another, to a third and back, with all it holds", async () => {
+it("closes a window with its last tab, and shows the chats a window has left", async () => {
   await using app = await openTwoChats();
-  const { one, two, three } = app;
-  await act(() => openChatInNewTab(three));
-  const other = await openWindowWith(chat(two));
-  const last = await openWindowWith(chat(one));
+  const { one, two } = app;
+  const other = await openWindowWith(chat(one));
+  const third = await openWindowWith(chat(two));
+  expect(third).not.toBe(other);
+  await act(() => expect(moveTo(chat(two), other)).toBe(true));
+  await vi.waitFor(() => expect(popouts().map(({ key }) => key)).toEqual([other]));
+  await act(() => expect(moveTo(chat(one), MAIN)).toBe(true));
+  await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 0 for ${two.threadId}.`));
+});
 
+/** A chat in the main window that is scrolled, and what says that it is the same one elsewhere. */
+async function scrolledChat(threadRef: ScopedThreadRef) {
   const editor = await vi.waitFor(() => {
     const found = editorOf(MAIN);
     expect(found).not.toBeNull();
     return found;
   });
-  await userEvent.click(editor);
-  await userEvent.keyboard("first second");
   const column = editor.closest("[data-chat-column]")!;
   const timeline = [...column.querySelectorAll<HTMLElement>("*")].find(
     (element) => element.scrollHeight - element.clientHeight > 500,
   )!;
-  await act(() => void (timeline.scrollTop = 400));
+  await act(() => {
+    // Without a gesture of the user the chat goes on following its end.
+    timeline.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+    timeline.scrollTop = 400;
+  });
   await vi.waitFor(() => expect(timeline.scrollTop).toBe(400));
-
-  const drag = (from: string, to: string) =>
-    commands.dragBetweenWindows(pointAt(handleOf(three, from)), pointAt(paneIn(to)));
-  const expectIn = async (windowId: string) => {
-    await vi.waitFor(() => expect(windowOfMoved(chat(three))).toBe(windowId));
-    await vi.waitFor(() => expect(editor.ownerDocument).toBe(viewOf(windowId).document));
-    expect(editor.isConnected).toBe(true);
-    expect(timeline.isConnected).toBe(true);
-    expect(editor.textContent).toBe("first second");
-    expect(Math.round(timeline.scrollTop)).toBe(400);
-    expect(editorOf(windowId)).toBe(editor);
-    expect(viewOf(windowId).document.activeElement).toBe(editor);
+  return {
+    editor,
+    drag: (from: string, to: string) =>
+      commands.dragBetweenWindows(pointAt(handleOf(threadRef, from)), pointAt(paneIn(to))),
+    expectIn: async (windowId: string) => {
+      await vi.waitFor(() => expect(windowOfMoved(chat(threadRef))).toBe(windowId));
+      await vi.waitFor(() => expect(editor.ownerDocument).toBe(viewOf(windowId).document));
+      expect(editor.isConnected).toBe(true);
+      expect(timeline.isConnected).toBe(true);
+      expect(Math.round(timeline.scrollTop)).toBe(400);
+      expect(editorOf(windowId)).toBe(editor);
+    },
   };
-  // `one` and `two` have windows of their own, and the main one keeps the place of its last chat.
-  await drag(MAIN, other);
-  await expectIn(other);
-  await drag(other, last);
-  await expectIn(last);
-  await drag(last, MAIN);
-  await expectIn(MAIN);
+}
+/** Enough turns for a chat to scroll. */
+const SCROLLING = 20;
+
+it("drags a chat to another window and back, with its draft, history, keyboard and scroll position", async () => {
+  await using app = await openTwoChats(SCROLLING);
+  const { one, two } = app;
+  const other = await openWindowWith(chat(one));
+  const { editor, drag, expectIn } = await scrolledChat(two);
+  await userEvent.click(editor);
+  await userEvent.keyboard("draft");
+  for (const [from, to] of [
+    [MAIN, other],
+    [other, MAIN],
+  ] as const) {
+    await drag(from, to);
+    await expectIn(to);
+    expect(editor.textContent).toBe("draft");
+    expect(viewOf(to).document.activeElement).toBe(editor);
+  }
 
   const isMac = /Mac/.test(navigator.platform);
-  const undo = () =>
-    act(() => {
-      editor.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "z",
-          code: "KeyZ",
-          metaKey: isMac,
-          ctrlKey: !isMac,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
-  expect(readComposerDraftPrompt(three)).toBe("first second");
-  await undo();
+  expect(readComposerDraftPrompt(two)).toBe("draft");
+  await act(() => {
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "z",
+        code: "KeyZ",
+        metaKey: isMac,
+        ctrlKey: !isMac,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
   expect(editor.textContent).toBe("");
+});
+
+it("drags a chat from one extra window to another", async () => {
+  await using app = await openTwoChats(SCROLLING);
+  const { one, two } = app;
+  const { drag, expectIn } = await scrolledChat(two);
+  const other = await openWindowWith(chat(two));
+  await expectIn(other);
+  const last = await openWindowWith(chat(one));
+  await drag(other, last);
+  await expectIn(last);
+  await vi.waitFor(() => expect(popouts().map(({ key }) => key)).toEqual([last]));
+});
+
+it("opens the menus, questions and toasts of a moved chat in the window it is in", async () => {
+  await using app = await openTwoChats();
+  const { one, two } = app;
+  const other = await openWindowWith(chat(one));
+  const expectIn = async (windowId: string) => {
+    await act(() => markWorkingWindow(viewOf(windowId)));
+    const { body } = viewOf(windowId).document;
+    const bodies = [document.body, viewOf(other).document.body];
+    const expectOnlyHere = (text: string) =>
+      vi.waitFor(() =>
+        expect(bodies.filter(({ textContent }) => textContent.includes(text))).toEqual([body]),
+      );
+
+    const column = editorOf(windowId).closest("[data-chat-column]")!;
+    const trigger = column.querySelector<HTMLButtonElement>('button[aria-label="GPT-5.4"]')!;
+    await act(() => trigger.click());
+    const menu = await vi.waitFor(() => {
+      const found = body.querySelector(`[id="${trigger.getAttribute("aria-controls")}"]`);
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await act(() => trigger.click());
+    await vi.waitFor(() => expect(menu.isConnected).toBe(false));
+
+    const question = `Delete it in ${windowId}?`;
+    const answer = requestConfirmDialog(question);
+    await expectOnlyHere(question);
+    const cancel = [...body.querySelectorAll("button")].find(
+      ({ textContent }) => textContent === "Cancel",
+    )!;
+    await act(() => cancel.click());
+    await expect(answer).resolves.toBe(false);
+
+    const title = `Copied in ${windowId}`;
+    const toast = toastManager.add({ type: "success", title });
+    await expectOnlyHere(title);
+    await act(() => toastManager.close(toast));
+  };
+  await act(() => expect(moveTo(chat(two), other)).toBe(true));
+  await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 0 for ${two.threadId}.`));
+  await expectIn(other);
+  await act(() => expect(moveTo(chat(two), MAIN)).toBe(true));
+  await vi.waitFor(() => expect(textIn(MAIN)).toContain(`Answer 0 for ${two.threadId}.`));
+  await expectIn(MAIN);
 });
 
 /** One tab of each kind, but a terminal, which draws in its own place and has tests of its own. */
@@ -234,11 +314,14 @@ const surfacesOf = (beside: ThreadId) =>
   }) satisfies Record<Exclude<RightPanelSurface["kind"], "terminal">, RightPanelSurface>;
 
 it.each([
-  ["preview", "device", "diff", "files"],
-  ["file", "pull-request", "pull-requests", "subagents"],
-  ["issue", "thread", "linked-thread", "workflow-run"],
+  ["preview", "device"],
+  ["diff", "files"],
+  ["file", "pull-request"],
+  ["pull-requests", "subagents"],
+  ["issue", "thread"],
+  ["linked-thread", "workflow-run"],
 ] satisfies ReadonlyArray<ReadonlyArray<keyof ReturnType<typeof surfacesOf>>>)(
-  "moves tabs of the kinds %s, %s, %s and %s to windows without the chat, where they stay mounted",
+  "moves tabs of the kinds %s and %s to windows without the chat, where they stay mounted",
   async (...kinds) => {
     await using app = await openTwoChats();
     const { one, two, three } = app;
@@ -297,7 +380,7 @@ it("keeps a tab in its window when its chat opens another thread, and returns it
   });
   expect(isWholeWindow({ kind: "tabs", threadRef: two, surfaces: [files] })).toBe(true);
   await act(() => openChatInNewTab(one));
-  await expect.element(page.getByText(`Answer 39 for ${one.threadId}.`)).toBeVisible();
+  await expect.element(page.getByText(`Answer 0 for ${one.threadId}.`)).toBeVisible();
   expect(content.isConnected).toBe(true);
   expect(content.ownerDocument).toBe(viewOf(other).document);
 
@@ -311,17 +394,6 @@ it("keeps a tab in its window when its chat opens another thread, and returns it
   });
 });
 
-it("returns the chats of a closed window behind the one the user is in", async () => {
-  await using app = await openTwoChats();
-  const { one, two } = app;
-  const other = await openWindowWith(chat(one));
-  await act(() => closeExtraWindow(popouts()[0]!));
-  await vi.waitFor(() => expect(popouts()).toEqual([]));
-  expect(chatTab(one, MAIN)).not.toBeNull();
-  await expect.element(page.getByText(`Answer 39 for ${two.threadId}.`)).toBeVisible();
-  expect(useWorkspaceLayoutStore.getState().windows[other]).toBeUndefined();
-});
-
 it("moves a whole pane, and opens the windows again that were open", async () => {
   await using app = await openTwoChats();
   const { one, two } = app;
@@ -330,7 +402,7 @@ it("moves a whole pane, and opens the windows again that were open", async () =>
   const other = await openWindowWith(pane);
   await vi.waitFor(() => expect(chatTab(one, other)).not.toBeNull());
   expect(chatTab(two, other)).not.toBeNull();
-  await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 39 for ${two.threadId}.`));
+  await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 0 for ${two.threadId}.`));
   // The main window keeps the place of its last chat.
   expect(canMoveTo({ kind: "pane", windowId: other, paneId: "chat" }, MAIN)).toBe(true);
 
@@ -339,13 +411,13 @@ it("moves a whole pane, and opens the windows again that were open", async () =>
   expect(popouts()).toEqual([]);
   await act(() => restoreExtraWindows(() => import("./components/threadPopoutChat")));
   await vi.waitFor(() => expect(popouts().map(({ key }) => key)).toEqual([other]));
-  await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 39 for ${two.threadId}.`));
+  await vi.waitFor(() => expect(textIn(other)).toContain(`Answer 0 for ${two.threadId}.`));
   expect(chatTab(one, other)).not.toBeNull();
 });
 
 it("ends the drag of a tab that leaves its window, whose own strip never hears of the drop", async () => {
   await using app = await openTwoChats();
-  const { one, two, three } = app;
+  const { one, two } = app;
   const panel = useRightPanelStore.getState();
   await act(() => panel.open(two, "files"));
   await act(() => panel.open(two, "pull-requests"));
@@ -388,7 +460,7 @@ it("takes a tab of another thread in a window with no room beside its chat", asy
   await vi.waitFor(() => expect(content()).toBe(view.innerWidth));
   await act(() => button("Show all panes")!.click());
   await vi.waitFor(() => expect(content()).toBeLessThan(view.innerWidth));
-  expect(textIn(other)).toContain(`Answer 39 for ${one.threadId}.`);
+  expect(textIn(other)).toContain(`Answer 0 for ${one.threadId}.`);
   await act(() => expect(moveTo(tabs, MAIN)).toBe(true));
   await vi.waitFor(() =>
     expect(panesOf(two).some(({ windowId }) => windowId === other)).toBe(false),
