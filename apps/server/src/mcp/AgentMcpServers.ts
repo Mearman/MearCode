@@ -35,6 +35,7 @@ import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as McpServerIcons from "./McpServerIcons.ts";
+import { isPlainEnvironmentReference } from "./mcpEnvironmentReferences.ts";
 
 /** One server as one config file states it. */
 export interface FoundMcpServer {
@@ -49,9 +50,6 @@ export interface FoundMcpServer {
 }
 
 const decodeTransport = Schema.decodeUnknownOption(McpServerTransport);
-// Only a plain reference, alone or after an auth scheme: a fallback (`${TOKEN:-sk-…}`) or other
-// text beside it can hold the secret itself.
-const REFERENCE = /^(?:(?:Bearer|Basic|Token) )?\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -76,7 +74,9 @@ function variables(
     const name = rawName.trim();
     if (name === "" || typeof value !== "string" || seen.has(key(name))) return [];
     seen.add(key(name));
-    if (value === "" || REFERENCE.test(value)) return [{ name, value, sensitive: false }];
+    if (value === "" || isPlainEnvironmentReference(value)) {
+      return [{ name, value, sensitive: false }];
+    }
     valuesToEnter.push(label(name));
     return [{ name, value: "", sensitive: true }];
   });
