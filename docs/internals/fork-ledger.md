@@ -347,7 +347,7 @@ CI, lint rules, agent skills and the knip and ignore files are adjusted for the 
 `.github/unchecked-paths` lists the Homebrew and Scoop manifests, which the release job pushes to the default branch, so the agent merge gate does not count a base that moved only in them as stale. Every check checkout leaves them out of the working tree, and a test fails on one that would not, which keeps the list true. Upstream's checkouts are narrowed for this and nothing else.
 
 - Paths: `.github/unchecked-paths`, `.github/scripts/unchecked-paths.test.cjs`, `.github/workflows/ci.yml`, `.github/workflows/desktop-macos-preview.yml`, `.github/workflows/mobile-eas-preview*.yml`, `.github/workflows/mobile-fingerprint-check.yml`, `.github/workflows/relay-preview*.yml`, `.github/workflows/web-preview.yml`
-- Refs: main pull requests [#622](https://github.com/Mearman/MearCode/pull/622)
+- Refs: main pull requests [#640](https://github.com/Mearman/MearCode/pull/640)
 
 ## Not listed
 
