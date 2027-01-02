@@ -1915,6 +1915,48 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("tells Claude beside the answer when the user did not give it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Deploy it.");
+      const notedInput = {
+        questions: [
+          {
+            header: "Region",
+            question: "Which region?",
+            options: [
+              { label: "EU", description: "Europe." },
+              { label: "US", description: "America." },
+            ],
+            multiSelect: false,
+          },
+        ],
+      };
+      const notedResult = yield* h.claude
+        .requestToolPermission({
+          toolName: "AskUserQuestion",
+          toolInput: notedInput,
+          toolUseID: "tool-question-noted",
+        })
+        .pipe(Effect.forkScoped);
+      const notedReq = yield* h.harness.awaitRequest();
+      yield* h.runtime.respondToRuntimeRequest({
+        requestId: notedReq.id,
+        answers: { "Which region?": "EU" },
+        answerNote: "another agent answered",
+      });
+      assert.deepEqual(yield* Fiber.join(notedResult), {
+        behavior: "allow",
+        updatedInput: {
+          ...notedInput,
+          answers: { "Which region?": "EU" },
+          annotations: { "Which region?": { notes: "another agent answered" } },
+        },
+        toolUseID: "tool-question-noted",
+      });
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "handles full-access safety checks, AskUserQuestion, ExitPlanMode, and SDK resume dialog",
     () =>
@@ -2024,44 +2066,6 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
             answers: { [longQuestion]: "Production, Staging" },
           },
           toolUseID: "tool-question-full-access",
-        });
-
-        const notedInput = {
-          questions: [
-            {
-              header: "Region",
-              question: "Which region?",
-              options: [
-                { label: "EU", description: "Europe." },
-                { label: "US", description: "America." },
-              ],
-              multiSelect: false,
-            },
-          ],
-        };
-        const notedResult = yield* h.claude
-          .requestToolPermission({
-            toolName: "AskUserQuestion",
-            toolInput: notedInput,
-            toolUseID: "tool-question-noted",
-          })
-          .pipe(Effect.forkScoped);
-        const notedReq = yield* h.harness.awaitRequest(
-          (r) => r.kind === "user_input" && r.id !== questionReq.id,
-        );
-        yield* h.runtime.respondToRuntimeRequest({
-          requestId: notedReq.id,
-          answers: { "Which region?": "EU" },
-          answerNote: "another agent answered",
-        });
-        assert.deepEqual(yield* Fiber.join(notedResult), {
-          behavior: "allow",
-          updatedInput: {
-            ...notedInput,
-            answers: { "Which region?": "EU" },
-            annotations: { "Which region?": { notes: "another agent answered" } },
-          },
-          toolUseID: "tool-question-noted",
         });
 
         const longPlan = `# Deployment plan\n\n${"Validate every region before promotion.\n".repeat(120)}`;
