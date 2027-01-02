@@ -699,6 +699,8 @@ const make = Effect.gen(function* () {
   const closedSessions = new Set<string>();
   /** Crashed pages the desktop has yet to remove. A setup that connects to one never finishes. */
   const crashedPages = new Map<string, Deferred.Deferred<void>>();
+  /** Ends the setup under way for a desktop page that has gone. */
+  const desktopSetups = new Map<string, () => void>();
   /** Who controlled a page that went away. The next page stays theirs until they reconnect. */
   const heldControl = new Map<
     string,
@@ -1306,7 +1308,7 @@ const make = Effect.gen(function* () {
         )
       : Promise.resolve(false);
 
-  const connectDesktop = async (snapshot: PreviewSessionSnapshot) => {
+  const connectDesktop = async (snapshot: PreviewSessionSnapshot, gone: Promise<never>) => {
     const scope = await runPromise(Scope.make());
     try {
       const endpoint = await runPromise(
@@ -1314,7 +1316,7 @@ const make = Effect.gen(function* () {
           .endpoint({ threadId: snapshot.threadId, tabId: snapshot.tabId })
           .pipe(Scope.provide(scope)),
       );
-      const connected = await contexts.connectDesktopPage(endpoint);
+      const connected = await Promise.race([contexts.connectDesktopPage(endpoint), gone]);
       return {
         page: connected.page,
         close: async () => {
@@ -1339,13 +1341,33 @@ const make = Effect.gen(function* () {
     crashedUrl?: string,
     deadline?: SetupDeadline,
   ): Promise<ServerTab> => {
-    const opened: Array<() => Promise<void>> = [];
-    try {
-      return await setUpTab(snapshot, opened, crashedUrl, deadline);
-    } catch (cause) {
-      // An unpublished tab is in no list, so nothing else would ever close it.
-      for (const close of opened.reverse()) await close().catch(Function.constVoid);
-      throw cause;
+    const key = tabKey(snapshot.threadId, snapshot.tabId);
+    // A crash can replace a desktop page before its setup ends, and that setup never connects to
+    // the new one, so each replacement starts the setup again.
+    for (let session = snapshot, replacing = false; ; replacing = true) {
+      const opened: Array<() => Promise<void>> = [];
+      let replaced = false;
+      const watchPage = () => {
+        const gone = Promise.withResolvers<never>();
+        void gone.promise.catch(Function.constVoid);
+        desktopSetups.set(key, () => {
+          replaced = true;
+          gone.reject(new Error("The desktop page went away during its setup."));
+        });
+        return gone.promise;
+      };
+      try {
+        return await setUpTab(session, opened, crashedUrl, deadline, watchPage, replacing);
+      } catch (cause) {
+        // An unpublished tab is in no list, so nothing else would ever close it.
+        for (const close of opened.reverse()) await close().catch(Function.constVoid);
+        if (!replaced) throw cause;
+        const latest = await runPromise(readServerSession(session.threadId, session.tabId));
+        if (!latest || closedPendingTabs.has(key)) throw cause;
+        session = latest;
+      } finally {
+        desktopSetups.delete(key);
+      }
     }
   };
 
@@ -1354,17 +1376,25 @@ const make = Effect.gen(function* () {
     opened: Array<() => Promise<void>>,
     crashedUrl: string | undefined,
     deadline: SetupDeadline | undefined,
+    watchPage: () => Promise<never>,
+    replacing: boolean,
   ): Promise<ServerTab> => {
     const adopted = adoptedPages.get(tabKey(snapshot.threadId, snapshot.tabId));
     adoptedPages.delete(tabKey(snapshot.threadId, snapshot.tabId));
-    const desktop =
-      adopted === undefined && (await desktopRenders(snapshot))
-        ? await connectDesktop(snapshot)
-        : null;
+    const renders = adopted === undefined && (await desktopRenders(snapshot));
+    // A desktop tab whose page went away waits for the next one and never turns headless.
+    if (replacing && !renders) throw new Error("No desktop page took the place of the lost one.");
+    const gone = renders ? watchPage() : undefined;
+    const desktop = gone ? await connectDesktop(snapshot, gone) : null;
     if (desktop) opened.push(desktop.close);
     if (desktop) deadline?.start();
-    const answered = <A>(step: Promise<A>) =>
-      deadline?.abandon ? Promise.race([step, deadline.stalled]) : step;
+    const answered = <A>(step: Promise<A>) => {
+      const limits = [
+        ...(gone ? [gone] : []),
+        ...(deadline?.abandon ? [deadline.stalled] : []),
+      ];
+      return limits.length === 0 ? step : Promise.race([step, ...limits]);
+    };
     // Attaching over CDP emulates a light scheme; a tab on System follows the desktop's.
     if (desktop) await answered(desktop.page.emulateMedia({ colorScheme: null }));
     // Otherwise a desktop that attaches late, or has no channel to draw it, shows its own page.
@@ -2101,7 +2131,7 @@ const make = Effect.gen(function* () {
     const opening = createTab(snapshot, undefined, {
       start: () => {
         const reason = "The page stopped responding while the tab was being set up.";
-        timer = setTimeout(
+        timer ??= setTimeout(
           () =>
             stalled.reject(
               new ServerBrowserPage.ServerBrowserOperationError({
@@ -4646,6 +4676,7 @@ const make = Effect.gen(function* () {
     Stream.runForEach((key) =>
       Effect.sync(() => {
         const id = tabKey(key.threadId, key.tabId);
+        desktopSetups.get(id)?.();
         const crashed = crashedPages.get(id);
         if (crashed) Deferred.doneUnsafe(crashed, Effect.void);
         crashedPages.delete(id);
