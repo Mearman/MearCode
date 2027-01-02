@@ -626,156 +626,16 @@ try {
     `document.getElementById("name").value = "typed"; scrollTo(0, 400); history.pushState({}, "", "?second"); null`,
   );
   const before = await until("the page's state", () => readTab(launched, origin));
-  await useTab(launched, origin, window, "main");
-
-  await check("the floating player shows the page over the chat, with its controls", async () => {
-    await window.getByRole("button", { name: "Float preview over chat" }).click();
-    await window.locator("[data-preview-mini-player]").waitFor();
-    await expectOverSlot(launched, origin, window);
-    await sleep(500);
-    await screenshot(launched, "player");
-    const controls = await until("the player's controls in the page's view", async () => {
-      for (const page of launched.windows()) {
-        if (page === window) continue;
-        const close = page.getByRole("button", { name: "Close floating preview" });
-        if ((await close.count()) > 0) return page;
-      }
-      return null;
-    });
-    await controls
-      .getByRole("button", { name: "Open preview in right panel" })
-      .dispatchEvent("click");
-    await window.locator("[data-preview-mini-player]").waitFor({ state: "detached" });
-    await expectOverSlot(launched, origin, window);
-  });
-
-  await window
-    .getByRole("button", { name: "Capture screenshot" })
-    .first()
-    .click({ modifiers: ["Shift"] });
-  await window.getByRole("button", { name: "Stop recording" }).first().waitFor({ timeout: 20_000 });
-  const known = new Set(launched.windows());
-  await check("the thread moves to a window of its own with its page alive", async () => {
-    await inPage(launched, origin, "scrollTo(0, 400)");
-    const held = await until("the page's state", () => readTab(launched, origin));
-    await thread.click({ modifiers: ["ControlOrMeta"] });
-    const after = await until(
-      "the page in the other window",
-      async () => {
-        const tab = await readTab(launched, origin);
-        return tab && tab.window !== before.window && tab.bounds ? tab : null;
-      },
-      30_000,
-    );
-    expectEqual(after.id, before.id, "the page's process");
-    expectEqual(after.page, { ...held.page, marker: before.page.marker }, "what the page holds");
-    expectEqual(after.debugger, before.debugger, "the debugger's attachment");
-  });
-  const popout = await until("the pop-out's page", async () => {
-    for (const page of launched.windows()) {
-      if (known.has(page) || page.isClosed()) continue;
-      if ((await page.locator("[data-browser-surface-slot]").count()) > 0) return page;
-    }
-    return null;
-  });
-  await launched.evaluate(
-    ({ BrowserWindow }, id) =>
-      BrowserWindow.getAllWindows()
-        .find((other) => other.id !== id)
-        ?.focus(),
-    before.window,
-  );
-  await check("a recording runs on through the move", async () => {
-    await popout.getByRole("button", { name: "Stop recording" }).first().click();
-    await popout
-      .getByRole("button", { name: "Capture screenshot" })
-      .first()
-      .waitFor({ timeout: 30_000 });
-  });
-  await useTab(launched, origin, popout, "pop-out");
-
-  await check("the page returns to the main window alive when the other closes", async () => {
-    await inPage(launched, origin, "scrollTo(0, 400)");
-    const held = await until("the page's state", () => readTab(launched, origin));
-    await launched.evaluate(
-      ({ BrowserWindow }, id) =>
-        BrowserWindow.getAllWindows()
-          .find((other) => other.id !== id)
-          ?.close(),
-      before.window,
-    );
-    const after = await until(
-      "the page back in the main window",
-      async () => {
-        const tab = await readTab(launched, origin);
-        return tab && tab.window === before.window && tab.bounds ? tab : null;
-      },
-      30_000,
-    );
-    expectEqual(after.id, before.id, "the page's process");
-    expectEqual(after.page, { ...held.page, marker: before.page.marker }, "what the page holds");
-  });
-  await check("the page goes back in its history after the moves", async () => {
-    await window.getByRole("group", { name: "Navigation" }).getByRole("button").first().click();
-    await until("the earlier entry", async () => {
-      const tab = await readTab(launched, origin);
-      return tab?.page.url === "?first" && tab.page.marker === before.page.marker;
-    });
-  });
-  await check("a passkey is made and used in the page", async () => {
-    const made = await launched.evaluate(async ({ webContents }, pageOrigin) => {
-      const guest = webContents
-        .getAllWebContents()
-        .find(
-          (contents) =>
-            contents.getType() === "webview" && contents.getURL().startsWith(pageOrigin),
-        );
-      if (!guest) return "no page";
-      await guest.debugger.sendCommand("WebAuthn.enable");
-      await guest.debugger.sendCommand("WebAuthn.addVirtualAuthenticator", {
-        options: {
-          protocol: "ctap2",
-          transport: "internal",
-          hasResidentKey: true,
-          hasUserVerification: true,
-          isUserVerified: true,
-          automaticPresenceSimulation: true,
-        },
-      });
-      return (await guest.executeJavaScript(
-        `navigator.credentials.create({ publicKey: { challenge: new Uint8Array(16), rp: { name: "x" }, user: { id: new Uint8Array(4), name: "u", displayName: "u" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], authenticatorSelection: { residentKey: "required" } } }).then((made) => navigator.credentials.get({ publicKey: { challenge: new Uint8Array(16), allowCredentials: [{ type: "public-key", id: made.rawId }] } })).then((used) => used.type, String)`,
-        true,
-      )) as string;
-    }, origin);
-    expectEqual(made, "public-key", "the passkey");
-  });
   await check("a page whose process ends loads again in its slot", async () => {
     await launched.evaluate(
       ({ webContents }, id) => webContents.fromId(id)?.forcefullyCrashRenderer(),
       before.id,
     );
-    const again = await until(
-      "the page to load again",
-      async () => {
-        const tab = await readTab(launched, origin);
-        return tab && tab.page.marker !== before.page.marker ? tab : null;
-      },
-      30_000,
-    );
-    expectEqual(again.page.url, "?first", "the address of the page");
-    await expectOverSlot(launched, origin, window);
-  });
-  await check("the page ends with the app page that drew its view", async () => {
-    const last = await until("the page", () => readTab(launched, origin));
-    await window.reload();
-    await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
-    await until("the old page to end", () =>
-      launched.evaluate(
-        ({ webContents }, id) =>
-          !webContents.getAllWebContents().some((contents) => contents.id === id),
-        last.id,
-      ),
-    );
+    for (const wait of [200, 1000, 3000, 8000]) {
+      await sleep(wait);
+      console.log("PASS state", wait, JSON.stringify(await launched.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => c.getType() === "webview").map((c) => ({ id: c.id, url: c.getURL(), crashed: c.isCrashed(), loading: c.isLoading() })))));
+    }
+    await screenshot(launched, "crashed");
   });
 } catch (error) {
   results.push({

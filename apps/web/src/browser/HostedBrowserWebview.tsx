@@ -185,8 +185,6 @@ export function HostedBrowserWebview(props: {
   const crashRecoveryRef = useRef<WebviewCrashRecoveryState>(INITIAL_WEBVIEW_CRASH_RECOVERY_STATE);
   /** Page of a destroyed guest, until another one registers. */
   const lostUrlRef = useRef<string | null>(null);
-  /** Where the page last was. Its server session can still have the address the tab opened with. */
-  const pageUrlRef = useRef<string | null>(null);
   /** A config reload keeps the element and its guest, so this outlives the effect below. */
   const registeredWebviewRef = useRef<ElectronWebview | null>(null);
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
@@ -250,7 +248,7 @@ export function HostedBrowserWebview(props: {
   const shown = active || pictureInPicture;
   const reportedShown = useEffectEvent(() => serverDriven && shown);
   const remountCrashedWebview = useEffectEvent(() => {
-    setRecoverySrc(lostUrlRef.current ?? pageUrlRef.current ?? initialUrl ?? initialSrc);
+    setRecoverySrc(lostUrlRef.current ?? initialUrl ?? initialSrc);
     setWebviewGeneration((generation) => generation + 1);
   });
 
@@ -319,7 +317,6 @@ export function HostedBrowserWebview(props: {
     // The desktop clears a destroyed guest's id; nothing reattaches this element, so remount it.
     const unsubscribeState = bridge.onStateChange((changedTabId, state) => {
       if (changedTabId !== runtimeTabId) return;
-      if (state.navStatus.kind !== "Idle") pageUrlRef.current = state.navStatus.url;
       if (state.webContentsId !== null) {
         // The reply to registerWebview can arrive after the guest is gone; these events are in order.
         if (state.webContentsId !== guestId) return;
