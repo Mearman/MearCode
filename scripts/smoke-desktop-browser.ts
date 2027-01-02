@@ -508,18 +508,21 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
     await sleep(1_500);
     await button("Stop recording").click();
     await button("Capture screenshot").waitFor({ timeout: 30_000 });
-    const [newest] = NodeFS.readdirSync(t3Home, { recursive: true, encoding: "utf8" })
-      .filter((name) => /\.(?:webm|mp4)$/u.test(name))
-      .map((name) => NodePath.join(t3Home, name))
-      .toSorted((left, right) => NodeFS.statSync(right).mtimeMs - NodeFS.statSync(left).mtimeMs);
-    if (newest === undefined) throw new Error("No recording was saved.");
-    const type = newest.endsWith(".mp4") ? "video/mp4" : "video/webm";
-    const source = `data:${type};base64,${NodeFS.readFileSync(newest).toString("base64")}`;
-    // The corner of the test page changes colour all the time, so the recording of it has to.
-    const colours = await inPage(
-      app,
-      origin,
-      `(async () => {
+    let lastSeen: unknown = "no file";
+    // The file is still being written for a moment after the button changes back.
+    await until("a recording that shows the page change", async () => {
+      const [newest] = NodeFS.readdirSync(t3Home, { recursive: true, encoding: "utf8" })
+        .filter((name) => /\.(?:webm|mp4)$/u.test(name))
+        .map((name) => NodePath.join(t3Home, name))
+        .toSorted((left, right) => NodeFS.statSync(right).mtimeMs - NodeFS.statSync(left).mtimeMs);
+      if (newest === undefined) return null;
+      const type = newest.endsWith(".mp4") ? "video/mp4" : "video/webm";
+      const source = `data:${type};base64,${NodeFS.readFileSync(newest).toString("base64")}`;
+      // The corner of the test page changes colour all the time, so the recording of it has to.
+      const colours = await inPage(
+        app,
+        origin,
+        `(async () => {
         const video = Object.assign(document.createElement("video"), { muted: true, src: ${JSON.stringify(source)} });
         await video.play();
         const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -530,11 +533,13 @@ async function useTab(app: ElectronApplication, origin: string, view: Page, wher
           seen.add(canvas.getImageData(0, 0, 1, 1).data.join());
         }
         return seen.size;
-      })()`,
-    );
-    if (typeof colours !== "number" || colours < 3) {
-      throw new Error(`The recording shows ${String(colours)} different frames.`);
-    }
+      })().catch(String)`,
+      );
+      lastSeen = colours;
+      return typeof colours === "number" && colours >= 3;
+    }).catch((error: unknown) => {
+      throw new Error(`The recording shows ${String(lastSeen)}.`, { cause: error });
+    });
   });
 
   await check(`${where}: picture in picture shows frames`, async () => {
@@ -626,16 +631,104 @@ try {
     `document.getElementById("name").value = "typed"; scrollTo(0, 400); history.pushState({}, "", "?second"); null`,
   );
   const before = await until("the page's state", () => readTab(launched, origin));
-  await check("a page whose process ends loads again in its slot", async () => {
+  const known = new Set(launched.windows());
+  await check("the thread moves to a window of its own with its page alive", async () => {
+    await inPage(launched, origin, "scrollTo(0, 400)");
+    const held = await until("the page's state", () => readTab(launched, origin));
+    await thread.click({ modifiers: ["ControlOrMeta"] });
+    const after = await until(
+      "the page in the other window",
+      async () => {
+        const tab = await readTab(launched, origin);
+        return tab && tab.window !== before.window && tab.bounds ? tab : null;
+      },
+      30_000,
+    );
+    expectEqual(after.id, before.id, "the page's process");
+    expectEqual(after.page, { ...held.page, marker: before.page.marker }, "what the page holds");
+    expectEqual(after.debugger, before.debugger, "the debugger's attachment");
+  });
+  const popout = await until("the pop-out's page", async () => {
+    for (const page of launched.windows()) {
+      if (known.has(page) || page.isClosed()) continue;
+      if ((await page.locator("[data-browser-surface-slot]").count()) > 0) return page;
+    }
+    return null;
+  });
+  await launched.evaluate(
+    ({ BrowserWindow }, id) =>
+      BrowserWindow.getAllWindows()
+        .find((other) => other.id !== id)
+        ?.focus(),
+    before.window,
+  );
+  await check("the page returns to the main window alive when the other closes", async () => {
+    await inPage(launched, origin, "scrollTo(0, 400)");
+    const held = await until("the page's state", () => readTab(launched, origin));
+    await launched.evaluate(
+      ({ BrowserWindow }, id) =>
+        BrowserWindow.getAllWindows()
+          .find((other) => other.id !== id)
+          ?.close(),
+      before.window,
+    );
+    const after = await until(
+      "the page back in the main window",
+      async () => {
+        const tab = await readTab(launched, origin);
+        return tab && tab.window === before.window && tab.bounds ? tab : null;
+      },
+      30_000,
+    );
+    expectEqual(after.id, before.id, "the page's process");
+    expectEqual(after.page, { ...held.page, marker: before.page.marker }, "what the page holds");
+  });
+  await check("the page goes back in its history after the moves", async () => {
+    await window.getByRole("group", { name: "Navigation" }).getByRole("button").first().click();
+    await until("the earlier entry", async () => {
+      const tab = await readTab(launched, origin);
+      return tab?.page.url === "?first" && tab.page.marker === before.page.marker;
+    });
+  });
+  await check("a tab whose page crashes can be used again", async () => {
     await launched.evaluate(
       ({ webContents }, id) => webContents.fromId(id)?.forcefullyCrashRenderer(),
       before.id,
     );
-    for (const wait of [200, 1000, 3000, 8000]) {
-      await sleep(wait);
-      console.log("PASS state", wait, JSON.stringify(await launched.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => c.getType() === "webview").map((c) => ({ id: c.id, url: c.getURL(), crashed: c.isCrashed(), loading: c.isLoading() })))));
-    }
-    await screenshot(launched, "crashed");
+    console.log("PASS state", JSON.stringify(await launched.evaluate(({ webContents }) => webContents.getAllWebContents().map((c) => ({ id: c.id, type: c.getType(), url: c.getURL().slice(0, 40), crashed: c.isCrashed(), pid: c.getOSProcessId() })))));
+    await sleep(6000);
+    console.log("PASS state", JSON.stringify(await launched.evaluate(({ webContents }) => webContents.getAllWebContents().map((c) => ({ id: c.id, type: c.getType(), url: c.getURL().slice(0, 40), crashed: c.isCrashed(), pid: c.getOSProcessId() })))));
+    await until(
+      "a new page in the tab",
+      () =>
+        launched.evaluate(
+          ({ webContents }, id) =>
+            webContents
+              .getAllWebContents()
+              .some((contents) => contents.getType() === "webview" && contents.id !== id),
+          before.id,
+        ),
+      30_000,
+    );
+    await field.fill(`${origin}/?again`);
+    await field.press("Enter");
+    await until("the page to load again", async () => {
+      const tab = await readTab(launched, origin);
+      return tab !== null && tab.id !== before.id && tab.page.url === "?again";
+    });
+    await expectOverSlot(launched, origin, window);
+  });
+  await check("the page ends with the app page that drew its view", async () => {
+    const last = await until("the page", () => readTab(launched, origin));
+    await window.reload();
+    await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
+    await until("the old page to end", () =>
+      launched.evaluate(
+        ({ webContents }, id) =>
+          !webContents.getAllWebContents().some((contents) => contents.id === id),
+        last.id,
+      ),
+    );
   });
 } catch (error) {
   results.push({
