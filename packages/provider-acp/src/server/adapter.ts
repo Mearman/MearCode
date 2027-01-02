@@ -3751,6 +3751,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const continuationClosed = yield* Ref.make(false);
         // Quarantine stopped-run events so they cannot wake or attach to later runs.
         const stoppedRunQuarantine = yield* Ref.make(false);
+        // Sessions whose interrupted turn left the agent's native goal armed: it keeps enforcing the goal, with no pending work to show for it, until a later turn finishes.
+        const goalArmedAfterInterrupt = yield* Ref.make<ReadonlySet<string>>(new Set());
         // Tools of a turn a steering restart ended; their late or repeated end is not new work to wake for.
         const interruptedToolCallIds = yield* Ref.make<{
           readonly sessionId: string;
@@ -3920,6 +3922,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (active !== null && !active.finalized) return;
           const previous = (yield* Ref.get(providerThreadByNativeSessionId)).get(sessionId);
           if (previous?.goal == null) return;
+          if ((yield* Ref.get(goalArmedAfterInterrupt)).has(sessionId)) return;
           const listed = previous.pendingBackgroundTasks ?? [];
           const pendingBackgroundTasks = [
             ...listed.filter((task) => task.kind !== "subagent"),
@@ -4225,6 +4228,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           openTurnSessionId?: string,
         ) {
           const terminatedAt = yield* DateTime.now;
+          yield* Ref.set(goalArmedAfterInterrupt, new Set());
           const threadsWithPending = [...(yield* Ref.get(providerThreadByNativeSessionId))].filter(
             ([, thread]) => (thread.pendingBackgroundTasks?.length ?? 0) > 0 || thread.goal != null,
           );
@@ -11603,15 +11607,28 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             acpSubagentHasPendingBackgroundWork,
           );
           const parkedTasks = parkedGoalTasks(context.nativeThreadId);
-          const goalContinues =
+          // A Stop that restarts the agent drops the process that enforced the goal; any other interrupt leaves that process, and its goal, running.
+          const goalArmed =
             activeGoal !== null &&
+            settledStatus === "interrupted" &&
             !directStopQuarantine &&
-            !context.nativeGoalEnded &&
-            (settledStatus === "completed" || options?.keepsBackgroundWork === true) &&
-            (keepsHeldWork ||
-              pendingBackgroundTasks.length > 0 ||
-              parkedTasks.length > 0 ||
-              (yield* goalHasPendingWork(subagentsRequiringCarryover)));
+            !context.nativeGoalEnded;
+          yield* Ref.update(goalArmedAfterInterrupt, (armed) => {
+            const next = new Set(armed);
+            if (goalArmed) next.add(context.nativeThreadId);
+            else next.delete(context.nativeThreadId);
+            return next;
+          });
+          const goalContinues =
+            goalArmed ||
+            (activeGoal !== null &&
+              !directStopQuarantine &&
+              !context.nativeGoalEnded &&
+              (settledStatus === "completed" || options?.keepsBackgroundWork === true) &&
+              (keepsHeldWork ||
+                pendingBackgroundTasks.length > 0 ||
+                parkedTasks.length > 0 ||
+                (yield* goalHasPendingWork(subagentsRequiringCarryover))));
           if (goalContinues) pendingBackgroundTasks.push(...parkedTasks);
           const hadPendingBackgroundTasks =
             (context.input.providerThread.pendingBackgroundTasks?.length ?? 0) > 0 ||

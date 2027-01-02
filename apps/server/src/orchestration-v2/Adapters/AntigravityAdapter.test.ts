@@ -5066,6 +5066,40 @@ describe("AntigravityAdapter mid-turn restart recovery", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  // agy keeps enforcing a native goal after an interrupt that does not restart it, until a later turn finishes
+  it.effect("keeps a native goal shown when its turn is interrupted without a restart", () =>
+    Effect.gen(function* () {
+      const promptStarted = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const agy = yield* openAgyHarness({
+        supportsNativeGoals: Effect.succeed(true),
+        runtime: {
+          onCancel: () => Deferred.succeed(release, undefined).pipe(Effect.asVoid),
+          onPrompt: Effect.fn("interruptedGoal.onPrompt")(function* (payload) {
+            if (!JSON.stringify(payload.prompt).includes("/goal")) return END_TURN;
+            yield* Deferred.succeed(promptStarted, undefined);
+            yield* Deferred.await(release);
+            return { stopReason: "cancelled" as const };
+          }),
+        },
+      });
+      const lastGoal = () =>
+        agy.harness
+          .eventsOf("provider_thread.updated")
+          .flatMap((e) => (e.providerThread.goal !== undefined ? [e.providerThread.goal] : []))
+          .at(-1);
+      const goalTurn = yield* agy.thread.startTurn("/goal Count to 3");
+      yield* Deferred.await(promptStarted);
+      yield* goalTurn.interrupt({});
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* goalTurn.awaitTerminal()).status, "interrupted");
+      assert.deepEqual(lastGoal(), { objective: "Count to 3", status: "active" });
+
+      assert.equal((yield* agy.thread.turn("carry on")).terminal.status, "completed");
+      assert.deepEqual(lastGoal(), null);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   // regression: #47620 cancel agy auto-resume before RestartContinuation prompts unless detached subagents run
   it.effect.each([
     {
