@@ -49,6 +49,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
           sparse-checkout-cone-mode: false
 
       # The Vercel CLI imports @vercel/config from here to read apps/web/vercel.ts.

@@ -342,6 +342,13 @@ CI, lint rules, agent skills and the knip and ignore files are adjusted for the 
 - Paths: `.agents/skills/contribution-triage/*`, `.agents/skills/launch-video/*`, `.agents/skills/record-feature-clip/*`, `.agents/skills/test-t3-app/*`, `.agents/skills/test-t3-mobile/*`, `.github/actions/ci-changes/*`, `.github/scripts/*`, `.github/workflows/*`, `.gitignore`, `knip.jsonc`, `oxlint-plugin-t3code/*`, `oxlint-plugin-t3code/rules/*`, `scripts/*`, `scripts/lib/*`, `scripts/mobile-behavior/*`, `skills/t3-workflows/*`, `vite.config.ts`
 - Refs: introduced in `401be443ef`; main pull requests [#27](https://github.com/Mearman/MearCode/pull/27), [#397](https://github.com/Mearman/MearCode/pull/397), [#427](https://github.com/Mearman/MearCode/pull/427), [#429](https://github.com/Mearman/MearCode/pull/429), [#438](https://github.com/Mearman/MearCode/pull/438), [#577](https://github.com/Mearman/MearCode/pull/577)
 
+### Files no pull request check reads
+
+`.github/unchecked-paths` lists the Homebrew and Scoop manifests, which the release job pushes to the default branch, so the agent merge gate does not count a base that moved only in them as stale. Every check checkout leaves them out of the working tree, and a test fails on one that would not, which keeps the list true. Upstream's checkouts are narrowed for this and nothing else.
+
+- Paths: `.github/unchecked-paths`, `.github/scripts/unchecked-paths.test.cjs`, `.github/workflows/ci.yml`, `.github/workflows/desktop-macos-preview.yml`, `.github/workflows/mobile-eas-preview*.yml`, `.github/workflows/mobile-fingerprint-check.yml`, `.github/workflows/relay-preview*.yml`, `.github/workflows/web-preview.yml`
+- Refs: main pull requests [#622](https://github.com/Mearman/MearCode/pull/622)
+
 ## Not listed
 
 Files that differ from upstream but that this ledger does not describe: their behaviour is described by the entries they support, or they are generated.

@@ -56,6 +56,9 @@ jobs:
             /*/*/package.json
             /apps/mobile-nitro/Modules/*/package.json
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
           sparse-checkout-cone-mode: false
 
       - name: Detect affected jobs
@@ -132,6 +135,9 @@ jobs:
           SPARSE_PATTERNS: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
         run: &shallow_checkout |
           export GIT_TERMINAL_PROMPT=0
@@ -249,6 +255,9 @@ jobs:
           SPARSE_PATTERNS: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/*
             /apps/mobile/package.json
             /apps/mobile/deps/
@@ -505,6 +514,9 @@ jobs:
           SPARSE_PATTERNS: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
         run: *shallow_checkout
 
@@ -698,6 +710,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
@@ -779,6 +794,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/web/*
             /apps/web/package.json
             /apps/web/deps/
@@ -1014,6 +1032,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/web/*
             /apps/web/package.json
             /apps/web/deps/
@@ -1094,6 +1115,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
@@ -1174,6 +1198,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
@@ -1198,6 +1225,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
@@ -1231,6 +1261,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
@@ -1258,6 +1291,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 

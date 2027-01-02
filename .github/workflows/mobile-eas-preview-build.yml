@@ -54,6 +54,12 @@ jobs:
         with:
           fetch-depth: 1
 
+      # Narrowed after a full checkout, so the clone stays complete for eas-cli to archive.
+      # .github/unchecked-paths says why these files are left out.
+      - name: Leave out the unchecked files
+        shell: bash
+        run: git sparse-checkout set --no-cone '/*' '!/Formula/mearcode.rb' '!/Casks/mearcode-app.rb' '!/bucket/mearcode.json'
+
       - id: record
         name: Check build record
         run: |
@@ -116,6 +122,12 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 1
+
+      # Narrowed after a full checkout, so the clone stays complete for eas-cli to archive.
+      # .github/unchecked-paths says why these files are left out.
+      - name: Leave out the unchecked files
+        shell: bash
+        run: git sparse-checkout set --no-cone '/*' '!/Formula/mearcode.rb' '!/Casks/mearcode-app.rb' '!/bucket/mearcode.json'
 
       - name: Setup Node
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -194,6 +206,12 @@ jobs:
           # HEAD is a merge commit GitHub does not offer as a push base. Without its
           # parents, pushing the tag uploads the whole tree.
           fetch-depth: 2
+
+      # Narrowed after a full checkout, so the clone stays complete for eas-cli to archive.
+      # .github/unchecked-paths says why these files are left out.
+      - name: Leave out the unchecked files
+        shell: bash
+        run: git sparse-checkout set --no-cone '/*' '!/Formula/mearcode.rb' '!/Casks/mearcode-app.rb' '!/bucket/mearcode.json'
 
       - name: Record build
         uses: ./.github/actions/record-build-tag

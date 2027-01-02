@@ -1,0 +1,6 @@
+# Files no pull request check reads, so a base that moved only in them does not make a pull request stale.
+# The agent merge gate reads this. .github/scripts/unchecked-paths.test.cjs keeps it true: every check
+# checkout leaves these files out of the working tree.
+Formula/mearcode.rb
+Casks/mearcode-app.rb
+bucket/mearcode.json

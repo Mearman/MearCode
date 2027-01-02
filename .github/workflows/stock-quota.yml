@@ -36,6 +36,9 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
+            !/Formula/mearcode.rb
+            !/Casks/mearcode-app.rb
+            !/bucket/mearcode.json
             !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/drop-checkout-credentials
