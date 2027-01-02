@@ -1389,10 +1389,7 @@ const make = Effect.gen(function* () {
     if (desktop) opened.push(desktop.close);
     if (desktop) deadline?.start();
     const answered = <A>(step: Promise<A>) => {
-      const limits = [
-        ...(gone ? [gone] : []),
-        ...(deadline?.abandon ? [deadline.stalled] : []),
-      ];
+      const limits = [...(gone ? [gone] : []), ...(deadline?.abandon ? [deadline.stalled] : [])];
       return limits.length === 0 ? step : Promise.race([step, ...limits]);
     };
     // Attaching over CDP emulates a light scheme; a tab on System follows the desktop's.
