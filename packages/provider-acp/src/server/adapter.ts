@@ -45,6 +45,7 @@ import {
 } from "@t3tools/contracts/providerPolicy";
 import type { ThreadTokenUsageSnapshot, TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import { neutralizeAssistantCitationSlashCommands } from "@t3tools/shared/assistantCitations";
+import { replaceSkillMentions } from "@t3tools/shared/composerInlineTokens";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
@@ -550,6 +551,8 @@ export interface AcpAdapterFlavor {
     text: string,
     turnInput: ProviderAdapter.ProviderAdapterTurnInput,
   ) => Effect.Effect<string, never, ChildProcessSpawner.ChildProcessSpawner>;
+  /** The agent runs a skill as its advertised `/name` command, so the composer's `$name` mention becomes one. */
+  readonly skillMentionsAsCommands?: boolean;
   readonly driver: ProviderDriverKind;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
@@ -12421,7 +12424,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? {}
               : { disabledSkills: mcpSession.tools.disabledSkills }),
           } satisfies T3AcpInstructionState;
-          const rewrittenUserText =
+          const flavorRewrittenUserText =
             flavor.rewriteUserText === undefined
               ? turnInput.message.text
               : yield* flavor
@@ -12432,6 +12435,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       childProcessSpawner,
                     ),
                   );
+          // Handoff history inlined ahead of the message keeps its `$name` text as written.
+          const inlineContextLength = turnInput.inlineContextLength ?? 0;
+          const advertisedForSession =
+            flavor.skillMentionsAsCommands === true
+              ? (yield* SubscriptionRef.get(advertisedCommandNames)).get(sessionId)
+              : undefined;
+          const rewrittenUserText =
+            advertisedForSession === undefined
+              ? flavorRewrittenUserText
+              : flavorRewrittenUserText.slice(0, inlineContextLength) +
+                replaceSkillMentions(flavorRewrittenUserText.slice(inlineContextLength), (name) =>
+                  advertisedForSession.has(name.toLowerCase()) ? `/${name}` : undefined,
+                );
           const userText = yield* neutralizePromptCitationSlashCommands(
             rewrittenUserText,
             sessionId,

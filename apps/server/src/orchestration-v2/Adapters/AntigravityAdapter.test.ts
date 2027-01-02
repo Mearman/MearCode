@@ -820,6 +820,30 @@ describe("AntigravityAdapter compaction", () => {
   );
 });
 
+describe("AntigravityAdapter skill mentions", () => {
+  it.effect("sends a composer skill mention as the agent's command", () =>
+    Effect.gen(function* () {
+      const agy = yield* openAgyHarness({
+        runtime: {
+          onStart: Effect.fn("skillMention.onStart")(function* (ctrl) {
+            yield* ctrl.emitAvailableCommands([{ name: "deploy", description: "Deploy" }]);
+            return agyStartResult();
+          }),
+          onPrompt: () => Effect.succeed(END_TURN),
+        },
+      });
+      yield* agy.thread.turn("$deploy staging and $unknown");
+      assert.deepEqual(
+        agy
+          .controller()
+          .prompts()
+          .map((p) => p.prompt),
+        [[{ type: "text", text: "/deploy staging and $unknown" }]],
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+});
+
 describe("AntigravityAdapter profile MCP wait", () => {
   it.live.each(["ready", "stopped"] as const)(
     "keeps another process's cache from releasing a prompt that is $0",
