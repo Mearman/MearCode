@@ -1149,8 +1149,8 @@ describe("DesktopWindow", () => {
         const options =
           admitted.action === "allow" ? admitted.overrideBrowserWindowOptions : undefined;
         assert.deepEqual(
-          [options?.width, options?.height, options?.titleBarStyle],
-          [1024, 800, "hiddenInset"],
+          [options?.width, options?.height, options?.titleBarStyle, options?.acceptFirstMouse],
+          [1024, 800, "hiddenInset", true],
         );
         const opened = makeFakeBrowserWindow();
         fakeWindow.webContentsListeners.get("did-create-window")?.(opened.window, {
