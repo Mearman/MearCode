@@ -14,6 +14,8 @@ module.exports = async () => {
     await wc.loadURL(`${getOrigin()}/page.html?2`); await sleep(400); const after = await js(wc, SIZE); wc.debugger.attach("1.3"); await sleep(300); const debug = await js(wc, SIZE);
     await wc.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] }); const media = await js(wc, SIZE);
     record("device emulation survives a navigation and the debugger", after.w === 800 && debug.w === 800 && media.w === 800, { after, debug, media });
+    wc.enableDeviceEmulation({ screenPosition: "desktop", screenSize: { width: 0, height: 0 }, viewPosition: { x: 0, y: 0 }, deviceScaleFactor: 0, viewSize: { width: 800, height: 600 }, scale: 0.5 }); await sleep(300);
+    const shot = await limit(wc.debugger.sendCommand("Page.captureScreenshot", { format: "png" }), 3000, "cdp"); record("a debugger screenshot of a scaled page", null, require("electron").nativeImage.createFromBuffer(Buffer.from(shot.data, "base64")).getSize());
     wc.disableDeviceEmulation(); await sleep(300); const off = await js(wc, SIZE); record("device emulation can be turned off", off.w === 400, off);
   });
   await attempt("the debugger's metrics override scales too", async () => {

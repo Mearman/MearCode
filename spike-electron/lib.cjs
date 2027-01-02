@@ -30,9 +30,9 @@ async function serve() {
 }
 async function openApp(options = {}) {
   const win = new BrowserWindow({ x: 60, y: 80, width: 640, height: 480, ...options, webPreferences: { webviewTag: true, backgroundThrottling: false, disableHtmlFullscreenWindowResize: true } });
-  win.webContents.on("console-message", (e) => console.log(`[app] ${e.message}`)); await win.loadURL(`${origin}/app.html`); return win;
+  win.webContents.on("console-message", (e) => console.log(`[app] ${e.message}`)); win.setAlwaysOnTop(true); await win.loadURL(`${origin}/app.html`); await sleep(1200); return win;
 }
-const PAGE_PREFERENCES = { sandbox: true, contextIsolation: true, nodeIntegration: false, partition: "persist:probe", disableHtmlFullscreenWindowResize: true };
+const PAGE_PREFERENCES = { sandbox: true, contextIsolation: true, nodeIntegration: false, partition: "persist:probe", focusOnNavigation: false, disableHtmlFullscreenWindowResize: true };
 const makePage = (extra = {}) => new WebContentsView({ webPreferences: { ...PAGE_PREFERENCES, ...extra } });
 const js = (wc, code, gesture) => limit(wc.executeJavaScript(code, gesture), 4000, code.slice(0, 40));
 const attempt = async (name, run) => { try { await run(); } catch (e) { record(name, false, String(e)); } };

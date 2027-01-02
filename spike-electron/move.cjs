@@ -4,7 +4,7 @@ module.exports = async () => {
   const main = await openApp({ x: 20, y: 60, width: 560, height: 420 }); const extras = [];
   main.webContents.setWindowOpenHandler(() => ({ action: "allow", overrideBrowserWindowOptions: { width: 560, height: 420 } })); main.webContents.on("did-create-window", (w) => extras.push(w));
   await js(main.webContents, `for (const n of ["one", "two"]) { const w = window.open("about:blank", n); w.document.body.style.cssText = "margin:0;background:#00ff00"; } null`, true); await until(() => extras.length === 2, "pop-outs");
-  extras[0].setBounds({ x: 640, y: 60, width: 560, height: 420 }); extras[1].setBounds({ x: 20, y: 460, width: 560, height: 420 }); await sleep(600);
+  for (const w of extras) w.setAlwaysOnTop(true); extras[0].setBounds({ x: 460, y: 60, width: 560, height: 400 }); extras[1].setBounds({ x: 20, y: 300, width: 560, height: 400 }); await sleep(600);
   const page = makePage(); const wc = page.webContents; main.contentView.addChildView(page); page.setBounds(SLOT);
   await wc.loadURL(`${getOrigin()}/page.html?first`); await js(wc, `document.getElementById("name").value = "typed"; document.getElementById("name").focus(); document.getElementById("name").setSelectionRange(1, 3); scrollTo(0, 500); history.pushState({ n: 1 }, "", "?second"); null`); wc.debugger.attach("1.3"); await wc.debugger.sendCommand("Runtime.enable");
   let detached = null, destroyed = false, gone = false, heard = 0; wc.debugger.on("detach", (_e, why) => { detached = why; }); wc.debugger.on("message", (_e, m) => { if (m === "Runtime.consoleAPICalled") heard++; }); wc.on("destroyed", () => { destroyed = true; }); wc.on("render-process-gone", () => { gone = true; });

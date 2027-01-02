@@ -34,7 +34,7 @@ module.exports = async () => {
     "in an unshown window": (p) => { spare.contentView.addChildView(p); p.setBounds({ ...SLOT, x: 0, y: 0 }); },
     "in no window": (p) => { p.setBounds(SLOT); },
   };
-  const conditions = { normal: () => {}, covered: () => { const c = new BrowserWindow({ x: 0, y: 0, width: 1000, height: 700, backgroundColor: "#333" }); return () => c.destroy(); }, minimized: () => { app.minimize(); return () => app.restore(); }, hidden: () => { app.hide(); return () => app.show(); } };
+  const conditions = { normal: () => {}, covered: () => { const c = new BrowserWindow({ x: 0, y: 0, width: 1000, height: 700, backgroundColor: "#333" }); app.setAlwaysOnTop(false); c.setAlwaysOnTop(true); return () => c.destroy(); }, minimized: () => { app.minimize(); return () => app.restore(); }, hidden: () => { app.hide(); return () => app.show(); } };
   const inCondition = async (condition, run) => { const undo = conditions[condition](); await sleep(900); try { await run(); } finally { undo?.(); await sleep(500); } };
   if (kind === "park-view") {
     for (const [name, place] of Object.entries(states)) for (const first of ["never shown", "shown first"]) {
