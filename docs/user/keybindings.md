@@ -6,7 +6,7 @@ To free a default shortcut, choose **Unassign** from its row menu (**Reset to de
 
 > Note: `mod` means `Cmd` on macOS and `Ctrl` on Windows and Linux.
 
-On web and desktop, holding `mod` while you click a thread, or while you press `Enter` on it, opens it in a background tab. `mod+shift` opens it in a split. See [Thread sidebar](./thread-sidebar.md#open-threads-in-new-windows-and-select-several).
+Holding `mod` while you click something that opens or creates, or while you press `Enter` on it, opens it in a background tab. `mod+shift` opens it in a split, or in a focused tab when there is no room. On web and desktop this covers threads, new threads, files, terminals, browser pages, pull requests and issues. A page with no tab of its own, such as Settings, opens in a new browser tab, and the desktop app simply goes there. On mobile with a hardware keyboard, hold `mod` while you tap or click a thread, or press `mod+Return` on a command palette result; `Cmd` or `Ctrl` counts on Android. See [Thread sidebar](./thread-sidebar.md#open-threads-in-new-windows-and-select-several).
 
 ## Keyboard focus
 
