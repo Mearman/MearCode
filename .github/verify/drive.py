@@ -153,11 +153,19 @@ def background(args: list[str], log: str, cwd: Path = ROOT, env: dict[str, str] 
     subprocess.Popen(args, cwd=cwd, env={**os.environ, **(env or {})}, stdout=(TMP / log).open("w"), stderr=subprocess.STDOUT)
 
 
+class Stay(urllib.request.HTTPRedirectHandler):
+    """The dev server redirects to a web client that is not running here, so a redirect is an answer."""
+
+    def redirect_request(self, *args: object) -> None:
+        return None
+
+
 def reachable(url: str, seconds: int) -> None:
     end = time.time() + seconds
+    opener = urllib.request.build_opener(Stay)
     while time.time() < end:
         try:
-            urllib.request.urlopen(url, timeout=20).read(1)
+            opener.open(url, timeout=20).read(1)
             return
         except urllib.error.HTTPError:
             return
