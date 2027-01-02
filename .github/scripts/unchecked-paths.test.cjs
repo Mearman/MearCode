@@ -41,7 +41,9 @@ function checkWorkflows() {
       ),
   );
   for (const name of found) {
-    for (const [, called] of read(workflow(name)).matchAll(/uses: \.\/\.github\/workflows\/(\S+)/g)) {
+    for (const [, called] of read(workflow(name)).matchAll(
+      /uses: \.\/\.github\/workflows\/(\S+)/g,
+    )) {
       found.add(called);
     }
   }
@@ -105,8 +107,14 @@ function problems(job) {
     const [, verb, rest] = command;
     if (verb !== "set") found.push(`git sparse-checkout ${verb}`);
     else if (rest.includes("--no-cone '")) {
-      check([...rest.matchAll(/'([^']*)'/g)].map((match) => match[1]), "git sparse-checkout set");
-    } else if (!rest.includes('--stdin <<< "$SPARSE_PATTERNS"') && !/^ \.github\/[\w./-]+$/.test(rest)) {
+      check(
+        [...rest.matchAll(/'([^']*)'/g)].map((match) => match[1]),
+        "git sparse-checkout set",
+      );
+    } else if (
+      !rest.includes('--stdin <<< "$SPARSE_PATTERNS"') &&
+      !/^ \.github\/[\w./-]+$/.test(rest)
+    ) {
       found.push(`unrecognised: ${line.trim()}`);
     }
   }
