@@ -1416,6 +1416,11 @@ function ThreadDetailBody(
     },
     [questionInFlow],
   );
+  // An open iOS question lies over whatever is above it, so the chat tabs take the composer's
+  // place under the card.
+  const tabsBelowQuestion =
+    Platform.OS === "ios" && activeUserInputRequestId !== null && Boolean(props.chatTabs);
+  const tabsBelowHeight = useSharedValue(0);
   // The question card reads the keyboard frame on the UI thread, in the same frame the sticky
   // view translates, so it gets the full height while the keyboard is closed and never crosses
   // the header while the keyboard moves.
@@ -1426,7 +1431,8 @@ function ThreadDetailBody(
       navigationHeaderHeight,
       // An in-flow question shares the room above it with the floating control.
       composerOverlapHeight:
-        composerBottomInset +
+        // The tabs' height includes the bottom inset, which it replaces.
+        Math.max(composerBottomInset, tabsBelowQuestion ? tabsBelowHeight.value : 0) +
         (questionInFlow && showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
     }),
   );
@@ -2207,7 +2213,7 @@ function ThreadDetailBody(
                       threadRef={props.selectedThreadDetailRef}
                       canOperateThread={props.canOperateThread}
                     />
-                    {props.chatTabs}
+                    {tabsBelowQuestion ? null : props.chatTabs}
                     {props.sideChats?.length ? (
                       <ThreadSideChatsRow
                         sideChats={props.sideChats}
@@ -2294,7 +2300,7 @@ function ThreadDetailBody(
                       <Animated.View
                         className="shrink-0 gap-3 px-4 pb-3"
                         style={
-                          activeUserInputRequestId !== null
+                          activeUserInputRequestId !== null && !tabsBelowQuestion
                             ? { paddingBottom: composerBottomInset }
                             : undefined
                         }
@@ -2351,6 +2357,14 @@ function ThreadDetailBody(
                           />
                         ) : null}
                       </Animated.View>
+                    ) : null}
+                    {tabsBelowQuestion ? (
+                      <View
+                        style={{ paddingBottom: composerBottomInset }}
+                        onLayout={(event) => tabsBelowHeight.set(event.nativeEvent.layout.height)}
+                      >
+                        {props.chatTabs}
+                      </View>
                     ) : null}
                   </ComposerPanels>
                 </View>

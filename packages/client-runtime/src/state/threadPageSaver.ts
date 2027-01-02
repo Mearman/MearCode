@@ -14,8 +14,8 @@ import * as EnvironmentThreads from "./environmentThreads.ts";
 import { threadsThatWentIdle, type SeenThread } from "./idleThreadPages.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { EnvironmentShellStatus } from "./shell.ts";
-import { threadHasUnseenCompletion } from "./threadListLayout.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
+import { hasUnseenCompletion } from "./threadStatus.ts";
 
 const MIB = 1024 * 1024;
 
@@ -92,7 +92,7 @@ function rankOf(thread: EnvironmentThreadShell, now: string): Rank {
   if (thread.settledOverride === "settled" || effectiveSnoozed(thread, { now })) {
     return [Tier.PutAway, at];
   }
-  return [threadHasUnseenCompletion(thread) ? Tier.Unread : Tier.Recent, at];
+  return [hasUnseenCompletion(thread) ? Tier.Unread : Tier.Recent, at];
 }
 
 /**

@@ -661,6 +661,27 @@ export default defineConfig({
         rules: { "t3code/no-layout-command-approval-writes": "off" },
       },
       {
+        // threadList.ts and threadListLayout.ts import each other. Entered from the layout side,
+        // Metro's React Refresh reads its re-exports before their imports are assigned.
+        files: ["packages/client-runtime/src/**"],
+        excludeFiles: ["packages/client-runtime/src/state/threadList.ts"],
+        rules: {
+          "eslint/no-restricted-imports": [
+            "error",
+            {
+              paths: [...RESTRICTED_IMPORT_PATHS, RESTRICTED_PULL_REQUEST_GLYPH_IMPORTS],
+              patterns: [
+                {
+                  group: ["**/threadListLayout.ts"],
+                  message:
+                    "Import from ./threadList.ts, or from the module that defines the value. A direct import crashes the mobile dev app at startup.",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
         files: ["apps/web/src/**"],
         excludeFiles: ["apps/web/src/components/ui/**"],
         rules: {
