@@ -40,6 +40,22 @@ export function activationIntentOf(
   );
 }
 
+/** Whether a link click asks for a split, which takes a link that would leave the app into it. */
+export const asksForSplit = (event: {
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly shiftKey?: boolean | undefined;
+  readonly altKey?: boolean | undefined;
+  readonly button?: number | undefined;
+}): boolean =>
+  activationIntentOf({
+    metaKey: event.metaKey,
+    ctrlKey: event.ctrlKey,
+    shiftKey: event.shiftKey ?? false,
+    altKey: event.altKey ?? false,
+    button: event.button,
+  }) === "beside";
+
 interface HandledEvent extends ActivationEvent {
   readonly currentTarget: EventTarget;
   readonly preventDefault: () => void;

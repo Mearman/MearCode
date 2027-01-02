@@ -3,6 +3,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { asksForSplit } from "~/activation/activation";
+import { splitShownSurface } from "~/activation/destinations";
 import { recordVisitForThread } from "~/browserHistoryStore";
 import { previewEnvironment } from "~/state/preview";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -41,6 +43,7 @@ export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
       if (isAtomCommandInterrupted(result)) return;
       if (result._tag === "Success") {
         recordVisitForThread(targetThreadRef, url);
+        if (options.event && asksForSplit(options.event)) splitShownSurface(targetThreadRef);
         return;
       }
       const failure = squashAtomCommandFailure(result);

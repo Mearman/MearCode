@@ -1,3 +1,5 @@
+import { isModifiedActivation } from "@t3tools/client-runtime/activation";
+import { asksForSplit } from "~/activation/activation";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -750,8 +752,9 @@ export default function DiffPanel({
   // A SHA link goes to the code host; it must not route back into this pane's commit selection.
   const openCommitUrl = (event: MouseEvent<HTMLElement>, url: string) => {
     event.stopPropagation();
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button === 1)
-      return;
+    const modified = isModifiedActivation(event) || event.button === 1;
+    // The code host keeps every modified click but the one that asks for a split here.
+    if (modified && !asksForSplit(event)) return;
     event.preventDefault();
     void openLink(url, { event });
   };

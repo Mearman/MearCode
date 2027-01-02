@@ -101,9 +101,8 @@ export function openSurfaceInBackground(threadRef: ScopedThreadRef, open: () => 
   });
 }
 
-/** Runs `open` and moves the tab it shows into a split beside the chat, where there is room. */
-export function openSurfaceInSplit(threadRef: ScopedThreadRef, open: () => void): void {
-  open();
+/** Moves the panel tab just opened into a split beside the chat, where there is room. */
+export function splitShownSurface(threadRef: ScopedThreadRef): void {
   const { activeSurfaceId, surfaces } = readPanel(threadRef);
   const surface = surfaces.find(({ id }) => id === activeSurfaceId);
   const layout = readWindowLayout(tabWindowOf(threadRef));
@@ -112,6 +111,12 @@ export function openSurfaceInSplit(threadRef: ScopedThreadRef, open: () => void)
   if (surface && pane) {
     moveTabs(threadRef, [surface], { to: "edge", paneId: pane.id, edge: "right" });
   }
+}
+
+/** Runs `open` and moves the tab it shows into a split. */
+export function openSurfaceInSplit(threadRef: ScopedThreadRef, open: () => void): void {
+  open();
+  splitShownSurface(threadRef);
 }
 
 /** A panel tab of `threadRef`'s, such as a file, a pull request or a browser page. */

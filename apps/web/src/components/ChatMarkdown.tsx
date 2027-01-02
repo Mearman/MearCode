@@ -1,3 +1,5 @@
+import { asksForSplit } from "~/activation/activation";
+import { splitShownSurface } from "~/activation/destinations";
 import { appLinkIcon } from "@t3tools/client-runtime/app-links";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
@@ -1884,7 +1886,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
             }
             event.preventDefault();
             event.stopPropagation();
+            const split = asksForSplit(event);
             void openExternalLinkInPreview(href).then((result) => {
+              if (result._tag === "Success" && split && threadRef) splitShownSurface(threadRef);
               if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
               reportMarkdownActionFailure(
                 { operation: "open-link-in-preview", target: href },
