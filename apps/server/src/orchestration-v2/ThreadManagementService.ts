@@ -178,8 +178,16 @@ export function withCreationProvenance(
       } = command;
       return { ...rest, ...provenance };
     }
+    case "runtime-request.respond": {
+      // Only the server says who answered, whatever the client sent.
+      const { answeredBy: _answeredBy, answerAuthor: _answerAuthor, ...rest } = command;
+      return {
+        ...rest,
+        ...provenance,
+        ...(provenance.createdBy === "user" ? { answerAuthor: { type: "user" } } : {}),
+      };
+    }
     case "message.dispatch":
-    case "runtime-request.respond":
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":

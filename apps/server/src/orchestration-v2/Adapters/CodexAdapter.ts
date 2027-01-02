@@ -817,13 +817,19 @@ function answerValueToStrings(value: unknown): ReadonlyArray<string> {
 function toCodexUserInputAnswers(
   answers: ProviderUserInputAnswers,
   nativeQuestionIds: ReadonlyMap<string, string>,
+  note?: string,
 ): CodexSchema.ToolRequestUserInputResponse["answers"] {
   return Object.fromEntries(
     Object.entries(answers).flatMap(([questionId, value]) => {
       const nativeId = nativeQuestionIds.get(questionId);
       return nativeId === undefined
         ? []
-        : [[nativeId, { answers: [...answerValueToStrings(value)] }]];
+        : [
+            [
+              nativeId,
+              { answers: [...answerValueToStrings(value), ...(note === undefined ? [] : [note])] },
+            ],
+          ];
     }),
   );
 }
@@ -1831,7 +1837,10 @@ type PendingCodexRuntimeRequest =
     }
   | {
       readonly type: "user_input";
-      readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
+      readonly answers: Deferred.Deferred<
+        { readonly answers: ProviderUserInputAnswers; readonly note?: string | undefined },
+        never
+      >;
     };
 
 type CodexWebSearchItem = {
@@ -8202,7 +8211,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               nativeRequestId: payload.itemId,
               questions: payload.questions,
             });
-            const answers = yield* Deferred.make<ProviderUserInputAnswers, never>();
+            const answers = yield* Deferred.make<
+              { readonly answers: ProviderUserInputAnswers; readonly note?: string | undefined },
+              never
+            >();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
@@ -8238,7 +8250,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
             );
             return {
-              answers: toCodexUserInputAnswers(resolved, artifacts.nativeQuestionIds),
+              answers: toCodexUserInputAnswers(
+                resolved.answers,
+                artifacts.nativeQuestionIds,
+                resolved.note,
+              ),
             } satisfies CodexSchema.ToolRequestUserInputResponse;
           }).pipe(Effect.orDie),
         );
@@ -11541,7 +11557,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     ),
                   });
                 }
-                yield* Deferred.succeed(pending.answers, requestInput.answers);
+                yield* Deferred.succeed(pending.answers, {
+                  answers: requestInput.answers,
+                  note: requestInput.answerNote,
+                });
                 return;
               }
               if (requestInput.decision === undefined) {

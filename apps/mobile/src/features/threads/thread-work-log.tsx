@@ -17,6 +17,7 @@ import {
 } from "./thread-command-output";
 import {
   getQuestionAnswerHistory,
+  questionAnswerer,
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
 import * as Haptics from "expo-haptics";
@@ -1703,7 +1704,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           className={reasoning ? "ml-7 py-1" : "pb-1 pt-0.5"}
         >
           {history ? (
-            <QuestionAnswerHistory environmentId={props.environmentId} entries={history.entries} />
+            <QuestionAnswerHistory
+              environmentId={props.environmentId}
+              entries={history.entries}
+              answerer={questionAnswerer(row.projectedItem.item)}
+            />
           ) : null}
           {viewedImagePath ? (
             <View className="pb-1.5">

@@ -643,6 +643,11 @@ function QueuedMessage(props: {
           <T>Sent by T3 Code</T>
         </p>
       ) : null}
+      {attribution === "unknown" ? (
+        <p className="me-1 text-2xs text-muted-foreground/70">
+          <T>Unknown sender</T>
+        </p>
+      ) : null}
       {presentation?.guestName === undefined ? null : (
         <GuestMessageName name={presentation.guestName} />
       )}

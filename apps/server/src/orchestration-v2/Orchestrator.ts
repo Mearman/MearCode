@@ -132,7 +132,10 @@ import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { UPSTREAM_PRODUCT_NAME } from "@t3tools/shared/productName";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
-import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import {
+  describeCitedMessageAuthor,
+  expandAssistantCitationsForProvider,
+} from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
   cancelledBeforeStart,
@@ -1478,6 +1481,40 @@ function mayStartSubagentFollowup(
     command.creationSource === "mcp" ||
     command.usageLimitContinuationOfRunId !== undefined
   );
+}
+
+/** The thread an agent answered from, as its message names a sender. */
+function answerSender({
+  answeredBy,
+}: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>): Pick<
+  OrchestrationV2ConversationMessage,
+  "senderThreadId" | "linkedSender"
+> {
+  if (answeredBy === undefined) return {};
+  const { environmentId, threadId, title = "" } = answeredBy;
+  return environmentId === undefined
+    ? { senderThreadId: threadId }
+    : { linkedSender: { ...answeredBy, environmentId, title } };
+}
+
+/** What the asking agent is told of an answer that goes into its turn and is not the user's. */
+function noteAnswerAuthor({
+  answeredBy,
+  answerAuthor,
+}: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>):
+  | string
+  | undefined {
+  if (answerAuthor === undefined || answerAuthor.type === "user") return undefined;
+  // `answeredBy` names an environment only when it is another one.
+  const author =
+    answerAuthor.type === "agent" && answeredBy !== undefined
+      ? {
+          type: "agent" as const,
+          threadId: answeredBy.threadId,
+          environmentId: answeredBy.environmentId,
+        }
+      : answerAuthor;
+  return `[T3 Code: this answer came from ${describeCitedMessageAuthor(author)}.]`;
 }
 
 /** Waiting runs only drain post-terminal output; their agent turn is over and still needs a wake. */
@@ -9149,7 +9186,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         turnStartedModes(input.projection.attempts, targetRun),
       );
       // An agent's steer never reaches a live question the turn waits on; queued promotions still steer.
-      if (input.command.type === "message.dispatch" && input.creationSource === "mcp") {
+      // An answer to another question does too: refusing it would leave that question unanswerable.
+      if (
+        input.command.type === "message.dispatch" &&
+        input.creationSource === "mcp" &&
+        !input.command.messageId.startsWith("async-answer:")
+      ) {
         const requestIds = liveQuestionRequestIds({
           runtimeRequests: input.projection.runtimeRequests,
           providerTurns: [providerTurn],
@@ -15342,6 +15384,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             streaming: false,
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...answerSender(command),
             createdAt: now,
             updatedAt: now,
           },
@@ -15381,6 +15424,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachments: [],
             createdBy: userReply.createdBy,
             creationSource: userReply.creationSource,
+            ...answerSender(command),
           },
         });
       }
@@ -15448,6 +15492,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     ),
                   },
                   ...(command.answeredBy === undefined ? {} : { answeredBy: command.answeredBy }),
+                  ...(command.answerAuthor === undefined
+                    ? {}
+                    : { answerAuthor: command.answerAuthor }),
                 }
               : {}),
             status: resolvedNodeStatus,
@@ -15504,10 +15551,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
-          // A person's answer keeps their client so it counts like a typed reply.
-          creationSource:
-            command.createdBy === "user" ? (command.creationSource ?? "server") : "server",
+          // An answer without a stamped author is nobody's, so it must not pass for the user's.
+          createdBy: command.createdBy ?? ("system" as const),
+          creationSource: command.creationSource ?? "server",
+          ...answerSender(command),
           ...(answerModel === undefined ? {} : { modelSelection: answerModel }),
           ...(command.seen === undefined ? {} : { seen: command.seen }),
           dispatchMode,
@@ -15536,6 +15583,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
       }
+      const answerNote = noteAnswerAuthor(command);
       yield* Ref.update(effects, (existing) => [
         ...existing,
         {
@@ -15549,6 +15597,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.decision === undefined ? {} : { decision: command.decision }),
             ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
             ...(answers === undefined ? {} : { answers }),
+            ...(answers === undefined || answerNote === undefined ? {} : { answerNote }),
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);

@@ -346,6 +346,10 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
                     <Text fontSize={11} fontWeight="medium" color={theme.muted}>
                       {m(msg("Sent by T3 Code"))}
                     </Text>
+                  ) : attribution === "unknown" ? (
+                    <Text fontSize={11} fontWeight="medium" color={theme.muted}>
+                      {m(msg("Unknown sender"))}
+                    </Text>
                   ) : null}
                   <Text
                     fontSize={14}

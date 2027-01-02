@@ -2701,6 +2701,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         threadId,
         requestId: other.requestId,
         answers: { color: "Blue", sizes: [], note: "" },
+        createdBy: "agent",
+        creationSource: "mcp",
       });
       yield* queue("scheduled", {
         creationSource: "mcp",

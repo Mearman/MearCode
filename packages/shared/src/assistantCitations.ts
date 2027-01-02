@@ -160,7 +160,11 @@ export function describeCitedMessageAuthor(author: CitedMessageAuthor): string {
     case "app":
       return "T3 Code itself, not the user";
     case "agent": {
-      if (author.threadId === undefined) return "another agent, not the user";
+      if (author.threadId === undefined) {
+        return author.client === undefined
+          ? "another agent, not the user"
+          : `another agent, connected as ${JSON.stringify(author.client)}, not the user`;
+      }
       const environment =
         author.environmentId === undefined
           ? ""

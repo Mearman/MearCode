@@ -495,6 +495,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                 createdBy: "agent",
                 creationSource: "mcp",
                 ...(answeredBy === undefined ? {} : { answeredBy }),
+                answerAuthor: McpInvocationContext.callerAuthor(scope),
               })
               .pipe(Effect.mapError(dispatchFailure));
             if (scope.client?.linked !== true) return { sequence };

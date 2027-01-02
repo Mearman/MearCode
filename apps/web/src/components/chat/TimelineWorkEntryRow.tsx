@@ -4,8 +4,11 @@ import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
   getQuestionAnswerHistory,
   getQuestionTextPreview,
+  questionAnswerer,
+  questionAnswererLabel,
   userInputRequestQuestions,
 } from "@t3tools/client-runtime/work-log/user-input";
+import { threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
@@ -938,6 +941,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         <QuestionAnswerHistory
           answer={workEntry.questionAnswer}
           questions={userInputRequestQuestions(workEntry.structuredPayload)}
+          answerer={questionAnswerer(workEntry.structuredPayload)}
           hidden={!expanded}
           revealRef={findRevealRef(() => {
             if (!expanded) toggleExpanded();
@@ -989,16 +993,26 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
 function QuestionAnswerHistory({
   answer,
   questions,
+  answerer,
   hidden,
   revealRef,
 }: {
   answer: import("@t3tools/contracts/providerPolicy").UserInputAttachmentAnswerPayload;
   questions: ReturnType<typeof userInputRequestQuestions>;
+  answerer: ReturnType<typeof questionAnswerer>;
   hidden: boolean;
   revealRef: ReturnType<typeof findRevealRef>;
 }) {
   const { activeThreadEnvironmentId } = use(TimelineRowCtx);
-  const { entries } = getQuestionAnswerHistory(answer, questions, useMessages());
+  const m = useMessages();
+  const { entries } = getQuestionAnswerHistory(answer, questions, m);
+  const answererTitle = useThreadTitle(
+    answerer?.kind === "thread"
+      ? threadReferenceRef(answerer.reference, activeThreadEnvironmentId)
+      : null,
+    activeThreadEnvironmentId,
+  );
+  const answeredBy = questionAnswererLabel(answerer, answererTitle, m);
   const attachments = Object.values(answer.attachmentsByQuestionId).flat();
   const resources = attachments.map((attachment) => ({
     _tag: "attachment" as const,
@@ -1052,6 +1066,9 @@ function QuestionAnswerHistory({
           </div>
         );
       })}
+      {answeredBy === null ? null : (
+        <p className="text-xs text-muted-foreground/70">{answeredBy}</p>
+      )}
     </div>
   );
 }

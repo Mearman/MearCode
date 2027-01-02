@@ -1,3 +1,4 @@
+import { CitedMessageAuthor } from "./assistantCitations.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import { withCompactShellWire } from "./orchestrationV2ShellWire.ts";
@@ -2552,6 +2553,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       questionAnswer: Schema.optional(UserInputAttachmentAnswerPayload),
       /** The thread whose agent answered, when a person did not. */
       answeredBy: Schema.optional(OrchestrationV2ThreadReference),
+      /** Who answered. Absent from an answer stored without one: its author is unknown. */
+      answerAuthor: Schema.optional(CitedMessageAuthor),
       responseMode: Schema.optional(Schema.Literal("message")),
     }),
     Schema.Struct({
@@ -4500,6 +4503,7 @@ export const OrchestrationV2Command = Schema.Union([
     createdBy: Schema.optional(OrchestrationV2Actor),
     creationSource: Schema.optional(OrchestrationV2CreationSource),
     answeredBy: Schema.optional(OrchestrationV2ThreadReference),
+    answerAuthor: Schema.optional(CitedMessageAuthor),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.user-input.dismiss"),

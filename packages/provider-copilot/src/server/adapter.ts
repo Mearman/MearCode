@@ -2143,11 +2143,14 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 { answer: "The user did not answer.", wasFreeform: true },
                 (resolve) => ({
                   item: { type: "user_input_request", questions: [copilotQuestion(request)] },
-                  answer: ({ answers }) => {
-                    resolve({
-                      ...copilotQuestionAnswer(request, answers ?? {}),
-                      decisionContext: USER_ANSWER,
-                    });
+                  answer: ({ answers, answerNote }) => {
+                    const given = copilotQuestionAnswer(request, answers ?? {});
+                    // Only the user's own answer may count as their consent.
+                    resolve(
+                      answerNote === undefined
+                        ? { ...given, decisionContext: USER_ANSWER }
+                        : { answer: `${given.answer}\n\n${answerNote}`, wasFreeform: true },
+                    );
                     return true;
                   },
                 }),
@@ -2225,7 +2228,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                 (resolve) => ({
                   mcpServer: request.elicitationSource,
                   item: { type: "user_input_request", questions: form.questions },
-                  answer: ({ answers }) => {
+                  answer: ({ answers, answerNote }) => {
                     const content = answers === undefined ? undefined : form.content(answers);
                     resolve({
                       ...(content === undefined
@@ -2239,7 +2242,8 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
                               ]),
                             ),
                           }),
-                      decisionContext: USER_ANSWER,
+                      // A form has no place for who answered, but another's answer is not consent.
+                      ...(answerNote === undefined ? { decisionContext: USER_ANSWER } : {}),
                     });
                     return true;
                   },
