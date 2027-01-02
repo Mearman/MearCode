@@ -64,7 +64,7 @@ The `upstream` branch copies upstream's `main` every hour, with one pull request
 This page and the check that keeps it complete: a script, its tests and a workflow that runs it on every pull request.
 
 - Paths: `docs/internals/fork-ledger.md`, `.github/scripts/fork-ledger.cjs`, `.github/workflows/fork-ledger.yml`
-- Refs: auto
+- Refs: [#620](https://github.com/Mearman/MearCode/pull/620)
 
 ### Removed from upstream
 
