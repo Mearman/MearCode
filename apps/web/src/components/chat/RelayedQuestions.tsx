@@ -1,3 +1,4 @@
+import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type RelayedQuestion,
@@ -218,6 +219,13 @@ function RelayedQuestionForm({
                   question.options.length === 0 ? gt`Type your answer` : gt`Or type a custom answer`
                 }
                 value={draft?.customAnswer ?? ""}
+                onKeyDown={(event) => {
+                  if (!isCommentSubmitShortcut(event)) return;
+                  // The box takes these keys before the chords on them do.
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (!event.repeat) void submit();
+                }}
                 onChange={(event) => {
                   const { value } = event.currentTarget;
                   change(question, (before) =>

@@ -1,3 +1,4 @@
+import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { threadLinkHandlers } from "~/activation/destinations";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -1511,7 +1512,17 @@ function ScheduledTaskEditorDialog({
       }}
     >
       {/* The form owns the draft so a keystroke re-renders it, not the dialog chrome. */}
-      <DialogPopup className="max-w-xl" {...(finalFocus && { finalFocus })}>
+      <DialogPopup
+        className="max-w-xl"
+        {...(finalFocus && { finalFocus })}
+        onKeyDown={(event) => {
+          if (!isCommentSubmitShortcut(event)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          // The button carries the rules for when the draft can be saved.
+          if (!event.repeat) saveButtonRef.current?.click();
+        }}
+      >
         <ScheduledTaskEditorForm
           initialEnvironmentId={initialEnvironmentId}
           task={task}
@@ -1841,6 +1852,7 @@ function ScheduledTaskEditorForm({
     );
   };
 
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
   const submit = async () => {
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
@@ -2685,6 +2697,7 @@ function ScheduledTaskEditorForm({
             automaticBaseRefLoading ||
             (draft.enabled && draft.scheduleMode === "webhook" && webhookDenial !== undefined)
           }
+          ref={saveButtonRef}
           onClick={() => void submit()}
         >
           {draft.editingId ? gt`Save task` : gt`Create task`}

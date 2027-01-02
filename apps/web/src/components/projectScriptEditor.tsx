@@ -1,3 +1,4 @@
+import { isCommentSubmitShortcut } from "./diffs/commentSubmitShortcut";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -461,7 +462,17 @@ function ProjectScriptEditorForm({
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
-        <form id={formId} onSubmit={submit}>
+        <form
+          id={formId}
+          onSubmit={submit}
+          onKeyDown={(event) => {
+            // The shortcut recorder keeps the keys it captures.
+            if (event.defaultPrevented || !isCommentSubmitShortcut(event)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) event.currentTarget.requestSubmit();
+          }}
+        >
           <fieldset className="space-y-4" disabled={isSaving || !canEditActions}>
             <div className="space-y-1.5">
               <Label htmlFor="script-name">
