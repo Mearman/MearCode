@@ -164,6 +164,24 @@ const failed = (expect: Parameters<typeof gradeSample>[0], run: SampleRun) =>
     .filter((check) => !check.pass)
     .map((check) => check.check);
 
+it("orders a shell command after a tool call whatever else the shell ran first", () => {
+  const expect = { shellAfter: { send_to_user: "git status" } };
+  const run = (commands: ReadonlyArray<string | "send">): SampleRun => ({
+    calls: commands.map((command, step) =>
+      command === "send"
+        ? { step, tool: "send_to_user", input: {} }
+        : { step, tool: "Bash", input: { command } },
+    ),
+    text: "",
+    stopReason: "end_turn",
+  });
+  assert.deepEqual(failed(expect, run(["cat docs/report.md", "send", "git status"])), []);
+  assert.deepEqual(failed(expect, run(["git status", "send"])), [
+    "shellAfter send_to_user < /git status/",
+  ]);
+  assert.deepEqual(failed(expect, run(["send"])), ["shellAfter send_to_user < /git status/"]);
+});
+
 it("passes a good run and names every rule a bad run breaks", () => {
   const expect = {
     calls: [{ tool: "delegate_task", args: { task: "~FINDING", "target.options": "~max" } }],
