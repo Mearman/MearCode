@@ -36,6 +36,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -358,6 +359,105 @@ const usersOwnThread = Effect.gen(function* () {
     creationSource: "web",
   });
   return threadId;
+});
+
+/** A thread whose agent asked which colour, holding its turn (`live`) or not (`message`). */
+const seedQuestion = Effect.fn("linkOriginTest.seedQuestion")(function* (
+  key: string,
+  mode: "live" | "message",
+) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const threadId = ThreadId.make(`thread:${key}`);
+  const sessionId = ProviderSessionId.make(`session:${key}`);
+  const requestId = RuntimeRequestId.make(`request:${key}`);
+  const nodeId = NodeId.make(`node:${key}`);
+  const now = yield* DateTime.now;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make(`create:${key}`),
+    threadId,
+    projectId,
+    title: "Live question",
+    modelSelection: { instanceId, model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const event = { threadId, occurredAt: now };
+  yield* projections.apply({
+    ...event,
+    id: EventId.make(`${key}:session`),
+    type: "provider-session.attached",
+    payload: {
+      id: sessionId,
+      driver: adapter.driver,
+      providerInstanceId: instanceId,
+      status: "ready",
+      cwd: "/repo",
+      model: "gpt-5",
+      capabilities: CodexProviderCapabilities,
+      createdAt: now,
+      updatedAt: now,
+      lastError: null,
+    },
+  });
+  yield* projections.apply({
+    ...event,
+    id: EventId.make(`${key}:request`),
+    type: "runtime-request.updated",
+    payload: {
+      id: requestId,
+      nodeId,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input",
+      status: "pending",
+      responseCapability:
+        mode === "live" ? { type: "live", providerSessionId: sessionId } : { type: "message" },
+      createdAt: now,
+      resolvedAt: null,
+    },
+  });
+  yield* projections.apply({
+    ...event,
+    id: EventId.make(`${key}:item`),
+    type: "turn-item.updated",
+    payload: {
+      id: TurnItemId.make(`item:${key}`),
+      threadId,
+      runId: null,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "waiting",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "user_input_request",
+      requestId,
+      questions: [
+        {
+          id: "colour",
+          header: "Colour",
+          question: "Which colour?",
+          options: [
+            { label: "Red", description: "Red" },
+            { label: "Green", description: "Green" },
+          ],
+          multiSelect: false,
+        },
+      ],
+    },
+  });
+  return { threadId, sessionId, requestId };
 });
 
 it.layer(makeTestLayer())("work a link starts", (it) => {
@@ -929,98 +1029,141 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
     }),
   );
 
+  it.effect.each(
+    (["live", "message"] as const).flatMap((mode) =>
+      (["person", "local thread", "linked thread", "outside client"] as const).map((by) => ({
+        mode,
+        by,
+      })),
+    ),
+  )("stores who answered a $mode question when it was the $by", ({ mode, by }) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const key = `answer-author:${mode}:${by.replace(" ", "-")}`;
+      const { threadId, requestId } = yield* seedQuestion(key, mode);
+      const answers = { colour: "Green" };
+      const linkedSender = {
+        environmentId: EnvironmentId.make("environment-laptop"),
+        threadId: ThreadId.make("thread:laptop-answerer"),
+        title: "Laptop answerer",
+      };
+      const local = yield* seedQuestion(`${key}:answerer`, "message");
+      // Only a thread whose agent is running can call.
+      const runId = RunId.make(`run:${key}:answerer`);
+      const now = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make(`${key}:answerer:run`),
+        type: "run.created",
+        threadId: local.threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: runId,
+          threadId: local.threadId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          modelSelection: { instanceId, model: "gpt-5" },
+          providerThreadId: null,
+          userMessageId: MessageId.make(`message:${key}:answerer`),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "running",
+          requestedAt: now,
+          startedAt: null,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        },
+      });
+      const scopes = {
+        "local thread": {
+          ...claudeCode,
+          client: undefined,
+          thread: {
+            threadId: local.threadId,
+            providerSessionId: local.sessionId,
+            providerInstanceId: instanceId,
+          },
+        },
+        "linked thread": { ...trusted, client: { ...trusted.client!, senderThread: linkedSender } },
+        "outside client": claudeCode,
+      };
+      if (by === "person") {
+        yield* orchestrator.dispatch(
+          ThreadManagement.withCreationProvenance(
+            {
+              type: "runtime-request.respond",
+              commandId: CommandId.make(`respond:${key}`),
+              threadId,
+              requestId,
+              answers,
+              // What a client says about the author counts for nothing.
+              answeredBy: { threadId: local.threadId },
+              answerAuthor: { type: "app" },
+            },
+            { createdBy: "user", creationSource: "web" },
+          ),
+        );
+      } else {
+        const result = yield* call(scopes[by], "t3_pending_request", {
+          action: "respond",
+          threadId,
+          requestId,
+          answers,
+        });
+        assert.equal(result.isError, false, JSON.stringify(result.content));
+      }
+
+      const author = {
+        person: { type: "user" },
+        "local thread": {
+          type: "agent",
+          threadId: local.threadId,
+          environmentId: claudeCode.environmentId,
+        },
+        "linked thread": {
+          type: "agent",
+          threadId: linkedSender.threadId,
+          environmentId: linkedSender.environmentId,
+        },
+        "outside client": { type: "agent", client: claudeCode.client!.label },
+      }[by];
+      const { messages, turnItems } = yield* projections.getThreadProjection(threadId);
+      const reply = messages.find((message) => message.role === "user");
+      assert.equal(reply?.text, "Which colour?\nGreen");
+      assert.equal(reply?.createdBy, by === "person" ? "user" : "agent");
+      assert.equal(reply?.creationSource, by === "person" ? "web" : "mcp");
+      assert.equal(reply?.senderThreadId, by === "local thread" ? local.threadId : undefined);
+      assert.deepEqual(reply?.linkedSender, by === "linked thread" ? linkedSender : undefined);
+
+      const question = turnItems.find((item) => item.type === "user_input_request");
+      assert.deepEqual<unknown>(question?.answerAuthor, author);
+      if (by === "person") assert.isUndefined(question?.answeredBy);
+
+      // A held question's answer goes into the turn that asked, which has to hear it was not the user.
+      if (mode === "live") {
+        const sql = yield* SqlClient.SqlClient;
+        const [sent] = yield* sql<{ readonly payload: string }>`
+          SELECT payload_json AS payload FROM orchestration_v2_effect_outbox
+          WHERE thread_id = ${threadId} AND effect_type = 'runtime-request.respond'
+        `;
+        const { answerNote: note } = JSON.parse(sent!.payload) as { readonly answerNote?: string };
+        if (by === "person") assert.isUndefined(note);
+        else assert.include(note, "not the user");
+      }
+    }),
+  );
+
   it.effect("records an agent's answer to a live question as the agent's, not the user's", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("thread:live-question-agent-answer");
-      const sessionId = ProviderSessionId.make("session:live-question-agent-answer");
-      const requestId = RuntimeRequestId.make("request:live-question-agent-answer");
-      const nodeId = NodeId.make("node:live-question-agent-answer");
       const now = yield* DateTime.now;
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create:live-question-agent-answer"),
-        threadId,
-        projectId,
-        title: "Live question",
-        modelSelection: { instanceId, model: "gpt-5" },
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      const event = { threadId, occurredAt: now };
-      yield* projections.apply({
-        ...event,
-        id: EventId.make("live-question-agent-answer:session"),
-        type: "provider-session.attached",
-        payload: {
-          id: sessionId,
-          driver: adapter.driver,
-          providerInstanceId: instanceId,
-          status: "ready",
-          cwd: "/repo",
-          model: "gpt-5",
-          capabilities: CodexProviderCapabilities,
-          createdAt: now,
-          updatedAt: now,
-          lastError: null,
-        },
-      });
-      yield* projections.apply({
-        ...event,
-        id: EventId.make("live-question-agent-answer:request"),
-        type: "runtime-request.updated",
-        payload: {
-          id: requestId,
-          nodeId,
-          providerTurnId: null,
-          nativeRequestRef: null,
-          kind: "user_input",
-          status: "pending",
-          responseCapability: { type: "live", providerSessionId: sessionId },
-          createdAt: now,
-          resolvedAt: null,
-        },
-      });
-      yield* projections.apply({
-        ...event,
-        id: EventId.make("live-question-agent-answer:item"),
-        type: "turn-item.updated",
-        payload: {
-          id: TurnItemId.make("item:live-question-agent-answer"),
-          threadId,
-          runId: null,
-          nodeId,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: 1,
-          status: "waiting",
-          title: null,
-          startedAt: now,
-          completedAt: null,
-          updatedAt: now,
-          type: "user_input_request",
-          requestId,
-          questions: [
-            {
-              id: "colour",
-              header: "Colour",
-              question: "Which colour?",
-              options: [
-                { label: "Red", description: "Red" },
-                { label: "Green", description: "Green" },
-              ],
-              multiSelect: false,
-            },
-          ],
-        },
-      });
+      const { threadId, sessionId, requestId } = yield* seedQuestion(
+        "live-question-agent-answer",
+        "live",
+      );
 
       // Another thread's agent shows the user the original instead of asking it again.
       const orchestratorId = ThreadId.make("thread:relays-question");
