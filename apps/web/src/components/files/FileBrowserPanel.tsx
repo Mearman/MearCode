@@ -1,3 +1,8 @@
+import { isModifiedActivation, openIntentOf } from "@t3tools/client-runtime/activation";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { KeyboardEvent, MouseEvent } from "react";
+import { activationIntentOf } from "~/activation/activation";
+import { surfaceDestination } from "~/activation/destinations";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -63,6 +68,8 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 interface FileBrowserPanelProps {
   environmentId: EnvironmentId;
+  /** The thread whose panel files open in, for a background tab or a split. */
+  threadRef?: ScopedThreadRef;
   cwd: string;
   projectName: string;
   selectedPath: string | null;
@@ -184,6 +191,7 @@ export default function FileBrowserPanel({
   environmentId,
   cwd,
   projectName,
+  threadRef,
   selectedPath: requestedPath,
   selectedPathRevealId,
   onOpenFile,
@@ -710,6 +718,19 @@ export default function FileBrowserPanel({
     });
   }, [entryKinds, model, selectedPath, selectedPathRevealId]);
 
+  const openElsewhere = (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
+    const intent = openIntentOf(activationIntentOf(event));
+    if (!threadRef || (intent !== "background" && intent !== "beside")) return;
+    const row = event.nativeEvent
+      .composedPath()
+      .find((node) => node instanceof HTMLElement && node.hasAttribute("data-item-path"));
+    const path = row instanceof HTMLElement ? row.getAttribute("data-item-path") : null;
+    if (!path || entryKindsRef.current.get(path) !== "file") return;
+    event.preventDefault();
+    event.stopPropagation();
+    surfaceDestination(threadRef, () => onOpenFile(panelPath(path), "kept"))(intent);
+  };
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col bg-background"
@@ -818,6 +839,13 @@ export default function FileBrowserPanel({
           model={model}
           aria-label={gt`${{ projectName }} files`}
           className="min-h-0 flex-1 overflow-hidden"
+          onAuxClickCapture={(event) => {
+            if (event.button === 1) openElsewhere(event);
+          }}
+          // Mod and Shift clicks keep selecting rows, so only Enter and the middle button open.
+          onKeyDownCapture={(event) => {
+            if (event.key === "Enter" && isModifiedActivation(event)) openElsewhere(event);
+          }}
           onClickCapture={(event) => {
             if (
               event.defaultPrevented ||
